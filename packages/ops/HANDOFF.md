@@ -524,8 +524,11 @@ gh api "repos/$R/rulesets" --jq '.[] | {id, name, enforcement}'
 The first must print exactly `deletion`, `non_fast_forward`, `pull_request`
 and `required_status_checks`; it lists only rules that are being enforced on
 `main`. The second must show the `main` ruleset with `"enforcement":
-"active"`. As a last check, `git push origin HEAD:main` from a scratch commit
-must be rejected.
+"active"`. As a last check, a direct push must be rejected. Use an empty
+commit, so that nothing changes if the ruleset turns out not to work and the
+push is accepted: on an up-to-date local `main`, run
+`git commit --allow-empty -m "ruleset check"`, then `git push origin HEAD:main`,
+then `git reset --hard origin/main`.
 
 What this means from then on:
 
