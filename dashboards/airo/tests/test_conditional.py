@@ -833,6 +833,190 @@ class TestCombinedSet(unittest.TestCase):
         g = self.ru.clean_forecasts_joint(raw, {"q": {"2030"}}, ["2030"], ids)
         self.assertEqual(set(g), {"unconditional", "p5", "eci_p75"})
 
+    # --- resolved targets (dashboard.resolutions): what is still asked ---------
+
+    def _fake_loop(self, by_group, horizons, seen):
+        def fake(model, prompt, tools, final_tool, **kw):
+            seen.append(dict(prompt=prompt, tools=tools, final_tool=final_tool, **kw))
+            keys = final_tool["parameters"]["properties"].get("forecasts", {}).get(
+                "items", {}).get("properties", {}).get("probabilities", {}).get("required", [])
+            cells = [{"question_id": q["id"], "horizon": h, "probabilities": {k: 0.01 for k in keys}}
+                     for qs in by_group.values() for q in qs for h in horizons if h in q["horizons"]]
+            return {"forecasts": cells, "rationale": "r", "key_sources": [],
+                    "eci_forecast": {"p10": 168, "p25": 170, "p50": 172, "p75": 175, "p90": 178}}, []
+        return fake
+
+    def test_a_resolved_quantity_takes_its_conditions_out_of_prompt_schema_and_rows(self):
+        from unittest.mock import patch
+        from dashboard.resolutions import Target
+        from redlines import experiments
+        ru, today = self.ru, date(2026, 8, 28)
+        groups, by_group, horizons, _, spec = self.batch
+        target = ru.set_elicit(ru.resolve_set(self.cb, today))["target_date"]
+        # Nothing resolved: the set, and so the prompt, is the one always asked.
+        same = ru.open_elicits(self.cb, today, set())
+        self.assertEqual([c["id"] for c in same["conditions"]], [c["id"] for c in self.cb["conditions"]])
+        self.assertEqual(ru.build_prompt_joint(groups, by_group, horizons, spec, same["conditions"], same, today),
+                         ru.build_prompt_joint(groups, by_group, horizons, spec, self.cb["conditions"], self.cb, today))
+        # eci_forecast resolved: the five conditions on the model's own percentiles go
+        # with it, and so do the policy conditions, which are held at its own median.
+        pol = ru.open_elicits(self.cb, today, {Target("eci_forecast", target, 1)})
+        self.assertEqual(ru.set_elicits(pol), [])
+        self.assertEqual(pol["conditions"], [])
+        prompt, _, cells = ru.build_prompt_joint(groups, by_group, horizons, spec, pol["conditions"], pol, today)
+        self.assertEqual(cells, CELLS)
+        for gone in ("eci_forecast", "--- eci_p", "--- sq ---", "50th-percentile value", "Step 1"):
+            self.assertNotIn(gone, prompt)
+        # A caller still holding the old scenario list is refused, not rendered.
+        with self.assertRaises(KeyError):
+            ru.build_prompt_joint(groups, by_group, horizons, spec, self.cb["conditions"], pol, today)
+        seen = []
+        with patch.object(ru, "call_tools", self._fake_loop(by_group, horizons, seen)):
+            rows = ru.run_one_joint("M", "x/m", groups, by_group, horizons, "2026-08-28T0000Z", 0, spec,
+                                    pol["conditions"], pol, experiments.load("airo")["conditions"]["none"],
+                                    "airo", today=today)
+        tool = seen[0]["final_tool"]["parameters"]
+        self.assertNotIn("eci_forecast", tool["properties"])
+        self.assertEqual(tool["required"], ["rationale"])
+        self.assertEqual(tool["properties"]["forecasts"]["items"]["properties"]["probabilities"]["required"],
+                         ["unconditional"])
+        self.assertEqual(seen[0]["partial_tool"]["parameters"]["properties"]["forecasts"]["items"]["properties"]
+                         ["probabilities"]["required"], ["unconditional"])
+        self.assertEqual(len(rows), QUESTIONS)
+        for r in rows:
+            self.assertEqual((r["scenario"], r["joint_scenarios"], r["elicited"]), (None, ["unconditional"], None))
+            self.assertTrue(r["forecasts"])
+
+    def test_a_resolved_axis_takes_only_its_own_levels(self):
+        from unittest.mock import patch
+        from dashboard.resolutions import Target
+        from redlines import experiments
+        ru, today = self.ru, date(2026, 8, 28)
+        groups, by_group, horizons, _, spec = self.batch
+        ax = ru.load_policies(REPO / "data" / "axes_conditions.json")
+        horizons = ru.set_horizons(ax, horizons)
+        pol = ru.open_elicits(ax, today, {Target("revenue_forecast", "2030-12-31", 1)})
+        self.assertEqual([e["key"] for e in ru.set_elicits(pol)], ["agi_forecast", "eci_forecast"])
+        self.assertEqual({c["group"] for c in pol["conditions"]}, {"agi", "eci"})
+        prompt, _, _ = ru.build_prompt_joint(groups, by_group, horizons, spec, pol["conditions"], pol, today)
+        self.assertNotIn("revenue_forecast", prompt)
+        self.assertNotIn("--- revenue", prompt)
+        self.assertIn("--- agi2030 ---", prompt)
+        seen = []
+        fake = self._fake_loop(by_group, horizons, seen)
+
+        def answer(*a, **kw):
+            out, evidence = fake(*a, **kw)
+            out["agi_forecast"] = {"p_before_2100": 0.5, "p5": 2030, "p25": 2035, "p50": 2040, "p75": 2060, "p95": 2090}
+            return out, evidence
+        with patch.object(ru, "call_tools", answer):
+            rows = ru.run_one_joint("M", "x/m", groups, by_group, horizons, "2026-08-28T0000Z", 0, spec,
+                                    pol["conditions"], pol,
+                                    next(iter(experiments.load("axes")["conditions"].values())),
+                                    "axes", today=today)
+        ids = [c["id"] for c in pol["conditions"]]
+        self.assertEqual(seen[0]["final_tool"]["parameters"]["required"], ["agi_forecast", "eci_forecast", "rationale"])
+        self.assertEqual({(r["scenario"] or {}).get("id") for r in rows}, {None, *ids})
+        # Every condition still asked is stamped with the level it names.
+        self.assertTrue(all(r["scenario"]["value"] is not None for r in rows if r["scenario"]))
+        self.assertEqual(set(rows[0]["elicited"]["targets"]), {"agi_forecast", "eci_forecast"})
+
+    def _run_with_ledger(self, tmp, close_eci, scheduled=True, dry_run=False):
+        """run() on a day whose every grid cell has an accepted outcome."""
+        import datetime as dt
+        import types
+        from unittest.mock import patch
+        from dashboard import resolutions
+        from redlines import experiments
+        ru, today = self.ru, date(2026, 11, 30)
+
+        class Clock(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 11, 30, 12, tzinfo=tz)
+        groups, by_group, horizons, _, spec = self.batch
+        db = str(Path(tmp) / "resolutions.sqlite")
+        for qs in by_group.values():
+            for q in qs:
+                for h in q["horizons"]:
+                    resolutions.record(db, q["id"], ru.resolves_on(h, today, spec), {"version": 1},
+                                       {"vintage": "2026-11-01", "value": 0})
+        if close_eci:
+            target = ru.set_elicit(ru.resolve_set(self.cb, today))["target_date"]
+            resolutions.record(db, "eci_forecast", target, {"version": 1}, {"vintage": "2026-11-01", "value": 170})
+        exp = experiments.load("airo")
+        out, side = Path(tmp) / "runs" / "day.jsonl", Path(tmp) / "conditional_runs_combined.jsonl"
+        args = types.SimpleNamespace(out=str(out), conditional_out=str(side), smoke=False, dry_run=dry_run,
+                                     models=None, allow_ungrounded=True, news_snapshot=None, prior_publication=None,
+                                     seed_prior_baseline=False, retries=0, workers=2)
+        seen = []
+        env = {"DASHBOARD_RESOLUTIONS_DB": db, **({"DASHBOARD_SCHEDULED_FORECAST": "1"} if scheduled else {})}
+        models = [("A", "x/a"), ("B", "x/b")]
+        with patch.dict(os.environ, env), patch.object(ru, "datetime", Clock), \
+                patch.object(ru, "load_keys", lambda: None), \
+                patch.object(ru, "select_models", lambda model_set, a: (models, {"set": model_set})), \
+                patch.object(ru, "call_tools", self._fake_loop({}, [], seen)):
+            if not scheduled:
+                os.environ.pop("DASHBOARD_SCHEDULED_FORECAST", None)
+            code = ru.run(args, exp, list(exp["conditions"].values()), ru.COMBINED, True)
+        return code, seen, Path(tmp)
+
+    def test_side_only_run_asks_the_open_quantity_when_every_cell_is_closed(self):
+        import tempfile
+        from redlines import experiments
+        from redlines.logs import iter_rows
+        ru = self.ru
+        exp = experiments.load("airo")
+        asked = [c for c in exp["conditions"].values() if not any(c.get(k) for k in ru.SIDE_UNSUPPORTED)]
+        self.assertTrue(asked)
+        with tempfile.TemporaryDirectory() as tmp:
+            code, seen, root = self._run_with_ledger(tmp, close_eci=False)
+            # Not the scheduler's "nothing open" (42): the ECI forecast is still open, and was asked.
+            self.assertIsNone(code)
+            self.assertEqual(len(seen), 2 * len(asked))
+            rows = list(iter_rows(root / "side_runs_combined"))
+            self.assertEqual(len(rows), len(seen))
+            # Neither the unconditional series nor the instrument log the panels read gets a row.
+            self.assertFalse((root / "runs").exists())
+            self.assertFalse(list(root.glob("conditional_runs_combined*")))
+        target = ru.set_elicit(ru.resolve_set(self.cb, date(2026, 11, 30)))["target_date"]
+        for call in seen:
+            tool = call["final_tool"]["parameters"]
+            self.assertEqual(tool["required"], ["eci_forecast", "rationale"])
+            self.assertNotIn("forecasts", tool["properties"])
+            self.assertIsNone(call["partial_tool"])
+            self.assertIsNone(call["coverage"])
+            self.assertIsNone(call["debrief"])
+            self.assertEqual((call["min_evidence"], call["allowed_keys"]), (0, []))
+            self.assertIn("as eci_forecast (p10, p25, p50, p75, p90", call["prompt"])
+            self.assertIn("May 30, 2027", call["prompt"])
+            self.assertIn(ru._definitions(self.cb), call["prompt"])
+            for gone in ("--- ", "submit_cells", "CONDITIONS =====", "eci_p50", "policy condition"):
+                self.assertNotIn(gone, call["prompt"])
+        self.assertEqual({(r["label"], r["condition"]) for r in rows},
+                         {(label, c["id"]) for label in "AB" for c in asked})
+        for r in rows:
+            self.assertEqual((r["side_only"], r["question_id"], r["forecasts"], r["scenario"], r["joint_scenarios"]),
+                             (True, None, None, None, []))
+            self.assertEqual(r["elicited"]["eci_forecast"]["p50"], 172.0)
+            self.assertEqual(r["elicited"]["targets"], {"eci_forecast": target})
+            self.assertEqual(r["prompt_sha256"], __import__("hashlib").sha256(r["prompt"].encode()).hexdigest())
+            self.assertTrue(r["resolution_snapshot"])
+        # A prompt variant still reaches a side-only call, ahead of the delivery line.
+        variants = {c["id"]: experiments.VARIANTS[c["variant"]] for c in asked if experiments.VARIANTS[c["variant"]]}
+        for r in rows:
+            if r["condition"] in variants:
+                self.assertIn(variants[r["condition"]] + "\n\n" + ru.SIDE_DELIVERY, r["prompt"])
+
+    def test_nothing_is_run_only_when_the_side_forecast_is_closed_too(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            code, seen, _ = self._run_with_ledger(tmp, close_eci=True)
+            self.assertEqual((code, seen), (42, []))
+        with tempfile.TemporaryDirectory() as tmp:
+            code, seen, _ = self._run_with_ledger(tmp, close_eci=True, scheduled=False)
+            self.assertEqual((code, seen), (0, []))
+
     def test_leap_alone_is_still_pinned(self):
         # The shared item renderer was factored out for the grouped block; the
         # policy instrument's bytes must not have moved by a single character.

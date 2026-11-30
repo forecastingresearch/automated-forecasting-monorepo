@@ -181,8 +181,13 @@ def main():
         rows = [r for r in iter_rows(path) if r.get('run_date') == args.date.isoformat()
                 and r.get('instrument_version') == CURRENT_INSTRUMENT
                 and not is_superseded(r)]
+        # A day with no open cell asks only the set's open quantities
+        # (run_unified.py PROMPT_SIDE); those rows have a log of their own.
+        side_rows = [r for r in iter_rows(args.results / f'side_runs_{slug}')
+                     if r.get('run_date') == args.date.isoformat()
+                     and r.get('instrument_version') == CURRENT_INSTRUMENT and not is_superseded(r)]
         try:
-            policies, conds, labels, provenance = historical_inputs(rows, policies, conds, args.date)
+            policies, conds, labels, provenance = historical_inputs(rows + side_rows, policies, conds, args.date)
         except (ValueError, KeyError, FileNotFoundError) as exc:
             check(False, 'historical_inputs', {'experiment': name, 'error': str(exc)})
             continue
@@ -191,15 +196,21 @@ def main():
         scenarios = list(policies['conditions'])
         groups, by_group, horizons, _, spec = ru.load_batch(ru.LADDER, ru.CROSS, ru.UNBATCHED)
         horizons = ru.set_horizons(policies, horizons)
-        snapshots = {r.get('resolution_snapshot', 0) for r in rows}
+        snapshots = {r.get('resolution_snapshot', 0) for r in rows + side_rows}
         if len(snapshots) > 1:
             raise ValueError("Inconsistent resolution snapshot across forecast calls")
         if any(snapshots):
             from dashboard import resolutions
             _, resolved = resolutions.forecast_snapshot(through=next(iter(snapshots)))
             policies = ru.open_elicits(policies, args.date, resolved)
+            scenarios = list(policies['conditions'])
             by_group = ru.open_batch(by_group, horizons, spec, args.date, resolved)
         qs = {q['id']: q for g in groups for q in by_group[g['key']]}
+        side_only = not qs
+        check(side_only or not side_rows, 'side_rows_beside_open_cells', {'experiment': name, 'rows': len(side_rows)})
+        if side_only:
+            scenarios = []
+            conds = {cid: c for cid, c in conds.items() if not any(c.get(k) for k in ru.SIDE_UNSUPPORTED)}
         prompt, n, cells = ru.build_prompt_joint(groups, by_group, horizons, spec, scenarios, policies, args.date)
         prompt_sha = hashlib.sha256(prompt.encode()).hexdigest()
         # One call per model per published condition, each with its own
@@ -220,7 +231,28 @@ def main():
                'missing': len(expected-set(pooled_keys)), 'extra': len(set(pooled_keys)-expected),
                'duplicates': sum(v-1 for v in pooled_keys.values())})
         unpooled_calls = 0
-        for v in unpooled:
+        side_calls = Counter((r['label'], r.get('condition') or 'none') for r in side_rows) if side_only else {}
+        for key in ((label, v) for label in labels for v in pooled) if side_only else ():
+            check(side_calls.get(key) == 1, 'side_only_call', [name, *key, side_calls.get(key, 0)])
+        for r in side_rows if side_only else ():
+            v = r.get('condition') or 'none'
+            ident = [name, r['label'], v, 'side_only']
+            c = conds.get(v)
+            check(c is not None, 'known_condition', ident)
+            if c is None:
+                continue
+            check(r.get('protocol') == policies['protocol'], 'protocol', ident)
+            check(r.get('prompt') == prompts[v] and r.get('prompt_sha256') == shas[v]
+                  and r.get('system_prompt') == ru.MINIMAL_SYSTEM, 'exact_prompt_replay', ident)
+            check(r.get('condition_sha256') == c['sha256'] and r.get('experiment') in (None, name),
+                  'condition_stamp', ident)
+            check(r.get('pooled', True) == c['pooled']
+                  and r.get('url_block_patterns') == c['url_block_patterns'], 'pooled_stamp', ident)
+            check_call(bool(r.get('rationale')), 'rationale_present', ident, r, name)
+            for elicit in ru.set_elicits(policies):
+                check_call(bool(ru.clean_elicit((r.get('elicited') or {}).get(elicit['key']), elicit)),
+                           'elicited_metadata', ident + [elicit['key']], r, name)
+        for v in () if side_only else unpooled:
             # A condition its cadence did not run that day, and nobody ran by
             # hand, is simply absent (redlines/experiments.py is_due).
             if not experiments.is_due(unpooled[v], args.date) and not any(k[1] == v for k in keys):
@@ -337,7 +369,12 @@ def main():
             'prompt_sha256': prompt_sha, 'rows': len(rows), 'probabilities': len(probabilities),
             'expected_probabilities': cells * len(scenario_ids) * (len(labels) * len(pooled) + unpooled_calls),
             'expected_calls': len(labels) * len(conds), 'pooled_calls': len(labels) * len(pooled),
-            'unpooled_calls': unpooled_calls, 'calls': call_report}
+            'unpooled_calls': unpooled_calls, 'side_only': side_only,
+            'calls': call_report + [{'call_id': r['call_id'], 'label': r['label'],
+                                     'condition': r.get('condition') or 'none',
+                                     'pooled': bool(r.get('pooled', True)), 'rows': 1,
+                                     'evidence': len(r.get('evidence') or []), 'usage': r.get('usage'),
+                                     'submission': None} for r in side_rows]}
     report['passed_integrity_checks'] = not report['errors']
     report['recorded_cost_usd'] = round(sum((c.get('usage') or {}).get('cost_usd',0)
         for s in report['experiments'].values() for c in s['calls']),6)

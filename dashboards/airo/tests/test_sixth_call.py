@@ -103,6 +103,63 @@ def validate(results):
     return r.returncode, json.loads(out.read_text()), r.stdout + r.stderr
 
 
+class TestSideOnlyLaunch(unittest.TestCase):
+    """A day whose every question x horizon cell has an accepted outcome while
+    the ECI forecast is open: one side-only call per model per condition, in
+    results/side_runs_combined/, and the validator audits that day as asked."""
+
+    def side_day(self, results, drop=()):
+        import os
+        from dashboard import resolutions
+        pol = ru.load_policies(ru.COMBINED)
+        g, b, h, _, spec = ru.load_batch(ru.LADDER, ru.CROSS, ru.UNBATCHED)
+        db = str(results / "resolutions.sqlite")
+        results.mkdir(parents=True)
+        for qs in b.values():
+            for q in qs:
+                for hz in q["horizons"]:
+                    resolutions.record(db, q["id"], ru.resolves_on(hz, TODAY, spec), {"version": 1},
+                                       {"vintage": "2026-10-01", "value": 0})
+        seq, resolved = resolutions.forecast_snapshot(db)
+        spec["resolution_snapshot"] = seq
+        b = ru.open_batch(b, h, spec, TODAY, resolved)
+        pol = dict(ru.open_elicits(pol, TODAY, resolved), conditions=[])
+        self.assertFalse(any(b.values()))
+        labels = [m["label"] for m, _ in published_panel()]
+        panel = {"set": "eci_topk", "k": len(labels), "snapshot": record_snapshot()[0].isoformat()}
+
+        def fake(model, prompt, tools, final_tool, **kw):
+            return {"rationale": "synthetic",
+                    "eci_forecast": {"p10": 168, "p25": 170, "p50": 172, "p75": 175, "p90": 178}}, []
+        rows = []
+        conds = [c for c in AIRO["conditions"].values()
+                 if c["publish"] and not any(c.get(k) for k in ru.SIDE_UNSUPPORTED)]
+        with patch.object(ru, "call_tools", fake), patch.dict(os.environ, {"DASHBOARD_RESOLUTIONS_DB": db}):
+            for c in conds:
+                for label in labels:
+                    if (label, c["id"]) not in drop:
+                        rows += ru.run_one_joint(label, "x/" + label, g, b, h, RUN_ID, 0, spec, [], pol,
+                                                 c, "airo", panel=panel, today=TODAY)
+        side = results / "side_runs_combined"
+        side.mkdir()
+        (side / f"{RUN_ID}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        with patch.dict(os.environ, {"DASHBOARD_RESOLUTIONS_DB": db}):
+            return validate(results), rows, labels, conds
+
+    def test_validator_accepts_a_side_only_day_and_misses_a_missing_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (rc, report, log), rows, labels, conds = self.side_day(Path(tmp) / "side")
+            self.assertEqual(len(rows), len(labels) * len(conds))
+            self.assertEqual(rc, 0, log + json.dumps(report["errors"])[:2000])
+            airo = report["experiments"]["airo"]
+            self.assertTrue(airo["side_only"])
+            self.assertEqual((airo["probabilities"], airo["expected_probabilities"], len(airo["calls"])),
+                             (0, 0, len(rows)))
+            (rc, report, _), *_ = self.side_day(Path(tmp) / "short", drop=[(labels[0], POOLED[0])])
+            self.assertEqual(rc, 1)
+            self.assertEqual([e["check"] for e in report["errors"]], ["side_only_call"])
+
+
 class TestSixthCallLaunch(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

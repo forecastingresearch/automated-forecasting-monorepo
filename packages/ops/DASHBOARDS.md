@@ -387,3 +387,11 @@ question has its horizon in its ID and uses the empty string for the horizon.
 AIRO and RSI currently use version 1. An empty forecast selection produces a
 skipped receipt and preserves the published run. Source-provided submission
 question sets can also mark questions as resolved explicitly.
+
+A closed target takes what depends on it out of the prompt and schema too. In
+AIRO a closed side forecast removes the conditions stated in terms of it. When
+every AIRO grid cell is closed and a side forecast is still open, the run asks
+only that forecast and writes one row per call to `results/side_runs_<slug>/`;
+the published grid is unchanged. A closed RSI question keeps its criteria, and
+its section's definitions, as reference text wherever an open question relies
+on them.

@@ -426,8 +426,49 @@ REVISION_SENTENCE = ("For the judgments you reconsidered most, say which evidenc
                      "you moved away from the supplied forecast or kept it.")
 
 
+# THE SIDE-ONLY RUN: every question x horizon cell has an accepted outcome
+# and a quantity the set asks beside the grid is still open (run()). With no
+# cell there is nothing to condition, so no condition is asked: the
+# definitions the quantity is stated in, its own text, and the submission.
+# The call runs as the Baseline loop does (run_one_joint): no question group
+# to hold research to and no question to debrief.
+PROMPT_SIDE = """Today is {today}.
+
+No question x horizon cell is asked in this run. Give only the {what}
+described below.
+
+{body}
+
+Research as you see fit. Then call submit_forecast ONCE,
+with{extra} a short rationale and the key sources you relied on (only pages
+you read)."""
+SIDE_DELIVERY = "Research as you see fit. Then call submit_forecast ONCE"
+# Conditions that hand the model an earlier grid or news about it have nothing to say here.
+SIDE_UNSUPPORTED = ("prior_baseline", "news_cache", "recent_news")
+
+
+def side_prompt(policies, today):
+    """The prompt of a side-only run: the set's open quantities and nothing else."""
+    es = set_elicits(policies)
+    groups = {g["key"]: g for g in set_groups(policies)}
+    parts = [_definitions(policies)]
+    for e in es:
+        g = groups.get(e.get("group"))
+        parts.append(e["text"] if not g else
+                     f"===== {g['heading']} =====\n\n"
+                     + (f"{g['definitions']}\n\n" if g.get("definitions") else "")
+                     + f"Your forecast -- {e['text']}")
+    return PROMPT_SIDE.format(today=today.isoformat(), body="\n\n".join(parts), extra=submit_extra(policies),
+                              what="forecast" if len(es) == 1 else f"{len(es)} forecasts")
+
+
 def condition_prompt(prompt, condition):
     """The joint prompt as a condition asks it: its instrument, its variant."""
+    if SIDE_DELIVERY in prompt:
+        if any(condition.get(k) for k in SIDE_UNSUPPORTED):
+            raise ValueError(f"condition {condition['id']} needs question cells; it has no side-only form")
+        text, at = VARIANTS[condition["variant"]], prompt.index(SIDE_DELIVERY)
+        return prompt[:at] + (text + "\n\n" if text else "") + prompt[at:]
     if condition.get("prior_baseline"):
         from redlines.prior_shadow import SENTENCE, SELF_SENTENCE
         addition = SELF_SENTENCE if condition.get("prior_self") else SENTENCE
@@ -715,11 +756,31 @@ def load_batch(ladder_path, cross_path, exclude):
 
 
 def open_elicits(policies, today, resolved):
+    """The set without the quantities whose dated target has an accepted
+    outcome, and without the conditions stated in terms of one of them: a
+    condition on the model's own answer (`field`), a level of the quantity
+    (the condition sits in the quantity's own `group`), or a condition whose
+    text, or whose group's assumption or instruction, names the quantity (the
+    combined set's policy conditions are held at the model's own eci_forecast
+    median). A condition is asked with the quantity it needs, or not at all;
+    the callers take their scenario list from the returned set."""
     from dashboard.resolutions import Target
     policies = resolve_set(policies, today)
-    eligible = [e for e in set_elicits(policies)
-                if Target(e["key"], e.get("target_date") or "", 1) not in resolved]
-    return dict(policies, elicits=eligible, elicit=None)
+    asked = set_elicits(policies)
+    closed = [e for e in asked if Target(e["key"], e.get("target_date") or "", 1) in resolved]
+    groups = {g["key"]: g for g in set_groups(policies)}
+
+    def needs(c, e):
+        if c.get("field") and (c.get("elicit") or asked[0]["key"]) == e["key"]:
+            return True
+        if e.get("group") and c.get("group") == e["group"]:
+            return True
+        g = groups.get(c.get("group")) or {}
+        texts = [c.get(k) for k in ("label", "assume", "description")] + [g.get("assumption"), g.get("instruction")]
+        return any(isinstance(t, str) and e["key"] in t for t in texts)
+
+    return dict(policies, elicits=[e for e in asked if e not in closed], elicit=None,
+                conditions=[c for c in policies["conditions"] if not any(needs(c, e) for e in closed)])
 
 
 def open_batch(by_group, horizons, spec, today, resolved):
@@ -1095,6 +1156,8 @@ def build_prompt_joint(groups, by_group, horizons, spec, scenarios, policies, to
     """
     today = today or date.today()
     policies = resolve_set(policies, today)
+    if not any(by_group.get(g["key"]) for g in groups):
+        return side_prompt(policies, today), 0, 0
     # The scenarios come from the resolved set too (a rolling set's texts
     # carry the date); the caller's list only says which ones, in what order.
     by_id = {c["id"]: c for c in policies["conditions"]}
@@ -1198,9 +1261,14 @@ def run_one_joint(label, model_id, groups, by_group, horizons, run_id, retries, 
     it. -> rows, one per (question, scenario)."""
     today = today or datetime.now(timezone.utc).date()
     variant = condition["variant"]
-    minimal = condition["instrument"] == "minimal"
+    # A side-only call (no open cell, PROMPT_SIDE) asks the set's open
+    # quantities under no condition, through the Baseline loop.
+    side = not any(by_group.get(g["key"]) for g in groups)
+    minimal = condition["instrument"] == "minimal" or side
     policies = resolve_set(policies, today)
-    scenarios = [c for c in policies["conditions"] if c["id"] in {x["id"] for x in scenarios}]
+    if side and not set_elicits(policies):
+        raise ValueError("no open question cell and no open elicited quantity: there is nothing to ask")
+    scenarios = [] if side else [c for c in policies["conditions"] if c["id"] in {x["id"] for x in scenarios}]
     prompt, n, want_cells = build_prompt_joint(groups, by_group, horizons, spec,
                                                scenarios, policies, today)
     prompt = condition_prompt(prompt, condition)
@@ -1288,12 +1356,16 @@ def run_one_joint(label, model_id, groups, by_group, horizons, run_id, retries, 
             debrief = None if minimal else debrief_state(groups, by_group)
             if minimal:
                 research, coverage = minimal_tools(research), None
+            final = submit_tool_joint(qids, horizons, scenario_ids, elicits)
+            if side:
+                del final["parameters"]["properties"]["forecasts"]
             answer, evidence = call_tools(
-                model_id, prompt, research, submit_tool_joint(qids, horizons, scenario_ids, elicits),
+                model_id, prompt, research, final,
                 system=MINIMAL_SYSTEM if minimal else SYSTEM,
                 max_iters=(condition["max_turns"] if condition.get("max_turns") is not None
                            else MINIMAL_MAX_TURNS if minimal else MAX_ROUNDS),
-                min_evidence=0 if minimal else MIN_RESEARCH, usage=usage, partial_tool=partial,
+                min_evidence=0 if minimal else MIN_RESEARCH, usage=usage,
+                partial_tool=None if side else partial,
                 coverage=coverage, debrief=debrief,
                 allowed_keys=[f"{q}|{h}" for q, hs in allowed.items() for h in sorted(hs)],
                 **({"env": call_env} if call_env else {}))
@@ -1315,14 +1387,14 @@ def run_one_joint(label, model_id, groups, by_group, horizons, run_id, retries, 
         got = sum(len(v) for g in (grids or {}).values() for v in g.values())
         elicited = ({e["key"]: clean_elicit(answer.get(e["key"]), e) for e in elicits}
                     if elicits else None)
-        if grids and got >= 0.9 * want and (not elicits or all(elicited.values())):
+        if (side or grids and got >= 0.9 * want) and (not elicits or all(elicited.values())):
             break
         print(f"  retry {label:16} attempt {attempts}: {got}/{want} cells x (unconditional + scenarios)"
               + "".join(f", {k} {'ok' if v else 'missing/unordered'}"
                         for k, v in (elicited or {}).items()))
     # No forecasts after every attempt is a failed call, not rows of nulls
     # (2026-10-14: a 0/574 call was logged as done).
-    if not grids:
+    if not grids and not (side and elicited and all(elicited.values())):
         raise RuntimeError(f"no forecasts after {attempts} attempt(s)")
     # Stamp each scenario with the level it names in this call: a fixed
     # level carries its own `value` (the axes sets); a scenario on the
@@ -1411,6 +1483,30 @@ def run_one_joint(label, model_id, groups, by_group, horizons, run_id, retries, 
                     **extra,
                 })
                 first = False
+    if side:
+        # One row per call, with no question: the quantities, and what the
+        # call ran under. execute_calls keeps it out of the unconditional
+        # series, and run() out of the instrument log.
+        rows.append({
+            "run_id": run_id, "elicited_at": stamp, "side_only": True,
+            "question_id": None, "model": model_id, "label": label, "forecasts": None,
+            "rationale": answer.get("rationale"), "key_sources": answer.get("key_sources"),
+            "grounded": hits > 0, "search_hits": hits, "evidence": evidence, "usage": usage,
+            "unread_sources": unread, "run_date": today.isoformat(),
+            "instrument_version": spec.get("instrument_version"),
+            **({"resolution_snapshot": spec["resolution_snapshot"]} if "resolution_snapshot" in spec else {}),
+            "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(), "prompt": prompt,
+            "system_prompt": MINIMAL_SYSTEM, "protocol": set_protocol(policies),
+            "scenario_set": set_slug(policies), "call_id": call_id, "attempts": attempts,
+            "batch_size": 0, "scenario": None,
+            "elicited": {**elicited,
+                         "target_date": next((e.get("target_date") for e in elicits if e.get("target_months")),
+                                             elicits[0].get("target_date")),
+                         "targets": {e["key"]: e.get("target_date") for e in elicits}},
+            "experiment": experiment, "condition": condition["id"],
+            "condition_sha256": condition["sha256"], "arm": arm, "variant": variant,
+            "joint_scenarios": [], "panel": panel, **extra,
+        })
     return rows
 
 
@@ -1599,9 +1695,22 @@ def run(args, exp, conditions, path, publish):
     if resolved:
         by_group = open_batch(by_group, horizons, spec, today, resolved)
         policies = open_elicits(policies, today, resolved)
+        scenarios = list(policies["conditions"])
         spec["resolution_snapshot"] = seq
         if not any(by_group.values()):
-            return resolutions.no_open_targets()
+            # Nothing is open only when the quantities asked beside the grid are closed too.
+            if not set_elicits(policies):
+                return resolutions.no_open_targets()
+            # SIDE-ONLY (PROMPT_SIDE): no cell, so no condition; the rows are
+            # not grid rows and go to a log of their own, never into the
+            # series or the instrument log the panels read.
+            policies, scenarios = dict(policies, conditions=[]), []
+            conditions = [c for c in conditions if not any(c.get(k) for k in SIDE_UNSUPPORTED)]
+            if not conditions:
+                return resolutions.no_open_targets()
+            out = os.devnull
+            if os.path.basename(cond_out).startswith("conditional_runs"):
+                cond_out = os.path.join(os.path.dirname(cond_out), f"side_runs_{slug}", f"{run_id}.jsonl")
     prompt, n, cells = build_prompt_joint(groups, by_group, horizons, spec, scenarios,
                                           policies, today)
     for el in set_elicits(resolve_set(policies, today)):
@@ -1711,7 +1820,7 @@ def execute_calls(args, exp, conditions, panels, calls, out, cond_out, groups, b
             with lock:
                 for r in rows:
                     fc.write(json.dumps(r) + "\n")
-                    if r["scenario"] is None:
+                    if r["scenario"] is None and not r.get("side_only"):
                         f.write(json.dumps(r) + "\n")
                 f.flush(); fc.flush()
             done += 1

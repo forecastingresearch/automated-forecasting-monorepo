@@ -58,6 +58,19 @@ class PiLoopTest(unittest.TestCase):
                                  allowed_keys=["a|2027"], run=run, **kw)
         return out, got, usage, debrief
 
+    def test_a_final_tool_without_cells_runs_as_an_open_answer(self):
+        # The runner's side-only call: only the elicited quantity is asked, no cell.
+        final = self.ru.submit_tool_joint([], [], [], [{"key": "eci_forecast", "fields": ["p10", "p50", "p90"]}])
+        del final["parameters"]["properties"]["forecasts"]
+        run = FakeRun({"eci_forecast": {"p10": 1, "p50": 2, "p90": 3}, "rationale": "r"})
+        answer, _ = pi_loop.call_tools("openai/responses/gpt-6-astra", "P", self.ru.minimal_tools(self.research),
+                                       final, system=" ", max_iters=40, allowed_keys=[], run=run)
+        self.assertEqual(answer["eci_forecast"]["p50"], 2)
+        self.assertEqual((run.kw["cell_schema"], run.kw["key_fields"], run.kw["allowed_keys"]),
+                         ({"type": "object"}, [], []))
+        self.assertFalse(run.kw["cells_tool"])
+        self.assertNotIn("forecasts", run.kw["tool_parameters"]["submit_forecast"]["properties"])
+
     def test_runs_the_instrument_rules_through_pi(self):
         run = FakeRun({"forecasts": [], "rationale": "r"})
         self.call(run)

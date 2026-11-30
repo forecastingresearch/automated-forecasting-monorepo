@@ -62,7 +62,10 @@ def call_tools(model, prompt, tools, final_tool, *, max_iters=6, system=None,
                                "agent-box passes it as one: install an agent-box that passes it on stdin")
     names = {t["name"] for t in tools}
     specs = [*tools, *([partial_tool] if partial_tool else []), final_tool]
-    cell_items = (partial_tool or final_tool)["parameters"]["properties"]["forecasts"]["items"]
+    # A final tool with no `forecasts` (the runner's side-only call) carries no
+    # cells: an open cell schema and no key fields, as a survey's answer has.
+    cells = (partial_tool or final_tool)["parameters"]["properties"].get("forecasts")
+    cell_items = cells["items"] if cells else {"type": "object"}
     base = os.environ.get("REDLINES_PI_DIR") or os.path.join(tempfile.gettempdir(), "redlines-pi")
     workdir = os.path.join(base, f"{model.replace('/', '_')}-{time.time_ns()}")
     loop = dict(min_research=min_evidence, floor_counts="returned", coverage=list(coverage or []) or None,
@@ -79,7 +82,7 @@ def call_tools(model, prompt, tools, final_tool, *, max_iters=6, system=None,
     cwd = os.environ.get("REDLINES_PI_CWD") or os.path.join(tempfile.gettempdir(), "w")
     os.makedirs(cwd, exist_ok=True)
     res = run(model=pi_model(model), system=system or "", prompt=prompt, workdir=workdir, cwd=cwd,
-              cell_schema=cell_items, key_fields=["question_id", "horizon"],
+              cell_schema=cell_items, key_fields=["question_id", "horizon"] if cells else [],
               allowed_keys=list(allowed_keys or []),
               tool_descriptions={t["name"]: t.get("description", "") for t in specs},
               tool_parameters={t["name"]: t["parameters"] for t in specs},
