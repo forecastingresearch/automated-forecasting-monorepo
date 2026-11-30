@@ -300,7 +300,7 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 AuthenticationMethods publickey
 PermitRootLogin no
-AllowUsers <service account>
+AllowUsers <service account>            # `dashboard-gate` on a container host (step 2a)
 EOF
 sudo apt-get install -y openssh-server
 
@@ -317,6 +317,20 @@ RestartPreventExitStatus=
 EOF
 sudo systemctl daemon-reload
 sudo systemctl restart ssh
+```
+
+Some hosted VM images ship `openssh-server` already installed but switched
+off: `systemctl is-enabled ssh.service ssh.socket` prints `masked`, and
+`/etc/ssh` has no `ssh_host_*_key` files. `apt-get install` then starts
+nothing. After writing the two files above, create the host keys, check the
+configuration, and unmask the service only; leave `ssh.socket` masked, because
+the socket unit can listen on every address:
+
+```sh
+sudo ssh-keygen -A                       # creates the missing host keys, keeps existing ones
+sudo sshd -t                             # must print nothing
+sudo systemctl unmask ssh.service
+sudo systemctl enable --now ssh.service
 ```
 
 Check, and do not continue until all three hold:
@@ -379,10 +393,93 @@ older installed gate that streams the launcher's output is still safe to use
 with these workflows (they never print what they capture), but only the
 current one logs failure output to the system log.
 
+### 2a. If the dashboards run in a container on the server
+
+Skip this step when `dashboardctl` runs directly on the server as the service
+account. Use it when the releases, the scheduler and the launcher are inside
+a `systemd-nspawn` container on the server (`machinectl list` shows it) and
+the server itself has no `/usr/local/bin/dashboardctl`. `sshd` and the gate
+then run on the server, outside the container, and
+[`dashboardctl_container.py`](dashboardctl_container.py) carries each request
+in:
+
+```
+sshd (tailnet only) -> dashboard-gate account -> deploy_gate.py -> /usr/local/bin/dashboardctl
+  -> sudo (that one path) -> systemd-run --machine=<container> --uid=<guest user> -- <launcher> DASHBOARD COMMAND [OPTIONS]
+```
+
+The bridge accepts only what the gate can produce (three dashboards, five
+commands, their fixed options) and checks it again as root, because the
+sudoers entry allows that one path with any arguments. It passes an argument
+list all the way; no shell reads the request on the server or in the
+container. The process in the container runs as the unprivileged guest user.
+
+**A dedicated account.** Do not reuse an account whose login shell enters the
+container or does anything else on its own: `sshd` runs the forced command
+through the account's login shell, so such a shell would run the gate's
+command line somewhere the gate was never checked. Create one with a plain
+shell, no password and no other rights:
+
+```sh
+sudo useradd --system --home-dir /var/lib/dashboard-gate --no-create-home --shell /bin/sh dashboard-gate
+sudo usermod -p '*' dashboard-gate        # no password can match; unlike a locked account, key login still works
+sudo install -d -o root -g root -m 0755 /var/lib/dashboard-gate /var/lib/dashboard-gate/.ssh
+```
+
+The home directory and `.ssh` belong to root, so the account cannot add keys
+or change its own forced command.
+
+**The bridge and where the container is.** The release inside the container
+is writable by the guest user, so do not install root-run code from it. Copy
+`deploy_gate.py` (step 2) and the bridge from a clean checkout of `main` on a
+trusted machine, and compare `sha256sum` on both sides:
+
+```sh
+sudo install -D -o root -g root -m 0755 dashboardctl_container.py /usr/local/bin/dashboardctl
+sudo install -d -o root -g root -m 0755 /etc/dashboard-gate
+sudo tee /etc/dashboard-gate/container.json > /dev/null <<'JSON'
+{"machine": "<container>", "user": "<guest user>", "launcher": "<absolute path of the launcher inside the container>"}
+JSON
+sudo chmod 0644 /etc/dashboard-gate/container.json
+```
+
+`launcher` is the command the scheduler's account uses inside the container
+as `dashboardctl`: it must take `DASHBOARD COMMAND [OPTIONS]` and already set
+the private configuration (`DASHBOARD_CONFIG_DIR`, proxy settings). The bridge
+refuses to run if the file is not root's, is writable by anyone else, or
+holds anything but those three values. They are installation details and stay
+out of git.
+
+**One sudo rule.** Write it to a temporary file, check it, then install it:
+
+```sh
+echo 'dashboard-gate ALL=(root) NOPASSWD: /usr/local/bin/dashboardctl' > dashboard-gate.sudoers
+sudo visudo -cf dashboard-gate.sudoers    # must print "parsed OK"
+sudo install -o root -g root -m 0440 dashboard-gate.sudoers /etc/sudoers.d/dashboard-gate
+sudo -l -U dashboard-gate                 # must list /usr/local/bin/dashboardctl and nothing else
+```
+
+**Check it before any key exists**, from your own shell on the server. Only
+`status` is used; it changes nothing:
+
+```sh
+sudo -u dashboard-gate /usr/local/bin/dashboardctl airo status | head -5       # JSON
+sudo -u dashboard-gate /usr/local/bin/dashboardctl airo tick; echo "exit $?"    # "refused", exit 2
+sudo -u dashboard-gate sudo -n /usr/bin/id; echo "exit $?"                      # must fail: a password is required
+sudo -u dashboard-gate env SSH_ORIGINAL_COMMAND='status all' \
+  /usr/bin/python3 /usr/local/lib/fri-dashboards/deploy_gate.py --allow status | head -5   # JSON for all three
+```
+
+In this layout the gate's audit log (`journalctl -t dashboard-gate`) and the
+`sudo` log are on the server; job logs and releases are inside the container.
+After a reviewed change to either file, reinstall it the same way.
+
 ### 3. Authorize the keys
 
 Append two lines to `~/.ssh/authorized_keys` of the forecasting service
-account (each is one line; paste the matching `.pub` contents at the end):
+account (each is one line; paste the matching `.pub` contents at the end). On
+a container host (step 2a) the account is `dashboard-gate` and the file is
+`/var/lib/dashboard-gate/.ssh/authorized_keys`, owned by root with mode 0644:
 
 ```
 command="/usr/bin/python3 /usr/local/lib/fri-dashboards/deploy_gate.py",restrict ssh-ed25519 AAAA… dashboard-deploy
@@ -393,7 +490,8 @@ command="/usr/bin/python3 /usr/local/lib/fri-dashboards/deploy_gate.py --allow s
 `~/.ssh/rc`. Options after the script path are fixed here and cannot be set
 by the client:
 
-- `--dashboardctl PATH` if the launcher is not `/usr/local/bin/dashboardctl`.
+- `--dashboardctl PATH` if the launcher is not `/usr/local/bin/dashboardctl`
+  (on a container host it is, and is the bridge from step 2a).
   It must be on a path the service account's non-interactive SSH session can
   run, with the same private configuration the scheduler uses
   (`DASHBOARD_CONFIG_DIR`, toolchain `PATH` from each runtime config).
@@ -412,7 +510,8 @@ test (your own login as `src`) and remove it in step 5:
 {"src": ["<your tailnet login>"], "dst": ["tag:forecast-prod"], "ip": ["tcp:22"]},
 ```
 
-With `HOST` set to `<service account>@<100.x.y.z>`:
+With `HOST` set to `<service account>@<100.x.y.z>` (`dashboard-gate@…` on a
+container host):
 
 ```sh
 ssh -i dashboard-deploy -o IdentitiesOnly=yes "$HOST" id            # must print "dashboard-gate: rejected"
