@@ -100,6 +100,46 @@ def test_paired_conditions_freeze_one_panel_and_never_pool_answers(tmp_path, mon
         load_runs(tmp_path, source, parse(source), publication=True)
 
 
+def test_resolved_rsi_question_excluded_from_both_prompt_and_tools():
+    from rsi_dashboard.instrument import selected_sections, survey_prompt
+    text = run.SOURCE.read_text()
+    excluded = ["Q1.1"]
+    prompt = survey_prompt(text, excluded)
+    assert "18 forecasting questions in 5 sections" in prompt
+    assert "### Q1.1 " not in prompt
+    assert "### Q1.2 " in prompt
+    selected = selected_sections(parse(text), excluded)
+    schema = run.submission_tool(selected)["parameters"]["properties"]["answers"]
+    assert "Q1.1" not in schema["properties"] and "Q1.2" in schema["required"]
+
+
+def test_closed_rsi_questions_keep_every_criteria_text_the_open_ones_rely_on():
+    from rsi_dashboard.instrument import selected_sections, survey_prompt
+    text = run.SOURCE.read_text()
+    original = parse(text)
+    excluded = ["Q1.1", "Q1.2", "Q1.3", "Q1.4"]
+    prompt = survey_prompt(text, excluded)
+    by_id = {q["id"]: q for s in original for q in s["questions"]}
+    # Open questions name Q1.4, whose criteria name Q1.1 and Q1.3. Nothing names Q1.2.
+    for qid in ("Q1.4", "Q1.1", "Q1.3"):
+        assert f"Reference criteria for {qid}: {by_id[qid]['resolution']}" in prompt
+    assert "Reference criteria for Q1.2" not in prompt
+    # Section 1 is no longer asked, and its definitions are still what the rest is written in.
+    assert original[0]["intro"] in prompt
+    assert "15 forecasting questions in 4 sections" in prompt
+    # No closed question is asked: no heading in the prompt, no field in the tool.
+    for qid in excluded:
+        assert f"### {qid} " not in prompt
+    assert "## 1. " not in prompt
+    schema = run.submission_tool(selected_sections(original, excluded))["parameters"]["properties"]
+    assert not set(excluded) & set(schema["answers"]["properties"])
+    assert "1" not in schema["rationales"]["properties"]
+    # A reference pulled in by another reference, with its own section still asked.
+    partial = survey_prompt(text, ["Q1.1", "Q1.4"])
+    assert f"Reference criteria for Q1.1: {by_id['Q1.1']['resolution']}" in partial
+    assert "Reference definitions from section" not in partial and "## 1. " in partial
+
+
 def test_original_run_publishes_alongside_new_instrument(tmp_path):
     import hashlib
     import re

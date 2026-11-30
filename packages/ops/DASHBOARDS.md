@@ -370,3 +370,28 @@ checks before acquiring the deployment lock. The normal deployment uses the
 existing data snapshot. It compares the public release metadata, homepage and
 download with the candidate and prints the verified URL, frontend commit and
 snapshot SHA-256. A failed public check restores the previous publication.
+
+### Forecast eligibility
+
+Before building a live forecast prompt, exclude every target with an accepted
+outcome in the dashboard's resolution ledger. Use the same selected targets for
+the prompt, answer schema, and completeness checks. A target is a question ID,
+a concrete horizon and a rule version. A zero or false outcome closes it just
+as a positive outcome does. Suggestions waiting for review do not close a target.
+Resolution refreshes still check accepted outcomes for revisions.
+
+The scheduler supplies a separate `DASHBOARD_RESOLUTIONS_DB` for each dashboard.
+EEAI uses its economic-data ledger and survey-year horizons. AIRO uses the
+concrete ISO end date for each ladder horizon and side forecast. A fixed RSI
+question has its horizon in its ID and uses the empty string for the horizon.
+AIRO and RSI currently use version 1. An empty forecast selection produces a
+skipped receipt and preserves the published run. Source-provided submission
+question sets can also mark questions as resolved explicitly.
+
+A closed target takes what depends on it out of the prompt and schema too. In
+AIRO a closed side forecast removes the conditions stated in terms of it. When
+every AIRO grid cell is closed and a side forecast is still open, the run asks
+only that forecast and writes one row per call to `results/side_runs_<slug>/`;
+the published grid is unchanged. A closed RSI question keeps its criteria, and
+its section's definitions, as reference text wherever an open question relies
+on them.
