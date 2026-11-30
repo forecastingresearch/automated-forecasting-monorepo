@@ -305,15 +305,6 @@ successful ForecastBench job.
 
 ### ECI reference projection
 
-`eci-upstream` checks Peter Wildeford's upstream repository daily at 11:30 UTC.
-It compares the projection source with the reviewed SHA-256 pinned in
-`redlines/eci_trend.py`; data-only commits do not require approval, but source
-changes require review. No upstream Python is executed, so a source change
-cannot break the projection: it is recorded in `eci_trend_status.json`
-(`upstream.reviewRequired`, and in `problems`) and in the job's log, and sends
-no alert. Alerts are kept for a failed refresh and for a check that could not
-run.
-
 Every AIRO **data publication** calls `python -m redlines.eci_trend` after
 instrument validation and before building the site. This includes scheduled
 publications and `airo deploy --publish-data`, regardless of weekday or time.
@@ -326,11 +317,17 @@ lognormal pace with split 80% interval, normal position uncertainty), restricted
 to released US models to match AIRO's question. It uses the latest Epoch snapshot,
 one frontier point per release date, and deterministic Monte Carlo draws.
 `data/eci_trend_current.json` and `eci_trend_status.json` persist in runtime state.
-Refresh/check failures retain the last good curve, send a deduplicated notice,
-and mark the next publication stale. The browser also marks a projection more
-than seven days old stale, even if publication has stopped. Instrument-integrity
-failures still block publication entirely.
+A failed refresh (Epoch's data could not be fetched, changed shape, or no longer
+supports the fit) retains the last good curve, sends one notice per failure
+episode, and marks the next publication stale. The browser also marks a
+projection more than seven days old stale, even if publication has stopped.
+Nothing else marks it stale. Instrument-integrity failures still block
+publication entirely.
 
-To approve an upstream change, review the pinned source against the new source,
-update the independent calculation and its tests if necessary, then update both
-`COMMIT` and `SOURCE_SHA256` in `eci_trend.py` through normal PR/check/deploy.
+Upstream is not monitored. None of its code runs here, so its changes cannot
+break the projection, and it commits many times a day; a daily source-hash check
+(`eci-upstream`, retired) only produced notices nobody could act on. The
+dashboard cites the reviewed commit. To adopt a later upstream method, review
+its projection source (now under `tracker/` upstream) against the pinned commit,
+update the independent calculation and its tests, then update `COMMIT` and
+`SOURCE_SHA256` in `eci_trend.py` through normal PR/check/deploy.

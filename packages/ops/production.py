@@ -45,7 +45,10 @@ GENERATED_DATA = ('epoch_capabilities_index_*.csv', 'auto_models.json',
 
 
 # What a job kind's alerts are filed under (fri_forecaster.alert's `deployment`).
-DEPLOYMENT = {'forecast': 'airo', 'news-poll': 'airo', 'eci-upstream': 'airo', 'forecastbench': 'forecastbench', 'smoke': 'scheduler'}
+DEPLOYMENT = {'forecast': 'airo', 'news-poll': 'airo', 'forecastbench': 'forecastbench', 'smoke': 'scheduler'}
+# Kinds no release runs any more. An occurrence queued by an older release is
+# closed as skipped rather than failed or paged.
+RETIRED_KINDS = ('eci-upstream',)
 
 DATA_FILES = AIRO_FILES
 
@@ -120,7 +123,7 @@ def validate_jobs(jobs):
             raise ValueError('Unknown dashboard or unsupported dashboard job')
         if job['kind'] == 'refresh' and not DASHBOARDS[owner].refresh:
             raise ValueError(f'{owner} has no registered refresh command')
-        if job['kind'] not in ('forecast', 'forecastbench', 'news-poll', 'eci-upstream', 'refresh', 'smoke'):
+        if job['kind'] not in ('forecast', 'forecastbench', 'news-poll', 'refresh', 'smoke'):
             raise ValueError('Unknown job kind')
         schedules = sum(k in job for k in ('at', 'daily_utc', 'weekly_utc'))
         if schedules == 0 and job['kind'] == 'refresh':
@@ -401,7 +404,7 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         try:
             code = self.current.resolve(strict=True) / 'code'
             env = self.environment(code, self.root / 'tmp')
-            news = job['kind'] in ('news-poll', 'eci-upstream')
+            news = job['kind'] == 'news-poll'
             if job['kind'] == 'news-poll' and title == 'run FAILED':
                 title = 'news fetch failed'
             argv = [code / '.venv/bin/python', '-m', 'fri_forecaster.alert', 'send', '--deployment', (self.name if job['kind'] in ('forecast', 'refresh') else DEPLOYMENT[job['kind']]),
@@ -1008,7 +1011,6 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
             argv = {'refresh': [code / '.venv/bin/python', *self.dashboard.refresh],
                     'forecast': ['bash', airo / 'code/cron_run.sh'],
                     'news-poll': [code / '.venv/bin/python', airo / 'code/recent_news.py', 'poll'],
-                    'eci-upstream': [code / '.venv/bin/python', '-m', 'redlines.eci_trend', '--check-only'],
                     'forecastbench': ['bash', code / FORECASTBENCH / 'scripts/fb_cron.sh', job.get('due', '')],
                     'smoke': [code / '.venv/bin/python', '-c', 'import redlines, eeai, forecastbench, fri_forecaster, dashboard; print("scheduled runtime smoke passed")']}.get(job['kind'])
             if job['kind'] == 'smoke' and self.name != 'airo':
@@ -1120,12 +1122,9 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                 raise
             finally:
                 try:
-                    if launched and self.name == 'airo' and job['kind'] in ('forecast', 'forecastbench', 'eci-upstream'):
+                    if launched and self.name == 'airo' and job['kind'] in ('forecast', 'forecastbench'):
                         with self.lock():
-                            if job['kind'] == 'eci-upstream':
-                                self.save_generated_data(code, patterns=('eci_trend_status.json',))
-                            else:
-                                self.save_generated_data(code)
+                            self.save_generated_data(code)
                 finally:
                     started['finished'] = datetime.now(timezone.utc).isoformat()
                     write_json(receipt, started)
@@ -1183,6 +1182,8 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
     def expire_job(self, row):
         job = row['job']
         key = row['key']
+        if job['kind'] in RETIRED_KINDS:
+            return 'skipped', 'Job kind retired'
         receipt = self.root / 'runs' / f'{key}.json'
         if receipt.exists():
             saved = json.loads(receipt.read_text())
@@ -1375,6 +1376,9 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
             enabled = False
         if not enabled:
             queue.finish(key, 'skipped', datetime.now(timezone.utc), 'Schedule disabled after this occurrence')
+            return True
+        if job['kind'] in RETIRED_KINDS:
+            queue.finish(key, 'skipped', datetime.now(timezone.utc), 'Job kind retired')
             return True
         try:
             started = self.execute_job(self.attempt_key(row), job, scheduled_at=scheduled_at,
