@@ -9,7 +9,7 @@ there for the forecasting server.
 
 | Workflow | What it does | Needs approval |
 |---|---|---|
-| `dashboard-status` | Read-only status of all three dashboards. Also runs every four hours and alerts Slack on a problem. | no |
+| `dashboard-status` | Read-only status of all three dashboards. Also runs every four hours and alerts Slack on a problem. | no (`production-status` environment: `main` only, no reviewers) |
 | `dashboard-deploy` | Deploys one dashboard at a commit on `main`, then checks status and the public URL. | `production` environment |
 | `dashboard-rollback` | Selects one dashboard's previous release, then checks status and the public URL. | `production` environment |
 
@@ -24,6 +24,12 @@ The server's `sshd` listens only on a private Tailscale network (a tailnet).
 Each job joins it for its own duration as a temporary node tagged
 `tag:ci-dashboard`, which the tailnet policy allows to reach that one port and
 nothing else. Operators do not need a Tailscale account.
+
+Every credential is a secret of a GitHub environment that only `main` may
+use: `production` (approval required) for deploy and rollback,
+`production-status` (no approval) for status. The repository itself holds no
+secrets, so a workflow on any other branch can reach neither the tailnet nor
+the server ("Where the secrets live" below).
 
 ### This repository is public: what the workflows show
 
@@ -63,7 +69,8 @@ The run's **Summary** shows, per dashboard, the selected release, its code and
 frontend commits, whether schedules are enabled, free disk, and any run that
 failed, was missed, was interrupted or expired in the last six hours (`since_hours` input to
 change the window). A green run means all three were readable and had no such
-runs. The scheduled run posts to Slack when it is red.
+runs. The scheduled run posts to Slack when it is red. Run it from `main`: the
+`production-status` environment refuses any other branch before a step starts.
 
 ### Deploy
 
@@ -442,33 +449,169 @@ this `sshd`.
 
 ### 6. Configure GitHub
 
+Two environments hold everything. Nothing is stored as a repository secret:
+this repository is public, and a repository secret can be read by a workflow
+on any branch that someone with write access pushes.
+
+| Environment | Used by | Branches | Required reviewers | Secrets |
+|---|---|---|---|---|
+| `production` | `dashboard-deploy`, `dashboard-rollback` | `main` only | owner and one coworker, self-approval allowed | `DASHBOARD_DEPLOY_SSH_KEY`, `DASHBOARD_DEPLOY_HOST`, `DASHBOARD_DEPLOY_KNOWN_HOSTS`, `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET` |
+| `production-status` | `dashboard-status` | `main` only | none, so the four-hourly run is unattended | `DASHBOARD_STATUS_SSH_KEY`, `DASHBOARD_DEPLOY_HOST`, `DASHBOARD_DEPLOY_KNOWN_HOSTS`, `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`, `DASHBOARD_OPS_SLACK_WEBHOOK` (optional) |
+
+Do the three parts in this order. **An environment must have its `main`-only
+branch rule before it holds a secret**: an environment without the rule hands
+its secrets to a job on any branch.
+
+#### 6a. Create the environments (branch rule and reviewers)
+
+As a repository admin. Each `PUT` sets the whole environment configuration, so
+the reviewers and the branch policy go in together:
+
 ```sh
 R=forecastingresearch/automated-forecasting-monorepo
 
-# Deploy key: environment secret, so only approved production jobs see it.
-# (Create the environment first: "Production approvers" below.)
-gh secret set DASHBOARD_DEPLOY_SSH_KEY --repo "$R" --env production < dashboard-deploy
+# production: main only, two reviewers, either may approve their own run.
+OWNER_ID=$(gh api users/<owner login> --jq .id)
+COWORKER_ID=$(gh api users/<coworker login> --jq .id)
+gh api -X PUT "repos/$R/environments/production" --input - <<EOF
+{
+  "prevent_self_review": false,
+  "reviewers": [{"type": "User", "id": $OWNER_ID}, {"type": "User", "id": $COWORKER_ID}],
+  "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}
+}
+EOF
+gh api -X POST "repos/$R/environments/production/deployment-branch-policies" -f name=main -f type=branch
 
-# Shared by all three workflows: repository secrets.
-gh secret set DASHBOARD_STATUS_SSH_KEY     --repo "$R" < dashboard-status
-gh secret set DASHBOARD_DEPLOY_HOST        --repo "$R" --body '<service account>@<100.x.y.z>'
-gh secret set DASHBOARD_DEPLOY_KNOWN_HOSTS --repo "$R" < known_hosts.pin
-gh secret set TS_OAUTH_CLIENT_ID           --repo "$R"        # paste the OAuth client ID from 0d when prompted
-gh secret set TS_OAUTH_SECRET              --repo "$R"        # paste the OAuth client secret when prompted
-gh secret set DASHBOARD_OPS_SLACK_WEBHOOK  --repo "$R"        # optional; paste the webhook URL when prompted
+# production-status: main only, no reviewers and no wait timer.
+gh api -X PUT "repos/$R/environments/production-status" --input - <<'EOF'
+{
+  "wait_timer": 0,
+  "reviewers": [],
+  "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}
+}
+EOF
+gh api -X POST "repos/$R/environments/production-status/deployment-branch-policies" -f name=main -f type=branch
+```
 
-# Public URLs checked after a deploy or rollback (variables, not secrets).
+If a `POST` is refused because `main` is already listed (for instance when
+this is repeated), that is fine. Check both environments before going on:
+
+```sh
+for E in production production-status; do
+  echo "== $E"
+  gh api "repos/$R/environments/$E" --jq '.deployment_branch_policy, (.protection_rules[] | {type, prevent_self_review, reviewers: [.reviewers[]?.reviewer.login]})'
+  gh api "repos/$R/environments/$E/deployment-branch-policies" --jq '[.branch_policies[].name]'
+done
+```
+
+Both must show `"custom_branch_policies": true` and exactly `["main"]`.
+`production` must also show a `required_reviewers` rule naming the two people
+with `prevent_self_review` false. `production-status` must show no
+`required_reviewers` and no `wait_timer` rule, or the scheduled run will sit
+waiting for a click.
+
+Web, instead: **Settings → Environments → New environment** (or the existing
+name). Under **Deployment branches and tags** choose **Selected branches and
+tags** and add `main`. For `production` only, tick **Required reviewers**, add
+the two people, leave **Prevent self-review** unticked, **Save protection
+rules**.
+
+#### 6b. Store the secrets
+
+Each command names its environment with `--env`. Never run `gh secret set` for
+these names without it.
+
+```sh
+# production: deploy and rollback.
+gh secret set DASHBOARD_DEPLOY_SSH_KEY     --repo "$R" --env production < dashboard-deploy
+gh secret set DASHBOARD_DEPLOY_HOST        --repo "$R" --env production --body '<service account>@<100.x.y.z>'
+gh secret set DASHBOARD_DEPLOY_KNOWN_HOSTS --repo "$R" --env production < known_hosts.pin
+gh secret set TS_OAUTH_CLIENT_ID           --repo "$R" --env production          # paste the OAuth client ID from 0d when prompted
+gh secret set TS_OAUTH_SECRET              --repo "$R" --env production          # paste the OAuth client secret when prompted
+
+# production-status: the read-only check. Same host, host key and tailnet credential; its own SSH key.
+gh secret set DASHBOARD_STATUS_SSH_KEY     --repo "$R" --env production-status < dashboard-status
+gh secret set DASHBOARD_DEPLOY_HOST        --repo "$R" --env production-status --body '<service account>@<100.x.y.z>'
+gh secret set DASHBOARD_DEPLOY_KNOWN_HOSTS --repo "$R" --env production-status < known_hosts.pin
+gh secret set TS_OAUTH_CLIENT_ID           --repo "$R" --env production-status   # same client ID
+gh secret set TS_OAUTH_SECRET              --repo "$R" --env production-status   # same client secret
+gh secret set DASHBOARD_OPS_SLACK_WEBHOOK  --repo "$R" --env production-status   # optional; paste the webhook URL when prompted
+
+# Check: five names, then five or six, then none of them at repository level.
+gh secret list --repo "$R" --env production
+gh secret list --repo "$R" --env production-status
+gh secret list --repo "$R"
+```
+
+If the last list shows any `DASHBOARD_*` or `TS_OAUTH_*` name (left from an
+earlier setup), delete it with `gh secret delete NAME --repo "$R"`. An
+environment secret takes precedence over a repository secret of the same
+name, so a leftover copy changes nothing on `main` but is readable from any
+branch.
+
+Use the server's tailnet IP in `DASHBOARD_DEPLOY_HOST` rather than its
+tailnet name, so the route does not depend on DNS settings on the runner. The
+Slack webhook is in `production-status` only, because only `dashboard-status`
+posts alerts.
+
+#### 6c. Set the variables
+
+Not secret: the sites are public, and the port is 22 unless changed. They
+stay at repository level so all three workflows read one copy.
+
+```sh
 gh variable set DASHBOARD_PUBLIC_URL_AIRO --repo "$R" --body 'https://…'
 gh variable set DASHBOARD_PUBLIC_URL_EEAI --repo "$R" --body 'https://…'
 gh variable set DASHBOARD_PUBLIC_URL_RSI  --repo "$R" --body 'https://…'
 gh variable set DASHBOARD_DEPLOY_PORT     --repo "$R" --body '22'   # only if not 22
 ```
 
-Use the server's tailnet IP in `DASHBOARD_DEPLOY_HOST` rather than its
-tailnet name, so the route does not depend on DNS settings on the runner. The
-scheduled `dashboard-status` skips itself until the status key, host, pinned
-host key and both `TS_OAUTH_*` secrets exist. The public URL check accepts
-HTTP 200 for a public site and 401 or a sign-in redirect for a protected one.
+The public URL check accepts HTTP 200 for a public site and 401 or a sign-in
+redirect for a protected one.
+
+#### Before this setup is done
+
+Merging the workflows changes nothing in production. The scheduled
+`dashboard-status` starts running on `main` every four hours and, until the
+status key, host, pinned host key and both `TS_OAUTH_*` secrets exist in
+`production-status`, prints a notice, skips every later step and ends green:
+no tailnet join, no SSH, no alert. That holds in each state the environment
+can be in:
+
+- **It does not exist yet.** GitHub creates an environment the first time a
+  job names one, with no protection rules and no secrets, and the job then
+  runs. So the first scheduled run after the merge creates an empty
+  `production-status` and skips. This is GitHub's documented behaviour; it
+  has not been observed in this repository, so look at the first scheduled
+  run after merging. To avoid relying on it, run the `production-status`
+  commands of 6a before merging.
+- **It exists and is empty**, created that way or by 6a: the run skips.
+- **Some of the five secrets are set:** the scheduled run still skips, and a
+  manual run fails with a message listing the five names.
+
+An environment that GitHub created this way has **no branch rule**, and
+anyone with write access can cause one to be created by naming it in a
+workflow on a branch. That is harmless while it is empty, and it is the reason
+6a comes before 6b. Only repository admins can change an environment's rules
+or secrets.
+
+A manual `dashboard-deploy` or `dashboard-rollback` before setup fails at the
+tailnet step with nothing changed. Before 6a it also starts without waiting
+for an approval, because an automatically created `production` has no
+reviewers.
+
+#### The Deployments list
+
+GitHub records a deployment each time a job uses an environment. The
+repository's **Deployments** page (and the "Deployments" box on its front
+page) therefore gains a `production-status` entry every four hours, about six
+a day, plus one for each manual status run, including runs that skipped. They
+are records only: nothing is deployed, and a red status run shows there as a
+failed deployment. Real changes are the entries under `production`; filter the
+page by environment to see only those. (The workflow syntax has
+`deployment: false` to use an environment without a record. It is not used
+here because it has not been checked that the branch rule still applies with
+it.)
 
 #### Production approvers
 
@@ -480,67 +623,50 @@ alone. What the approval then adds is that nobody else with write access can
 deploy, and that each deploy takes a deliberate second click on a page that
 shows the pinned commit. It is not a two-person rule.
 
-Web: **Settings → Environments → production** (or **New environment**, name
-`production`) → tick **Required reviewers**, add the two people, leave
-**Prevent self-review** unticked → **Save protection rules**. Under
-**Deployment branches and tags** choose **Selected branches and tags** and add
-`main`.
-
-Or with `gh`, as a repository admin. This call sets the whole environment
-configuration, so the reviewers and the branch policy go in together:
-
-```sh
-OWNER_ID=$(gh api users/<owner login> --jq .id)
-COWORKER_ID=$(gh api users/<coworker login> --jq .id)
-gh api -X PUT "repos/$R/environments/production" --input - <<EOF
-{
-  "prevent_self_review": false,
-  "reviewers": [{"type": "User", "id": $OWNER_ID}, {"type": "User", "id": $COWORKER_ID}],
-  "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}
-}
-EOF
-gh api -X POST "repos/$R/environments/production/deployment-branch-policies" -f name=main -f type=branch
-gh api "repos/$R/environments/production" --jq '.protection_rules'    # two reviewers, prevent_self_review false
-```
-
-Plan: required reviewers are available on public repositories on every
-GitHub plan, which covers this repository. A private repository on a Free,
-Pro or Team plan does not have them; without them, anyone with write access
-could deploy from `main`. Reviewers need at least read access; both have write. Repository
+Plan: environments, required reviewers and deployment branch rules are
+available on public repositories on every GitHub plan, which covers this
+repository. If the repository were made private on a Free plan, GitHub would
+ignore the protection rules and environment secrets; on a Pro or Team plan it
+would keep the branch rules but not the required reviewers. Reviewers need at
+least read access; both have write. Repository
 admins can bypass the approval by default (**Allow administrators to bypass
 configured protection rules**); leave that on unless the owner decides
 otherwise, since it is the fallback if both approvers are unavailable.
 
 #### Where the secrets live, and what that risks
 
-`DASHBOARD_DEPLOY_SSH_KEY` is an environment secret: only a `production` job
-that an approver has released, running from `main`, can read it.
+No workflow on a branch other than `main` can read any of these secrets, and
+neither can a pull request from a fork. A job that names `production` or
+`production-status` from another branch is refused by the environment's
+branch rule before its first step, so it gets no tailnet credential, no SSH
+key, no host address and no webhook.
 
-`DASHBOARD_STATUS_SSH_KEY`, `DASHBOARD_DEPLOY_HOST`,
-`DASHBOARD_DEPLOY_KNOWN_HOSTS`, `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET` and
-the Slack webhook are repository secrets, because the scheduled status job
-must run without an approval and the deploy jobs need the same route.
-Accepted risk: anyone with write access can read repository secrets from a
-workflow on a branch (forks and outside pull requests cannot). With them such
-a person can:
+- `production` secrets are released to a job on `main` after one of the two
+  approvers has approved it.
+- `production-status` secrets are released to any job on `main` that names
+  the environment, with no approval. That is what lets the schedule run, and
+  it is why this environment holds the status key, which the server limits to
+  `status`, and never the deploy key.
 
-- join the tailnet as a `tag:ci-dashboard` device, which the policy lets open
-  a TCP connection to the server's `sshd` and nothing else on the tailnet;
-- run `status` with the status key, and print the raw status JSON to a public
-  log.
+What remains, and who can do it:
 
-They cannot deploy, roll back or get a shell: `sshd` accepts keys only, the
-status key is limited to `status`, and the deploy key is not a repository
-secret. So write access remains the boundary for reading status, and the two
-approvers the boundary for changing production. This holds only while the
-tailnet policy in 0a stays as narrow as written.
+- **Anyone with write access** can start `dashboard-status` on `main`. It
+  runs the workflow as merged, which prints the status table described at the
+  top and nothing else.
+- **Anyone who can change the workflows on `main`** can make a `main` job read
+  the `production-status` secrets, and with them join the tailnet as a
+  `tag:ci-dashboard` device and run `status`. They still cannot deploy, roll
+  back or get a shell: `sshd` accepts keys only, the status key is limited to
+  `status`, and the deploy key needs an approver. So the review and checks
+  required to merge to `main` are the boundary for the status route; keep
+  direct pushes to `main` disabled.
+- **Repository admins** can change either environment's rules and secrets.
+- The same Tailscale credential is in both environments, so the tailnet
+  policy in 0a is still what limits it to one TCP port on one server.
 
-A tighter option, if write access is ever given more widely: move these
-secrets into a second environment with no reviewers and a `main`-only branch
-rule, used by `dashboard-status`, and repeat the tailnet and host secrets in
-`production`. Branch workflows could then read none of them. The cost is two
-copies of each secret to rotate and a deployment record for every scheduled
-status run.
+The cost of this placement is two copies of the host, host key and tailnet
+credential to keep in step ("Rotating or revoking a key" below) and the
+deployment records described above.
 
 Finally delete the private keys from the trusted machine
 (`shred -u dashboard-deploy dashboard-status`), and run `dashboard-status`
@@ -549,11 +675,17 @@ once from the Actions page.
 ### Rotating or revoking a key
 
 - **SSH key:** remove its line from `authorized_keys` on forecast-prod (access
-  ends at once), then repeat steps 1, 3, 4 and the matching `gh secret set`.
+  ends at once), then repeat steps 1, 3, 4 and the matching `gh secret set`
+  from 6b (the deploy key is in `production`, the status key in
+  `production-status`).
 - **Tailscale credential:** revoke it in the Tailscale admin console
   (**Settings → Trust credentials**), which stops new nodes from joining;
   remove any `tag:ci-dashboard` machine still listed under **Machines**. Then
-  repeat 0d and the two `gh secret set TS_OAUTH_*` commands.
+  repeat 0d and the `gh secret set TS_OAUTH_*` commands in 6b for **both**
+  environments; with only one updated, either status or deploy fails at
+  `join the tailnet`.
+- **Host address or host key changed:** set `DASHBOARD_DEPLOY_HOST` and
+  `DASHBOARD_DEPLOY_KNOWN_HOSTS` again in both environments.
 - **Cut all workflow access at once:** delete the `tag:ci-dashboard` rule
   from the tailnet policy, or stop `sshd` on forecast-prod
   (`sudo systemctl disable --now ssh`). Operators still have the provider
@@ -588,6 +720,9 @@ once from the Actions page.
 - [ ] The `production` environment lists the owner and the coworker as
       required reviewers with **Prevent self-review** off, and the coworker
       has approved one of their own runs.
+- [ ] Both environments allow `main` only (the check in 6a), and
+      `gh secret list --repo "$R"` shows no `DASHBOARD_*` or `TS_OAUTH_*`
+      name at repository level.
 - [ ] Escalation contacts above are filled in, and someone other than the
       operator has shell access to forecast-prod for the cases the workflows
       cannot handle.

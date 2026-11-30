@@ -2,11 +2,13 @@
 # Runbook: packages/ops/HANDOFF.md.
 #
 # The job holds a forced-command SSH key: on forecast-prod it can only run the
-# commands packages/ops/deploy_gate.py accepts. The key lives in the
-# `production` environment, so the environment's reviewers and branch rule
-# apply before any step sees it. forecast-prod's sshd listens only on a
-# tailnet, which the job joins as an ephemeral node tagged tag:ci-dashboard
-# (TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET). Deployment itself is unchanged: the runtime
+# commands packages/ops/deploy_gate.py accepts. forecast-prod's sshd listens
+# only on a tailnet, which the job joins as an ephemeral node tagged
+# tag:ci-dashboard (TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET). The key, the host,
+# its pinned host key and the tailnet credential are all secrets of the
+# `production` environment, so the environment's reviewers and main-only
+# branch rule apply before any step sees them; there are no repository-level
+# secrets. Deployment itself is unchanged: the runtime
 # requires the commit to be on main with its checks green, builds a candidate,
 # and keeps the current release if anything fails.
 #

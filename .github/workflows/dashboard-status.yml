@@ -2,12 +2,18 @@
 # hours. Runbook: packages/ops/HANDOFF.md.
 #
 # Uses its own key, which the gate restricts to `status` (`--allow status` in
-# authorized_keys), so it is a repository secret and needs no approval. The
-# job first joins the tailnet as an ephemeral node tagged tag:ci-dashboard
-# (TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET, also repository secrets, because a
-# scheduled job cannot wait for an approval); forecast-prod's sshd listens
-# only there. If a
-# dashboard is unreadable (including the host being down), storage is
+# authorized_keys). The job first joins the tailnet as an ephemeral node
+# tagged tag:ci-dashboard (TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET);
+# forecast-prod's sshd listens only there.
+#
+# Every secret this job reads is a secret of the `production-status`
+# environment, which allows deployments from `main` only and has no required
+# reviewers, so the schedule runs unattended while a workflow on any other
+# branch can read none of them. There are no repository-level secrets. Until
+# an admin has configured the environment and its secrets, the scheduled run
+# skips itself and stays green.
+#
+# If a dashboard is unreadable (including the host being down), storage is
 # unhealthy, or a run failed, was missed, was interrupted or expired in the
 # window, the job fails and, when DASHBOARD_OPS_SLACK_WEBHOOK is set, posts a
 # short alert. The window is longer than the schedule so a delayed run cannot
@@ -41,6 +47,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     if: github.repository == 'forecastingresearch/automated-forecasting-monorepo'
+    # Main only, no reviewers. Holds every secret below; see the header.
+    environment: production-status
     env:
       SINCE_HOURS: ${{ inputs.since_hours || '6' }}
       GATE_SSH_KEY: ${{ secrets.DASHBOARD_STATUS_SSH_KEY }}
@@ -61,10 +69,10 @@ jobs:
               && [ -n "$TS_OAUTH_CLIENT_ID" ] && [ -n "$TS_OAUTH_SECRET" ]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
           elif [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            echo "::notice::Status key or tailnet credential not installed yet (packages/ops/HANDOFF.md, one-time setup); skipping."
+            echo "::notice::The production-status environment has no status key or tailnet credential yet (packages/ops/HANDOFF.md, one-time setup); skipping."
             echo "ready=false" >> "$GITHUB_OUTPUT"
           else
-            echo "::error::DASHBOARD_STATUS_SSH_KEY, DASHBOARD_DEPLOY_HOST, DASHBOARD_DEPLOY_KNOWN_HOSTS, TS_OAUTH_CLIENT_ID and TS_OAUTH_SECRET must be set."; exit 1
+            echo "::error::DASHBOARD_STATUS_SSH_KEY, DASHBOARD_DEPLOY_HOST, DASHBOARD_DEPLOY_KNOWN_HOSTS, TS_OAUTH_CLIENT_ID and TS_OAUTH_SECRET must be set as secrets of the production-status environment."; exit 1
           fi
           printf '%s' "$SINCE_HOURS" | grep -Eqx '[0-9]{1,4}' || { echo "::error::since_hours must be a whole number"; exit 1; }
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

@@ -1,6 +1,7 @@
 # Select a dashboard's previous release (code and website; accrued data is
-# kept). Runbook: packages/ops/HANDOFF.md. Same forced-command key,
-# `production` environment and tailnet route as dashboard-deploy.
+# kept). Runbook: packages/ops/HANDOFF.md. Same forced-command key and
+# tailnet route as dashboard-deploy; every secret is a secret of the
+# `production` environment (reviewers, main only).
 #
 # This repository is public, and so are these logs and summaries. Output from
 # the server is captured to a file and never printed: steps print a one-line
