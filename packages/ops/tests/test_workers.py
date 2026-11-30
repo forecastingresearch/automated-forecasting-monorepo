@@ -67,6 +67,27 @@ def test_reconcile_terminal_receipt_and_interrupt_paid_claim(runtime, monkeypatc
     assert alerts == ['run interrupted']
 
 
+def test_occurrence_of_a_retired_kind_is_skipped_without_running_or_alerting(runtime, monkeypatch):
+    """One queued by the release that still scheduled the upstream ECI check."""
+    queue = runtime.job_queue()
+    now = datetime.now(timezone.utc)
+    job = {'id': 'eci-upstream', 'kind': 'eci-upstream', 'daily_utc': '11:30'}
+    queue.enqueue('eci-claimed', job, now, now + timedelta(minutes=30))
+    queue.enqueue('eci-late', job, now - timedelta(hours=2), now - timedelta(hours=1))
+    with queue._write() as db:   # the older release filed them in the lane it used
+        db.execute("UPDATE jobs SET lane = 'refresh'")
+    monkeypatch.setattr(runtime, 'execute_job', lambda *a, **kw: pytest.fail('retired job ran'))
+    monkeypatch.setattr(runtime, 'alert', lambda *a, **kw: pytest.fail('retired job alerted'))
+    queue.expire(now)
+    late = next(row for row in queue.pending_expirations() if row['key'] == 'eci-late')
+    assert runtime.expire_job(late) == ('skipped', 'Job kind retired')
+    with runtime.lane_lock('refresh'):
+        assert runtime.work_once('refresh', recover=False)
+    claimed = next(row for row in queue.list() if row['key'] == 'eci-claimed')
+    assert (claimed['status'], claimed['reason']) == ('skipped', 'Job kind retired')
+    assert not receipt(runtime, 'eci-claimed').exists()
+
+
 def test_worker_uses_attempt_receipts_for_news_retries(runtime, monkeypatch):
     key, _ = enqueue(runtime, 'news-poll')
     calls = []

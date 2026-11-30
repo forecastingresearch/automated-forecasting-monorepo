@@ -942,21 +942,12 @@ def test_forecastbench_status_uses_round_env_without_operation_lock(runtime, cap
     assert f'{rounds}/2030-01-01 --require-uploaded' in capfd.readouterr().out
 
 
-def test_eci_check_runs_daily_without_forecasts_or_publication(runtime, monkeypatch):
-    r = release(runtime, 'eci')
-    p.link(r, runtime.current)
-    calls = []
-    monkeypatch.setattr(p, 'run', lambda *args, **kw: calls.append(args[0]))
-    monkeypatch.setattr(runtime, 'save_generated_data', lambda code, **kw: calls.append(kw))
-    job = {'id': 'eci-upstream', 'kind': 'eci-upstream', 'daily_utc': '11:30'}
-    p.validate_jobs([job])
-    assert p.lane_for(job) == 'refresh'
-    for day in (23, 25, 27, 29):
-        assert list(p.due_jobs([job], datetime(2026, 11, day, 11, 30, tzinfo=timezone.utc)))
-    assert runtime.execute_job('eci-test', job)
-    assert list(map(str, calls[0]))[-3:] == ['-m', 'redlines.eci_trend', '--check-only']
-    assert calls[-1] == {'patterns': ('eci_trend_status.json',)}
-    assert not (r / 'site/index.html').exists()
+def test_upstream_eci_check_is_retired_from_the_schedule():
+    shipped = json.loads((Path(__file__).parents[1] / 'jobs.json').read_text())
+    p.validate_jobs(shipped)
+    assert not [job for job in shipped if 'eci' in job['id'] or job['kind'] == 'eci-upstream']
+    with pytest.raises(ValueError, match='Unknown job kind'):
+        p.validate_jobs([{'id': 'eci-upstream', 'kind': 'eci-upstream', 'daily_utc': '11:30'}])
 
 
 def test_eci_refresh_cache_survives_data_deployment(runtime, monkeypatch):

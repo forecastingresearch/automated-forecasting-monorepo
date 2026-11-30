@@ -1,4 +1,4 @@
-"""Reviewed metr_graph ECI projection; network work only at publication/check time.
+"""Reviewed metr_graph ECI projection, refreshed from Epoch data at each data publication.
 
 Independent implementation of the pinned algorithm, restricted to Epoch's
 released US models (AIRO's forecast target). Upstream source is never executed.
@@ -8,10 +8,7 @@ import hashlib
 import json
 import math
 import random
-import re
 import statistics
-import urllib.request
-import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -25,6 +22,7 @@ CACHE = REPO_ROOT / 'data/eci_trend_current.json'
 STATUS = REPO_ROOT / 'data/eci_trend_status.json'
 LEGACY = REPO_ROOT / 'data/eci_trend_2026-09-10.json'
 MAX_AGE_DAYS = 7
+REFRESH_FAILED = 'Projection refresh failed; retaining last good curve'
 
 
 def write_json(path, value):
@@ -34,29 +32,6 @@ def write_json(path, value):
     tmp = path.with_suffix('.tmp')
     tmp.write_text(json.dumps(value, indent=2, allow_nan=False) + '\n')
     tmp.replace(path)
-
-
-def download(url):
-    req = urllib.request.Request(url, headers={'User-Agent': 'AIRO ECI upstream monitor'})
-    with urllib.request.urlopen(req, timeout=30) as response:
-        data = response.read(5_000_001)
-    if len(data) > 5_000_000:
-        raise ValueError('Upstream response exceeds size limit')
-    return data
-
-
-def check_upstream():
-    # Atom works without API credentials and follows the repository's rename.
-    feed = ET.fromstring(download(UPSTREAM + '/commits/master.atom'))
-    entry = feed.find('{http://www.w3.org/2005/Atom}entry')
-    identity = entry.findtext('{http://www.w3.org/2005/Atom}id') if entry is not None else ''
-    commit = (identity or '').rsplit('/', 1)[-1]
-    if not re.fullmatch(r'[0-9a-f]{40}', commit):
-        raise ValueError('Missing upstream commit identity')
-    source = download(f'https://raw.githubusercontent.com/peterhurford/metr_graph/{commit}/visualize_projection.py')
-    digest = hashlib.sha256(source).hexdigest()
-    return {'commit': commit, 'sourceSha256': digest,
-            'reviewRequired': digest != SOURCE_SHA256, 'approvedCommit': COMMIT}
 
 
 def frontier(path):
@@ -146,75 +121,66 @@ def project(path, snapshot_day, today, samples=10000):
             'run': {'samples': samples, 'seed': 1}, 'daily': daily}
 
 
-def _refresh(*, check_only=False, today=None):
-    """Record failures, keep last good curve, and explicitly alert degradation.
+def _refresh(*, today=None):
+    """Refresh the curve from today's Epoch data; on failure keep the last
+    good curve, record why, and send one notice per failure episode.
 
-    A changed upstream is *not* executed or adopted. Reviewed calculation can
-    continue on fresh Epoch data while the upstream update awaits review.
+    The method is the reviewed one at COMMIT. Upstream's later changes are not
+    monitored: none of its code runs here, so they cannot break this, and
+    adopting one is a deliberate review (packages/ops/README.md).
     """
     from fri_forecaster import alert
     today = today or datetime.now(timezone.utc).date()
     old = json.loads(STATUS.read_text()) if STATUS.exists() else {}
-    status = dict(old)
+    # Only these survive: the retired upstream monitor's fields are dropped.
+    status = {k: old[k] for k in ('refreshedAt', 'refreshError', 'alerted') if k in old}
     status['attemptedAt'] = today.isoformat()
-    problems = []
     try:
-        status['upstream'] = check_upstream()
-        status['checkedAt'] = today.isoformat()
-        status.pop('checkError', None)
-        if status['upstream']['reviewRequired']:
-            problems.append('Upstream code changed; review required')
+        snapshot_day, path = eci.latest()
+        if snapshot_day != today:
+            path = eci.fetch(today=today)
+        value = project(path, today, today)
+        write_json(CACHE, value)
+        status['refreshedAt'] = today.isoformat()
+        status.pop('refreshError', None)
     except Exception as exc:
-        status['checkError'] = type(exc).__name__
-        problems.append('Upstream check failed')
-    if not check_only:
-        try:
-            snapshot_day, path = eci.latest()
-            if snapshot_day != today:
-                path = eci.fetch(today=today)
-            value = project(path, today, today)
-            write_json(CACHE, value)
-            status['refreshedAt'] = today.isoformat()
-            status.pop('refreshError', None)
-        except Exception as exc:
-            status['refreshError'] = type(exc).__name__
-            problems.append('Projection refresh failed; retaining last good curve')
-    elif status.get('refreshError'):
-        problems.append('Projection refresh remains failed')
-    status['problems'] = problems
-    fingerprint = '|'.join(problems) + (status.get('upstream', {}).get('commit', '') if problems else '')
-    if problems and (fingerprint != old.get('alerted') or not old.get('alerted')):
-        sent = alert.send('airo', 'ECI trend needs attention', '; '.join(problems), severity='notice')
-        if sent:
-            status['alerted'] = fingerprint
-    elif not problems:
+        status['refreshError'] = type(exc).__name__
+    status['problems'] = problems(status)
+    if not status['problems']:
         status.pop('alerted', None)
+    elif status.get('alerted') != 'refreshError':
+        if alert.send('airo', 'ECI trend needs attention', '; '.join(status['problems']), severity='notice'):
+            status['alerted'] = 'refreshError'
     write_json(STATUS, status)
     print(json.dumps(status, sort_keys=True))
     # Degradation is explicit in status + UI; it must not discard valid forecasts.
     return status
 
 
-def refresh(*, check_only=False, today=None):
-    # The independent daily check may overlap a forecast publication.
+def refresh(*, today=None):
+    # Publications may overlap (a scheduled one and a manual deploy).
     import fcntl
     lock = STATUS.resolve().parent / '.eci-trend.lock'
     lock.parent.mkdir(parents=True, exist_ok=True)
     with lock.open('a') as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
-        return _refresh(check_only=check_only, today=today)
+        return _refresh(today=today)
+
+
+def problems(status):
+    """What makes the published curve stale: a refresh that failed, nothing else."""
+    return [REFRESH_FAILED] if status.get('refreshError') else []
 
 
 def freshness(trend, status=None):
     status = status if status is not None else (json.loads(STATUS.read_text()) if STATUS.exists() else {})
-    return {'checkedAt': status.get('checkedAt'), 'refreshedAt': status.get('refreshedAt'),
-            'problems': status.get('problems', []), 'maxAgeDays': MAX_AGE_DAYS,
+    # Derived, not read: a status file written before the upstream monitor was
+    # retired may still list an upstream change, which never made the curve stale.
+    return {'refreshedAt': status.get('refreshedAt'),
+            'problems': problems(status), 'maxAgeDays': MAX_AGE_DAYS,
             'approvedCommit': trend['source'].get('commit'),
             'snapshotDate': trend['source']['retrieved']}
 
 
 if __name__ == '__main__':
-    import argparse
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--check-only', action='store_true')
-    refresh(check_only=parser.parse_args().check_only)
+    refresh()
