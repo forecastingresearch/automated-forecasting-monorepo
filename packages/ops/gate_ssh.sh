@@ -5,7 +5,7 @@
 # (see HANDOFF.md), so the server runs deploy_gate.py whatever is sent here.
 # Reads, from the environment, never from arguments:
 #   GATE_SSH_KEY      private key text (ed25519)
-#   GATE_HOST         ssh destination, user@host
+#   GATE_HOST         ssh destination, user@host (host: the server's tailnet IP or name)
 #   GATE_KNOWN_HOSTS  pinned known_hosts line(s) for that host
 #   GATE_PORT         optional, default 22
 set -euo pipefail

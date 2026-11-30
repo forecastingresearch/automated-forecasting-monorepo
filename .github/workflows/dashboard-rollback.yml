@@ -1,6 +1,6 @@
 # Select a dashboard's previous release (code and website; accrued data is
-# kept). Runbook: packages/ops/HANDOFF.md. Same forced-command key and
-# `production` environment as dashboard-deploy.
+# kept). Runbook: packages/ops/HANDOFF.md. Same forced-command key,
+# `production` environment and tailnet route as dashboard-deploy.
 #
 # This repository is public, and so are these logs and summaries. Output from
 # the server is captured to a file and never printed: steps print a one-line
@@ -49,6 +49,22 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      # Join the tailnet as an ephemeral node tagged tag:ci-dashboard. The tailnet
+      # policy lets that tag reach forecast-prod's sshd and nothing else; the
+      # action logs the node out when the job ends, which removes it.
+      - name: join the tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci-dashboard
+          log-mode: quiet
+      - name: wait for the server on the tailnet
+        run: |
+          packages/ops/gate_wait.sh || {
+            echo "::error::forecast-prod did not answer over the tailnet; nothing was changed. See packages/ops/HANDOFF.md, \"When something fails\"."
+            exit 1
+          }
       - name: status before
         run: |
           packages/ops/gate_ssh.sh status "$DASHBOARD" > "$RUNNER_TEMP/before.json" 2> /dev/null \

@@ -20,6 +20,11 @@ dashboards, with a fixed set of options, and passes them to `dashboardctl` as
 an argument list. Anything else is rejected and logged. Paid forecast runs,
 configuration changes and shell access are not reachable through it.
 
+The server's `sshd` listens only on a private Tailscale network (a tailnet).
+Each job joins it for its own duration as a temporary node tagged
+`tag:ci-dashboard`, which the tailnet policy allows to reach that one port and
+nothing else. Operators do not need a Tailscale account.
+
 ### This repository is public: what the workflows show
 
 Anyone on the internet can read the run list, logs and Summaries of these
@@ -74,8 +79,10 @@ Merging to `main` never changes production. To deploy:
    gh workflow run dashboard-deploy.yml -f dashboard=eeai -f commit=<40-character SHA>
    ```
 
-3. Approve the `production` deployment when GitHub asks (if reviewers are
-   configured), then read the run's Summary.
+3. Approve the `production` deployment when GitHub asks (**Review
+   deployments** on the run page), then read the run's Summary. The two
+   approvers are the repository owner and one coworker; either may approve,
+   including a run they started themselves.
 
 Leave `commit` blank to deploy `main` as it was when you started the run. The
 first job (`resolve commit`, no approval) fixes that to a full SHA and shows
@@ -188,7 +195,8 @@ from `main`, not from the rolled-back release.
 | Deploy succeeds, `status` unreadable or `public URL` step fails | The new release is selected but did not verify. Run `dashboard-status`; if the site is wrong, run `dashboard-rollback`. For AIRO and RSI the public URL check is liveness only (any 200, redirect or 401 passes); only EEAI's deploy verifies that the served site is the new release. |
 | Slack alert or red `dashboard-status`: a scheduled run `failed` at `publish FAILED` | Forecasts are saved. Fix the build on `main`, then deploy with mode `publish-data`. Do **not** rerun the paid forecast. |
 | A scheduled run `missed`, `expired` or `interrupted` | Nothing is caught up automatically, by design. An interrupted paid run needs someone with server access to inspect it; do not start a replacement run. Record it and escalate (below). |
-| `status unavailable` for every dashboard | The server or its SSH route is down, or the key was removed. Nothing in the workflows can fix this; escalate. |
+| `status unavailable` for every dashboard, or the step `wait for the server on the tailnet` fails or warns | The server is down, its Tailscale node is offline or was removed from the tailnet, the tailnet policy no longer lets `tag:ci-dashboard` reach it, `sshd` is not running, or the key was removed. A deploy or rollback that stops at the wait step has changed nothing. Nothing in the workflows can fix this; escalate to someone with server access and a tailnet admin. |
+| The step `join the tailnet` fails | The Tailscale OAuth credential (`TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`) is missing, revoked or no longer owns `tag:ci-dashboard`, or Tailscale is unavailable. Nothing was changed. Run again once; if it repeats, a tailnet admin must replace the credential ("Rotating or revoking" below). |
 | Storage `low` | Escalate; deploys and paid jobs will refuse to start below the free-space floor. |
 | A public site was not updated after a transfer failure | `republish` resends the selected site without forecast calls. It is permitted by the gate but has no workflow yet; ask someone with the deploy key or server access to run `republish <dashboard>`. |
 
@@ -209,29 +217,134 @@ Done once by someone with admin rights on the repository and a shell on
 forecast-prod as the forecasting service account. Nothing here is committed;
 keep host names and keys out of git.
 
-### 0. Decide how Actions reaches the server (read this first)
+### 0. Give the server its own `sshd` on a tailnet (read this first)
 
 The gate only protects production if the key **cannot** get a normal shell.
 That is true when the connection is authenticated by the server's own `sshd`
 reading the service account's `authorized_keys`, where the `command=` and
 `restrict` options live.
 
-It is **not** true on hosts whose SSH is terminated by a provider gateway that
-authenticates account-level keys and never consults `authorized_keys` (exe.dev
-VMs work this way: there is no `sshd` listening inside the VM, and a key added
-with `ssh exe.dev ssh-key add --vm=…` gets an unrestricted shell). **Do not
-register the deploy key with such a gateway.** On that kind of host, first
-give the server an `sshd` of its own that Actions can reach, for example:
+forecast-prod is a hosted VM whose normal SSH is terminated by the provider's
+gateway. The gateway authenticates account-level keys, never consults
+`authorized_keys`, and there is no `sshd` inside the VM by default; a key
+registered with the gateway gets an unrestricted shell. So:
 
-- run `sshd` inside the VM listening only on a private network interface
-  (Tailscale or similar), and have the workflows join that network with an
-  ephemeral, tagged, ACL-restricted node before the SSH step; or
-- place a small bastion with a normal `sshd` in front, whose forced command
-  forwards the same five commands.
+- **Do not add the deploy or status key to the provider gateway**, by any of
+  its key-management commands.
+- **Do not enable Tailscale SSH on the server** (`tailscale up --ssh`,
+  `tailscale set --ssh`, or an `ssh` rule in the tailnet policy that names
+  it). Tailscale SSH takes over port 22 on the server's tailnet address and
+  authenticates with the tailnet policy instead of `authorized_keys`, so the
+  forced command would not apply.
 
-Either needs one extra connection step in the three workflows. Step 4 below is
-the go/no-go test: if `id` is not rejected, stop and do not store the key in
-GitHub.
+The route is: Tailscale on the server with the tag `tag:forecast-prod`;
+OpenSSH inside the VM, listening only on the server's tailnet address,
+keys only; a tailnet policy that lets `tag:ci-dashboard` reach
+`tag:forecast-prod` on TCP 22 and nothing else; and an OAuth credential that
+lets the workflows join as a temporary `tag:ci-dashboard` node. The server
+commands below assume Debian or Ubuntu with systemd and **have not been run on
+forecast-prod**; check each result as described.
+
+**0a. Tailnet policy.** Choose the tailnet (see the leave checklist: it needs
+a second admin). In the admin console under **Access controls**, define the
+two tags and the one rule:
+
+```jsonc
+"tagOwners": {
+  "tag:forecast-prod": ["autogroup:admin"],
+  "tag:ci-dashboard":  ["autogroup:admin"],
+},
+"grants": [
+  // CI may open the server's sshd port, nothing else.
+  {"src": ["tag:ci-dashboard"], "dst": ["tag:forecast-prod"], "ip": ["tcp:22"]},
+],
+```
+
+The policy denies by default, but a new tailnet starts with a rule that
+allows everything to everything. Remove that rule (replace it with whatever
+the tailnet's other devices need), or this restriction means nothing. No
+other rule may have a destination that includes `tag:forecast-prod` or a
+source that includes `tag:ci-dashboard` (`*` includes both), and there must be
+no `ssh` rule for the server. If `sshd` will use another port, change `22`
+here and set `DASHBOARD_DEPLOY_PORT` in step 6.
+
+**0b. Tailscale on the server.** As an admin of the tailnet:
+
+```sh
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up --advertise-tags=tag:forecast-prod    # authenticate as a tailnet admin; never add --ssh
+sudo tailscale set --ssh=false
+tailscale ip -4                                         # the 100.x.y.z address used below
+```
+
+Key expiry is disabled by default for tagged devices; confirm in the admin
+console (**Machines**) that the server shows the tag and "Expiry disabled",
+so it does not drop off the tailnet during the leave.
+
+**0c. `sshd` on the tailnet address only.** Write the configuration before
+installing the package, because the package starts `sshd` at once:
+
+```sh
+TSIP=$(tailscale ip -4)
+sudo mkdir -p /etc/ssh/sshd_config.d
+sudo tee /etc/ssh/sshd_config.d/00-dashboard-gate.conf > /dev/null <<EOF
+ListenAddress $TSIP
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+PermitRootLogin no
+AllowUsers <service account>
+EOF
+sudo apt-get install -y openssh-server
+
+# Start after Tailscale, and keep retrying if the address is not up yet at boot.
+sudo mkdir -p /etc/systemd/system/ssh.service.d
+sudo tee /etc/systemd/system/ssh.service.d/tailnet.conf > /dev/null <<'EOF'
+[Unit]
+After=tailscaled.service
+Wants=tailscaled.service
+[Service]
+Restart=always
+RestartSec=5
+RestartPreventExitStatus=
+EOF
+sudo systemctl daemon-reload
+sudo systemctl restart ssh
+```
+
+Check, and do not continue until all three hold:
+
+```sh
+sudo sshd -T | grep -iE '^(listenaddress|passwordauthentication|authenticationmethods|allowusers)'
+sudo ss -ltnp | grep ':22 '      # exactly one listener, on the 100.x.y.z address
+systemctl is-active ssh.socket   # must not be "active"
+```
+
+If `ssh.socket` is active (newer Ubuntu releases start `sshd` from a socket
+unit that may listen on every address), run
+`sudo systemctl disable --now ssh.socket && sudo systemctl enable --now ssh.service`
+and check again. If the host runs a firewall, also allow TCP 22 on the
+`tailscale0` interface only (for `ufw`:
+`sudo ufw allow in on tailscale0 to any port 22 proto tcp`). The provider
+gateway's SSH is untouched and remains the operators' way in.
+
+`sshd` can only bind the tailnet address once Tailscale is up, which is what
+the unit override is for. That boot path is the least tested part of this
+route: at the next reboot (or a planned one while no job is running), confirm
+`ss -ltnp` again and that `dashboard-status` is green.
+
+**0d. OAuth credential for the workflows.** In the Tailscale admin console:
+**Settings → Trust credentials → Credential → OAuth**, scope **Auth Keys:
+Write** (`auth_keys`) and nothing else, tag `tag:ci-dashboard`, **Generate
+credential**. Copy the client ID and secret (the secret is shown once) for
+step 6. The credential can only add devices tagged `tag:ci-dashboard`; it
+cannot read or change the policy. Note any expiry the console shows for it in
+the leave checklist.
+
+The workflows use the official `tailscale/github-action`, pinned to a commit.
+Its nodes are ephemeral: the action logs out when the job ends and the
+tailnet removes the node; one whose job was killed is removed automatically
+after it has been offline for a while (currently 30 to 60 minutes).
 
 ### 1. Create the two keys
 
@@ -283,49 +396,65 @@ by the client:
 
 ### 4. Prove the gate is enforced (go/no-go)
 
-From the trusted machine, with `HOST` set to `user@host`:
+Run these over the tailnet, against the server's own `sshd`, never through the
+provider gateway. The trusted machine must be on the tailnet, and the policy
+from 0a does not let it reach the server, so add one temporary rule for the
+test (your own login as `src`) and remove it in step 5:
+
+```jsonc
+{"src": ["<your tailnet login>"], "dst": ["tag:forecast-prod"], "ip": ["tcp:22"]},
+```
+
+With `HOST` set to `<service account>@<100.x.y.z>`:
 
 ```sh
 ssh -i dashboard-deploy -o IdentitiesOnly=yes "$HOST" id            # must print "dashboard-gate: rejected"
 ssh -i dashboard-deploy -o IdentitiesOnly=yes "$HOST"               # must be rejected, no shell
 ssh -i dashboard-deploy -o IdentitiesOnly=yes "$HOST" 'status airo; id'   # must be rejected
 ssh -i dashboard-status -o IdentitiesOnly=yes "$HOST" rollback airo # must be rejected (read-only key)
+ssh -o IdentitiesOnly=yes -o IdentityAgent=none -o PubkeyAuthentication=no "$HOST" id   # must fail: "Permission denied (publickey)"
 ssh -i dashboard-status -o IdentitiesOnly=yes "$HOST" status all    # must print JSON for airo, eeai, rsi
 ssh -i dashboard-deploy -o IdentitiesOnly=yes "$HOST" smoke airo --run-id gate-install   # no provider calls
 ```
 
-If any of the first four runs a command or opens a shell, remove the lines
-from `authorized_keys` and go back to step 0.
+If any of the first four runs a command or opens a shell, or the fifth gets
+in without a key (Tailscale SSH is answering instead of `sshd`), remove the
+lines from `authorized_keys` and go back to step 0. Do not store the keys in
+GitHub.
 
-### 5. Pin the host key
+### 5. Pin the host key, then close the test route
 
 On forecast-prod, print the fingerprint: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
-From the trusted machine, capture the key and check that the fingerprint
-matches before trusting it:
+From the trusted machine, capture the key over the tailnet and check that the
+fingerprint matches before trusting it. Scan the same address that will go in
+`DASHBOARD_DEPLOY_HOST`, because the pinned line is matched by it:
 
 ```sh
-ssh-keyscan -t ed25519 <host> > known_hosts.pin     # add -p <port> if not 22
+ssh-keyscan -t ed25519 <100.x.y.z> > known_hosts.pin     # add -p <port> if not 22
 ssh-keygen -lf known_hosts.pin
 ```
+
+Now remove the temporary rule from step 4 from the tailnet policy and confirm
+the route is closed to everything but CI: from the trusted machine,
+`ssh -o ConnectTimeout=10 "$HOST" id` must time out, and from a machine that
+is not on the tailnet, port 22 on the server's public address must not reach
+this `sshd`.
 
 ### 6. Configure GitHub
 
 ```sh
 R=forecastingresearch/automated-forecasting-monorepo
 
-# The production environment, deployable from main only.
-gh api -X PUT "repos/$R/environments/production" \
-  -F 'deployment_branch_policy[protected_branches]=false' \
-  -F 'deployment_branch_policy[custom_branch_policies]=true'
-gh api -X POST "repos/$R/environments/production/deployment-branch-policies" -f name=main -f type=branch
-
 # Deploy key: environment secret, so only approved production jobs see it.
+# (Create the environment first: "Production approvers" below.)
 gh secret set DASHBOARD_DEPLOY_SSH_KEY --repo "$R" --env production < dashboard-deploy
 
 # Shared by all three workflows: repository secrets.
 gh secret set DASHBOARD_STATUS_SSH_KEY     --repo "$R" < dashboard-status
-gh secret set DASHBOARD_DEPLOY_HOST        --repo "$R" --body 'user@host'
+gh secret set DASHBOARD_DEPLOY_HOST        --repo "$R" --body '<service account>@<100.x.y.z>'
 gh secret set DASHBOARD_DEPLOY_KNOWN_HOSTS --repo "$R" < known_hosts.pin
+gh secret set TS_OAUTH_CLIENT_ID           --repo "$R"        # paste the OAuth client ID from 0d when prompted
+gh secret set TS_OAUTH_SECRET              --repo "$R"        # paste the OAuth client secret when prompted
 gh secret set DASHBOARD_OPS_SLACK_WEBHOOK  --repo "$R"        # optional; paste the webhook URL when prompted
 
 # Public URLs checked after a deploy or rollback (variables, not secrets).
@@ -335,18 +464,83 @@ gh variable set DASHBOARD_PUBLIC_URL_RSI  --repo "$R" --body 'https://…'
 gh variable set DASHBOARD_DEPLOY_PORT     --repo "$R" --body '22'   # only if not 22
 ```
 
-Then, in **Settings → Environments → production**, add the people who may
-approve deployments as required reviewers if the repository's plan offers
-them. Without reviewers, anyone with write access can deploy from `main`; the
-branch rule above and the gate still apply. The public URL check accepts
+Use the server's tailnet IP in `DASHBOARD_DEPLOY_HOST` rather than its
+tailnet name, so the route does not depend on DNS settings on the runner. The
+scheduled `dashboard-status` skips itself until the status key, host, pinned
+host key and both `TS_OAUTH_*` secrets exist. The public URL check accepts
 HTTP 200 for a public site and 401 or a sign-in redirect for a protected one.
 
-Accepted risk: `DASHBOARD_STATUS_SSH_KEY`, `DASHBOARD_DEPLOY_HOST`,
-`DASHBOARD_DEPLOY_KNOWN_HOSTS` and the Slack webhook are repository secrets,
-so anyone with write access can read them from a workflow on a branch. The
-status key can only run `status`, which is why this is accepted; the deploy
-key is an environment secret and is not exposed this way. Such a person could
-print the raw status JSON to a public log, so write access is the boundary.
+#### Production approvers
+
+The `production` environment has two required reviewers: the repository owner
+and one coworker. One approval is enough, and **Prevent self-review is left
+off**, so either of them may approve a run they started. This is the owner's
+decision: during a leave one person must be able to deploy or roll back
+alone. What the approval then adds is that nobody else with write access can
+deploy, and that each deploy takes a deliberate second click on a page that
+shows the pinned commit. It is not a two-person rule.
+
+Web: **Settings → Environments → production** (or **New environment**, name
+`production`) → tick **Required reviewers**, add the two people, leave
+**Prevent self-review** unticked → **Save protection rules**. Under
+**Deployment branches and tags** choose **Selected branches and tags** and add
+`main`.
+
+Or with `gh`, as a repository admin. This call sets the whole environment
+configuration, so the reviewers and the branch policy go in together:
+
+```sh
+OWNER_ID=$(gh api users/<owner login> --jq .id)
+COWORKER_ID=$(gh api users/<coworker login> --jq .id)
+gh api -X PUT "repos/$R/environments/production" --input - <<EOF
+{
+  "prevent_self_review": false,
+  "reviewers": [{"type": "User", "id": $OWNER_ID}, {"type": "User", "id": $COWORKER_ID}],
+  "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}
+}
+EOF
+gh api -X POST "repos/$R/environments/production/deployment-branch-policies" -f name=main -f type=branch
+gh api "repos/$R/environments/production" --jq '.protection_rules'    # two reviewers, prevent_self_review false
+```
+
+Plan: required reviewers are available on public repositories on every
+GitHub plan, which covers this repository. A private repository on a Free,
+Pro or Team plan does not have them; without them, anyone with write access
+could deploy from `main`. Reviewers need at least read access; both have write. Repository
+admins can bypass the approval by default (**Allow administrators to bypass
+configured protection rules**); leave that on unless the owner decides
+otherwise, since it is the fallback if both approvers are unavailable.
+
+#### Where the secrets live, and what that risks
+
+`DASHBOARD_DEPLOY_SSH_KEY` is an environment secret: only a `production` job
+that an approver has released, running from `main`, can read it.
+
+`DASHBOARD_STATUS_SSH_KEY`, `DASHBOARD_DEPLOY_HOST`,
+`DASHBOARD_DEPLOY_KNOWN_HOSTS`, `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET` and
+the Slack webhook are repository secrets, because the scheduled status job
+must run without an approval and the deploy jobs need the same route.
+Accepted risk: anyone with write access can read repository secrets from a
+workflow on a branch (forks and outside pull requests cannot). With them such
+a person can:
+
+- join the tailnet as a `tag:ci-dashboard` device, which the policy lets open
+  a TCP connection to the server's `sshd` and nothing else on the tailnet;
+- run `status` with the status key, and print the raw status JSON to a public
+  log.
+
+They cannot deploy, roll back or get a shell: `sshd` accepts keys only, the
+status key is limited to `status`, and the deploy key is not a repository
+secret. So write access remains the boundary for reading status, and the two
+approvers the boundary for changing production. This holds only while the
+tailnet policy in 0a stays as narrow as written.
+
+A tighter option, if write access is ever given more widely: move these
+secrets into a second environment with no reviewers and a `main`-only branch
+rule, used by `dashboard-status`, and repeat the tailnet and host secrets in
+`production`. Branch workflows could then read none of them. The cost is two
+copies of each secret to rotate and a deployment record for every scheduled
+status run.
 
 Finally delete the private keys from the trusted machine
 (`shred -u dashboard-deploy dashboard-status`), and run `dashboard-status`
@@ -354,13 +548,27 @@ once from the Actions page.
 
 ### Rotating or revoking a key
 
-Remove its line from `authorized_keys` on forecast-prod (access ends at once),
-then repeat steps 1, 3, 4 and the matching `gh secret set`.
+- **SSH key:** remove its line from `authorized_keys` on forecast-prod (access
+  ends at once), then repeat steps 1, 3, 4 and the matching `gh secret set`.
+- **Tailscale credential:** revoke it in the Tailscale admin console
+  (**Settings → Trust credentials**), which stops new nodes from joining;
+  remove any `tag:ci-dashboard` machine still listed under **Machines**. Then
+  repeat 0d and the two `gh secret set TS_OAUTH_*` commands.
+- **Cut all workflow access at once:** delete the `tag:ci-dashboard` rule
+  from the tailnet policy, or stop `sshd` on forecast-prod
+  (`sudo systemctl disable --now ssh`). Operators still have the provider
+  gateway.
 
 ## Before the operator goes on leave
 
-- [ ] One-time setup complete; step 4 passed; `dashboard-status` green on its
-      schedule for at least two days.
+- [ ] One-time setup complete; step 4 passed and its temporary tailnet rule is
+      removed; `dashboard-status` green on its schedule for at least two days.
+- [ ] The server's `sshd` has come back on the tailnet address after a reboot
+      (step 0c), or the next reboot is planned while the operator is here.
+- [ ] The tailnet has a second admin who is not on leave. The server shows
+      "Expiry disabled" under **Machines**, the OAuth credential does not
+      expire during the leave, and the tailnet's plan and billing do not
+      depend on a personal account that could lapse.
 - [ ] No production schedule depends on a personal machine. On each personal
       or development host, read (do not edit) `crontab -l`,
       `systemctl list-timers --all` and `systemctl --user list-timers --all`.
@@ -377,8 +585,9 @@ then repeat steps 1, 3, 4 and the matching `gh secret set`.
   - [ ] runs `dashboard-deploy` for one dashboard in `standard` mode at
         current `main` and sees status and public URL pass;
   - [ ] runs `dashboard-rollback` for that dashboard, then deploys again.
-- [ ] A second person can approve `production` deployments (if reviewers are
-      configured), so the coworker is never the only approver of their own run.
+- [ ] The `production` environment lists the owner and the coworker as
+      required reviewers with **Prevent self-review** off, and the coworker
+      has approved one of their own runs.
 - [ ] Escalation contacts above are filled in, and someone other than the
       operator has shell access to forecast-prod for the cases the workflows
       cannot handle.

@@ -4,7 +4,9 @@
 # The job holds a forced-command SSH key: on forecast-prod it can only run the
 # commands packages/ops/deploy_gate.py accepts. The key lives in the
 # `production` environment, so the environment's reviewers and branch rule
-# apply before any step sees it. Deployment itself is unchanged: the runtime
+# apply before any step sees it. forecast-prod's sshd listens only on a
+# tailnet, which the job joins as an ephemeral node tagged tag:ci-dashboard
+# (TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET). Deployment itself is unchanged: the runtime
 # requires the commit to be on main with its checks green, builds a candidate,
 # and keeps the current release if anything fails.
 #
@@ -111,6 +113,22 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      # Join the tailnet as an ephemeral node tagged tag:ci-dashboard. The tailnet
+      # policy lets that tag reach forecast-prod's sshd and nothing else; the
+      # action logs the node out when the job ends, which removes it.
+      - name: join the tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci-dashboard
+          log-mode: quiet
+      - name: wait for the server on the tailnet
+        run: |
+          packages/ops/gate_wait.sh || {
+            echo "::error::forecast-prod did not answer over the tailnet; nothing was changed. See packages/ops/HANDOFF.md, \"When something fails\"."
+            exit 1
+          }
       - name: deploy
         run: |
           set -- deploy "$DASHBOARD" --commit "$COMMIT"
