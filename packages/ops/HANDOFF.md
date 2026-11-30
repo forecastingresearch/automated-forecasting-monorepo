@@ -12,10 +12,11 @@ there for the forecasting server.
 | `dashboard-status` | Read-only status of all three dashboards. Also runs every four hours and alerts Slack on a problem. | no (`production-status` environment: `main` only, no reviewers) |
 | `dashboard-deploy` | Deploys one dashboard at a commit on `main`, then checks status and the public URL. | `production` environment |
 | `dashboard-rollback` | Selects one dashboard's previous release, then checks status and the public URL. | `production` environment |
+| `dashboard-probe` | Asks whether the next forecast run's model panel can be called, with the server's own provider keys: one short request to any model Epoch's index has newly ranked into it. Changes nothing. | `production` environment |
 
 Each workflow reaches forecast-prod with an SSH key that can do exactly one
-thing: run [`deploy_gate.py`](deploy_gate.py). The gate accepts five commands
-(`status`, `deploy`, `rollback`, `republish`, `smoke`) for the three
+thing: run [`deploy_gate.py`](deploy_gate.py). The gate accepts six commands
+(`status`, `deploy`, `rollback`, `republish`, `smoke`, `probe`) for the three
 dashboards, with a fixed set of options, and passes them to `dashboardctl` as
 an argument list. Anything else is rejected and logged. Paid forecast runs,
 configuration changes and shell access are not reachable through it.
@@ -26,7 +27,7 @@ Each job joins it for its own duration as a temporary node tagged
 nothing else. Operators do not need a Tailscale account.
 
 Every credential is a secret of a GitHub environment that only `main` may
-use: `production` (approval required) for deploy and rollback,
+use: `production` (approval required) for deploy, rollback and probe,
 `production-status` (no approval) for status. The repository itself holds no
 secrets, so a workflow on any other branch can reach neither the tailnet nor
 the server ("Where the secrets live" below).
@@ -42,11 +43,14 @@ workflows. They are written to show only:
   that failed, were missed, were interrupted or expired;
 - for a deploy or rollback: who ran and approved it, the dashboard, mode and
   commit, success or failure with the exit code, and the HTTP status code of
-  the public URL check.
+  the public URL check;
+- for a probe: the date of the index, the names of the panel's models (as
+  Epoch publishes them), the provider API id of a newly ranked model, and a
+  fixed reason when one cannot be run. Never the provider's reply or error.
 
 They do not show server output. The gate keeps the output of `deploy`,
-`rollback`, `republish` and `smoke` on the server and returns one line (exit
-code, release name, commit); a failed `status` returns its exit code only. The
+`rollback`, `republish`, `smoke` and `probe` on the server and returns one line (exit
+code, release name, commit; for a probe, the checked summary above); a failed `status` returns its exit code only. The
 workflows capture whatever comes back in a file on the runner that is never
 printed or uploaded, including the raw status JSON. So host names, account
 names, server paths, public URLs, tracebacks and receipts stay out of the
@@ -172,6 +176,50 @@ the release before and after.
 Afterwards, revert or fix the change on `main`; the next deploy goes forward
 from `main`, not from the rolled-back release.
 
+### Check that a newly ranked model can be called
+
+The forecast panel is the top four models of Epoch's index, fetched before
+every run, and since 2026-11-13 a run **fails** rather than substitute when
+one of them cannot be called. So when Epoch ranks a new model into the top
+four, check it before the next scheduled run does:
+
+**Actions → dashboard-probe → Run workflow**, or
+
+```sh
+gh workflow run dashboard-probe.yml -f dashboard=airo                  # one short paid call per new model
+gh workflow run dashboard-probe.yml -f dashboard=airo -f dry_run=true  # match the API id only; calls no model
+```
+
+On the server this fetches today's index into a temporary directory, finds
+each panel model that has no registry row yet, matches its name to exactly
+one API id in its lab's model list, and sends it the same one-cell request
+the scheduled run would (`python -m redlines.autoreg --check`). The Summary
+names the panel, each new model with its API id, and for a model that cannot
+be run one of five fixed reasons. A red run means the next forecast run would
+stop on that model: give it a hand row (`dashboards/airo/docs/model-set.md`
+says where), merge, and deploy.
+
+It changes nothing: no registry row, index snapshot, run receipt or website
+is written, so the scheduled run still registers the model and pages the
+changed ensemble itself. It takes no lock, so it neither waits for nor delays
+a forecast. It does not page. A model that already has a row is listed, not
+called again. The panel is AIRO's and shared, so `eeai` and `rsi` give the
+same answer through their own installations; `airo` is the usual choice. A
+probe costs a few cents per new model and can take up to ten minutes each.
+
+**A server set up before this command existed** rejects it ("the gate
+rejected the command") until the release has it and the two root-owned
+copies are replaced. Deploy the dashboard first (`dashboard-deploy`), then,
+with server access, from a clean checkout of `main` on a trusted machine
+(compare `sha256sum` on both sides, as in steps 2 and 2a):
+
+```sh
+sudo install -D -o root -g root -m 0755 deploy_gate.py /usr/local/lib/fri-dashboards/deploy_gate.py
+sudo install -D -o root -g root -m 0755 dashboardctl_container.py /usr/local/bin/dashboardctl   # container hosts only (2a)
+```
+
+The read-only status key (`--allow status`) cannot run a probe.
+
 ### Read receipts and logs
 
 - **What was done and by whom:** the Actions run list for each workflow
@@ -204,6 +252,8 @@ from `main`, not from the rolled-back release.
 | A scheduled run `missed`, `expired` or `interrupted` | Nothing is caught up automatically, by design. An interrupted paid run needs someone with server access to inspect it; do not start a replacement run. Record it and escalate (below). |
 | `status unavailable` for every dashboard, or the step `wait for the server on the tailnet` fails or warns | The server is down, its Tailscale node is offline or was removed from the tailnet, the tailnet policy no longer lets `tag:ci-dashboard` reach it, `sshd` is not running, or the key was removed. A deploy or rollback that stops at the wait step has changed nothing. Nothing in the workflows can fix this; escalate to someone with server access and a tailnet admin. |
 | The step `join the tailnet` fails | The Tailscale OAuth credential (`TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`) is missing, revoked or no longer owns `tag:ci-dashboard`, or Tailscale is unavailable. Nothing was changed. Run again once; if it repeats, a tailnet admin must replace the credential ("Rotating or revoking" below). |
+| `dashboard-probe` is red: "cannot be run: `MODEL` (…)" | The next forecast run would stop on that model. "did not answer the probe" or "its lab's model list could not be read": the provider's own error is on the server (`journalctl -t dashboard-gate`); run it again once in case the provider was briefly unavailable. "no single API model id spells its name": the lab's id is not Epoch's name, so give it a hand row (`dashboards/airo/docs/model-set.md`), merge and deploy. |
+| `dashboard-probe` fails with "the gate rejected the command" | The server's installed gate predates `probe`. See "Check that a newly ranked model can be called". |
 | Storage `low` | Escalate; deploys and paid jobs will refuse to start below the free-space floor. |
 | A public site was not updated after a transfer failure | `republish` resends the selected site without forecast calls. It is permitted by the gate but has no workflow yet; ask someone with the deploy key or server access to run `republish <dashboard>`. |
 

@@ -25,6 +25,7 @@ PLACEMENT = {
 JOBS = {
     ('dashboard-deploy.yml', 'deploy'): 'production',
     ('dashboard-rollback.yml', 'rollback'): 'production',
+    ('dashboard-probe.yml', 'probe'): 'production',
     ('dashboard-status.yml', 'status'): 'production-status',
 }
 
@@ -60,7 +61,7 @@ def all_jobs():
             yield path.name, job_id, job
 
 
-def test_only_the_three_environment_jobs_read_secrets():
+def test_only_the_listed_environment_jobs_read_secrets():
     readers = {(name, job_id): environment(job) for name, job_id, job in all_jobs() if secrets_in(job)}
     assert readers == JOBS
 
@@ -86,7 +87,7 @@ def test_status_environment_cannot_change_production():
     # No reviewers guard production-status, so the deploy key must never be read through it.
     assert 'DASHBOARD_DEPLOY_SSH_KEY' not in PLACEMENT['production-status']
     assert 'DASHBOARD_DEPLOY_SSH_KEY' not in (WORKFLOWS / 'dashboard-status.yml').read_text()
-    for name in ('dashboard-deploy.yml', 'dashboard-rollback.yml'):
+    for name in ('dashboard-deploy.yml', 'dashboard-rollback.yml', 'dashboard-probe.yml'):
         text = (WORKFLOWS / name).read_text()
         assert 'DASHBOARD_STATUS_SSH_KEY' not in text and 'production-status' not in text.split('\non:\n')[1]
 
@@ -230,3 +231,27 @@ def test_runbook_protects_main_before_storing_secrets_and_checks_it():
         assert f'`{rule}`' in checklist
     risks = HANDOFF[HANDOFF.index('#### Where the secrets live, and what that risks'):HANDOFF.index('### Rotating or revoking')]
     assert 'The `main` ruleset from 6a' in risks and 'does not require a second person' in risks
+
+
+def test_probe_spends_money_so_it_waits_for_production_approval_and_prints_only_the_checked_line():
+    text = (WORKFLOWS / 'dashboard-probe.yml').read_text()
+    top, jobs = parts('dashboard-probe.yml')
+    job = jobs['probe']
+    assert environment(job) == 'production' and re.search(r'^on:\n  workflow_dispatch:\n', top, re.M)
+    assert 'schedule' not in top and 'pull_request' not in top and 'push:' not in top
+    # Its own queue: GitHub keeps one waiting run per group, and a probe must not displace a deploy.
+    assert 'group: dashboard-probe\n' in top and 'dashboard-production-' not in top
+    rollback = (WORKFLOWS / 'dashboard-rollback.yml').read_text()
+    for pinned in re.findall(r'uses: \S+@[0-9a-f]{40} # v[\d.]+', rollback):
+        assert pinned in text
+    assert len(re.findall(r'^\s+(?:- )?uses: ', code(text), re.M)) == 2 and 'packages/ops/gate_wait.sh' in job
+    assert 'refs/heads/main' in job
+    # One gate call, captured to a file; the only output read back is gate_result.py's line.
+    assert job.count('packages/ops/gate_ssh.sh') == 1
+    assert 'packages/ops/gate_ssh.sh "${request[@]}" > "$RUNNER_TEMP/gate.out" 2>&1' in job
+    assert 'gate_result.py --verb probe' in job
+    assert re.findall(r'\bcat (\S+)', job) == ['result.md', 'result.md)"']
+    assert 'upload-artifact' not in text and 'set -x' not in text
+    # The dispatch inputs reach the shell only as environment variables, each checked against fixed values.
+    assert set(re.findall(r'\$\{\{ *inputs\.(\w+)', job.split('    steps:\n')[1])) == set()
+    assert 'case "$DASHBOARD" in airo|eeai|rsi)' in job and 'case "$DRY_RUN" in true|false)' in job

@@ -58,6 +58,8 @@ def run(command, *argv, **recorder):
     ('rollback eeai', ['eeai', 'rollback']),
     ('republish rsi', ['rsi', 'republish']),
     ('smoke airo --run-id drill-2026_12-01', ['airo', 'smoke', '--run-id', 'drill-2026_12-01']),
+    ('probe airo', ['airo', 'probe']),
+    ('probe rsi --dry-run', ['rsi', 'probe', '--dry-run']),
 ])
 def test_permitted_commands_reach_dashboardctl_as_an_argument_list(command, expected):
     code, record = run(command)
@@ -124,6 +126,9 @@ def test_status_all_prints_one_json_object(capsys):
     'smoke airo', 'smoke airo --run-id', 'smoke airo --run-id -x', 'smoke airo --run-id --wait',
     'smoke airo --run-id a/b', 'smoke airo --run-id ../x', 'smoke airo --run-id ' + 'x' * 65,
     'smoke airo --run-id a --run-id b', 'status airo ' + 'x' * 300,
+    'probe', 'probe all', 'probe airo --dry-run --dry-run', 'probe airo --run-id x', 'probe airo --model gemini',
+    'probe airo --commit ' + SHA, 'probe airo --dry-run extra', 'status airo --dry-run', 'deploy airo --dry-run',
+    'smoke airo --run-id x --dry-run',
 ])
 def test_everything_else_is_rejected_without_running_anything(command, capsys, quiet_audit):
     code, record = run(command)
@@ -135,7 +140,9 @@ def test_everything_else_is_rejected_without_running_anything(command, capsys, q
 
 def test_read_only_key_can_only_ask_for_status():
     assert run('status all', '--allow', 'status')[0] == 0
-    for command in ('deploy airo', 'rollback airo', 'republish airo', 'smoke airo --run-id x'):
+    # A probe spends money with the production keys, so the monitoring key cannot ask for one.
+    for command in ('deploy airo', 'rollback airo', 'republish airo', 'smoke airo --run-id x', 'probe airo',
+                    'probe airo --dry-run'):
         code, record = run(command, '--allow', 'status')
         assert (code, record.calls) == (2, [])
 
@@ -255,3 +262,53 @@ def test_as_a_forced_command_it_runs_the_real_launcher_without_a_shell(tmp_path)
                          capture_output=True, text=True)
     assert bad.returncode == 2 and 'rejected' in bad.stderr
     assert not record.exists() and not marker.exists()
+
+
+REPORT = {'ok': True, 'dry_run': False, 'snapshot': '2026-11-30',
+          'panel': ['Claude Fable 5.2', 'Gemini 4 Neon', 'GPT-6.2 Astra', 'Gemini 4 Carbon'],
+          'new': [{'model': 'Gemini 4 Neon', 'id': 'gemini/gemini-4-neon'}], 'omitted': [], 'errors': []}
+
+
+def test_probe_returns_its_summary_and_nothing_else_the_launcher_printed(capsys, quiet_audit):
+    code, record = run('probe airo', stdout='WARN: /srv/private/data is stale\n' + json.dumps(
+        {'probe': {**REPORT, 'key': 'sk-secret', 'host': 'box.internal'}}) + '\n')
+    out = capsys.readouterr()
+    assert code == 0 and out.err == ''
+    assert json.loads(out.out) == {'gate': 'probe', 'dashboard': 'airo', 'ok': True, 'exit': 0, 'probe': REPORT}
+    assert record.options[0]['start_new_session'] is True and not any(line.startswith('OUTPUT') for line in quiet_audit)
+
+
+def test_failed_probe_names_the_model_and_a_reason_code_but_never_the_providers_words(capsys, quiet_audit):
+    report = {**REPORT, 'ok': False, 'panel': REPORT['panel'][:1], 'new': [], 'omitted': ['Grok 5'],
+              'errors': [{'model': 'Gemini 4 Neon', 'reason': 'probe_failed',
+                          'error': 'BadRequestError: key AIza-secret at /srv/private'}]}
+    code, _ = run('probe airo', returncode=1,
+                  stdout='skipped Gemini 4 Neon: BadRequestError AIza-secret /srv/private\n' + json.dumps({'probe': report}) + '\n')
+    out = capsys.readouterr()
+    assert code == 1 and 'journalctl -t dashboard-gate' in out.err
+    assert json.loads(out.out)['probe']['errors'] == [{'model': 'Gemini 4 Neon', 'reason': 'probe_failed'}]
+    assert json.loads(out.out)['probe']['omitted'] == ['Grok 5'] and json.loads(out.out)['ok'] is False
+    assert 'AIza' not in out.out + out.err and '/srv/private' not in out.out + out.err
+    assert any('AIza-secret' in line for line in quiet_audit)     # the detail is in the server's log
+
+
+@pytest.mark.parametrize('value', ['/srv/private/x', 'user@host', '100.64.0.1:22', 'a`b', '[x](http://e)', 'x' * 200, 7, None,
+                                   'two\nlines', '<b>'])
+def test_probe_summary_replaces_anything_that_is_not_a_plain_name_id_or_code(value):
+    report = gate.probe_report({'ok': 'yes', 'dry_run': 1, 'snapshot': value, 'panel': [value], 'omitted': [value],
+                                'new': [{'model': value, 'id': value}], 'errors': [{'model': value, 'reason': value}, value]})
+    assert report == {'ok': False, 'dry_run': False, 'panel': ['(unnamed)'], 'omitted': ['(unnamed)'],
+                      'new': [{'model': '(unnamed)', 'id': 'other'}],
+                      'errors': [{'model': '(unnamed)', 'reason': 'other'}] * 2}
+
+
+def test_probe_summary_is_bounded_and_absent_when_the_launcher_printed_none(capsys):
+    assert len(gate.probe_report({'panel': ['A'] * 500})['panel']) == gate.PROBE_ITEMS
+    assert gate.probe_report(['not', 'a', 'report']) is None
+    run('probe airo', returncode=1, stdout='Traceback (most recent call last):\n[1, 2]\n{"probe": "no"}\n')
+    assert json.loads(capsys.readouterr().out) == {'gate': 'probe', 'dashboard': 'airo', 'ok': False, 'exit': 1}
+
+
+def test_only_probe_results_carry_a_probe_summary(capsys):
+    run('deploy airo', stdout=json.dumps({'probe': REPORT}) + '\n')
+    assert 'probe' not in json.loads(capsys.readouterr().out)

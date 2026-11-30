@@ -13,7 +13,7 @@ gate's request across:
 
 The account's sudoers entry permits this one path with any arguments, so the
 file checks the arguments itself, before and after sudo, and accepts exactly
-what the gate can produce: one of three dashboards, one of five commands and
+what the gate can produce: one of three dashboards, one of six commands and
 their fixed options. Everything is passed as an argument list; no shell reads
 any of it, on the host or in the container. The process in the container runs
 as the unprivileged guest user, never as root.
@@ -34,7 +34,7 @@ import stat
 import sys
 
 DASHBOARDS = ('airo', 'eeai', 'rsi')
-VERBS = ('status', 'deploy', 'rollback', 'republish', 'smoke')
+VERBS = ('status', 'deploy', 'rollback', 'republish', 'smoke', 'probe')
 CONFIG = '/etc/dashboard-gate/container.json'
 SUDO = '/usr/bin/sudo'
 SYSTEMD_RUN = '/usr/bin/systemd-run'
@@ -46,7 +46,7 @@ USER = re.compile(r'[a-z_][a-z0-9_-]{0,31}')
 # nothing systemd-run could read as an option, a specifier or a variable, and no
 # `.` or `..` component.
 LAUNCHER = re.compile(r'(/(?!\.{1,2}(?:/|$))[A-Za-z0-9_.][A-Za-z0-9_.-]*)+')
-USAGE = 'usage: dashboardctl <airo|eeai|rsi> <status|deploy|rollback|republish|smoke> [OPTIONS]'
+USAGE = 'usage: dashboardctl <airo|eeai|rsi> <status|deploy|rollback|republish|smoke|probe> [OPTIONS]'
 # A fixed environment for sudo and systemd-run; nothing is inherited from the caller.
 HOST_ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8'}
 
@@ -83,6 +83,9 @@ def check(args):
         if len(rest) != 2 or rest[0] != '--run-id' or not RUN_ID.fullmatch(rest[1]):
             raise Refused('smoke takes --run-id ID')
         expected, rest = rest, []
+    elif verb == 'probe':
+        if rest[:1] == ['--dry-run']:
+            expected.append(rest.pop(0))
     if rest:
         raise Refused(f'unexpected argument {rest[0]!r} for {verb}')
     return [dashboard, verb, *expected]

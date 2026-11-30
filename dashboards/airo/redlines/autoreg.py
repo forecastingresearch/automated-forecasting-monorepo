@@ -38,13 +38,27 @@ the model's seat. A hand row for the same model always wins.
 
     python3 -m redlines.autoreg            # resolve and record; exit 0
     python3 -m redlines.autoreg --dry-run  # list what it would add; no probe, no write
+    python3 -m redlines.autoreg --check    # can the next run's panel be seated? records nothing
+
+THE CHECK (2026-11-30). `--check` answers, before the scheduled run does,
+whether a model the index has just ranked into the panel can be called: it
+downloads today's index to a temporary directory, walks it as above against a
+copy of the record, and prints one JSON line (check()). A new model is probed
+exactly as it will be; with `--dry-run` it is matched to an API id and not
+called. Nothing under data/ is written, so the run still finds the model new
+and pages the changed ensemble itself. The line carries model names and short
+reason codes only; the provider's own words go to stderr. Exit 1 when a model
+above the cut could not be given a row though its lab's key is held, which is
+what would fail the run (registry.unseated).
 """
 import json
 import os
 import re
 import sys
+import tempfile
 import urllib.request
 from datetime import date
+from pathlib import Path
 
 from . import eci as _eci
 from .config import REPO_ROOT
@@ -79,6 +93,19 @@ SPARE_COLORS = ["#c0399b", "#5f8f1f", "#b3261e", "#2d8a4e", "#e05a6f", "#5c4ab0"
                 "#9c6b00", "#d14f8c"]
 
 _SUFFIX = re.compile(r"(?:preview|latest|\d{4,8})*")
+
+
+class Skipped(str):
+    """Why a model has no row: the sentence for the log, and a short `code`
+    (one of REASONS) that a public summary can carry in its place."""
+
+    def __new__(cls, code, text):
+        self = super().__new__(cls, text)
+        self.code = code
+        return self
+
+
+REASONS = ("no_provider", "list_failed", "no_match", "id_taken", "probe_failed")
 
 
 def norm(s):
@@ -224,19 +251,19 @@ def _candidate(r, listed, keys, lister, day, today):
     (fetched once per provider into `listed`). -> (row, None), or (None, why)."""
     name, prov = provider_for(r.get("organization"))
     if prov is None:
-        return None, f"no provider for organization {r.get('organization')!r}"
+        return None, Skipped("no_provider", f"no provider for organization {r.get('organization')!r}")
     if name not in listed:
         try:
             listed[name] = lister(prov)
         except Exception as e:
             listed[name] = e
     if isinstance(listed[name], Exception):
-        return None, f"could not list {name} models: {listed[name]}"
+        return None, Skipped("list_failed", f"could not list {name} models: {listed[name]}")
     api_id = match_id(r["model"], listed[name])
     if api_id is None:
-        return None, f"no single {name} model id spells it"
+        return None, Skipped("no_match", f"no single {name} model id spells it")
     if api_id in keys:
-        return None, f"key {api_id!r} is taken"
+        return None, Skipped("id_taken", f"key {api_id!r} is taken")
     return {"key": api_id, "family": family_for(r["model"]), "label": label_for(r["model"]),
             "litellm_id": prov["route"].format(id=api_id), "fb_name": None,
             "epoch_name": r["model"], "color": None,
@@ -277,7 +304,8 @@ def resolve(k=None, snapshot=None, *, dry_run=False, lister=list_models, prober=
             if not dry_run:
                 m["probe"] = prober(m["litellm_id"])
                 if not m["probe"]["ok"]:
-                    skipped.append((r["model"], f"{m['litellm_id']} failed the probe: {m['probe'].get('error')}"))
+                    skipped.append((r["model"], Skipped(
+                        "probe_failed", f"{m['litellm_id']} failed the probe: {m['probe'].get('error')}")))
                     continue
             added.append(m)
             by_epoch[r["model"]] = m
@@ -294,10 +322,52 @@ def resolve(k=None, snapshot=None, *, dry_run=False, lister=list_models, prober=
     return added, skipped
 
 
+def check(*, dry_run=False, k=None, today=None, fetch=None, held=None, lister=list_models, prober=probe,
+          path=AUTO_MODELS):
+    """Can the panel of a run started now be seated? Today's index is fetched
+    to a temporary directory and walked against a copy of the record, so
+    nothing under data/ changes. -> (report, skipped): the report is what
+    main() prints -- names, API ids and REASONS codes, nothing a provider
+    said -- and `skipped` is resolve()'s, for the log.
+
+      panel    the models that would be asked, best first
+      new      those with no row yet: probed, or with dry_run only matched
+      omitted  above the cut, left out for want of their lab's key
+      errors   above the cut with the key held and still no row; the run
+               would fail on each (registry.unseated), so `ok` is false"""
+    from fri_forecaster import eci as index, keys, panel
+    from . import registry
+    k = k or registry.PANEL_K
+    today = today or date.today()
+    held = held or keys.held
+    with tempfile.TemporaryDirectory(prefix="panel-check-") as tmp:
+        snapshot = (fetch or index.fetch)(today, snapshot_dir=Path(tmp))
+        record = Path(tmp) / AUTO_MODELS.name
+        save(load(path), record)
+        added, skipped = resolve(k, (today, snapshot), dry_run=dry_run, lister=lister, prober=prober,
+                                 path=record, today=today)
+        ranked = _eci.ranked(snapshot)
+    chosen, _ = panel.select(ranked, [*registry.MODELS, *added], k, snapshot.name)
+    lab = {r["model"]: keys.provider_of(r.get("organization")) for r in ranked}
+    errors = [{"model": name, "reason": why.code} for name, why in skipped if lab[name] and held(lab[name])]
+    report = {"ok": not errors and len(chosen) == k, "dry_run": dry_run, "snapshot": today.isoformat(),
+              "panel": [r["model"] for _, r in chosen],
+              "new": [{"model": m["epoch_name"], "id": m["litellm_id"]} for m in added],
+              "omitted": [name for name, _ in skipped if not (lab[name] and held(lab[name]))],
+              "errors": errors}
+    return report, skipped
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     from .llm import load_keys
     load_keys()
+    if "--check" in argv:
+        report, skipped = check(dry_run="--dry-run" in argv)
+        for name, why in skipped:
+            print(f"skipped {name}: {why}", file=sys.stderr)
+        print(json.dumps({"probe": report}))
+        return 0 if report["ok"] else 1
     added, skipped = resolve(dry_run="--dry-run" in argv)
     for m in added:
         print(f"added {m['epoch_name']} as {m['litellm_id']} (family {m['family']}, color "

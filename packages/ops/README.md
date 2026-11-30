@@ -55,6 +55,11 @@ Commands:
 - `airo rollback`: select the previous code and website; keep accrued data.
 - `airo smoke --run-id NAME`: exercise the job runner without calling providers.
   Repeating the same run ID does not execute twice.
+- `airo probe [--dry-run]`: can the next run's model panel be called? Fetches today's
+  Epoch index to a temporary directory and sends one short request to each model newly
+  ranked into the panel (`--dry-run`: match its API id only). Prints one JSON line; exits 1
+  when the run would fail on a model. Writes no row, snapshot, receipt or site, takes no
+  lock and never pages. From GitHub: the `dashboard-probe` workflow ([HANDOFF.md](HANDOFF.md)).
 
 The scheduler is `packages/ops/production.py`. The installation's `airo` wrapper
 is pinned to `code/production.py` in the live release, so that path stays as a
