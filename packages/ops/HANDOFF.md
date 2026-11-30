@@ -460,16 +460,100 @@ on any branch that someone with write access pushes.
 
 Do the three parts in this order. **An environment must have its `main`-only
 branch rule before it holds a secret**: an environment without the rule hands
-its secrets to a job on any branch.
+its secrets to a job on any branch. **`main` must have its ruleset before
+then too**: the environments trust whatever is on `main`, so until direct
+pushes are blocked, anyone with write access can put a workflow there.
 
-#### 6a. Create the environments (branch rule and reviewers)
+#### 6a. Protect `main` and create the environments
 
-As a repository admin. Each `PUT` sets the whole environment configuration, so
-the reviewers and the branch policy go in together:
+As a repository admin.
+
+**Protect `main` first.** This ruleset makes a pull request with passing
+tests the only way to change `main`. It blocks direct pushes, force pushes
+and deleting the branch, and nobody is exempt:
 
 ```sh
 R=forecastingresearch/automated-forecasting-monorepo
 
+gh api -X POST "repos/$R/rulesets" --input - <<'JSON'
+{
+  "name": "main",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [],
+  "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
+  "rules": [
+    {"type": "deletion"},
+    {"type": "non_fast_forward"},
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 0,
+        "dismiss_stale_reviews_on_push": false,
+        "require_code_owner_review": false,
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": false
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "required_status_checks": [
+          {"context": "test (py3.11)", "integration_id": 15368},
+          {"context": "test (py3.12)", "integration_id": 15368},
+          {"context": "test (py3.13)", "integration_id": 15368},
+          {"context": "reproduce", "integration_id": 15368}
+        ]
+      }
+    }
+  ]
+}
+JSON
+```
+
+Run the `POST` once; to change the ruleset later, edit it under **Settings →
+Rules → Rulesets** or `PUT` the same body to `repos/$R/rulesets/<id>`. Check
+it:
+
+```sh
+gh api "repos/$R/rules/branches/main" --jq '[.[].type] | sort'
+gh api "repos/$R/rulesets" --jq '.[] | {id, name, enforcement}'
+```
+
+The first must print exactly `deletion`, `non_fast_forward`, `pull_request`
+and `required_status_checks`; it lists only rules that are being enforced on
+`main`. The second must show the `main` ruleset with `"enforcement":
+"active"`. As a last check, `git push origin HEAD:main` from a scratch commit
+must be rejected.
+
+What this means from then on:
+
+- **Everyone lands changes through a pull request**: people, coding agents
+  and repository admins alike. `git push origin main` is refused. Nothing in
+  this repository pushes to its own `main`; `publish_public.sh` pushes to a
+  different repository.
+- The four required checks are the jobs of
+  [`test.yml`](../../.github/workflows/test.yml), which runs on every pull
+  request. `15368` is the GitHub Actions app, so a status of the same name
+  posted by anything else does not count. **If a job in `test.yml` is renamed
+  or a Python version is added or dropped, update the ruleset in the same
+  change**, or every pull request waits for a check that never reports. A
+  test in `packages/ops/tests` compares this list with `test.yml`.
+- No approving review is required (`required_approving_review_count` is 0).
+  The owner's and the agents' pull requests come from one account, which
+  GitHub does not let approve its own pull request, so requiring one would
+  stop all merges during a leave. The ruleset therefore guarantees a pull
+  request, a public record and green tests, not a second person. Raise the
+  count to 1 once two people review regularly.
+- Only a repository admin can change or disable the ruleset. That is also the
+  way out in an emergency: set its enforcement to **Disabled**, do the fix,
+  and set it back to **Active**.
+
+**Then create the environments.** Each `PUT` sets the whole environment
+configuration, so the reviewers and the branch policy go in together:
+
+```sh
 # production: main only, two reviewers, either may approve their own run.
 OWNER_ID=$(gh api users/<owner login> --jq .id)
 COWORKER_ID=$(gh api users/<coworker login> --jq .id)
@@ -657,10 +741,14 @@ What remains, and who can do it:
   the `production-status` secrets, and with them join the tailnet as a
   `tag:ci-dashboard` device and run `status`. They still cannot deploy, roll
   back or get a shell: `sshd` accepts keys only, the status key is limited to
-  `status`, and the deploy key needs an approver. So the review and checks
-  required to merge to `main` are the boundary for the status route; keep
-  direct pushes to `main` disabled.
-- **Repository admins** can change either environment's rules and secrets.
+  `status`, and the deploy key needs an approver. The `main` ruleset from 6a
+  is the boundary for the status route: such a change has to arrive as a pull
+  request with green tests, where it is public and attributed. The ruleset
+  does not require a second person's approval, so it makes this visible
+  rather than impossible for someone with write access. Without the ruleset
+  there is no boundary at all: a direct push to `main` would do.
+- **Repository admins** can change either environment's rules and secrets,
+  and the `main` ruleset.
 - The same Tailscale credential is in both environments, so the tailnet
   policy in 0a is still what limits it to one TCP port on one server.
 
@@ -720,6 +808,10 @@ once from the Actions page.
 - [ ] The `production` environment lists the owner and the coworker as
       required reviewers with **Prevent self-review** off, and the coworker
       has approved one of their own runs.
+- [ ] The `main` ruleset is active: `gh api "repos/$R/rules/branches/main"
+      --jq '[.[].type] | sort'` prints `deletion`, `non_fast_forward`,
+      `pull_request` and `required_status_checks`, and a direct push to
+      `main` has been seen to be rejected.
 - [ ] Both environments allow `main` only (the check in 6a), and
       `gh secret list --repo "$R"` shows no `DASHBOARD_*` or `TS_OAUTH_*`
       name at repository level.

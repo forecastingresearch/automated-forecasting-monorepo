@@ -5,6 +5,7 @@ environment, so a workflow on another branch can read none of them. These
 tests hold the workflows and the runbook to that placement; the environments'
 own rules are GitHub settings and are checked by the commands in HANDOFF.md.
 """
+import json
 import re
 from pathlib import Path
 
@@ -146,3 +147,86 @@ def test_runbook_restricts_both_environments_to_main_before_storing_secrets():
     assert '"reviewers": []' in status and '"wait_timer": 0' in status
     assert 'gh secret list --repo "$R"\n' in text + '\n'
     assert 'Deployments' in section and 'every four hours' in section
+
+
+# The environments release their secrets to whatever is on `main`, so the
+# runbook must also make a pull request with passing tests the only way there.
+
+def ci_check_names():
+    """The check names test.yml reports on a pull request, read from the workflow."""
+    top, jobs = parts('test.yml')
+    assert re.search(r'^on:\n  pull_request:\n', top, re.M), 'required checks must run on every pull request, unfiltered'
+    names = set()
+    for job_id, job in jobs.items():
+        name = re.search(r'^    name: (.*)$', job, re.M)
+        if not name:
+            names.add(job_id)
+            continue
+        template = name.group(1).strip()
+        keys = re.findall(r'\$\{\{ matrix\.([\w-]+) \}\}', template)
+        assert len(keys) <= 1, 'extend this test for a second matrix dimension'
+        if not keys:
+            names.add(template)
+            continue
+        values = re.search(rf'^        {keys[0]}: \[(.*)\]$', job, re.M)
+        assert values, f'{job_id}: matrix values not on one line'
+        for value in values.group(1).split(','):
+            names.add(template.replace('${{ matrix.%s }}' % keys[0], value.strip().strip('"\'')))
+    return names
+
+
+def ruleset():
+    _, lines = setup_commands()
+    text = '\n'.join(lines)
+    command = 'gh api -X POST "repos/$R/rulesets" --input - <<\'JSON\'\n'
+    assert text.count(command) == 1, 'one ruleset command, with a quoted heredoc so the shell expands nothing in it'
+    body = text.split(command)[1].split('\nJSON\n')[0]
+    return text, json.loads(body)
+
+
+def test_runbook_ruleset_requires_a_pull_request_and_blocks_pushes_to_main():
+    _, body = ruleset()
+    assert body['target'] == 'branch' and body['enforcement'] == 'active'
+    assert body['conditions'] == {'ref_name': {'include': ['refs/heads/main'], 'exclude': []}}
+    # Nobody is exempt, admins and agents included.
+    assert body['bypass_actors'] == []
+    rules = {rule['type']: rule.get('parameters') for rule in body['rules']}
+    assert len(rules) == len(body['rules'])
+    assert set(rules) == {'deletion', 'non_fast_forward', 'pull_request', 'required_status_checks'}
+    # Every parameter the REST API requires for the rule, and no more.
+    assert rules['pull_request'] == {
+        'required_approving_review_count': 0,
+        'dismiss_stale_reviews_on_push': False,
+        'require_code_owner_review': False,
+        'require_last_push_approval': False,
+        'required_review_thread_resolution': False,
+    }
+    assert rules['deletion'] is None and rules['non_fast_forward'] is None
+
+
+def test_runbook_ruleset_requires_exactly_the_checks_test_yml_reports():
+    _, body = ruleset()
+    checks = next(rule for rule in body['rules'] if rule['type'] == 'required_status_checks')['parameters']
+    assert set(checks) == {'strict_required_status_checks_policy', 'required_status_checks'}
+    required = checks['required_status_checks']
+    names = [check['context'] for check in required]
+    # A name test.yml never reports would block every pull request; a job left out would not gate merges.
+    assert sorted(names) == sorted(ci_check_names())
+    assert ci_check_names() == {'test (py3.11)', 'test (py3.12)', 'test (py3.13)', 'reproduce'}
+    # Only GitHub Actions' own result counts, not a status of the same name from elsewhere.
+    assert all(check == {'context': check['context'], 'integration_id': 15368} for check in required)
+
+
+def test_runbook_protects_main_before_storing_secrets_and_checks_it():
+    text, _ = ruleset()
+    first_secret = text.index('gh secret set ')
+    create = text.index('gh api -X POST "repos/$R/rulesets"')
+    verify = text.index('gh api "repos/$R/rules/branches/main" --jq \'[.[].type] | sort\'')
+    assert text.index('R=forecastingresearch/automated-forecasting-monorepo') < create < verify < first_secret
+    assert create < text.index('gh api -X PUT "repos/$R/environments/production"')
+    checklist = HANDOFF[HANDOFF.index('## Before the operator goes on leave'):]
+    assert re.search(r'- \[ \] The `main` ruleset is active: `gh api "repos/\$R/rules/branches/main"', checklist)
+    for rule in ('deletion', 'non_fast_forward', 'pull_request', 'required_status_checks'):
+        assert f'`{rule}`' in checklist
+    risks = HANDOFF[HANDOFF.index('#### Where the secrets live, and what that risks'):HANDOFF.index('### Rotating or revoking')]
+    assert 'The `main` ruleset from 6a' in risks and 'does not require a second person' in risks
