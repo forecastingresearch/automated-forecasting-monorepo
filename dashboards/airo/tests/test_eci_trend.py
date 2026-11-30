@@ -72,7 +72,43 @@ def test_changed_upstream_is_flagged_not_adopted(monkeypatch, runtime):
     monkeypatch.setattr(trend, 'check_upstream', lambda: {'commit': 'a' * 40, 'reviewRequired': True})
     status = trend.refresh(check_only=True)
     assert status['problems'] == ['Upstream code changed; review required']
+    assert status['upstream']['reviewRequired'] is True
     assert not trend.CACHE.exists()
+    runtime.assert_not_called()
+    assert 'alerted' not in status
+
+
+def test_upstream_change_alone_never_alerts_however_often_upstream_commits(monkeypatch, runtime):
+    for commit in ('a' * 40, 'b' * 40, 'c' * 40):
+        monkeypatch.setattr(trend, 'check_upstream', lambda c=commit: {'commit': c, 'reviewRequired': True})
+        trend.refresh(check_only=True)
+    runtime.assert_not_called()
+
+
+def test_notice_from_before_this_rule_is_cleared_without_alerting(monkeypatch, runtime):
+    trend.STATUS.write_text(json.dumps({'problems': [trend.REVIEW], 'alerted': trend.REVIEW + 'a' * 40}))
+    monkeypatch.setattr(trend, 'check_upstream', lambda: {'commit': 'b' * 40, 'reviewRequired': True})
+    status = trend.refresh(check_only=True)
+    runtime.assert_not_called()
+    assert 'alerted' not in status
+
+
+def test_failed_refresh_still_alerts_once_while_upstream_keeps_changing(monkeypatch, runtime):
+    monkeypatch.setattr(trend.eci, 'latest', Mock(side_effect=ValueError('bad data')))
+    for day, commit in ((25, 'a' * 40), (26, 'b' * 40)):
+        monkeypatch.setattr(trend, 'check_upstream', lambda c=commit: {'commit': c, 'reviewRequired': True})
+        status = trend.refresh(today=date(2026, 11, day))
+    trend.refresh(check_only=True, today=date(2026, 11, 27))
+    assert trend.REVIEW in status['problems']
+    runtime.assert_called_once_with('airo', 'ECI trend needs attention',
+                                    'Projection refresh failed; retaining last good curve', severity='notice')
+
+
+def test_failed_upstream_check_alerts_once(monkeypatch, runtime):
+    monkeypatch.setattr(trend, 'check_upstream', Mock(side_effect=OSError('offline')))
+    trend.refresh(check_only=True)
+    status = trend.refresh(check_only=True)
+    assert status['problems'] == ['Upstream check failed']
     runtime.assert_called_once()
 
 

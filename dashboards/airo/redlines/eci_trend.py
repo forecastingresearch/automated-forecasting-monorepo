@@ -25,6 +25,7 @@ CACHE = REPO_ROOT / 'data/eci_trend_current.json'
 STATUS = REPO_ROOT / 'data/eci_trend_status.json'
 LEGACY = REPO_ROOT / 'data/eci_trend_2026-09-10.json'
 MAX_AGE_DAYS = 7
+REVIEW = 'Upstream code changed; review required'
 
 
 def write_json(path, value):
@@ -150,7 +151,10 @@ def _refresh(*, check_only=False, today=None):
     """Record failures, keep last good curve, and explicitly alert degradation.
 
     A changed upstream is *not* executed or adopted. Reviewed calculation can
-    continue on fresh Epoch data while the upstream update awaits review.
+    continue on fresh Epoch data while the upstream update awaits review, so
+    the change is recorded in the status file and never alerted: nothing here
+    runs upstream code, and upstream commits many times a day. Alerts are for
+    what degrades the published curve (a failed refresh) or blinds this check.
     """
     from fri_forecaster import alert
     today = today or datetime.now(timezone.utc).date()
@@ -163,7 +167,7 @@ def _refresh(*, check_only=False, today=None):
         status['checkedAt'] = today.isoformat()
         status.pop('checkError', None)
         if status['upstream']['reviewRequired']:
-            problems.append('Upstream code changed; review required')
+            problems.append(REVIEW)
     except Exception as exc:
         status['checkError'] = type(exc).__name__
         problems.append('Upstream check failed')
@@ -182,12 +186,15 @@ def _refresh(*, check_only=False, today=None):
     elif status.get('refreshError'):
         problems.append('Projection refresh remains failed')
     status['problems'] = problems
-    fingerprint = '|'.join(problems) + (status.get('upstream', {}).get('commit', '') if problems else '')
-    if problems and (fingerprint != old.get('alerted') or not old.get('alerted')):
-        sent = alert.send('airo', 'ECI trend needs attention', '; '.join(problems), severity='notice')
+    failures = [p for p in problems if p != REVIEW]
+    # One notice per failure episode, whatever upstream commits meanwhile and
+    # whichever run (publication or daily check) words the same failure next.
+    fingerprint = '|'.join(k for k in ('checkError', 'refreshError') if status.get(k))
+    if failures and fingerprint != old.get('alerted'):
+        sent = alert.send('airo', 'ECI trend needs attention', '; '.join(failures), severity='notice')
         if sent:
             status['alerted'] = fingerprint
-    elif not problems:
+    elif not failures:
         status.pop('alerted', None)
     write_json(STATUS, status)
     print(json.dumps(status, sort_keys=True))

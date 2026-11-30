@@ -308,7 +308,11 @@ successful ForecastBench job.
 `eci-upstream` checks Peter Wildeford's upstream repository daily at 11:30 UTC.
 It compares the projection source with the reviewed SHA-256 pinned in
 `redlines/eci_trend.py`; data-only commits do not require approval, but source
-changes trigger a notice and require review. No upstream Python is executed.
+changes require review. No upstream Python is executed, so a source change
+cannot break the projection: it is recorded in `eci_trend_status.json`
+(`upstream.reviewRequired`, and in `problems`) and in the job's log, and sends
+no alert. Alerts are kept for a failed refresh and for a check that could not
+run.
 
 Every AIRO **data publication** calls `python -m redlines.eci_trend` after
 instrument validation and before building the site. This includes scheduled
