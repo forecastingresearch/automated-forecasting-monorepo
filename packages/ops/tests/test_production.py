@@ -967,3 +967,76 @@ def test_eci_refresh_cache_survives_data_deployment(runtime, monkeypatch):
     monkeypatch.setattr(runtime, 'build_data', build)
     runtime.deploy(publish_data=True)
     assert json.loads((runtime.state / 'data/eci_trend_current.json').read_text()) == {'vintage': 'new'}
+
+
+def tree(root):
+    return sorted((str(path.relative_to(root)), path.stat().st_mtime_ns) for path in root.rglob('*')
+                  if 'pins' not in path.parts)
+
+
+@pytest.mark.parametrize('dry_run', [False, True])
+def test_probe_runs_the_panel_check_in_the_live_release_without_locks_receipts_or_writes(runtime, monkeypatch, dry_run):
+    live = release(runtime, 'live')
+    runtime.current.symlink_to(live)
+    before, seen = tree(runtime.root), {}
+
+    def check(argv, **kw):
+        seen.update(argv=argv, **kw)
+        return subprocess.CompletedProcess(argv, 0)
+    monkeypatch.setattr(p.subprocess, 'run', check)
+    # Another process holds every lock a forecast or deploy takes; the probe must not wait for any.
+    script = ('import fcntl, sys, time\nfor name in sys.argv[1:]:\n    fcntl.flock(open(name, "a"), fcntl.LOCK_EX)\n'
+              'print("held", flush=True)\ntime.sleep(60)\n')
+    holder = subprocess.Popen([sys.executable, '-c', script, str(runtime.root / 'operation.lock'),
+                               str(runtime.queue_authority() / 'worker-forecast.lock'), str(runtime.root / 'deploy.lock')],
+                              stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline() == 'held\n'
+        before = tree(runtime.root)
+        assert runtime.probe_panel(dry_run) is True
+    finally:
+        holder.kill()
+        holder.wait()
+    code = live / 'code'
+    assert seen['argv'] == [str(code / '.venv/bin/python'), '-m', 'redlines.autoreg', '--check', *(['--dry-run'] if dry_run else [])]
+    assert seen['cwd'] == code / p.AIRO and seen['env']['FORECASTER_ENV_FILE'] == str(runtime.home / '.config/fri-forecaster/env')
+    assert len(seen['pass_fds']) == 1 and not runtime.pinned(live)   # pinned while it ran, released after
+    assert 'stdout' not in seen and 'check' not in seen              # the JSON line goes straight to the caller
+    assert tree(runtime.root) == before and not list((runtime.root / 'runs').iterdir())
+
+
+def test_probe_reports_an_unseatable_panel_by_exit_status_and_never_pages(runtime, monkeypatch):
+    runtime.current.symlink_to(release(runtime, 'live'))
+    monkeypatch.setattr(p.subprocess, 'run', lambda argv, **kw: subprocess.CompletedProcess(argv, 1))
+    monkeypatch.setattr(runtime, 'alert', lambda *a, **kw: pytest.fail('a probe must not page'))
+    assert runtime.probe_panel() is False
+
+
+def test_probe_from_another_dashboard_checks_the_primary_installations_panel(runtime, tmp_path, monkeypatch):
+    live = release(runtime, 'live')
+    runtime.current.symlink_to(live)
+    config = tmp_path / 'airo.json'
+    p.write_json(config, runtime.config)
+    rsi = p.Runtime({'root': str(tmp_path / 'rsi'), 'path': '/usr/bin:/bin', 'socket': str(tmp_path / 'rsi.sock'),
+                     'dashboard': 'rsi', 'panel_runtime_config': str(config)})
+    seen = {}
+    monkeypatch.setattr(p.subprocess, 'run', lambda argv, **kw: seen.update(argv=argv, **kw) or subprocess.CompletedProcess(argv, 0))
+    assert rsi.probe_panel() is True
+    assert seen['cwd'] == live / 'code' / p.AIRO and seen['env']['HOME'] == str(runtime.home)
+
+
+def test_probe_is_a_launcher_command_and_dry_run_belongs_to_it_alone(runtime, monkeypatch, tmp_path, capsys):
+    config = tmp_path / 'runtime.json'
+    p.write_json(config, runtime.config)
+    calls = []
+    monkeypatch.setattr(p.Runtime, 'probe_panel', lambda self, dry_run=False: calls.append(dry_run) or not dry_run)
+    for argv, code in ((['probe'], 0), (['probe', '--dry-run'], 1)):
+        monkeypatch.setattr(sys, 'argv', ['production.py', '--config', str(config), *argv])
+        with pytest.raises(SystemExit) as stop:
+            p.main()
+        assert stop.value.code == code
+    assert calls == [False, True]
+    monkeypatch.setattr(sys, 'argv', ['production.py', '--config', str(config), 'status', '--dry-run'])
+    with pytest.raises(SystemExit) as stop:
+        p.main()
+    assert stop.value.code == 2 and '--dry-run applies to probe' in capsys.readouterr().err

@@ -152,3 +152,140 @@ def test_registry_reads_the_record(tmp_path, monkeypatch):
     # A hand row for the same model wins.
     out.write_text(json.dumps([dict(json.loads(out.read_text())[0], epoch_name="GPT-6 Astra")]))
     assert not [m for m in registry._build_models(out) if m.get("auto")]
+
+
+# ── the check: today's index, probed, nothing recorded ──────────────────────
+def _check(tmp_path, index, **kw):
+    """check() against a fake index download; -> (report, skipped, the probes made)."""
+    fetched, probed = [], []
+
+    def fetch(today, snapshot_dir):
+        assert snapshot_dir != eci.SNAPSHOT_DIR
+        fetched.append(snapshot_dir)
+        return _snapshot(snapshot_dir, index)[1]
+    kw.setdefault("lister", lambda p: ["gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gemini-4-neon"])
+    kw.setdefault("prober", lambda i: probed.append(i) or {"ok": True, "effort": "xhigh"})
+    kw.setdefault("held", lambda provider: True)
+    report, skipped, _ = autoreg.check(today=date(2026, 10, 7), fetch=fetch, path=tmp_path / "auto_models.json", **kw)
+    assert len(fetched) == 1 and not fetched[0].exists()      # the download is gone with its directory
+    return report, skipped, probed
+
+
+def _data_files():
+    return sorted((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in eci.SNAPSHOT_DIR.iterdir())
+
+
+def test_check_probes_a_new_panel_model_and_records_nothing(tmp_path):
+    before = _data_files()
+    report, skipped, probed = _check(tmp_path, INDEX)
+    assert report == {"ok": True, "dry_run": False, "snapshot": "2026-10-07",
+                      "panel": ["Claude Opus 5.5", "GPT-6 Astra", "GPT-6.1 Sol", "Claude Sonnet 5.5"],
+                      "new": [{"model": "GPT-6.1 Sol", "id": "openai/responses/gpt-6.1-sol"}],
+                      "omitted": [], "errors": []}
+    assert probed == ["openai/responses/gpt-6.1-sol"] and skipped == []
+    # No row, no snapshot: the scheduled run still finds the model new and pages the change itself.
+    assert not (tmp_path / "auto_models.json").exists() and _data_files() == before
+
+
+def test_check_leaves_an_existing_record_byte_for_byte(tmp_path):
+    record = tmp_path / "auto_models.json"
+    record.write_text('[{"epoch_name": "Somebody Else 1", "key": "else-1", "family": "else", "color": "#c0399b"}]')
+    before = (record.read_bytes(), record.stat().st_mtime_ns)
+    report, _, probed = _check(tmp_path, INDEX)
+    assert report["ok"] and probed and (record.read_bytes(), record.stat().st_mtime_ns) == before
+
+
+def test_check_dry_run_matches_the_id_and_calls_no_model(tmp_path):
+    report, _, probed = _check(tmp_path, INDEX, dry_run=True, prober=lambda i: pytest.fail("a dry run must not call a model"))
+    assert report["ok"] and report["dry_run"] and probed == []
+    assert report["new"] == [{"model": "GPT-6.1 Sol", "id": "openai/responses/gpt-6.1-sol"}]
+
+
+@pytest.mark.parametrize("kw, reason", [
+    (dict(prober=lambda i: {"ok": False, "error": "BadRequestError: key sk-secret refused at /srv/private"}), "probe_failed"),
+    (dict(lister=lambda p: ["gpt-6.1-sol-mini", "gpt-6.1-sol-nano"]), "no_match"),
+    (dict(lister=lambda p: (_ for _ in ()).throw(OSError("https://internal.example refused sk-secret"))), "list_failed"),
+])
+def test_check_fails_with_a_reason_code_when_a_keyed_model_above_the_cut_gets_no_row(tmp_path, kw, reason):
+    report, skipped, _ = _check(tmp_path, INDEX, **kw)
+    assert report["ok"] is False and report["errors"] == [{"model": "GPT-6.1 Sol", "reason": reason}]
+    assert reason in autoreg.REASONS and skipped[0][1].code == reason
+    # The next runnable model is named in its place, as select() would seat it; the run itself would stop.
+    assert report["panel"] == ["Claude Opus 5.5", "GPT-6 Astra", "Claude Sonnet 5.5", "Claude Fable 5.1"]
+    assert "secret" not in json.dumps(report) and "/srv" not in json.dumps(report) and "internal" not in json.dumps(report)
+    assert not (tmp_path / "auto_models.json").exists()
+
+
+def test_check_fails_as_the_run_would_when_a_rowless_model_above_the_cut_is_in_a_seated_family(tmp_path):
+    """resolve() passes over a rowless model whose family holds a seat -- no
+    row, no probe, not in `skipped` -- but the run's own rule
+    (fri_forecaster.panel.unseated) refuses the panel for it. The check's
+    verdict is that rule's, so it cannot be green for a run that would stop."""
+    from fri_forecaster import panel
+    index = INDEX[:1] + [("Claude Opus 5.4", 166.9, "Anthropic")] + INDEX[1:]   # below Opus 5.5, above the cut
+    report, skipped, probed = _check(tmp_path, index, lister=lambda p: [
+        "gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "claude-opus-5-4"])
+    assert "Claude Opus 5.4" not in [name for name, _ in skipped] and "anthropic/claude-opus-5-4" not in probed
+    assert report["ok"] is False
+    assert report["errors"] == [{"model": "Claude Opus 5.4", "reason": "family_seated"}]
+    assert "family_seated" in autoreg.REASONS
+    # The same question put to the rule itself, on the same index and rows.
+    ranked = eci.ranked(_snapshot(tmp_path, index)[1])
+    rows = [*registry.MODELS, {"epoch_name": "GPT-6.1 Sol", "family": "gpt-sol"}]
+    problems, _ = panel.unseated(ranked, rows, registry.PANEL_K, "s", held=lambda provider: True)
+    assert len(problems) == 1 and problems[0].startswith("Claude Opus 5.4 is in the top 4 ")
+    # With its lab's key not held the run leaves it out and goes ahead, and so does the check.
+    report, _, _ = _check(tmp_path, index, held=lambda provider: provider != "anthropic")
+    assert report["ok"] is True and "Claude Opus 5.4" in report["omitted"] and report["errors"] == []
+
+
+def test_check_verdict_is_the_runs_own_rule_whatever_it_says(tmp_path, monkeypatch):
+    from fri_forecaster import panel
+    monkeypatch.setattr(panel, "unseated", lambda *a, **kw: (["only 3 of the top 4 in s are models the registry can run; the panel is short"], []))
+    report, _, _ = _check(tmp_path, INDEX)
+    assert report["ok"] is False and report["errors"] == []
+    monkeypatch.setattr(panel, "unseated", lambda *a, **kw: ([], []))
+    report, _, _ = _check(tmp_path, INDEX, prober=lambda i: {"ok": False, "error": "x"})
+    assert report["ok"] is True and report["errors"] == []
+
+
+def test_check_omits_a_model_whose_labs_key_is_not_held_as_the_run_does(tmp_path):
+    index = INDEX[:2] + [("Mystery 1", 166.2, "Nobody Labs"), ("Gemini 4 Neon", 166.1, "Google DeepMind")] + INDEX[3:]
+
+    def lister(provider):
+        raise RuntimeError(f"{provider['key']} is not set")
+    report, skipped, probed = _check(tmp_path, index, lister=lister, held=lambda provider: provider != "google")
+    assert report["ok"] is True and report["errors"] == [] and probed == []
+    assert report["omitted"] == ["Mystery 1", "Gemini 4 Neon"] and [why.code for _, why in skipped] == ["no_provider", "list_failed"]
+    assert report["panel"] == ["Claude Opus 5.5", "GPT-6 Astra", "Claude Sonnet 5.5", "Claude Fable 5.1"]
+
+
+def test_check_prints_one_json_line_and_keeps_the_providers_words_on_stderr(monkeypatch, capsys):
+    from redlines import llm
+    monkeypatch.setattr(llm, "load_keys", lambda: [])
+    why = autoreg.Skipped("probe_failed", "gemini/gemini-4-neon failed the probe: BadRequestError sk-secret")
+    seen = []
+
+    def check(dry_run=False):
+        seen.append(dry_run)
+        return ({"ok": False, "errors": [{"model": "Gemini 4 Neon", "reason": why.code}]}, [("Gemini 4 Neon", why)],
+                ["Gemini 4 Neon is in the top 4 and cannot be run"])
+    monkeypatch.setattr(autoreg, "check", check)
+    assert autoreg.main(["--check"]) == 1 and autoreg.main(["--check", "--dry-run"]) == 1 and seen == [False, True]
+    out = capsys.readouterr()
+    lines = out.out.splitlines()
+    assert len(lines) == 2 and json.loads(lines[0]) == {"probe": {"ok": False, "errors": [{"model": "Gemini 4 Neon", "reason": "probe_failed"}]}}
+    assert "sk-secret" in out.err and "sk-secret" not in out.out
+    assert "the run would stop: Gemini 4 Neon is in the top 4" in out.err and "would stop" not in out.out
+    monkeypatch.setattr(autoreg, "check", lambda dry_run=False: ({"ok": True}, [], []))
+    assert autoreg.main(["--check"]) == 0
+
+
+def test_the_reason_codes_are_the_ones_the_gate_and_the_workflow_accept():
+    import importlib.util
+    ops = autoreg.REPO_ROOT.parents[1] / "packages" / "ops"
+    for name in ("deploy_gate", "gate_result"):
+        spec = importlib.util.spec_from_file_location(name, ops / f"{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        assert module.PROBE_REASONS == autoreg.REASONS

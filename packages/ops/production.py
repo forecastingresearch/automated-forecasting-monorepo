@@ -603,6 +603,23 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         return baseline
 
 
+    def probe_panel(self, dry_run=False):
+        """Can the next run's panel be called? One JSON line on stdout (redlines.autoreg --check).
+
+        The panel is AIRO's, whichever dashboard asks. Takes no lock and writes
+        no receipt, data or site, so it may run beside a forecast; a model the
+        index has newly ranked into the panel gets one short paid call unless
+        `dry_run`. Never pages: the caller reads the result.
+        """
+        primary = self.panel_runtime or self
+        release = primary.current.resolve(strict=True)
+        code = release / 'code'
+        with primary.pin(release) as pin:
+            done = subprocess.run([str(code / '.venv/bin/python'), '-m', 'redlines.autoreg', '--check',
+                                   *(['--dry-run'] if dry_run else [])], cwd=code / AIRO,
+                                  env=primary.environment(code, primary.root / 'tmp'), pass_fds=[pin])
+        return done.returncode == 0
+
     def probe(self, release):
         """Check the actual serving process sees the newly selected release."""
         connection = http.client.HTTPConnection('localhost', timeout=10)
@@ -1645,7 +1662,7 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', default=os.environ.get('AIRO_RUNTIME_CONFIG', str(Path.home() / '.config/airo/runtime.json')))
-    parser.add_argument('command', choices=['deploy', 'rollback', 'status', 'tick', 'worker', 'serve', 'smoke', 'prune', 'storage', 'build-release',
+    parser.add_argument('command', choices=['deploy', 'rollback', 'status', 'tick', 'worker', 'serve', 'smoke', 'probe', 'prune', 'storage', 'build-release',
                                             'configure-forecastbench', 'forecastbench-status', 'check-forecastbench-upload', 'run-dashboard', 'republish',
                                             'doctor', 'refresh'])
     parser.add_argument('--upload-prefix', help='configure-forecastbench: gs://bucket/team-prefix/binary; key JSON on stdin')
@@ -1663,6 +1680,7 @@ def main():
     publication.add_argument('--publish-data', action='store_true', help='Rebuild and validate forecast data as part of deployment; never launches forecast jobs')
     parser.add_argument('--run-id', help='unique durable receipt ID (required for a paid manual run)')
     parser.add_argument('--verify', action='store_true', help='refresh: require verification of the served publication')
+    parser.add_argument('--dry-run', action='store_true', help='probe: match new panel models to API ids without calling them')
     parser.add_argument('--retry', metavar='RUN_ID', help='refresh: retry publication of a failed verified-refresh candidate')
     args = parser.parse_args()
     config = json.loads(Path(args.config).read_text())
@@ -1675,6 +1693,8 @@ def main():
     if args.command != 'refresh' and (args.verify or args.retry):
         parser.error('--verify and --retry apply to EEAI refresh')
     read_only = config.get('dashboard') == 'eeai' and args.command in ('doctor', 'status')
+    if args.dry_run and args.command != 'probe':
+        parser.error('--dry-run applies to probe')
     if args.once and args.command != 'worker':
         parser.error('--once applies to worker')
     if (args.command == 'worker') != bool(args.lane):
@@ -1705,6 +1725,7 @@ def main():
     elif args.command == 'check-forecastbench-upload': runtime.check_forecastbench_upload(args.due)
     elif args.command == 'forecastbench-status': runtime.forecastbench_status(args.due, args.history)
     elif args.command == 'doctor': raise SystemExit(0 if runtime.doctor() else 1)
+    elif args.command == 'probe': raise SystemExit(0 if runtime.probe_panel(args.dry_run) else 1)
     elif args.command == 'refresh':
         try:
             ok = runtime.refresh(args.run_id, args.retry)

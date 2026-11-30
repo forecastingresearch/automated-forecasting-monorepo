@@ -32,6 +32,7 @@ GATE_COMMANDS = [
     'deploy eeai --wait',
     'smoke airo --run-id gate-install',
     'smoke rsi --run-id A_b-9',
+    *(f'probe {name}{flag}' for name in ('airo', 'eeai', 'rsi') for flag in ('', ' --dry-run')),
 ]
 REFUSED = [
     [],
@@ -61,6 +62,13 @@ REFUSED = [
     ['airo', 'smoke', '--run-id', '-x'],
     ['airo', 'smoke', '--run-id', 'a b'],
     ['airo', 'smoke', '--run-id', 'ok', '--lane', 'forecast'],
+    ['airo', 'probe', '--dry-run', '--dry-run'],
+    ['airo', 'probe', '--run-id', 'x'],
+    ['airo', 'probe', '--check'],
+    ['airo', 'probe', 'gemini-4-neon'],
+    ['all', 'probe'],
+    ['airo', 'status', '--dry-run'],
+    ['airo', 'deploy', '--dry-run'],
     ['--machine=other', 'status'],
     ['airo', '--uid=root'],
 ]
@@ -261,7 +269,7 @@ def test_runbook_installs_the_bridge_with_one_sudo_rule_and_a_dedicated_account(
     # The pre-key check uses the read-only command only.
     check = section[section.index('**Check it before any key exists**'):]
     commands = re.findall(r'^sudo -u dashboard-gate .*$', check, re.M)
-    assert len(commands) == 4 and not any(re.search(r'\b(deploy|rollback|republish|smoke)\b', line) for line in commands)
+    assert len(commands) == 4 and not any(re.search(r'\b(deploy|rollback|republish|smoke|probe)\b', line) for line in commands)
     # sshd that ships masked: host keys first, and the socket unit stays off.
     step0 = text[text.index('**0c.'):text.index('**0d.')]
     assert step0.index('sudo ssh-keygen -A') < step0.index('sudo systemctl unmask ssh.service')

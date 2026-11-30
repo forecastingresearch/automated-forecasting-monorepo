@@ -15,13 +15,15 @@ parses that string itself. Nothing is ever given to a shell. It accepts only:
     rollback <airo|eeai|rsi>
     republish <airo|eeai|rsi>
     smoke    <airo|eeai|rsi> --run-id <safe-id>
+    probe    <airo|eeai|rsi> [--dry-run]
 
 and runs `dashboardctl DASHBOARD COMMAND [OPTIONS]` as an argument list.
 `status all` prints one JSON object keyed by dashboard.
 
 The client's log may be public, so only `status` JSON is passed through. For
 every other command the launcher's output stays on the server: the client gets
-one JSON line with allow-listed fields (exit code, release name, commit), and
+one JSON line with allow-listed fields (exit code, release name, commit; for
+`probe`, model names, API ids and reason codes), and
 on failure the last lines of the output go to the system log under the tag
 `dashboard-gate`. A failed `status` likewise returns its exit code only. The
 launcher runs in its own session and writes to a temporary file, so a dropped
@@ -46,7 +48,7 @@ import syslog
 import tempfile
 
 DASHBOARDS = ('airo', 'eeai', 'rsi')
-VERBS = ('status', 'deploy', 'rollback', 'republish', 'smoke')
+VERBS = ('status', 'deploy', 'rollback', 'republish', 'smoke', 'probe')
 DASHBOARDCTL = '/usr/local/bin/dashboardctl'
 MAX_COMMAND = 256
 # Everything a permitted command can contain. Quotes, `;`, `|`, `&`, `$`,
@@ -55,12 +57,18 @@ SAFE = re.compile(r'[A-Za-z0-9_-]+( [A-Za-z0-9_-]+)*')
 COMMIT = re.compile(r'[0-9a-f]{40}')
 RUN_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
 RELEASE = re.compile(r'\d{8}T\d{6}-[0-9a-f]{12}')
+# A probe's summary: Epoch's model names, provider API ids, a date and reason codes.
+MODEL_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,63}')
+MODEL_ID = re.compile(r'[a-z0-9][A-Za-z0-9._/-]{0,95}')
+SNAPSHOT = re.compile(r'\d{4}-\d{2}-\d{2}')
+PROBE_REASONS = ('no_provider', 'list_failed', 'no_match', 'id_taken', 'probe_failed', 'family_seated')
+PROBE_ITEMS, UNNAMED = 8, '(unnamed)'
 # What a failure leaves in the system log: the end of the launcher's output.
 TAIL_LINES, TAIL_WIDTH = 30, 400
 MAX_OUTPUT = 1 << 20   # bytes of output read back to find the receipt and the tail
 USAGE = 'permitted: status <dashboard|all> | deploy <dashboard> [--commit SHA] ' \
         '[--publish-data | --keep-publication] [--wait] | rollback <dashboard> | ' \
-        'republish <dashboard> | smoke <dashboard> --run-id ID'
+        'republish <dashboard> | smoke <dashboard> --run-id ID | probe <dashboard> [--dry-run]'
 
 
 class Rejected(ValueError):
@@ -101,7 +109,7 @@ def parse(command, *, allow=VERBS, dashboards=DASHBOARDS):
     values = {}
     switches = set()
     takes_value = {'deploy': {'--commit'}, 'smoke': {'--run-id'}}.get(verb, set())
-    takes_none = {'deploy': {'--publish-data', '--keep-publication', '--wait'}}.get(verb, set())
+    takes_none = {'deploy': {'--publish-data', '--keep-publication', '--wait'}, 'probe': {'--dry-run'}}.get(verb, set())
     position = 0
     while position < len(flags):
         flag = flags[position]
@@ -136,6 +144,8 @@ def parse(command, *, allow=VERBS, dashboards=DASHBOARDS):
         if not RUN_ID.fullmatch(values['--run-id']):
             raise Rejected('--run-id takes 1-64 letters, digits, "_" or "-", starting with a letter or digit')
         options += ['--run-id', values['--run-id']]
+    if '--dry-run' in switches:
+        options.append('--dry-run')
     return verb, targets, options
 
 
@@ -181,7 +191,17 @@ def audit_tail(label, text):
 def result(verb, dashboard, returncode, text):
     """The one line a client sees for a command other than status: allow-listed fields only."""
     summary = {'gate': verb, 'dashboard': dashboard, 'ok': returncode == 0, 'exit': returncode}
-    if returncode == 0:
+    if verb == 'probe':
+        # A probe that finds a model it cannot call exits 1 and still says which.
+        for line in reversed((text or '').splitlines()):
+            try:
+                report = probe_report(json.loads(line).get('probe'))
+            except (ValueError, AttributeError):
+                continue
+            if report:
+                summary['probe'] = report
+                break
+    elif returncode == 0:
         for line in reversed((text or '').splitlines()):
             try:
                 receipt = json.loads(line)
@@ -198,6 +218,34 @@ def result(verb, dashboard, returncode, text):
                     summary['verified'] = True
                 break
     return summary
+
+
+def probe_report(data):
+    """A probe's summary reduced to what a public log may carry: booleans, a
+    date, model names and API ids of plain characters, and known reason codes."""
+    if not isinstance(data, dict):
+        return None
+
+    def names(key):
+        items = data.get(key) if isinstance(data.get(key), list) else []
+        return [item if isinstance(item, str) and MODEL_NAME.fullmatch(item) else UNNAMED for item in items[:PROBE_ITEMS]]
+
+    def rows(key, field, allowed):
+        items = data.get(key) if isinstance(data.get(key), list) else []
+        found = []
+        for item in items[:PROBE_ITEMS]:
+            item = item if isinstance(item, dict) else {}
+            model, value = item.get('model'), item.get(field)
+            found.append({'model': model if isinstance(model, str) and MODEL_NAME.fullmatch(model) else UNNAMED,
+                          field: value if isinstance(value, str) and allowed(value) else 'other'})
+        return found
+
+    report = {'ok': data.get('ok') is True, 'dry_run': data.get('dry_run') is True,
+              'panel': names('panel'), 'new': rows('new', 'id', MODEL_ID.fullmatch),
+              'omitted': names('omitted'), 'errors': rows('errors', 'reason', PROBE_REASONS.__contains__)}
+    if isinstance(data.get('snapshot'), str) and SNAPSHOT.fullmatch(data['snapshot']):
+        report['snapshot'] = data['snapshot']
+    return report
 
 
 def csv(choices):
