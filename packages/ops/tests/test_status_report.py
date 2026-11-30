@@ -31,7 +31,7 @@ def test_healthy_dashboards_pass_and_write_no_alert(tmp_path):
     alert = tmp_path / 'alert.json'
     code, text = run({'airo': healthy(), 'eeai': healthy(), 'rsi': healthy()}, '--alert', str(alert))
     assert code == 0
-    assert '| airo | `aaaaaaaaaaaa` | yes | 40.0 GiB | none |' in text
+    assert '| airo | ? | `aaaaaaaaaaaa` | `aaaaaaaaaaaa` | yes | 40.0 GiB | none |' in text
     assert 'no failed' in text and not alert.exists()
 
 
@@ -66,7 +66,7 @@ def test_window_is_configurable():
 
 def test_unreadable_dashboard_or_low_storage_alerts():
     code, text = run({'airo': healthy(), 'eeai': {'error': 'status exited 1', 'stderr': 'secret-looking text'}})
-    assert code == 1 and 'status unavailable' in text and 'secret-looking' not in text
+    assert code == 1 and 'status unavailable**: status exited 1 |' in text and 'secret-looking' not in text
     low = healthy(storage={'free_bytes': 1024 ** 3, 'used_percent': 97.0, 'healthy': False})
     code, text = run({'rsi': low})
     assert code == 1 and '**low**' in text
@@ -74,7 +74,7 @@ def test_unreadable_dashboard_or_low_storage_alerts():
 
 def test_single_dashboard_and_garbage_input():
     code, text = run(healthy(release={'frontend_commit': 'b' * 40}), '--dashboard', 'eeai')
-    assert code == 0 and '| eeai | `bbbbbbbbbbbb` |' in text
+    assert code == 0 and '| eeai | ? | ? | `bbbbbbbbbbbb` |' in text
     assert run('Permission denied (publickey).', '--dashboard', 'eeai')[0] == 1
     assert run('[]')[0] == 1
 
@@ -86,3 +86,56 @@ def test_verify_only_fails_on_wrong_commit_or_unreadable_status_but_not_on_old_r
     code, text = run(failed, '--dashboard', 'airo', '--verify-only', '--expect-commit', 'c' * 40)
     assert code == 1 and 'expected cccccccccccc' in text
     assert run('ssh: connect to host timed out', '--dashboard', 'airo', '--verify-only')[0] == 1
+
+
+def test_error_text_from_the_server_is_never_repeated():
+    """The summary is public: only the gate's own exit-code message may appear."""
+    leaky = {'error': 'Traceback: /srv/private/path FileNotFoundError', 'stderr': 'operator@host: denied'}
+    code, text = run({'airo': leaky, 'rsi': healthy()})
+    assert code == 1 and '**status unavailable**: unreadable status' in text
+    for private in ('/srv/private', 'Traceback', 'operator@host'):
+        assert private not in text
+    code, text = run(leaky, '--dashboard', 'airo', '--verify-only')
+    assert code == 1 and '/srv/private' not in text and 'operator@host' not in text
+
+
+def release(mode='frontend', code='b' * 40, frontend=None, **extra):
+    """Release metadata as production.py's prepare_release writes it."""
+    return {'dashboard': 'airo', 'release': '20261201T150000-' + code[:12], 'commit': code, 'publication': mode,
+            'publication_commit': frontend or code, 'frontend_commit': frontend or code, **extra}
+
+
+def test_keep_publication_deploy_verifies_against_the_code_commit_not_the_retained_frontend():
+    kept = healthy(release=release('preserved', code='b' * 40, frontend='a' * 40))
+    code, text = run(kept, '--dashboard', 'airo', '--verify-only', '--expect-commit', 'b' * 40)
+    assert code == 0 and 'expected' not in text
+    assert '| airo | `20261201T150000-bbbbbbbbbbbb` | `bbbbbbbbbbbb` | `aaaaaaaaaaaa` |' in text
+    # The retained frontend commit is not what was deployed.
+    code, text = run(kept, '--dashboard', 'airo', '--verify-only', '--expect-commit', 'a' * 40)
+    assert code == 1 and "code is bbbbbbbbbbbb, expected aaaaaaaaaaaa" in text
+
+
+def test_standard_and_publish_data_deploys_verify_against_the_code_commit():
+    for mode in ('frontend', 'rebuilt'):
+        status = healthy(release=release(mode))
+        assert run(status, '--dashboard', 'rsi', '--verify-only', '--expect-commit', 'b' * 40)[0] == 0
+        assert run(status, '--dashboard', 'rsi', '--verify-only', '--expect-commit', 'c' * 40)[0] == 1
+
+
+def test_eeai_status_after_a_refresh_still_verifies_against_the_code_commit():
+    # A scheduled refresh rewrites the publication fields; `commit` stays the deployed code.
+    status = healthy(release=release('rebuilt'), frontend_commit='b' * 40)
+    assert run(status, '--dashboard', 'eeai', '--verify-only', '--expect-commit', 'b' * 40)[0] == 0
+
+
+def test_expected_commit_fails_when_the_release_is_missing_or_has_no_code_commit():
+    for broken in (None, {}, {'frontend_commit': 'b' * 40}, {'commit': 'not-a-sha'}):
+        code, text = run(healthy(release=broken), '--dashboard', 'eeai', '--verify-only', '--expect-commit', 'b' * 40)
+        assert code == 1 and 'expected bbbbbbbbbbbb' in text
+
+
+def test_preserved_publication_without_a_frontend_commit_shows_unknown_not_the_code_commit():
+    imported = healthy(release={'release': '20261201T150000-bbbbbbbbbbbb', 'commit': 'b' * 40,
+                                'publication': 'preserved', 'publication_commit': None, 'frontend_commit': None})
+    code, text = run(imported, '--dashboard', 'eeai', '--verify-only', '--expect-commit', 'b' * 40)
+    assert code == 0 and '| `bbbbbbbbbbbb` | ? | yes |' in text

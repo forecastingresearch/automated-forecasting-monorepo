@@ -8,6 +8,10 @@
 # window, the job fails and, when DASHBOARD_OPS_SLACK_WEBHOOK is set, posts a
 # short alert. The window is longer than the schedule so a delayed run cannot
 # skip a failure; a failure can therefore be reported twice.
+#
+# This repository is public, and so are this log and summary: they show the
+# status table only (release and commits, jobs enabled, free disk, names and
+# times of problem runs). The raw status JSON and ssh output are never printed.
 name: dashboard-status
 
 on:
@@ -63,10 +67,11 @@ jobs:
         if: steps.configured.outputs.ready == 'true'
         run: |
           # A failed connection leaves status.json empty; the report flags that.
-          packages/ops/gate_ssh.sh status all > status.json || echo "::warning::status command exited $?"
+          packages/ops/gate_ssh.sh status all > "$RUNNER_TEMP/status.json" 2> /dev/null \
+            || echo "::warning::status command exited $?"
           set +e
           python3 packages/ops/status_report.py --since-hours "$SINCE_HOURS" --alert alert.json --link "$RUN_URL" \
-            < status.json > status.md
+            < "$RUNNER_TEMP/status.json" > status.md
           code=$?
           set -e
           cat status.md >> "$GITHUB_STEP_SUMMARY"

@@ -19,6 +19,14 @@ parses that string itself. Nothing is ever given to a shell. It accepts only:
 and runs `dashboardctl DASHBOARD COMMAND [OPTIONS]` as an argument list.
 `status all` prints one JSON object keyed by dashboard.
 
+The client's log may be public, so only `status` JSON is passed through. For
+every other command the launcher's output stays on the server: the client gets
+one JSON line with allow-listed fields (exit code, release name, commit), and
+on failure the last lines of the output go to the system log under the tag
+`dashboard-gate`. A failed `status` likewise returns its exit code only. The
+launcher runs in its own session and writes to a temporary file, so a dropped
+connection neither signals it nor breaks its output.
+
 Options of the gate itself come from `authorized_keys`, never from the client:
 
     --dashboardctl PATH   the launcher to run (default /usr/local/bin/dashboardctl)
@@ -35,6 +43,7 @@ import re
 import subprocess
 import sys
 import syslog
+import tempfile
 
 DASHBOARDS = ('airo', 'eeai', 'rsi')
 VERBS = ('status', 'deploy', 'rollback', 'republish', 'smoke')
@@ -45,6 +54,10 @@ MAX_COMMAND = 256
 SAFE = re.compile(r'[A-Za-z0-9_-]+( [A-Za-z0-9_-]+)*')
 COMMIT = re.compile(r'[0-9a-f]{40}')
 RUN_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
+RELEASE = re.compile(r'\d{8}T\d{6}-[0-9a-f]{12}')
+# What a failure leaves in the system log: the end of the launcher's output.
+TAIL_LINES, TAIL_WIDTH = 30, 400
+MAX_OUTPUT = 1 << 20   # bytes of output read back to find the receipt and the tail
 USAGE = 'permitted: status <dashboard|all> | deploy <dashboard> [--commit SHA] ' \
         '[--publish-data | --keep-publication] [--wait] | rollback <dashboard> | ' \
         'republish <dashboard> | smoke <dashboard> --run-id ID'
@@ -151,10 +164,40 @@ def status_all(dashboardctl, targets, run):
             report[name] = json.loads(done.stdout)
         except ValueError:
             failed = True
-            report[name] = {'error': f'status exited {done.returncode}',
-                            'stderr': (done.stderr or '').strip()[-2000:]}
+            # The exit code only: stderr holds server paths and stays in the system log.
+            report[name] = {'error': f'status exited {done.returncode}'}
+            audit_tail(f'status {name}', done.stderr)
     print(json.dumps(report, indent=2))
     return 1 if failed else 0
+
+
+def audit_tail(label, text):
+    """Log the end of a failed command's output, bounded, one line per entry."""
+    lines = [line for line in (text or '').splitlines() if line.strip()][-TAIL_LINES:]
+    for line in lines:
+        audit(f'OUTPUT {label}: {line[:TAIL_WIDTH]}')
+
+
+def result(verb, dashboard, returncode, text):
+    """The one line a client sees for a command other than status: allow-listed fields only."""
+    summary = {'gate': verb, 'dashboard': dashboard, 'ok': returncode == 0, 'exit': returncode}
+    if returncode == 0:
+        for line in reversed((text or '').splitlines()):
+            try:
+                receipt = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(receipt, dict):
+                continue
+            release = receipt.get('deployed') or receipt.get('rolled_back')
+            if isinstance(release, str) and RELEASE.fullmatch(release):
+                summary['release'] = release
+                if isinstance(receipt.get('commit'), str) and COMMIT.fullmatch(receipt['commit']):
+                    summary['commit'] = receipt['commit']
+                if receipt.get('verified') is True:
+                    summary['verified'] = True
+                break
+    return summary
 
 
 def csv(choices):
@@ -186,8 +229,32 @@ def main(argv=None, environ=None, run=subprocess.run):
     child = {key: value for key, value in environ.items() if key != 'SSH_ORIGINAL_COMMAND'}
     if len(targets) > 1:
         return status_all(settings.dashboardctl, targets, lambda *a, **k: run(*a, env=child, **k))
-    done = run(argv_for(settings.dashboardctl, verb, targets[0], options), stdin=subprocess.DEVNULL, env=child)
+    argv_ = argv_for(settings.dashboardctl, verb, targets[0], options)
+    if verb == 'status':
+        # The JSON goes to the client; stderr stays here.
+        done = run(argv_, stdin=subprocess.DEVNULL, env=child, stderr=subprocess.PIPE, text=True, errors='replace')
+        audit(f'FINISHED exit {done.returncode}: {command}')
+        if done.returncode:
+            audit_tail(command, done.stderr)
+            print(f'dashboard-gate: status failed (exit {done.returncode})', file=sys.stderr)
+        return done.returncode
+    # Its own session, writing to a file rather than to this process or the
+    # connection: losing the SSH session must not signal or block a deploy part-way.
+    with tempfile.TemporaryFile() as log:
+        done = run(argv_, stdin=subprocess.DEVNULL, env=child, stdout=log, stderr=subprocess.STDOUT,
+                   start_new_session=True)
+        log.seek(max(0, log.seek(0, os.SEEK_END) - MAX_OUTPUT))
+        output = log.read().decode('utf-8', 'replace')
     audit(f'FINISHED exit {done.returncode}: {command}')
+    if done.returncode:
+        audit_tail(command, output)
+    try:
+        print(json.dumps(result(verb, targets[0], done.returncode, output)), flush=True)
+        if done.returncode:
+            print(f'dashboard-gate: {verb} failed (exit {done.returncode}); the output is in the system log '
+                  'on the server (journalctl -t dashboard-gate)', file=sys.stderr)
+    except OSError:  # the client has gone; the outcome is in the system log
+        pass
     return done.returncode
 
 

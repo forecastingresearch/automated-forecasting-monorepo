@@ -25,6 +25,8 @@ class Recorder:
         assert not options.get('shell')
         self.calls.append(argv)
         self.options.append(options)
+        if hasattr(options.get('stdout'), 'write'):     # the gate's capture file
+            options['stdout'].write(self.stdout.encode())
         return subprocess.CompletedProcess(argv, self.returncode, self.stdout, self.stderr)
 
 
@@ -80,6 +82,14 @@ def test_status_all_reports_every_dashboard_and_fails_if_one_does():
     env = {'SSH_ORIGINAL_COMMAND': 'status all'}
     assert gate.main([], environ=env, run=each) == 1
     assert calls == [['/usr/local/bin/dashboardctl', name, 'status'] for name in ('airo', 'eeai', 'rsi')]
+
+
+def test_status_all_error_carries_the_exit_code_only_and_logs_stderr_on_the_server(capsys, quiet_audit):
+    code, _ = run('status all', returncode=1, stdout='', stderr='Traceback\n  File "/srv/private/production.py"\nboom')
+    out = capsys.readouterr()
+    assert code == 1 and json.loads(out.out) == {name: {'error': 'status exited 1'} for name in gate.DASHBOARDS}
+    assert '/srv/private' not in out.out + out.err
+    assert 'OUTPUT status airo:   File "/srv/private/production.py"' in quiet_audit
 
 
 def test_status_all_prints_one_json_object(capsys):
@@ -152,8 +162,80 @@ def test_gate_options_reject_unknown_verbs_and_dashboards():
 
 
 def test_decisions_are_audited(quiet_audit):
-    run('deploy airo', returncode=3)
+    run('deploy airo', returncode=3, stdout='')
     assert quiet_audit == ['ACCEPTED from 203.0.113.9: deploy airo', 'FINISHED exit 3: deploy airo']
+
+
+def test_single_status_passes_json_through_but_keeps_stderr_on_the_server(capsys, quiet_audit):
+    code, record = run('status airo', returncode=1, stderr='error: /srv/private/root missing')
+    assert code == 1 and record.options[0]['stderr'] == subprocess.PIPE and 'stdout' not in record.options[0]
+    assert '/srv/private' not in capsys.readouterr().err
+    assert 'OUTPUT status airo: error: /srv/private/root missing' in quiet_audit
+
+
+RELEASE = '20261201T150000-' + SHA[:12]
+
+
+def test_deploy_output_stays_on_the_server_and_the_client_gets_allow_listed_fields(capsys, quiet_audit):
+    receipt = {'deployed': RELEASE, 'commit': SHA, 'verified': True, 'public_url': 'https://private.example',
+               'frontend_commit': SHA, 'data_snapshot_sha256': 'f' * 64}
+    code, record = run(f'deploy eeai --commit {SHA} --wait',
+                       stdout='Cloning into /srv/private/releases/x\n' + json.dumps(receipt) + '\n')
+    out = capsys.readouterr()
+    assert code == 0 and out.err == ''
+    assert json.loads(out.out) == {'gate': 'deploy', 'dashboard': 'eeai', 'ok': True, 'exit': 0,
+                                   'release': RELEASE, 'commit': SHA, 'verified': True}
+    options = record.options[0]
+    assert hasattr(options['stdout'], 'fileno') and options['stderr'] == subprocess.STDOUT   # a file, not a pipe
+    assert options['start_new_session'] is True     # a dropped connection does not signal the deploy
+    assert not any(line.startswith('OUTPUT') for line in quiet_audit)
+
+
+def test_rollback_result_names_the_release(capsys):
+    run('rollback airo', stdout=json.dumps({'rolled_back': RELEASE}) + '\n')
+    assert json.loads(capsys.readouterr().out) == {'gate': 'rollback', 'dashboard': 'airo', 'ok': True, 'exit': 0,
+                                                   'release': RELEASE}
+
+
+def test_result_ignores_receipt_values_that_are_not_a_release_name_or_sha(capsys):
+    run('deploy airo', stdout=json.dumps({'deployed': '/srv/private/x', 'commit': 'user@host'}) + '\n')
+    assert json.loads(capsys.readouterr().out) == {'gate': 'deploy', 'dashboard': 'airo', 'ok': True, 'exit': 0}
+
+
+def test_failed_deploy_returns_only_the_exit_code_and_logs_a_bounded_tail(capsys, quiet_audit):
+    noise = '\n'.join(f'line {n} /srv/private/path ' + 'x' * 1000 for n in range(200))
+    code, _ = run('deploy airo', returncode=1, stdout=noise + '\nRuntimeError: Required checks have not passed\n')
+    out = capsys.readouterr()
+    assert code == 1
+    assert json.loads(out.out) == {'gate': 'deploy', 'dashboard': 'airo', 'ok': False, 'exit': 1}
+    assert 'journalctl -t dashboard-gate' in out.err
+    assert '/srv/private' not in out.out + out.err and 'RuntimeError' not in out.out + out.err
+    tail = [line for line in quiet_audit if line.startswith('OUTPUT deploy airo: ')]
+    assert len(tail) == gate.TAIL_LINES and tail[-1].endswith('RuntimeError: Required checks have not passed')
+    assert all(len(line) <= len('OUTPUT deploy airo: ') + gate.TAIL_WIDTH for line in tail)
+
+
+def test_a_deploy_outlives_its_connection(tmp_path):
+    """The client goes away and the session gets SIGHUP; the launcher still finishes and writes output."""
+    import os, signal, time
+    done = tmp_path / 'done'
+    launcher = tmp_path / 'dashboardctl'
+    launcher.write_text('#!/usr/bin/env python3\nimport sys, time\nfrom pathlib import Path\n'
+                        'print("started", flush=True)\ntime.sleep(1.5)\nprint("x" * 100000, flush=True)\n'
+                        f'print("oops", file=sys.stderr, flush=True)\nPath({str(done)!r}).write_text("finished")\n')
+    launcher.chmod(0o755)
+    script = str(Path(__file__).parents[1] / 'deploy_gate.py')
+    proc = subprocess.Popen(['python3', script, '--dashboardctl', str(launcher)], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, start_new_session=True,
+                            env={'PATH': '/usr/bin:/bin', 'SSH_ORIGINAL_COMMAND': 'deploy airo'})
+    time.sleep(0.7)
+    proc.stdout.close(); proc.stderr.close()        # the connection is gone
+    os.killpg(proc.pid, signal.SIGHUP)              # and the gate's own session is hung up
+    proc.wait(timeout=10)
+    deadline = time.monotonic() + 10
+    while not done.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert done.read_text() == 'finished'
 
 
 def test_as_a_forced_command_it_runs_the_real_launcher_without_a_shell(tmp_path):

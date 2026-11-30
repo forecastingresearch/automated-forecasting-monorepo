@@ -1,6 +1,10 @@
 # Select a dashboard's previous release (code and website; accrued data is
 # kept). Runbook: packages/ops/HANDOFF.md. Same forced-command key and
 # `production` environment as dashboard-deploy.
+#
+# This repository is public, and so are these logs and summaries. Output from
+# the server is captured to a file and never printed: steps print a one-line
+# result (gate_result.py) and the status table (status_report.py) only.
 name: dashboard-rollback
 run-name: "rollback ${{ inputs.dashboard }}"
 
@@ -16,6 +20,8 @@ on:
 permissions:
   contents: read
 
+# Shares the deploy group. GitHub keeps one pending run per group: a newer
+# request for the same dashboard cancels a rollback that is still waiting.
 concurrency:
   group: dashboard-production-${{ inputs.dashboard }}
   cancel-in-progress: false
@@ -45,14 +51,29 @@ jobs:
           persist-credentials: false
       - name: status before
         run: |
-          packages/ops/gate_ssh.sh status "$DASHBOARD" > before.json
-          python3 packages/ops/status_report.py --dashboard "$DASHBOARD" --verify-only < before.json > before.md
+          packages/ops/gate_ssh.sh status "$DASHBOARD" > "$RUNNER_TEMP/before.json" 2> /dev/null \
+            || echo "::warning::status command exited $?"
+          python3 packages/ops/status_report.py --dashboard "$DASHBOARD" --verify-only \
+            < "$RUNNER_TEMP/before.json" > before.md || failed=1
+          [ -z "${failed:-}" ] || { echo "::error::status unreadable before the rollback; nothing was changed."; exit 1; }
       - name: rollback
-        run: packages/ops/gate_ssh.sh rollback "$DASHBOARD"
+        run: |
+          # Server and ssh output go to a file that is never printed.
+          code=0
+          packages/ops/gate_ssh.sh rollback "$DASHBOARD" > "$RUNNER_TEMP/gate.out" 2>&1 || code=$?
+          python3 packages/ops/gate_result.py --verb rollback --dashboard "$DASHBOARD" --exit "$code" \
+            < "$RUNNER_TEMP/gate.out" > result.md || true
+          cat result.md
+          if [ "$code" != 0 ]; then
+            echo "::error::rollback failed (exit $code). The full output is on the server: journalctl -t dashboard-gate"
+            exit 1
+          fi
       - name: status
         run: |
-          packages/ops/gate_ssh.sh status "$DASHBOARD" > status.json
-          python3 packages/ops/status_report.py --dashboard "$DASHBOARD" --verify-only < status.json > status.md || failed=1
+          packages/ops/gate_ssh.sh status "$DASHBOARD" > "$RUNNER_TEMP/status.json" 2> /dev/null \
+            || echo "::warning::status command exited $?"
+          python3 packages/ops/status_report.py --dashboard "$DASHBOARD" --verify-only \
+            < "$RUNNER_TEMP/status.json" > status.md || failed=1
           cat status.md
           [ -z "${failed:-}" ]
       - name: public URL
@@ -61,7 +82,8 @@ jobs:
             echo "::warning::DASHBOARD_PUBLIC_URL_$DASHBOARD is not set; public check skipped."
             echo "Public URL: not configured (check skipped)" > public.md; exit 0
           fi
-          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 --retry 3 --retry-delay 5 "$PUBLIC_URL" || true)
+          # Liveness only; curl's own messages would name the host, so they are dropped.
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 --retry 3 --retry-delay 5 "$PUBLIC_URL" 2> /dev/null || true)
           case "$code" in
             200|301|302|303|307|308|401) echo "Public URL answered HTTP $code" | tee public.md ;;
             *) echo "Public URL answered HTTP ${code:-none}" | tee public.md
@@ -75,6 +97,7 @@ jobs:
           {
             echo "## Rollback $DASHBOARD: $OUTCOME"
             echo
+            [ ! -f result.md ] || echo "- $(cat result.md)"
             [ ! -f public.md ] || echo "- $(cat public.md)"
             if [ -f before.md ]; then echo; echo "Before:"; echo; cat before.md; fi
             if [ -f status.md ]; then echo; echo "After:"; echo; cat status.md; fi

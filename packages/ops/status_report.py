@@ -11,17 +11,25 @@ interrupted or expired within the window. `--alert FILE` also writes a Slack
 webhook payload there when (and only when) something needs attention.
 After a deploy or rollback, `--verify-only [--expect-commit SHA]` still lists
 those problems but fails only when the status is unreadable or the selected
-release is not the expected commit.
+release's code is not the expected commit. That is the release's `commit`,
+which every deploy mode sets to the deployed SHA. The frontend commit is shown
+beside it and is older after a `keep-publication` deploy, by design.
 
-Standard library only. It reads names, commits, timestamps and statuses and
-never prints a receipt's log or error text beyond its short stage/reason.
+Standard library only. The output goes to a public job summary: it prints
+names, commits, timestamps and statuses, a run's short stage/reason, and for an
+unreadable dashboard the exit code only, never stderr or other error text.
 """
 import argparse
 from datetime import datetime, timedelta, timezone
 import json
+import re
 import sys
 
 BAD = ('failed', 'missed', 'interrupted', 'expired')
+SHA = re.compile(r'[0-9a-f]{40}')
+RELEASE = re.compile(r'\d{8}T\d{6}-[0-9a-f]{12}')
+# Error texts this report may repeat; anything else is server output.
+KNOWN_ERROR = re.compile(r'status exited \d{1,3}|status output was not a JSON object')
 
 
 def moment(text):
@@ -54,6 +62,24 @@ def problems(status, since):
     return sorted(found.values(), key=lambda item: item['at'], reverse=True)
 
 
+def commits(status):
+    """(release name, code commit, frontend commit) of a status; None where unknown.
+
+    `release` is the release metadata production.py wrote: `commit` is the code
+    that is selected, `frontend_commit` the commit whose frontend is published
+    (the earlier one after `keep-publication`). `code_commit` is the same field
+    under the name `doctor` uses, accepted in case a status ever carries it.
+    """
+    release = status.get('release') if isinstance(status.get('release'), dict) else {}
+    def sha(*values):
+        return next((value for value in values if isinstance(value, str) and SHA.fullmatch(value)), None)
+    code = sha(release.get('commit'), release.get('code_commit'))
+    frontend = sha(release.get('frontend_commit'), status.get('frontend_commit'), release.get('publication_commit'),
+                   None if release.get('publication') == 'preserved' else code)
+    name = release.get('release')
+    return (name if isinstance(name, str) and RELEASE.fullmatch(name) else None), code, frontend
+
+
 def report(statuses, now, since_hours, expect_commit=None):
     """Return (markdown, alert lines, blocking). Alert lines are empty when all is well.
 
@@ -62,21 +88,21 @@ def report(statuses, now, since_hours, expect_commit=None):
     """
     blocking = False
     since = now - timedelta(hours=since_hours)
-    lines = ['| Dashboard | Release commit | Jobs enabled | Disk free | Recent problems |', '|---|---|---|---|---|']
+    lines = ['| Dashboard | Release | Code commit | Frontend commit | Jobs enabled | Disk free | Recent problems |',
+             '|---|---|---|---|---|---|---|']
     alerts = []
     for name in sorted(statuses):
         status = statuses[name]
         if not isinstance(status, dict) or 'error' in status:
-            reason = short(status.get('error', 'unreadable status') if isinstance(status, dict) else 'unreadable status')
-            lines.append(f'| {name} | ? | ? | ? | **status unavailable**: {reason} |')
+            reason = str(status.get('error')) if isinstance(status, dict) else ''
+            reason = reason if KNOWN_ERROR.fullmatch(reason) else 'unreadable status'
+            lines.append(f'| {name} | ? | ? | ? | ? | ? | **status unavailable**: {reason} |')
             alerts.append(f'{name}: status unavailable ({reason})')
             blocking = True
             continue
-        release = status.get('release') or {}
-        commit = str(release.get('frontend_commit') or release.get('commit') or status.get('frontend_commit') or '?')[:12]
-        full = str(release.get('frontend_commit') or release.get('commit') or status.get('frontend_commit') or '')
-        if expect_commit and full != expect_commit:
-            alerts.append(f'{name}: selected release is {commit}, expected {expect_commit[:12]}')
+        release, code, frontend = commits(status)
+        if expect_commit and code != expect_commit:
+            alerts.append(f"{name}: selected release's code is {(code or '?')[:12]}, expected {expect_commit[:12]}")
             blocking = True
         storage = status.get('storage') or {}
         free = storage.get('free_bytes')
@@ -90,7 +116,9 @@ def report(statuses, now, since_hours, expect_commit=None):
             alerts.append(f"{name}: {item['job']} {item['status']} at {item['at']:%Y-%m-%d %H:%M} UTC"
                           + (f" ({item['detail']})" if item['detail'] else ''))
         cell = '<br>'.join(f"{item['job']} **{item['status']}** {item['at']:%m-%d %H:%M}" for item in bad) or 'none'
-        lines.append(f"| {name} | `{commit}` | {'yes' if status.get('jobs_enabled') else 'no'} | {disk} | {cell} |")
+        shown = [f'`{value[:12]}`' if value else '?' for value in (code, frontend)]
+        lines.append(f"| {name} | {f'`{release}`' if release else '?'} | {shown[0]} | {shown[1]} | "
+                     f"{'yes' if status.get('jobs_enabled') else 'no'} | {disk} | {cell} |")
     heading = f'### Dashboard status ({now:%Y-%m-%d %H:%M} UTC, last {since_hours:g} h)'
     verdict = '**Needs attention.**' if alerts else 'All dashboards readable; no failed, missed, interrupted or expired runs.'
     return '\n'.join([heading, '', *lines, '', verdict]) + '\n', alerts, blocking
@@ -100,10 +128,10 @@ def main(argv=None, stdin=None, now=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--dashboard', help='stdin is this one dashboard\'s status object')
     parser.add_argument('--since-hours', type=float, default=6)
-    parser.add_argument('--expect-commit', help='fail unless the selected release is this full SHA')
+    parser.add_argument('--expect-commit', help='fail unless the selected release\'s code is this full SHA')
     parser.add_argument('--verify-only', action='store_true',
                         help='after a deploy or rollback: list run problems but exit 1 only for an unreadable '
-                             'status or an unexpected release commit')
+                             'status or an unexpected code commit')
     parser.add_argument('--alert', help='write a Slack webhook payload here when something needs attention')
     parser.add_argument('--link', help='URL to include in the alert (the workflow run)')
     args = parser.parse_args(argv)
