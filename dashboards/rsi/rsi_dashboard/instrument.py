@@ -58,12 +58,22 @@ def survey_prompt(source, excluded):
         for q in s["questions"]:
             blocks.extend([f"### {q['id']} {q['label']}", q["prompt"], "Answer: " + q["answer"],
                            "Resolution: " + q["resolution"]])
-    # Other questions can refer back to a resolved question's definitions.
-    for section in original:
-        for q in section["questions"]:
-            if q["id"] in excluded and any(q["id"] in text for text in blocks):
-                blocks.append(f"Reference criteria for {q['id']}: {q['resolution']}")
-    return "\n\n".join(blocks)
+    # Open questions can refer back to a closed question's criteria, which can refer
+    # to another closed question's in turn: keep every criteria text reachable from
+    # what is asked, and the definitions of each section that is no longer asked.
+    # None of it is a question: no heading, no answer format.
+    kept = {s["id"] for s in sections}
+    closed = {q["id"]: q for section in original for q in section["questions"] if q["id"] in excluded}
+    reference = [f"Reference definitions from section {s['id']} ({s['title']}): {s['intro']}"
+                 for s in original if s["id"] not in kept and s["intro"]]
+    needed, pending = set(), blocks + reference
+    while pending:
+        found = {qid for text in pending for qid in re.findall(r"Q\d+\.\d+", text)
+                 if qid in closed and qid not in needed}
+        needed |= found
+        pending = [closed[qid]["resolution"] for qid in found]
+    reference += [f"Reference criteria for {qid}: {q['resolution']}" for qid, q in closed.items() if qid in needed]
+    return "\n\n".join(blocks + reference)
 
 
 def fields(question):
