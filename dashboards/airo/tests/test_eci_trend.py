@@ -1,4 +1,4 @@
-"""Publication freshness, safe upstream review, and reference-fit regression."""
+"""Publication freshness, failure notices, and reference-fit regression."""
 import csv
 import json
 from datetime import date
@@ -28,7 +28,6 @@ def runtime(tmp_path, monkeypatch):
     from fri_forecaster import alert
     sender = Mock(return_value=1)
     monkeypatch.setattr(alert, 'send', sender)
-    monkeypatch.setattr(trend, 'check_upstream', lambda: {'commit': trend.COMMIT, 'reviewRequired': False})
     return sender
 
 
@@ -68,57 +67,62 @@ def test_failed_refresh_preserves_last_curve_and_alerts_once(tmp_path, monkeypat
     assert runtime.call_count == 1
 
 
-def test_changed_upstream_is_flagged_not_adopted(monkeypatch, runtime):
-    monkeypatch.setattr(trend, 'check_upstream', lambda: {'commit': 'a' * 40, 'reviewRequired': True})
-    status = trend.refresh(check_only=True)
-    assert status['problems'] == ['Upstream code changed; review required']
-    assert status['upstream']['reviewRequired'] is True
-    assert not trend.CACHE.exists()
-    runtime.assert_not_called()
-    assert 'alerted' not in status
-
-
-def test_upstream_change_alone_never_alerts_however_often_upstream_commits(monkeypatch, runtime):
-    for commit in ('a' * 40, 'b' * 40, 'c' * 40):
-        monkeypatch.setattr(trend, 'check_upstream', lambda c=commit: {'commit': c, 'reviewRequired': True})
-        trend.refresh(check_only=True)
-    runtime.assert_not_called()
-
-
-def test_notice_from_before_this_rule_is_cleared_without_alerting(monkeypatch, runtime):
-    trend.STATUS.write_text(json.dumps({'problems': [trend.REVIEW], 'alerted': trend.REVIEW + 'a' * 40}))
-    monkeypatch.setattr(trend, 'check_upstream', lambda: {'commit': 'b' * 40, 'reviewRequired': True})
-    status = trend.refresh(check_only=True)
-    runtime.assert_not_called()
-    assert 'alerted' not in status
-
-
-def test_failed_refresh_still_alerts_once_while_upstream_keeps_changing(monkeypatch, runtime):
-    monkeypatch.setattr(trend.eci, 'latest', Mock(side_effect=ValueError('bad data')))
-    for day, commit in ((25, 'a' * 40), (26, 'b' * 40)):
-        monkeypatch.setattr(trend, 'check_upstream', lambda c=commit: {'commit': c, 'reviewRequired': True})
+def test_one_notice_per_failure_episode_then_again_after_recovery(tmp_path, monkeypatch, runtime):
+    path = snapshot(tmp_path)
+    monkeypatch.setattr(trend, 'project', lambda *args: {'ok': True})
+    broken, working = Mock(side_effect=ValueError('bad data')), lambda: (date(2026, 11, 27), path)
+    for day, latest in ((25, broken), (26, broken), (27, working), (28, broken)):
+        monkeypatch.setattr(trend.eci, 'latest', latest)
+        monkeypatch.setattr(trend.eci, 'fetch', lambda today: path)
         status = trend.refresh(today=date(2026, 11, day))
-    trend.refresh(check_only=True, today=date(2026, 11, 27))
-    assert trend.REVIEW in status['problems']
-    runtime.assert_called_once_with('airo', 'ECI trend needs attention',
-                                    'Projection refresh failed; retaining last good curve', severity='notice')
+    assert status['problems'] == [trend.REFRESH_FAILED]
+    assert runtime.call_count == 2
+    runtime.assert_called_with('airo', 'ECI trend needs attention', trend.REFRESH_FAILED, severity='notice')
 
 
-def test_failed_upstream_check_alerts_once(monkeypatch, runtime):
-    monkeypatch.setattr(trend, 'check_upstream', Mock(side_effect=OSError('offline')))
-    trend.refresh(check_only=True)
-    status = trend.refresh(check_only=True)
-    assert status['problems'] == ['Upstream check failed']
+def test_changed_epoch_columns_fail_the_refresh_and_alert(tmp_path, monkeypatch, runtime):
+    path = tmp_path / 'epoch_capabilities_index_2026-11-25.csv'
+    path.write_text('name,score,released\nm0,100,2024-03-01\n')
+    monkeypatch.setattr(trend.eci, 'latest', lambda: (date(2026, 11, 25), path))
+    status = trend.refresh(today=date(2026, 11, 25))
+    assert status['refreshError'] == 'ValueError' and not trend.CACHE.exists()
+    assert trend.freshness(TREND, status)['problems'] == [trend.REFRESH_FAILED]
     runtime.assert_called_once()
 
 
-def test_data_only_upstream_commit_needs_no_method_review(monkeypatch):
-    source = b'reviewed source'
-    import hashlib
-    monkeypatch.setattr(trend, 'SOURCE_SHA256', hashlib.sha256(source).hexdigest())
-    feed = ('<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>commit/' + 'a' * 40 + '</id></entry></feed>').encode()
-    monkeypatch.setattr(trend, 'download', lambda url: feed if url.endswith('.atom') else source)
-    assert trend.check_upstream()['reviewRequired'] is False
+TREND = {'source': {'commit': trend.COMMIT, 'retrieved': '2026-11-25'}}
+# What the retired daily upstream monitor left in the runtime status file.
+LEGACY_STATUS = {'refreshedAt': '2026-11-29', 'checkedAt': '2026-11-30', 'attemptedAt': '2026-11-30',
+                 'upstream': {'commit': 'a' * 40, 'reviewRequired': True},
+                 'problems': ['Upstream code changed; review required'],
+                 'alerted': 'Upstream code changed; review required' + 'a' * 40}
+
+
+def test_unreviewed_upstream_change_never_marks_the_curve_stale():
+    assert trend.freshness(TREND, LEGACY_STATUS)['problems'] == []
+    assert trend.freshness(TREND, {**LEGACY_STATUS, 'checkError': 'URLError',
+                                   'problems': ['Upstream check failed']})['problems'] == []
+    assert trend.freshness(TREND, {**LEGACY_STATUS, 'refreshError': 'OSError'})['problems'] == [trend.REFRESH_FAILED]
+
+
+def test_refresh_drops_the_retired_monitor_fields_without_alerting(tmp_path, monkeypatch, runtime):
+    trend.STATUS.write_text(json.dumps(LEGACY_STATUS))
+    path = snapshot(tmp_path)
+    monkeypatch.setattr(trend.eci, 'latest', lambda: (date(2026, 12, 1), path))
+    monkeypatch.setattr(trend, 'project', lambda *args: {'ok': True})
+    status = trend.refresh(today=date(2026, 12, 1))
+    assert status == {'attemptedAt': '2026-12-01', 'refreshedAt': '2026-12-01', 'problems': []}
+    assert json.loads(trend.STATUS.read_text()) == status
+    runtime.assert_not_called()
+
+
+def test_refresh_makes_no_upstream_request(tmp_path, monkeypatch, runtime):
+    import urllib.request
+    monkeypatch.setattr(urllib.request, 'urlopen', Mock(side_effect=AssertionError('network')))
+    path = snapshot(tmp_path)
+    monkeypatch.setattr(trend.eci, 'latest', lambda: (date(2026, 12, 1), path))
+    assert trend.refresh(today=date(2026, 12, 1))['problems'] == []
+    assert json.loads(trend.CACHE.read_text())['source']['commit'] == trend.COMMIT
 
 
 def test_recovery_clears_error_and_allows_future_alert(monkeypatch, runtime, tmp_path):

@@ -156,7 +156,6 @@
     "definition": "Epoch AI's Capabilities Index: one score per model across dozens of benchmarks, fit with an item-response model. Frontier ECI = the highest score of any released model from a US developer.",
     "trend": {
       "freshness": {
-        "checkedAt": null,
         "refreshedAt": null,
         "problems": [],
         "maxAgeDays": 7,
