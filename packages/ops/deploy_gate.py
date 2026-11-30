@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Forced-command SSH gate: the only commands a deploy key may run on forecast-prod.
+
+Install it as the `command=` of a dedicated key in the forecasting account's
+`authorized_keys` (see HANDOFF.md):
+
+    command="/usr/bin/python3 /path/to/deploy_gate.py",restrict ssh-ed25519 AAAA... dashboard-deploy
+
+sshd then runs this file for every connection made with that key, whatever the
+client asked for, and puts the request in `SSH_ORIGINAL_COMMAND`. The gate
+parses that string itself. Nothing is ever given to a shell. It accepts only:
+
+    status   <airo|eeai|rsi|all>
+    deploy   <airo|eeai|rsi> [--commit <40-hex-sha>] [--publish-data | --keep-publication] [--wait]
+    rollback <airo|eeai|rsi>
+    republish <airo|eeai|rsi>
+    smoke    <airo|eeai|rsi> --run-id <safe-id>
+
+and runs `dashboardctl DASHBOARD COMMAND [OPTIONS]` as an argument list.
+`status all` prints one JSON object keyed by dashboard.
+
+Options of the gate itself come from `authorized_keys`, never from the client:
+
+    --dashboardctl PATH   the launcher to run (default /usr/local/bin/dashboardctl)
+    --allow VERB[,VERB]   restrict this key to some verbs, e.g. `--allow status`
+                          for a read-only monitoring key
+    --dashboards A[,B]    restrict this key to some dashboards
+
+Standard library only, so the system Python can run it without an environment.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import syslog
+
+DASHBOARDS = ('airo', 'eeai', 'rsi')
+VERBS = ('status', 'deploy', 'rollback', 'republish', 'smoke')
+DASHBOARDCTL = '/usr/local/bin/dashboardctl'
+MAX_COMMAND = 256
+# Everything a permitted command can contain. Quotes, `;`, `|`, `&`, `$`,
+# backticks, redirections, `=`, `/`, newlines and non-ASCII are all outside it.
+SAFE = re.compile(r'[A-Za-z0-9_-]+( [A-Za-z0-9_-]+)*')
+COMMIT = re.compile(r'[0-9a-f]{40}')
+RUN_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
+USAGE = 'permitted: status <dashboard|all> | deploy <dashboard> [--commit SHA] ' \
+        '[--publish-data | --keep-publication] [--wait] | rollback <dashboard> | ' \
+        'republish <dashboard> | smoke <dashboard> --run-id ID'
+
+
+class Rejected(ValueError):
+    """The request is not one of the permitted commands."""
+
+
+def parse(command, *, allow=VERBS, dashboards=DASHBOARDS):
+    """Return (verb, targets, options) for a permitted command; raise Rejected otherwise.
+
+    `targets` is a list of dashboards (several only for `status all`) and
+    `options` the exact extra arguments for dashboardctl, in a fixed order.
+    """
+    if not command or not command.strip():
+        raise Rejected('no command; interactive sessions are not permitted')
+    if len(command) > MAX_COMMAND:
+        raise Rejected('command too long')
+    # One space between tokens and nothing else: no tabs, newlines, quoting or
+    # shell syntax can reach the tokenizer, so splitting on spaces is exact.
+    if not SAFE.fullmatch(command):
+        raise Rejected('unsupported characters or spacing')
+    verb, *rest = command.split(' ')
+    if verb not in VERBS:
+        raise Rejected(f'unknown command {verb!r}')
+    if verb not in allow:
+        raise Rejected(f'{verb} is not permitted for this key')
+    if not rest:
+        raise Rejected(f'{verb} needs a dashboard')
+    target, *flags = rest
+    if target == 'all' and verb == 'status':
+        targets = list(dashboards)
+    elif target in DASHBOARDS and target in dashboards:
+        targets = [target]
+    elif target in DASHBOARDS:
+        raise Rejected(f'{target} is not permitted for this key')
+    else:
+        raise Rejected(f'unknown dashboard {target!r}')
+
+    values = {}
+    switches = set()
+    takes_value = {'deploy': {'--commit'}, 'smoke': {'--run-id'}}.get(verb, set())
+    takes_none = {'deploy': {'--publish-data', '--keep-publication', '--wait'}}.get(verb, set())
+    position = 0
+    while position < len(flags):
+        flag = flags[position]
+        if flag in values or flag in switches:
+            raise Rejected(f'{flag} given twice')
+        if flag in takes_value:
+            if position + 1 >= len(flags):
+                raise Rejected(f'{flag} needs a value')
+            values[flag] = flags[position + 1]
+            position += 2
+        elif flag in takes_none:
+            switches.add(flag)
+            position += 1
+        else:
+            raise Rejected(f'unexpected argument {flag!r} for {verb}')
+
+    options = []
+    if '--commit' in values:
+        if not COMMIT.fullmatch(values['--commit']):
+            raise Rejected('--commit takes a full 40-character lowercase hex SHA')
+        options += ['--commit', values['--commit']]
+    if {'--publish-data', '--keep-publication'} <= switches:
+        raise Rejected('--publish-data and --keep-publication are mutually exclusive')
+    options += [flag for flag in ('--publish-data', '--keep-publication') if flag in switches]
+    if '--wait' in switches:
+        if target != 'eeai':
+            raise Rejected('--wait applies to EEAI deployment only')
+        options.append('--wait')
+    if verb == 'smoke':
+        if '--run-id' not in values:
+            raise Rejected('smoke needs --run-id')
+        if not RUN_ID.fullmatch(values['--run-id']):
+            raise Rejected('--run-id takes 1-64 letters, digits, "_" or "-", starting with a letter or digit')
+        options += ['--run-id', values['--run-id']]
+    return verb, targets, options
+
+
+def argv_for(dashboardctl, verb, dashboard, options):
+    return [dashboardctl, dashboard, verb, *options]
+
+
+def audit(message):
+    """Record the decision in the system log; never fail the command over logging."""
+    try:
+        syslog.openlog('dashboard-gate', syslog.LOG_PID, syslog.LOG_AUTH)
+        syslog.syslog(syslog.LOG_NOTICE, message)
+    except Exception:  # noqa: BLE001 - a missing syslog must not block operations
+        pass
+
+
+def status_all(dashboardctl, targets, run):
+    """Print {dashboard: status} and return nonzero if any dashboard failed."""
+    report, failed = {}, False
+    for name in targets:
+        done = run(argv_for(dashboardctl, 'status', name, []), stdin=subprocess.DEVNULL,
+                   capture_output=True, text=True)
+        try:
+            if done.returncode:
+                raise ValueError
+            report[name] = json.loads(done.stdout)
+        except ValueError:
+            failed = True
+            report[name] = {'error': f'status exited {done.returncode}',
+                            'stderr': (done.stderr or '').strip()[-2000:]}
+    print(json.dumps(report, indent=2))
+    return 1 if failed else 0
+
+
+def csv(choices):
+    def convert(text):
+        items = tuple(item for item in text.split(',') if item)
+        unknown = [item for item in items if item not in choices]
+        if unknown or not items:
+            raise argparse.ArgumentTypeError(f'expected a comma-separated subset of {", ".join(choices)}')
+        return items
+    return convert
+
+
+def main(argv=None, environ=None, run=subprocess.run):
+    environ = os.environ if environ is None else environ
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--dashboardctl', default=DASHBOARDCTL)
+    parser.add_argument('--allow', type=csv(VERBS), default=VERBS)
+    parser.add_argument('--dashboards', type=csv(DASHBOARDS), default=DASHBOARDS)
+    settings = parser.parse_args(argv)
+    command = environ.get('SSH_ORIGINAL_COMMAND', '')
+    source = environ.get('SSH_CONNECTION', '').split(' ')[0] or 'unknown'
+    try:
+        verb, targets, options = parse(command, allow=settings.allow, dashboards=settings.dashboards)
+    except Rejected as reason:
+        audit(f'REJECTED from {source}: {reason}: {command[:MAX_COMMAND]!r}')
+        print(f'dashboard-gate: rejected: {reason}\n{USAGE}', file=sys.stderr)
+        return 2
+    audit(f'ACCEPTED from {source}: {command}')
+    child = {key: value for key, value in environ.items() if key != 'SSH_ORIGINAL_COMMAND'}
+    if len(targets) > 1:
+        return status_all(settings.dashboardctl, targets, lambda *a, **k: run(*a, env=child, **k))
+    done = run(argv_for(settings.dashboardctl, verb, targets[0], options), stdin=subprocess.DEVNULL, env=child)
+    audit(f'FINISHED exit {done.returncode}: {command}')
+    return done.returncode
+
+
+if __name__ == '__main__':
+    sys.exit(main())

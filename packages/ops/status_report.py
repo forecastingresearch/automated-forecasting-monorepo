@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Turn `status` JSON from the deploy gate into a short Markdown report.
+
+    ssh ... status all | python3 packages/ops/status_report.py --since-hours 6
+
+Reads either one dashboard's status object (with `--dashboard NAME`) or the
+`{dashboard: status}` object printed by `status all`. Prints Markdown for a
+GitHub job summary and exits 1 when something needs a person: a dashboard
+whose status could not be read, unhealthy storage, or a run that failed, was missed, was
+interrupted or expired within the window. `--alert FILE` also writes a Slack
+webhook payload there when (and only when) something needs attention.
+After a deploy or rollback, `--verify-only [--expect-commit SHA]` still lists
+those problems but fails only when the status is unreadable or the selected
+release is not the expected commit.
+
+Standard library only. It reads names, commits, timestamps and statuses and
+never prints a receipt's log or error text beyond its short stage/reason.
+"""
+import argparse
+from datetime import datetime, timedelta, timezone
+import json
+import sys
+
+BAD = ('failed', 'missed', 'interrupted', 'expired')
+
+
+def moment(text):
+    try:
+        value = datetime.fromisoformat(str(text).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def short(text, limit=120):
+    text = ' '.join(str(text).split())
+    return text if len(text) <= limit else text[:limit - 1] + '…'
+
+
+def problems(status, since):
+    """Recent bad runs of one dashboard, newest first, one entry per run key."""
+    found = {}
+    for source in ('recent_runs', 'scheduled_runs'):
+        for run in status.get(source) or []:
+            if not isinstance(run, dict) or run.get('status') not in BAD:
+                continue
+            at = moment(run.get('finished') or run.get('started') or run.get('scheduled') or '')
+            if at is None or at < since:
+                continue
+            key = run.get('key') or f"{run.get('job')}@{at.isoformat()}"
+            detail = run.get('stage') or run.get('reason') or run.get('error') or ''
+            found.setdefault(key, {'job': run.get('job') or key, 'status': run['status'],
+                                   'at': at, 'detail': short(detail)})
+    return sorted(found.values(), key=lambda item: item['at'], reverse=True)
+
+
+def report(statuses, now, since_hours, expect_commit=None):
+    """Return (markdown, alert lines, blocking). Alert lines are empty when all is well.
+
+    `blocking` is true when a status was unreadable or the selected release is
+    not `expect_commit`: the conditions that fail a deploy's verification.
+    """
+    blocking = False
+    since = now - timedelta(hours=since_hours)
+    lines = ['| Dashboard | Release commit | Jobs enabled | Disk free | Recent problems |', '|---|---|---|---|---|']
+    alerts = []
+    for name in sorted(statuses):
+        status = statuses[name]
+        if not isinstance(status, dict) or 'error' in status:
+            reason = short(status.get('error', 'unreadable status') if isinstance(status, dict) else 'unreadable status')
+            lines.append(f'| {name} | ? | ? | ? | **status unavailable**: {reason} |')
+            alerts.append(f'{name}: status unavailable ({reason})')
+            blocking = True
+            continue
+        release = status.get('release') or {}
+        commit = str(release.get('frontend_commit') or release.get('commit') or status.get('frontend_commit') or '?')[:12]
+        full = str(release.get('frontend_commit') or release.get('commit') or status.get('frontend_commit') or '')
+        if expect_commit and full != expect_commit:
+            alerts.append(f'{name}: selected release is {commit}, expected {expect_commit[:12]}')
+            blocking = True
+        storage = status.get('storage') or {}
+        free = storage.get('free_bytes')
+        disk = f'{free / 1024 ** 3:.1f} GiB' if isinstance(free, (int, float)) else '?'
+        if storage.get('healthy') is False:
+            disk += ' **low**'
+            alerts.append(f"{name}: storage unhealthy ({disk.split(' **')[0]} free, "
+                          f"{storage.get('used_percent', '?')}% used)")
+        bad = problems(status, since)
+        for item in bad:
+            alerts.append(f"{name}: {item['job']} {item['status']} at {item['at']:%Y-%m-%d %H:%M} UTC"
+                          + (f" ({item['detail']})" if item['detail'] else ''))
+        cell = '<br>'.join(f"{item['job']} **{item['status']}** {item['at']:%m-%d %H:%M}" for item in bad) or 'none'
+        lines.append(f"| {name} | `{commit}` | {'yes' if status.get('jobs_enabled') else 'no'} | {disk} | {cell} |")
+    heading = f'### Dashboard status ({now:%Y-%m-%d %H:%M} UTC, last {since_hours:g} h)'
+    verdict = '**Needs attention.**' if alerts else 'All dashboards readable; no failed, missed, interrupted or expired runs.'
+    return '\n'.join([heading, '', *lines, '', verdict]) + '\n', alerts, blocking
+
+
+def main(argv=None, stdin=None, now=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--dashboard', help='stdin is this one dashboard\'s status object')
+    parser.add_argument('--since-hours', type=float, default=6)
+    parser.add_argument('--expect-commit', help='fail unless the selected release is this full SHA')
+    parser.add_argument('--verify-only', action='store_true',
+                        help='after a deploy or rollback: list run problems but exit 1 only for an unreadable '
+                             'status or an unexpected release commit')
+    parser.add_argument('--alert', help='write a Slack webhook payload here when something needs attention')
+    parser.add_argument('--link', help='URL to include in the alert (the workflow run)')
+    args = parser.parse_args(argv)
+    now = now or datetime.now(timezone.utc)
+    text = (stdin or sys.stdin).read()
+    try:
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError
+    except ValueError:
+        data = {'error': 'status output was not a JSON object'}
+        statuses = {args.dashboard or 'all': data}
+    else:
+        statuses = {args.dashboard: data} if args.dashboard else data
+    markdown, alerts, blocking = report(statuses, now, args.since_hours, args.expect_commit)
+    print(markdown, end='')
+    for line in alerts:
+        print('- ' + line)
+    if alerts and args.alert:
+        body = ':rotating_light: Dashboard status check\n' + '\n'.join('• ' + line for line in alerts[:15])
+        if len(alerts) > 15:
+            body += f'\n• … and {len(alerts) - 15} more'
+        if args.link:
+            body += f'\n<{args.link}|Workflow run> · runbook: packages/ops/HANDOFF.md'
+        with open(args.alert, 'w', encoding='utf-8') as handle:
+            json.dump({'text': body}, handle)
+    return 1 if (blocking if args.verify_only else alerts) else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

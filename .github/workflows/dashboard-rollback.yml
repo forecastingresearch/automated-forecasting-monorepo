@@ -1,0 +1,81 @@
+# Select a dashboard's previous release (code and website; accrued data is
+# kept). Runbook: packages/ops/HANDOFF.md. Same forced-command key and
+# `production` environment as dashboard-deploy.
+name: dashboard-rollback
+run-name: "rollback ${{ inputs.dashboard }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      dashboard:
+        description: Dashboard to roll back to its previous release
+        type: choice
+        required: true
+        options: [airo, eeai, rsi]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dashboard-production-${{ inputs.dashboard }}
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    name: rollback ${{ inputs.dashboard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    env:
+      DASHBOARD: ${{ inputs.dashboard }}
+      GATE_SSH_KEY: ${{ secrets.DASHBOARD_DEPLOY_SSH_KEY }}
+      GATE_HOST: ${{ secrets.DASHBOARD_DEPLOY_HOST }}
+      GATE_KNOWN_HOSTS: ${{ secrets.DASHBOARD_DEPLOY_KNOWN_HOSTS }}
+      GATE_PORT: ${{ vars.DASHBOARD_DEPLOY_PORT }}
+      PUBLIC_URL: ${{ vars[format('DASHBOARD_PUBLIC_URL_{0}', inputs.dashboard)] }}
+    steps:
+      - name: check the request
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run this workflow from main (got $GITHUB_REF)."; exit 1
+          fi
+          case "$DASHBOARD" in airo|eeai|rsi) ;; *) echo "::error::unknown dashboard"; exit 1 ;; esac
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: status before
+        run: |
+          packages/ops/gate_ssh.sh status "$DASHBOARD" > before.json
+          python3 packages/ops/status_report.py --dashboard "$DASHBOARD" --verify-only < before.json > before.md
+      - name: rollback
+        run: packages/ops/gate_ssh.sh rollback "$DASHBOARD"
+      - name: status
+        run: |
+          packages/ops/gate_ssh.sh status "$DASHBOARD" > status.json
+          python3 packages/ops/status_report.py --dashboard "$DASHBOARD" --verify-only < status.json > status.md || failed=1
+          cat status.md
+          [ -z "${failed:-}" ]
+      - name: public URL
+        run: |
+          if [ -z "$PUBLIC_URL" ]; then
+            echo "::warning::DASHBOARD_PUBLIC_URL_$DASHBOARD is not set; public check skipped."
+            echo "Public URL: not configured (check skipped)" > public.md; exit 0
+          fi
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 --retry 3 --retry-delay 5 "$PUBLIC_URL" || true)
+          case "$code" in
+            200|301|302|303|307|308|401) echo "Public URL answered HTTP $code" | tee public.md ;;
+            *) echo "Public URL answered HTTP ${code:-none}" | tee public.md
+               echo "::error::public URL check failed (HTTP ${code:-none})"; exit 1 ;;
+          esac
+      - name: summary
+        if: always()
+        env:
+          OUTCOME: ${{ job.status }}
+        run: |
+          {
+            echo "## Rollback $DASHBOARD: $OUTCOME"
+            echo
+            [ ! -f public.md ] || echo "- $(cat public.md)"
+            if [ -f before.md ]; then echo; echo "Before:"; echo; cat before.md; fi
+            if [ -f status.md ]; then echo; echo "After:"; echo; cat status.md; fi
+          } >> "$GITHUB_STEP_SUMMARY"

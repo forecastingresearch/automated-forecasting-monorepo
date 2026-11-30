@@ -2,6 +2,9 @@
 
 AIRO, EEAI and RSI use the production runtime. See [deploying and scheduling dashboards](DASHBOARDS.md) for per-site setup, protected HTTPS, shared panels and the host timer.
 
+To check status, deploy or roll back from GitHub Actions without a shell on the
+server, see the [operator handoff runbook](HANDOFF.md).
+
 On a configured cell, say **deploy** after merging the work. The agent runs
 `airo deploy`, then `airo status` and checks the configured public URL. Deployment
 is explicit; pushing or merging does not change production by itself.
