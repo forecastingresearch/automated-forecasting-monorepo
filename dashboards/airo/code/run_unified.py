@@ -783,7 +783,7 @@ def build_prompt(groups, by_group, horizons, spec, today=None):
     # Rolling horizons must be dated in the prompt. "6mo" alone leaves the model
     # to guess the window, and two runs a month apart would be answering
     # different questions under the same label without either saying so.
-    hz = ", ".join(f"{h} ({horizon_label(h, spec, today)})" for h in horizons)
+    hz = ", ".join(f"{h} ({horizon_label(h, spec, today, calendar_year_end=False)})" for h in horizons)
     return PROMPT.format(today=today.isoformat(), n=n, blocks=blocks,
                          horizons=hz, cells=cells), n, cells
 
@@ -1082,7 +1082,7 @@ def build_prompt_joint(groups, by_group, horizons, spec, scenarios, policies, to
     tail_at = base.index("\nHorizons: ")
     assert base.startswith(head), "build_prompt's head changed; update build_prompt_joint"
     blocks = base[len(head):tail_at]
-    hz = ", ".join(f"{h} ({horizon_label(h, spec, today)})" for h in horizons)
+    hz = ", ".join(f"{h} ({horizon_label(h, spec, today, calendar_year_end=False)})" for h in horizons)
     k = len(scenarios) + 1
     groups = set_groups(policies)
     if groups:

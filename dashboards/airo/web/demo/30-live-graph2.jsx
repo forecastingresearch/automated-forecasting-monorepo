@@ -219,7 +219,7 @@ function SeverityChart({ leg, d, h, showModels, scale }) {
         <PointTooltip box={box} x={x(hov.value)} y={y(hov.median)}>
           <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 1 }}>{hov.cause}</div>
           <div style={{ fontSize: 11, color: "var(--ink-faint)", marginBottom: 6 }}>
-            {hov.label} · <strong>{(G2.horizonLabels || {})[h] || "by " + h}</strong>
+            {hov.label} · <strong>{(G2.horizonLabels || {})[h] || horizonLabel(h)}</strong>
           </div>
           {G2.models.map(m => hov.per_model[m.label] != null && (
             <div key={m.label} style={{ display: "flex", justifyContent: "space-between", gap: 14, fontSize: 12 }}>
@@ -332,7 +332,7 @@ function LiveGraph2Current({ onDefinitions }) {
         <div>
           <h2 style={{ fontSize: 22, marginTop: 0 }}>How risk scales with severity</h2>
         </div>
-        <Toggle options={G2.horizons.map(hh => ({ key: hh, label: ((G2.horizonLabels || {})[hh] || "by " + hh).replace(/ \(by .*\)$/, "") }))} value={h} onChange={setH} />
+        <Toggle options={G2.horizons.map(hh => ({ key: hh, label: ((G2.horizonLabels || {})[hh] || horizonLabel(hh)).replace(/ \(by .*\)$/, "") }))} value={h} onChange={setH} />
       </div>
 
       <div style={{ marginTop: 14 }}>

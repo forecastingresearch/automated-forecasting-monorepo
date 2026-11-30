@@ -88,7 +88,7 @@ def point_ci(latest, model_colors, qid, horizon, median_pct):
 
 DISPLAY_ROWS = (
     ("HORIZON", ("HORIZON",),
-     "An event that has happened by 2030 has also happened by 2050."),
+     "An event that has happened by end of 2030 has also happened by end of 2050."),
     ("LADDER", ("LADDER",),
      "The probability of reaching a higher severity threshold is never higher than "
      "the probability of reaching a lower one."),

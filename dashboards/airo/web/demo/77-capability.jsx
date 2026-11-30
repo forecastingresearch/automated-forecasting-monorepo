@@ -237,11 +237,11 @@ function CapabilityPanel({ onDefinitions }) {
           <Panel style={{ padding: "18px 22px" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16, flexWrap: "wrap" }}>
               <div style={{ minWidth: 0 }}>
-                <h2 style={{ fontSize: 22, marginTop: 0, marginBottom: 4 }}>{q.heading || q.short} — by {hz}</h2>
+                <h2 style={{ fontSize: 22, marginTop: 0, marginBottom: 4 }}>{q.heading || q.short} — {horizonLabel(hz)}</h2>
                 <div style={{ fontSize: 12.5, color: "var(--ink-soft)" }}>Risk conditional on each model's own estimates for frontier ECI on {capFmtDate(V.targetDate)}.</div>
               </div>
               <div style={{ flexShrink: 0 }}>
-                <Toggle options={q.horizons.map(h => ({ key: h, label: "by " + h }))} value={hz} onChange={setHorizon} />
+                <Toggle options={q.horizons.map(h => ({ key: h, label: horizonLabel(h) }))} value={hz} onChange={setHorizon} />
               </div>
             </div>
 

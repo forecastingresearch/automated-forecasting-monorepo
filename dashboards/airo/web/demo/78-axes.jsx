@@ -280,12 +280,12 @@ function AxesPanel() {
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16, flexWrap: "wrap" }}>
               <div style={{ minWidth: 0 }}>
                 <Eyebrow>{q.group}{q.severity ? " · " + q.severity : ""}</Eyebrow>
-                <h2 style={{ fontSize: 22, marginTop: 6, marginBottom: 4 }}>{q.heading || q.short} — by {hz}</h2>
+                <h2 style={{ fontSize: 22, marginTop: 6, marginBottom: 4 }}>{q.heading || q.short} — {horizonLabel(hz)}</h2>
                 <div style={{ fontSize: 12.5, color: "var(--ink-soft)" }}>conditional on {axis.phrase}{axis.targetDate ? " (" + axFmtDate(axis.targetDate) + (axis.key === "eci" ? ", the same date at every horizon" : "") + ")" : ""}</div>
               </div>
               <div style={{ flexShrink: 0, display: "flex", gap: 10, flexWrap: "wrap" }}>
                 <Toggle options={AX.axes.map(a => ({ key: a.key, label: a.short }))} value={akey} onChange={k => setAkey(k)} />
-                <Toggle options={q.horizons.map(h => ({ key: h, label: "by " + h }))} value={hz} onChange={setHorizon} />
+                <Toggle options={q.horizons.map(h => ({ key: h, label: horizonLabel(h) }))} value={hz} onChange={setHorizon} />
               </div>
             </div>
             <div style={{ marginTop: 14 }}>
