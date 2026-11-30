@@ -166,7 +166,7 @@ def _check(tmp_path, index, **kw):
     kw.setdefault("lister", lambda p: ["gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gemini-4-neon"])
     kw.setdefault("prober", lambda i: probed.append(i) or {"ok": True, "effort": "xhigh"})
     kw.setdefault("held", lambda provider: True)
-    report, skipped = autoreg.check(today=date(2026, 10, 7), fetch=fetch, path=tmp_path / "auto_models.json", **kw)
+    report, skipped, _ = autoreg.check(today=date(2026, 10, 7), fetch=fetch, path=tmp_path / "auto_models.json", **kw)
     assert len(fetched) == 1 and not fetched[0].exists()      # the download is gone with its directory
     return report, skipped, probed
 
@@ -216,6 +216,39 @@ def test_check_fails_with_a_reason_code_when_a_keyed_model_above_the_cut_gets_no
     assert not (tmp_path / "auto_models.json").exists()
 
 
+def test_check_fails_as_the_run_would_when_a_rowless_model_above_the_cut_is_in_a_seated_family(tmp_path):
+    """resolve() passes over a rowless model whose family holds a seat -- no
+    row, no probe, not in `skipped` -- but the run's own rule
+    (fri_forecaster.panel.unseated) refuses the panel for it. The check's
+    verdict is that rule's, so it cannot be green for a run that would stop."""
+    from fri_forecaster import panel
+    index = INDEX[:1] + [("Claude Opus 5.4", 166.9, "Anthropic")] + INDEX[1:]   # below Opus 5.5, above the cut
+    report, skipped, probed = _check(tmp_path, index, lister=lambda p: [
+        "gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "claude-opus-5-4"])
+    assert "Claude Opus 5.4" not in [name for name, _ in skipped] and "anthropic/claude-opus-5-4" not in probed
+    assert report["ok"] is False
+    assert report["errors"] == [{"model": "Claude Opus 5.4", "reason": "family_seated"}]
+    assert "family_seated" in autoreg.REASONS
+    # The same question put to the rule itself, on the same index and rows.
+    ranked = eci.ranked(_snapshot(tmp_path, index)[1])
+    rows = [*registry.MODELS, {"epoch_name": "GPT-6.1 Sol", "family": "gpt-sol"}]
+    problems, _ = panel.unseated(ranked, rows, registry.PANEL_K, "s", held=lambda provider: True)
+    assert len(problems) == 1 and problems[0].startswith("Claude Opus 5.4 is in the top 4 ")
+    # With its lab's key not held the run leaves it out and goes ahead, and so does the check.
+    report, _, _ = _check(tmp_path, index, held=lambda provider: provider != "anthropic")
+    assert report["ok"] is True and "Claude Opus 5.4" in report["omitted"] and report["errors"] == []
+
+
+def test_check_verdict_is_the_runs_own_rule_whatever_it_says(tmp_path, monkeypatch):
+    from fri_forecaster import panel
+    monkeypatch.setattr(panel, "unseated", lambda *a, **kw: (["only 3 of the top 4 in s are models the registry can run; the panel is short"], []))
+    report, _, _ = _check(tmp_path, INDEX)
+    assert report["ok"] is False and report["errors"] == []
+    monkeypatch.setattr(panel, "unseated", lambda *a, **kw: ([], []))
+    report, _, _ = _check(tmp_path, INDEX, prober=lambda i: {"ok": False, "error": "x"})
+    assert report["ok"] is True and report["errors"] == []
+
+
 def test_check_omits_a_model_whose_labs_key_is_not_held_as_the_run_does(tmp_path):
     index = INDEX[:2] + [("Mystery 1", 166.2, "Nobody Labs"), ("Gemini 4 Neon", 166.1, "Google DeepMind")] + INDEX[3:]
 
@@ -235,14 +268,16 @@ def test_check_prints_one_json_line_and_keeps_the_providers_words_on_stderr(monk
 
     def check(dry_run=False):
         seen.append(dry_run)
-        return {"ok": False, "errors": [{"model": "Gemini 4 Neon", "reason": why.code}]}, [("Gemini 4 Neon", why)]
+        return ({"ok": False, "errors": [{"model": "Gemini 4 Neon", "reason": why.code}]}, [("Gemini 4 Neon", why)],
+                ["Gemini 4 Neon is in the top 4 and cannot be run"])
     monkeypatch.setattr(autoreg, "check", check)
     assert autoreg.main(["--check"]) == 1 and autoreg.main(["--check", "--dry-run"]) == 1 and seen == [False, True]
     out = capsys.readouterr()
     lines = out.out.splitlines()
     assert len(lines) == 2 and json.loads(lines[0]) == {"probe": {"ok": False, "errors": [{"model": "Gemini 4 Neon", "reason": "probe_failed"}]}}
     assert "sk-secret" in out.err and "sk-secret" not in out.out
-    monkeypatch.setattr(autoreg, "check", lambda dry_run=False: ({"ok": True}, []))
+    assert "the run would stop: Gemini 4 Neon is in the top 4" in out.err and "would stop" not in out.out
+    monkeypatch.setattr(autoreg, "check", lambda dry_run=False: ({"ok": True}, [], []))
     assert autoreg.main(["--check"]) == 0
 
 

@@ -195,7 +195,7 @@ each panel model that has no registry row yet, matches its name to exactly
 one API id in its lab's model list, and sends it the same one-cell request
 the scheduled run would (`python -m redlines.autoreg --check`). The Summary
 names the panel, each new model with its API id, and for a model that cannot
-be run one of five fixed reasons. A red run means the next forecast run would
+be run one of six fixed reasons. A red run means the next forecast run would
 stop on that model: give it a hand row (`dashboards/airo/docs/model-set.md`
 says where), merge, and deploy.
 
@@ -252,7 +252,7 @@ The read-only status key (`--allow status`) cannot run a probe.
 | A scheduled run `missed`, `expired` or `interrupted` | Nothing is caught up automatically, by design. An interrupted paid run needs someone with server access to inspect it; do not start a replacement run. Record it and escalate (below). |
 | `status unavailable` for every dashboard, or the step `wait for the server on the tailnet` fails or warns | The server is down, its Tailscale node is offline or was removed from the tailnet, the tailnet policy no longer lets `tag:ci-dashboard` reach it, `sshd` is not running, or the key was removed. A deploy or rollback that stops at the wait step has changed nothing. Nothing in the workflows can fix this; escalate to someone with server access and a tailnet admin. |
 | The step `join the tailnet` fails | The Tailscale OAuth credential (`TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`) is missing, revoked or no longer owns `tag:ci-dashboard`, or Tailscale is unavailable. Nothing was changed. Run again once; if it repeats, a tailnet admin must replace the credential ("Rotating or revoking" below). |
-| `dashboard-probe` is red: "cannot be run: `MODEL` (…)" | The next forecast run would stop on that model. "did not answer the probe" or "its lab's model list could not be read": the provider's own error is on the server (`journalctl -t dashboard-gate`); run it again once in case the provider was briefly unavailable. "no single API model id spells its name": the lab's id is not Epoch's name, so give it a hand row (`dashboards/airo/docs/model-set.md`), merge and deploy. |
+| `dashboard-probe` is red: "cannot be run: `MODEL` (…)" | The next forecast run would stop on that model. "did not answer the probe" or "its lab's model list could not be read": the provider's own error is on the server (`journalctl -t dashboard-gate`); run it again once in case the provider was briefly unavailable. "no single API model id spells its name" (the lab's id is not Epoch's name) or "it has no registry row, and another version of it already holds a seat": give it a hand row (`dashboards/airo/docs/model-set.md`), merge and deploy. |
 | `dashboard-probe` fails with "the gate rejected the command" | The server's installed gate predates `probe`. See "Check that a newly ranked model can be called". |
 | Storage `low` | Escalate; deploys and paid jobs will refuse to start below the free-space floor. |
 | A public site was not updated after a transfer failure | `republish` resends the selected site without forecast calls. It is permitted by the gate but has no workflow yet; ask someone with the deploy key or server access to run `republish <dashboard>`. |

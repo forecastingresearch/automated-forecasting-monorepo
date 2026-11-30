@@ -61,7 +61,7 @@ RELEASE = re.compile(r'\d{8}T\d{6}-[0-9a-f]{12}')
 MODEL_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,63}')
 MODEL_ID = re.compile(r'[a-z0-9][A-Za-z0-9._/-]{0,95}')
 SNAPSHOT = re.compile(r'\d{4}-\d{2}-\d{2}')
-PROBE_REASONS = ('no_provider', 'list_failed', 'no_match', 'id_taken', 'probe_failed')
+PROBE_REASONS = ('no_provider', 'list_failed', 'no_match', 'id_taken', 'probe_failed', 'family_seated')
 PROBE_ITEMS, UNNAMED = 8, '(unnamed)'
 # What a failure leaves in the system log: the end of the launcher's output.
 TAIL_LINES, TAIL_WIDTH = 30, 400

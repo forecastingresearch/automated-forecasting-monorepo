@@ -23,11 +23,12 @@ COMMIT = re.compile(r'[0-9a-f]{40}')
 MODEL_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,63}')
 MODEL_ID = re.compile(r'[a-z0-9][A-Za-z0-9._/-]{0,95}')
 SNAPSHOT = re.compile(r'\d{4}-\d{2}-\d{2}')
-PROBE_REASONS = ('no_provider', 'list_failed', 'no_match', 'id_taken', 'probe_failed')
+PROBE_REASONS = ('no_provider', 'list_failed', 'no_match', 'id_taken', 'probe_failed', 'family_seated')
 PROBE_ITEMS, UNNAMED = 8, '(unnamed)'
 WHY = {'no_provider': 'its lab has no provider here', 'list_failed': "its lab's model list could not be read",
        'no_match': 'no single API model id spells its name', 'id_taken': 'its API id belongs to another row',
-       'probe_failed': 'it did not answer the probe', 'other': 'unrecognized reason'}
+       'probe_failed': 'it did not answer the probe',
+       'family_seated': 'it has no registry row, and another version of it already holds a seat', 'other': 'unrecognized reason'}
 WHERE = 'The full output is on the server: `journalctl -t dashboard-gate`.'
 
 
