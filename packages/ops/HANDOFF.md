@@ -279,17 +279,26 @@ here and set `DASHBOARD_DEPLOY_PORT` in step 6.
 
 ```sh
 curl -fsSL https://tailscale.com/install.sh | sh
-sudo tailscale up --advertise-tags=tag:forecast-prod    # authenticate as a tailnet admin; never add --ssh
+sudo tailscale up --advertise-tags=tag:forecast-prod --accept-dns=false    # authenticate as a tailnet admin; never add --ssh
 sudo tailscale set --ssh=false
 tailscale ip -4                                         # the 100.x.y.z address used below
 ```
+
+`--accept-dns=false` keeps Tailscale from replacing the server's resolver:
+without it, joining can rewrite `/etc/resolv.conf` with the tailnet's DNS
+settings, which changes name resolution for everything on the server. The
+workflows reach the server by address, so nothing here needs the tailnet's
+DNS. Compare `cat /etc/resolv.conf` before and after.
 
 Key expiry is disabled by default for tagged devices; confirm in the admin
 console (**Machines**) that the server shows the tag and "Expiry disabled",
 so it does not drop off the tailnet during the leave.
 
 **0c. `sshd` on the tailnet address only.** Write the configuration before
-installing the package, because the package starts `sshd` at once:
+installing the package, because the package starts `sshd` at once. On a
+container host (step 2a) the service account is `dashboard-gate`. Keep the
+`AllowUsers` line free of anything but the account name: `sshd` may read a
+`#` comment after it as further user patterns.
 
 ```sh
 TSIP=$(tailscale ip -4)
@@ -300,7 +309,7 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 AuthenticationMethods publickey
 PermitRootLogin no
-AllowUsers <service account>            # `dashboard-gate` on a container host (step 2a)
+AllowUsers <service account>
 EOF
 sudo apt-get install -y openssh-server
 
@@ -330,8 +339,19 @@ the socket unit can listen on every address:
 sudo ssh-keygen -A                       # creates the missing host keys, keeps existing ones
 sudo sshd -t                             # must print nothing
 sudo systemctl unmask ssh.service
+# Links left from when the socket unit was enabled; remove them if present.
+sudo rm -f /etc/systemd/system/ssh.service.requires/ssh.socket \
+           /etc/systemd/system/sockets.target.wants/ssh.socket
+sudo systemctl daemon-reload
 sudo systemctl enable --now ssh.service
 ```
+
+The `rm` matters on Ubuntu 24.04. The socket unit declares itself required by
+`ssh.service`, and masking it leaves that link in place, so without the `rm`
+the last command fails with "Unit ssh.socket is masked". Removing the two
+links lets the service run on its own and listen only where `ListenAddress`
+says. Do not unmask the socket to get past the error:
+`systemctl is-enabled ssh.socket` must still print `masked` afterwards.
 
 Check, and do not continue until all three hold:
 

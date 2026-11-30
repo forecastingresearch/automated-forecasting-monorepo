@@ -266,3 +266,21 @@ def test_runbook_installs_the_bridge_with_one_sudo_rule_and_a_dedicated_account(
     step0 = text[text.index('**0c.'):text.index('**0d.')]
     assert step0.index('sudo ssh-keygen -A') < step0.index('sudo systemctl unmask ssh.service')
     assert 'unmask ssh.socket' not in text and 'leave `ssh.socket` masked' in step0
+    # The masked socket is still linked as a requirement of the service; the links go before it is started.
+    unmask, enable = step0.index('sudo systemctl unmask ssh.service'), step0.index('sudo systemctl enable --now ssh.service')
+    for link in ('/etc/systemd/system/ssh.service.requires/ssh.socket', '/etc/systemd/system/sockets.target.wants/ssh.socket'):
+        assert unmask < step0.index(link) < step0.index('sudo systemctl daemon-reload', unmask) < enable
+    # sshd may read a trailing comment on AllowUsers as more user patterns.
+    assert re.search(r'^AllowUsers <service account>$', step0, re.M)
+    assert not re.search(r'^AllowUsers .*#', text, re.M)
+
+
+def test_runbook_joins_the_tailnet_without_taking_over_the_resolver_or_ssh():
+    text = (OPS / 'HANDOFF.md').read_text()
+    step = text[text.index('**0b.'):text.index('**0c.')]
+    ups = re.findall(r'^sudo tailscale up .*$', step, re.M)
+    assert len(ups) == 1 and '--accept-dns=false' in ups[0] and '--advertise-tags=tag:forecast-prod' in ups[0]
+    assert not re.search(r'--ssh(?!=false)', ups[0].split('#')[0])
+    assert 'sudo tailscale set --ssh=false' in step and '/etc/resolv.conf' in step
+    # No real addresses in the runbook: tailnet addresses appear only as placeholders.
+    assert not re.search(r'\b100\.\d{1,3}\.\d{1,3}\.\d{1,3}\b', text)
