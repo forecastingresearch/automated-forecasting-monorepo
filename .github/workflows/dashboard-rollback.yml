@@ -1,0 +1,121 @@
+# Select a dashboard's previous release (code and website; accrued data is
+# kept). Runbook: packages/ops/HANDOFF.md. Same forced-command key and
+# tailnet route as dashboard-deploy; every secret is a secret of the
+# `production` environment (reviewers, main only).
+#
+# This repository is public, and so are these logs and summaries. Output from
+# the server is captured to a file and never printed: steps print a one-line
+# result (gate_result.py) and the status table (status_report.py) only.
+name: dashboard-rollback
+run-name: "rollback ${{ inputs.dashboard }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      dashboard:
+        description: Dashboard to roll back to its previous release
+        type: choice
+        required: true
+        options: [airo, eeai, rsi]
+
+permissions:
+  contents: read
+
+# Shares the deploy group. GitHub keeps one pending run per group: a newer
+# request for the same dashboard cancels a rollback that is still waiting.
+concurrency:
+  group: dashboard-production-${{ inputs.dashboard }}
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    name: rollback ${{ inputs.dashboard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    env:
+      DASHBOARD: ${{ inputs.dashboard }}
+      GATE_SSH_KEY: ${{ secrets.DASHBOARD_DEPLOY_SSH_KEY }}
+      GATE_HOST: ${{ secrets.DASHBOARD_DEPLOY_HOST }}
+      GATE_KNOWN_HOSTS: ${{ secrets.DASHBOARD_DEPLOY_KNOWN_HOSTS }}
+      GATE_PORT: ${{ vars.DASHBOARD_DEPLOY_PORT }}
+      PUBLIC_URL: ${{ vars[format('DASHBOARD_PUBLIC_URL_{0}', inputs.dashboard)] }}
+    steps:
+      - name: check the request
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run this workflow from main (got $GITHUB_REF)."; exit 1
+          fi
+          case "$DASHBOARD" in airo|eeai|rsi) ;; *) echo "::error::unknown dashboard"; exit 1 ;; esac
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      # Join the tailnet as an ephemeral node tagged tag:ci-dashboard. The tailnet
+      # policy lets that tag reach forecast-prod's sshd and nothing else; the
+      # action logs the node out when the job ends, which removes it.
+      - name: join the tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci-dashboard
+          log-mode: quiet
+      - name: wait for the server on the tailnet
+        run: |
+          packages/ops/gate_wait.sh || {
+            echo "::error::forecast-prod did not answer over the tailnet; nothing was changed. See packages/ops/HANDOFF.md, \"When something fails\"."
+            exit 1
+          }
+      - name: status before
+        run: |
+          packages/ops/gate_ssh.sh status "$DASHBOARD" > "$RUNNER_TEMP/before.json" 2> /dev/null \
+            || echo "::warning::status command exited $?"
+          python3 packages/ops/status_report.py --dashboard "$DASHBOARD" --verify-only \
+            < "$RUNNER_TEMP/before.json" > before.md || failed=1
+          [ -z "${failed:-}" ] || { echo "::error::status unreadable before the rollback; nothing was changed."; exit 1; }
+      - name: rollback
+        run: |
+          # Server and ssh output go to a file that is never printed.
+          code=0
+          packages/ops/gate_ssh.sh rollback "$DASHBOARD" > "$RUNNER_TEMP/gate.out" 2>&1 || code=$?
+          python3 packages/ops/gate_result.py --verb rollback --dashboard "$DASHBOARD" --exit "$code" \
+            < "$RUNNER_TEMP/gate.out" > result.md || true
+          cat result.md
+          if [ "$code" != 0 ]; then
+            echo "::error::rollback failed (exit $code). The full output is on the server: journalctl -t dashboard-gate"
+            exit 1
+          fi
+      - name: status
+        run: |
+          packages/ops/gate_ssh.sh status "$DASHBOARD" > "$RUNNER_TEMP/status.json" 2> /dev/null \
+            || echo "::warning::status command exited $?"
+          python3 packages/ops/status_report.py --dashboard "$DASHBOARD" --verify-only \
+            < "$RUNNER_TEMP/status.json" > status.md || failed=1
+          cat status.md
+          [ -z "${failed:-}" ]
+      - name: public URL
+        run: |
+          if [ -z "$PUBLIC_URL" ]; then
+            echo "::warning::DASHBOARD_PUBLIC_URL_$DASHBOARD is not set; public check skipped."
+            echo "Public URL: not configured (check skipped)" > public.md; exit 0
+          fi
+          # Liveness only; curl's own messages would name the host, so they are dropped.
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 --retry 3 --retry-delay 5 "$PUBLIC_URL" 2> /dev/null || true)
+          case "$code" in
+            200|301|302|303|307|308|401) echo "Public URL answered HTTP $code" | tee public.md ;;
+            *) echo "Public URL answered HTTP ${code:-none}" | tee public.md
+               echo "::error::public URL check failed (HTTP ${code:-none})"; exit 1 ;;
+          esac
+      - name: summary
+        if: always()
+        env:
+          OUTCOME: ${{ job.status }}
+        run: |
+          {
+            echo "## Rollback $DASHBOARD: $OUTCOME"
+            echo
+            [ ! -f result.md ] || echo "- $(cat result.md)"
+            [ ! -f public.md ] || echo "- $(cat public.md)"
+            if [ -f before.md ]; then echo; echo "Before:"; echo; cat before.md; fi
+            if [ -f status.md ]; then echo; echo "After:"; echo; cat status.md; fi
+          } >> "$GITHUB_STEP_SUMMARY"

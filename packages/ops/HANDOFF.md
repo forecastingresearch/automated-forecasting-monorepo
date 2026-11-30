@@ -1,0 +1,825 @@
+# Operating the dashboards without the original operator
+
+AIRO, EEAI and RSI can be checked, deployed and rolled back by anyone with
+write access to this repository, from the GitHub Actions page or with `gh`.
+Nobody needs a shell on the production server or a personal machine. For how
+the runtime itself works, see [README.md](README.md) and
+[DASHBOARDS.md](DASHBOARDS.md); `forecast-prod` below is the role name used
+there for the forecasting server.
+
+| Workflow | What it does | Needs approval |
+|---|---|---|
+| `dashboard-status` | Read-only status of all three dashboards. Also runs every four hours and alerts Slack on a problem. | no (`production-status` environment: `main` only, no reviewers) |
+| `dashboard-deploy` | Deploys one dashboard at a commit on `main`, then checks status and the public URL. | `production` environment |
+| `dashboard-rollback` | Selects one dashboard's previous release, then checks status and the public URL. | `production` environment |
+
+Each workflow reaches forecast-prod with an SSH key that can do exactly one
+thing: run [`deploy_gate.py`](deploy_gate.py). The gate accepts five commands
+(`status`, `deploy`, `rollback`, `republish`, `smoke`) for the three
+dashboards, with a fixed set of options, and passes them to `dashboardctl` as
+an argument list. Anything else is rejected and logged. Paid forecast runs,
+configuration changes and shell access are not reachable through it.
+
+The server's `sshd` listens only on a private Tailscale network (a tailnet).
+Each job joins it for its own duration as a temporary node tagged
+`tag:ci-dashboard`, which the tailnet policy allows to reach that one port and
+nothing else. Operators do not need a Tailscale account.
+
+Every credential is a secret of a GitHub environment that only `main` may
+use: `production` (approval required) for deploy and rollback,
+`production-status` (no approval) for status. The repository itself holds no
+secrets, so a workflow on any other branch can reach neither the tailnet nor
+the server ("Where the secrets live" below).
+
+### This repository is public: what the workflows show
+
+Anyone on the internet can read the run list, logs and Summaries of these
+workflows. They are written to show only:
+
+- per dashboard: the selected release name (a UTC timestamp and short commit),
+  its code commit and frontend commit, whether schedules are enabled, free
+  disk space, and the job name, status, time and short stage/reason of runs
+  that failed, were missed, were interrupted or expired;
+- for a deploy or rollback: who ran and approved it, the dashboard, mode and
+  commit, success or failure with the exit code, and the HTTP status code of
+  the public URL check.
+
+They do not show server output. The gate keeps the output of `deploy`,
+`rollback`, `republish` and `smoke` on the server and returns one line (exit
+code, release name, commit); a failed `status` returns its exit code only. The
+workflows capture whatever comes back in a file on the runner that is never
+printed or uploaded, including the raw status JSON. So host names, account
+names, server paths, public URLs, tracebacks and receipts stay out of the
+logs. Whether disk headroom and failed-run names should be public at all is
+the repository owner's decision; if not, make `dashboard-status` report only
+"needs attention" and send the detail to Slack.
+
+## Everyday operations
+
+### Check status
+
+Web: **Actions → dashboard-status → Run workflow**. Or:
+
+```sh
+gh workflow run dashboard-status.yml
+gh run watch "$(gh run list --workflow dashboard-status.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
+```
+
+The run's **Summary** shows, per dashboard, the selected release, its code and
+frontend commits, whether schedules are enabled, free disk, and any run that
+failed, was missed, was interrupted or expired in the last six hours (`since_hours` input to
+change the window). A green run means all three were readable and had no such
+runs. The scheduled run posts to Slack when it is red. Run it from `main`: the
+`production-status` environment refuses any other branch before a step starts.
+
+### Deploy
+
+Merging to `main` never changes production. To deploy:
+
+1. Merge the PR and wait for the `test` checks on `main` to pass. The runtime
+   refuses a commit whose checks are not green.
+2. Web: **Actions → dashboard-deploy → Run workflow**, branch `main`, choose
+   the dashboard. Or:
+
+   ```sh
+   gh workflow run dashboard-deploy.yml -f dashboard=airo
+   gh workflow run dashboard-deploy.yml -f dashboard=eeai -f commit=<40-character SHA>
+   ```
+
+3. Approve the `production` deployment when GitHub asks (**Review
+   deployments** on the run page), then read the run's Summary. The two
+   approvers are the repository owner and one coworker; either may approve,
+   including a run they started themselves.
+
+Leave `commit` blank to deploy `main` as it was when you started the run. The
+first job (`resolve commit`, no approval) fixes that to a full SHA and shows
+it in the run's name and Summary, so the approver sees exactly what will be
+deployed; a commit merged while the run waits is not included. The deploy
+always passes that SHA to the server and afterwards checks that the selected
+release's code commit is that SHA. After `keep-publication` the frontend
+commit in the table stays at the earlier one; that is expected.
+
+Leave `mode` on `standard` unless you mean one of the others:
+
+| Mode | Use it when |
+|---|---|
+| `standard` | Almost always. New frontend and code; the published forecast data and downloads stay byte-identical. |
+| `publish-data` | Forecasts completed but publication failed, or a first fresh publication. Rebuilds the site from results already on the server. Makes no forecast calls. |
+| `keep-publication` | A migration where the whole existing website must be retained. Frontend changes are **not** published. |
+
+A deploy that fails before the new release is selected leaves the previous
+release serving.
+
+Deploys and rollbacks of one dashboard never overlap, but GitHub does not
+keep a queue: each dashboard has one running and at most **one** waiting run.
+A third request cancels the waiting one, whatever it was. A waiting rollback
+can therefore be cancelled by a later deploy request for the same dashboard.
+Before requesting, look at the Actions run list; if a rollback is waiting,
+let it start first. A cancelled run shows as `cancelled` in the list and has
+changed nothing.
+
+### If the connection drops during a deploy or rollback
+
+The workflow holds an SSH session open while the server works. The run loses
+it if it is cancelled, hits its time limit (90 minutes for a deploy), or the
+network fails for about three minutes. The step then fails with "could not
+reach the server, or the connection dropped".
+
+**Run `dashboard-status` before doing anything else.** Do not retry first.
+
+What the code guarantees:
+
+- The selected release is switched by an atomic rename, so the server is
+  always on either the old release or the new one, never between.
+- A deploy that stops before that switch leaves the previous release
+  serving. The partly built candidate stays on the server for diagnosis and
+  is not selected.
+- Deploy and rollback hold a file lock that the operating system releases
+  when the process ends, so a dead deploy cannot block the next one, and a
+  retry waits for a deploy that is still running instead of overlapping it.
+- The gate starts the server command in its own session with its output in
+  a file, so the command is not tied to the connection or to the gate
+  process. A test covers this: the launcher finishes after its client has
+  gone and the gate has been hung up.
+
+What is **not known**: this has not been tested against a real `sshd` or on
+forecast-prod. The expected result is that the server command runs to
+completion after the connection is lost, but `production.py` installs no
+signal handling of its own, and a command that is killed anyway (a reboot,
+or a session cleanup that kills every process of the login) in the short
+window between selecting the new release and finishing publication could
+leave the new release selected with the public site not yet updated. Treat the outcome as unknown until
+`dashboard-status` shows it:
+
+| `dashboard-status` shows | Then |
+|---|---|
+| Code commit is the one you deployed | It finished. Check the public site. If the site is stale, ask for `republish` (below). Do not deploy again. |
+| Code commit is the old one | It may still be running: wait ten minutes and run `dashboard-status` again. If it is still the old commit, deploy again. |
+| Status unavailable | The server or route is down; escalate. |
+
+Deploying again while unsure is the thing to avoid: a second deploy of the
+same commit makes a second release, and `dashboard-rollback` would then
+select the first copy of the same code rather than the release before it.
+`journalctl -t dashboard-gate` on the server has the `FINISHED exit N` line
+for every command that ended, and the end of the output of any that failed.
+
+### Roll back
+
+**Actions → dashboard-rollback → Run workflow**, or
+`gh workflow run dashboard-rollback.yml -f dashboard=airo`. This selects the
+previous code and website and keeps accrued forecast data. The Summary shows
+the release before and after.
+Afterwards, revert or fix the change on `main`; the next deploy goes forward
+from `main`, not from the rolled-back release.
+
+### Read receipts and logs
+
+- **What was done and by whom:** the Actions run list for each workflow
+  (`gh run list --workflow dashboard-deploy.yml`). Each run records who
+  started it, who approved it, the inputs, the pinned commit and the
+  one-line result. It does not contain the server's output.
+- **What the server did:** the status Summary lists the runs from the recent
+  receipts (`recent_runs`) and scheduled occurrences (`scheduled_runs`) that
+  failed, were missed, were interrupted or expired. The raw status JSON is
+  not in any log or Summary: the workflows read it into a file on the runner
+  and print only the table. Someone with the status key or server access can
+  get it with `status <dashboard>`.
+- **Server-side audit and failure output:** every accepted and rejected gate
+  command and its exit code are written to the system log on forecast-prod
+  under the tag `dashboard-gate` (`journalctl -t dashboard-gate`). When a
+  command fails, the last 30 lines of its output are logged there too. This
+  is the only place a failed deploy's error message can be read.
+- Full job logs (`home/logs/…`) stay on forecast-prod and need a shell there.
+  The workflows deliberately cannot read them.
+
+### When something fails
+
+| What you see | What to do |
+|---|---|
+| Deploy fails in the `deploy` step with "the server command exited N" | The log gives the exit code only; the reason is on the server (`journalctl -t dashboard-gate`), so ask someone with server access if the cause is not one of the common ones: checks on the commit not green yet (wait, then run again), commit not on `main`, low disk. Run `dashboard-status` to confirm the previous release is still selected, then fix on `main` and deploy again. |
+| Deploy or rollback fails with "could not reach the server, or the connection dropped" | See "If the connection drops" above. Run `dashboard-status` before retrying. |
+| Deploy succeeds, `status` step fails with "selected release's code is X, expected Y" | The server is not on the commit you deployed. Run `dashboard-status`; if another deploy or a rollback ran in between, that explains it. Otherwise escalate. |
+| Deploy succeeds, `status` unreadable or `public URL` step fails | The new release is selected but did not verify. Run `dashboard-status`; if the site is wrong, run `dashboard-rollback`. For AIRO and RSI the public URL check is liveness only (any 200, redirect or 401 passes); only EEAI's deploy verifies that the served site is the new release. |
+| Slack alert or red `dashboard-status`: a scheduled run `failed` at `publish FAILED` | Forecasts are saved. Fix the build on `main`, then deploy with mode `publish-data`. Do **not** rerun the paid forecast. |
+| A scheduled run `missed`, `expired` or `interrupted` | Nothing is caught up automatically, by design. An interrupted paid run needs someone with server access to inspect it; do not start a replacement run. Record it and escalate (below). |
+| `status unavailable` for every dashboard, or the step `wait for the server on the tailnet` fails or warns | The server is down, its Tailscale node is offline or was removed from the tailnet, the tailnet policy no longer lets `tag:ci-dashboard` reach it, `sshd` is not running, or the key was removed. A deploy or rollback that stops at the wait step has changed nothing. Nothing in the workflows can fix this; escalate to someone with server access and a tailnet admin. |
+| The step `join the tailnet` fails | The Tailscale OAuth credential (`TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`) is missing, revoked or no longer owns `tag:ci-dashboard`, or Tailscale is unavailable. Nothing was changed. Run again once; if it repeats, a tailnet admin must replace the credential ("Rotating or revoking" below). |
+| Storage `low` | Escalate; deploys and paid jobs will refuse to start below the free-space floor. |
+| A public site was not updated after a transfer failure | `republish` resends the selected site without forecast calls. It is permitted by the gate but has no workflow yet; ask someone with the deploy key or server access to run `republish <dashboard>`. |
+
+Things these workflows cannot do, on purpose: start a paid forecast run,
+change schedules without a merged PR (edit `jobs.json`, merge, deploy), read
+private logs, change keys or server configuration. Those need server access.
+
+`smoke` makes no provider calls but takes the forecast lane lock while it
+runs, so it can briefly delay a scheduled forecast run. Do not run it close
+to a scheduled start.
+
+**Escalation contacts:** _fill in before leave: primary, backup, and who holds
+server access._
+
+## One-time setup
+
+Done once by someone with admin rights on the repository and a shell on
+forecast-prod as the forecasting service account. Nothing here is committed;
+keep host names and keys out of git.
+
+### 0. Give the server its own `sshd` on a tailnet (read this first)
+
+The gate only protects production if the key **cannot** get a normal shell.
+That is true when the connection is authenticated by the server's own `sshd`
+reading the service account's `authorized_keys`, where the `command=` and
+`restrict` options live.
+
+forecast-prod is a hosted VM whose normal SSH is terminated by the provider's
+gateway. The gateway authenticates account-level keys, never consults
+`authorized_keys`, and there is no `sshd` inside the VM by default; a key
+registered with the gateway gets an unrestricted shell. So:
+
+- **Do not add the deploy or status key to the provider gateway**, by any of
+  its key-management commands.
+- **Do not enable Tailscale SSH on the server** (`tailscale up --ssh`,
+  `tailscale set --ssh`, or an `ssh` rule in the tailnet policy that names
+  it). Tailscale SSH takes over port 22 on the server's tailnet address and
+  authenticates with the tailnet policy instead of `authorized_keys`, so the
+  forced command would not apply.
+
+The route is: Tailscale on the server with the tag `tag:forecast-prod`;
+OpenSSH inside the VM, listening only on the server's tailnet address,
+keys only; a tailnet policy that lets `tag:ci-dashboard` reach
+`tag:forecast-prod` on TCP 22 and nothing else; and an OAuth credential that
+lets the workflows join as a temporary `tag:ci-dashboard` node. The server
+commands below assume Debian or Ubuntu with systemd and **have not been run on
+forecast-prod**; check each result as described.
+
+**0a. Tailnet policy.** Choose the tailnet (see the leave checklist: it needs
+a second admin). In the admin console under **Access controls**, define the
+two tags and the one rule:
+
+```jsonc
+"tagOwners": {
+  "tag:forecast-prod": ["autogroup:admin"],
+  "tag:ci-dashboard":  ["autogroup:admin"],
+},
+"grants": [
+  // CI may open the server's sshd port, nothing else.
+  {"src": ["tag:ci-dashboard"], "dst": ["tag:forecast-prod"], "ip": ["tcp:22"]},
+],
+```
+
+The policy denies by default, but a new tailnet starts with a rule that
+allows everything to everything. Remove that rule (replace it with whatever
+the tailnet's other devices need), or this restriction means nothing. No
+other rule may have a destination that includes `tag:forecast-prod` or a
+source that includes `tag:ci-dashboard` (`*` includes both), and there must be
+no `ssh` rule for the server. If `sshd` will use another port, change `22`
+here and set `DASHBOARD_DEPLOY_PORT` in step 6.
+
+**0b. Tailscale on the server.** As an admin of the tailnet:
+
+```sh
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up --advertise-tags=tag:forecast-prod    # authenticate as a tailnet admin; never add --ssh
+sudo tailscale set --ssh=false
+tailscale ip -4                                         # the 100.x.y.z address used below
+```
+
+Key expiry is disabled by default for tagged devices; confirm in the admin
+console (**Machines**) that the server shows the tag and "Expiry disabled",
+so it does not drop off the tailnet during the leave.
+
+**0c. `sshd` on the tailnet address only.** Write the configuration before
+installing the package, because the package starts `sshd` at once:
+
+```sh
+TSIP=$(tailscale ip -4)
+sudo mkdir -p /etc/ssh/sshd_config.d
+sudo tee /etc/ssh/sshd_config.d/00-dashboard-gate.conf > /dev/null <<EOF
+ListenAddress $TSIP
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+PermitRootLogin no
+AllowUsers <service account>
+EOF
+sudo apt-get install -y openssh-server
+
+# Start after Tailscale, and keep retrying if the address is not up yet at boot.
+sudo mkdir -p /etc/systemd/system/ssh.service.d
+sudo tee /etc/systemd/system/ssh.service.d/tailnet.conf > /dev/null <<'EOF'
+[Unit]
+After=tailscaled.service
+Wants=tailscaled.service
+[Service]
+Restart=always
+RestartSec=5
+RestartPreventExitStatus=
+EOF
+sudo systemctl daemon-reload
+sudo systemctl restart ssh
+```
+
+Check, and do not continue until all three hold:
+
+```sh
+sudo sshd -T | grep -iE '^(listenaddress|passwordauthentication|authenticationmethods|allowusers)'
+sudo ss -ltnp | grep ':22 '      # exactly one listener, on the 100.x.y.z address
+systemctl is-active ssh.socket   # must not be "active"
+```
+
+If `ssh.socket` is active (newer Ubuntu releases start `sshd` from a socket
+unit that may listen on every address), run
+`sudo systemctl disable --now ssh.socket && sudo systemctl enable --now ssh.service`
+and check again. If the host runs a firewall, also allow TCP 22 on the
+`tailscale0` interface only (for `ufw`:
+`sudo ufw allow in on tailscale0 to any port 22 proto tcp`). The provider
+gateway's SSH is untouched and remains the operators' way in.
+
+`sshd` can only bind the tailnet address once Tailscale is up, which is what
+the unit override is for. That boot path is the least tested part of this
+route: at the next reboot (or a planned one while no job is running), confirm
+`ss -ltnp` again and that `dashboard-status` is green.
+
+**0d. OAuth credential for the workflows.** In the Tailscale admin console:
+**Settings → Trust credentials → Credential → OAuth**, scope **Auth Keys:
+Write** (`auth_keys`) and nothing else, tag `tag:ci-dashboard`, **Generate
+credential**. Copy the client ID and secret (the secret is shown once) for
+step 6. The credential can only add devices tagged `tag:ci-dashboard`; it
+cannot read or change the policy. Note any expiry the console shows for it in
+the leave checklist.
+
+The workflows use the official `tailscale/github-action`, pinned to a commit.
+Its nodes are ephemeral: the action logs out when the job ends and the
+tailnet removes the node; one whose job was killed is removed automatically
+after it has been offline for a while (currently 30 to 60 minutes).
+
+### 1. Create the two keys
+
+On a trusted machine, in a temporary directory:
+
+```sh
+ssh-keygen -t ed25519 -N '' -C dashboard-deploy -f dashboard-deploy
+ssh-keygen -t ed25519 -N '' -C dashboard-status -f dashboard-status
+```
+
+### 2. Install the gate on forecast-prod
+
+Copy the gate from the live release to a root-owned path, so that a deploy
+cannot change what the key is allowed to do:
+
+```sh
+sudo install -D -o root -g root -m 0755 \
+  /path/to/airo/root/current/code/packages/ops/deploy_gate.py \
+  /usr/local/lib/fri-dashboards/deploy_gate.py
+```
+
+Reinstall it the same way after a reviewed change to `deploy_gate.py`. The
+installed copy, not the repository, decides what the server sends back: an
+older installed gate that streams the launcher's output is still safe to use
+with these workflows (they never print what they capture), but only the
+current one logs failure output to the system log.
+
+### 3. Authorize the keys
+
+Append two lines to `~/.ssh/authorized_keys` of the forecasting service
+account (each is one line; paste the matching `.pub` contents at the end):
+
+```
+command="/usr/bin/python3 /usr/local/lib/fri-dashboards/deploy_gate.py",restrict ssh-ed25519 AAAA… dashboard-deploy
+command="/usr/bin/python3 /usr/local/lib/fri-dashboards/deploy_gate.py --allow status",restrict ssh-ed25519 AAAA… dashboard-status
+```
+
+`restrict` disables port, agent and X11 forwarding, PTY allocation and
+`~/.ssh/rc`. Options after the script path are fixed here and cannot be set
+by the client:
+
+- `--dashboardctl PATH` if the launcher is not `/usr/local/bin/dashboardctl`.
+  It must be on a path the service account's non-interactive SSH session can
+  run, with the same private configuration the scheduler uses
+  (`DASHBOARD_CONFIG_DIR`, toolchain `PATH` from each runtime config).
+- `--allow status` makes a key read-only.
+- `--dashboards eeai,rsi` limits a key to some dashboards, if they ever live
+  on separate hosts (then install the gate and a key per host).
+
+### 4. Prove the gate is enforced (go/no-go)
+
+Run these over the tailnet, against the server's own `sshd`, never through the
+provider gateway. The trusted machine must be on the tailnet, and the policy
+from 0a does not let it reach the server, so add one temporary rule for the
+test (your own login as `src`) and remove it in step 5:
+
+```jsonc
+{"src": ["<your tailnet login>"], "dst": ["tag:forecast-prod"], "ip": ["tcp:22"]},
+```
+
+With `HOST` set to `<service account>@<100.x.y.z>`:
+
+```sh
+ssh -i dashboard-deploy -o IdentitiesOnly=yes "$HOST" id            # must print "dashboard-gate: rejected"
+ssh -i dashboard-deploy -o IdentitiesOnly=yes "$HOST"               # must be rejected, no shell
+ssh -i dashboard-deploy -o IdentitiesOnly=yes "$HOST" 'status airo; id'   # must be rejected
+ssh -i dashboard-status -o IdentitiesOnly=yes "$HOST" rollback airo # must be rejected (read-only key)
+ssh -o IdentitiesOnly=yes -o IdentityAgent=none -o PubkeyAuthentication=no "$HOST" id   # must fail: "Permission denied (publickey)"
+ssh -i dashboard-status -o IdentitiesOnly=yes "$HOST" status all    # must print JSON for airo, eeai, rsi
+ssh -i dashboard-deploy -o IdentitiesOnly=yes "$HOST" smoke airo --run-id gate-install   # no provider calls
+```
+
+If any of the first four runs a command or opens a shell, or the fifth gets
+in without a key (Tailscale SSH is answering instead of `sshd`), remove the
+lines from `authorized_keys` and go back to step 0. Do not store the keys in
+GitHub.
+
+### 5. Pin the host key, then close the test route
+
+On forecast-prod, print the fingerprint: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+From the trusted machine, capture the key over the tailnet and check that the
+fingerprint matches before trusting it. Scan the same address that will go in
+`DASHBOARD_DEPLOY_HOST`, because the pinned line is matched by it:
+
+```sh
+ssh-keyscan -t ed25519 <100.x.y.z> > known_hosts.pin     # add -p <port> if not 22
+ssh-keygen -lf known_hosts.pin
+```
+
+Now remove the temporary rule from step 4 from the tailnet policy and confirm
+the route is closed to everything but CI: from the trusted machine,
+`ssh -o ConnectTimeout=10 "$HOST" id` must time out, and from a machine that
+is not on the tailnet, port 22 on the server's public address must not reach
+this `sshd`.
+
+### 6. Configure GitHub
+
+Two environments hold everything. Nothing is stored as a repository secret:
+this repository is public, and a repository secret can be read by a workflow
+on any branch that someone with write access pushes.
+
+| Environment | Used by | Branches | Required reviewers | Secrets |
+|---|---|---|---|---|
+| `production` | `dashboard-deploy`, `dashboard-rollback` | `main` only | owner and one coworker, self-approval allowed | `DASHBOARD_DEPLOY_SSH_KEY`, `DASHBOARD_DEPLOY_HOST`, `DASHBOARD_DEPLOY_KNOWN_HOSTS`, `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET` |
+| `production-status` | `dashboard-status` | `main` only | none, so the four-hourly run is unattended | `DASHBOARD_STATUS_SSH_KEY`, `DASHBOARD_DEPLOY_HOST`, `DASHBOARD_DEPLOY_KNOWN_HOSTS`, `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`, `DASHBOARD_OPS_SLACK_WEBHOOK` (optional) |
+
+Do the three parts in this order. **An environment must have its `main`-only
+branch rule before it holds a secret**: an environment without the rule hands
+its secrets to a job on any branch. **`main` must have its ruleset before
+then too**: the environments trust whatever is on `main`, so until direct
+pushes are blocked, anyone with write access can put a workflow there.
+
+#### 6a. Protect `main` and create the environments
+
+As a repository admin.
+
+**Protect `main` first.** This ruleset makes a pull request with passing
+tests the only way to change `main`. It blocks direct pushes, force pushes
+and deleting the branch, and nobody is exempt:
+
+```sh
+R=forecastingresearch/automated-forecasting-monorepo
+
+gh api -X POST "repos/$R/rulesets" --input - <<'JSON'
+{
+  "name": "main",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [],
+  "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
+  "rules": [
+    {"type": "deletion"},
+    {"type": "non_fast_forward"},
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 0,
+        "dismiss_stale_reviews_on_push": false,
+        "require_code_owner_review": false,
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": false
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "required_status_checks": [
+          {"context": "test (py3.11)", "integration_id": 15368},
+          {"context": "test (py3.12)", "integration_id": 15368},
+          {"context": "test (py3.13)", "integration_id": 15368},
+          {"context": "reproduce", "integration_id": 15368}
+        ]
+      }
+    }
+  ]
+}
+JSON
+```
+
+Run the `POST` once; to change the ruleset later, edit it under **Settings →
+Rules → Rulesets** or `PUT` the same body to `repos/$R/rulesets/<id>`. Check
+it:
+
+```sh
+gh api "repos/$R/rules/branches/main" --jq '[.[].type] | sort'
+gh api "repos/$R/rulesets" --jq '.[] | {id, name, enforcement}'
+```
+
+The first must print exactly `deletion`, `non_fast_forward`, `pull_request`
+and `required_status_checks`; it lists only rules that are being enforced on
+`main`. The second must show the `main` ruleset with `"enforcement":
+"active"`. As a last check, a direct push must be rejected. Use an empty
+commit, so that nothing changes if the ruleset turns out not to work and the
+push is accepted: on an up-to-date local `main`, run
+`git commit --allow-empty -m "ruleset check"`, then `git push origin HEAD:main`,
+then `git reset --hard origin/main`.
+
+What this means from then on:
+
+- **Everyone lands changes through a pull request**: people, coding agents
+  and repository admins alike. `git push origin main` is refused. Nothing in
+  this repository pushes to its own `main`; `publish_public.sh` pushes to a
+  different repository.
+- The four required checks are the jobs of
+  [`test.yml`](../../.github/workflows/test.yml), which runs on every pull
+  request. `15368` is the GitHub Actions app, so a status of the same name
+  posted by anything else does not count. **If a job in `test.yml` is renamed
+  or a Python version is added or dropped, update the ruleset in the same
+  change**, or every pull request waits for a check that never reports. A
+  test in `packages/ops/tests` compares this list with `test.yml`.
+- No approving review is required (`required_approving_review_count` is 0).
+  The owner's and the agents' pull requests come from one account, which
+  GitHub does not let approve its own pull request, so requiring one would
+  stop all merges during a leave. The ruleset therefore guarantees a pull
+  request, a public record and green tests, not a second person. Raise the
+  count to 1 once two people review regularly.
+- Only a repository admin can change or disable the ruleset. That is also the
+  way out in an emergency: set its enforcement to **Disabled**, do the fix,
+  and set it back to **Active**.
+
+**Then create the environments.** Each `PUT` sets the whole environment
+configuration, so the reviewers and the branch policy go in together:
+
+```sh
+# production: main only, two reviewers, either may approve their own run.
+OWNER_ID=$(gh api users/<owner login> --jq .id)
+COWORKER_ID=$(gh api users/<coworker login> --jq .id)
+gh api -X PUT "repos/$R/environments/production" --input - <<EOF
+{
+  "prevent_self_review": false,
+  "reviewers": [{"type": "User", "id": $OWNER_ID}, {"type": "User", "id": $COWORKER_ID}],
+  "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}
+}
+EOF
+gh api -X POST "repos/$R/environments/production/deployment-branch-policies" -f name=main -f type=branch
+
+# production-status: main only, no reviewers and no wait timer.
+gh api -X PUT "repos/$R/environments/production-status" --input - <<'EOF'
+{
+  "wait_timer": 0,
+  "reviewers": [],
+  "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}
+}
+EOF
+gh api -X POST "repos/$R/environments/production-status/deployment-branch-policies" -f name=main -f type=branch
+```
+
+If a `POST` is refused because `main` is already listed (for instance when
+this is repeated), that is fine. Check both environments before going on:
+
+```sh
+for E in production production-status; do
+  echo "== $E"
+  gh api "repos/$R/environments/$E" --jq '.deployment_branch_policy, (.protection_rules[] | {type, prevent_self_review, reviewers: [.reviewers[]?.reviewer.login]})'
+  gh api "repos/$R/environments/$E/deployment-branch-policies" --jq '[.branch_policies[].name]'
+done
+```
+
+Both must show `"custom_branch_policies": true` and exactly `["main"]`.
+`production` must also show a `required_reviewers` rule naming the two people
+with `prevent_self_review` false. `production-status` must show no
+`required_reviewers` and no `wait_timer` rule, or the scheduled run will sit
+waiting for a click.
+
+Web, instead: **Settings → Environments → New environment** (or the existing
+name). Under **Deployment branches and tags** choose **Selected branches and
+tags** and add `main`. For `production` only, tick **Required reviewers**, add
+the two people, leave **Prevent self-review** unticked, **Save protection
+rules**.
+
+#### 6b. Store the secrets
+
+Each command names its environment with `--env`. Never run `gh secret set` for
+these names without it.
+
+```sh
+# production: deploy and rollback.
+gh secret set DASHBOARD_DEPLOY_SSH_KEY     --repo "$R" --env production < dashboard-deploy
+gh secret set DASHBOARD_DEPLOY_HOST        --repo "$R" --env production --body '<service account>@<100.x.y.z>'
+gh secret set DASHBOARD_DEPLOY_KNOWN_HOSTS --repo "$R" --env production < known_hosts.pin
+gh secret set TS_OAUTH_CLIENT_ID           --repo "$R" --env production          # paste the OAuth client ID from 0d when prompted
+gh secret set TS_OAUTH_SECRET              --repo "$R" --env production          # paste the OAuth client secret when prompted
+
+# production-status: the read-only check. Same host, host key and tailnet credential; its own SSH key.
+gh secret set DASHBOARD_STATUS_SSH_KEY     --repo "$R" --env production-status < dashboard-status
+gh secret set DASHBOARD_DEPLOY_HOST        --repo "$R" --env production-status --body '<service account>@<100.x.y.z>'
+gh secret set DASHBOARD_DEPLOY_KNOWN_HOSTS --repo "$R" --env production-status < known_hosts.pin
+gh secret set TS_OAUTH_CLIENT_ID           --repo "$R" --env production-status   # same client ID
+gh secret set TS_OAUTH_SECRET              --repo "$R" --env production-status   # same client secret
+gh secret set DASHBOARD_OPS_SLACK_WEBHOOK  --repo "$R" --env production-status   # optional; paste the webhook URL when prompted
+
+# Check: five names, then five or six, then none of them at repository level.
+gh secret list --repo "$R" --env production
+gh secret list --repo "$R" --env production-status
+gh secret list --repo "$R"
+```
+
+If the last list shows any `DASHBOARD_*` or `TS_OAUTH_*` name (left from an
+earlier setup), delete it with `gh secret delete NAME --repo "$R"`. An
+environment secret takes precedence over a repository secret of the same
+name, so a leftover copy changes nothing on `main` but is readable from any
+branch.
+
+Use the server's tailnet IP in `DASHBOARD_DEPLOY_HOST` rather than its
+tailnet name, so the route does not depend on DNS settings on the runner. The
+Slack webhook is in `production-status` only, because only `dashboard-status`
+posts alerts.
+
+#### 6c. Set the variables
+
+Not secret: the sites are public, and the port is 22 unless changed. They
+stay at repository level so all three workflows read one copy.
+
+```sh
+gh variable set DASHBOARD_PUBLIC_URL_AIRO --repo "$R" --body 'https://…'
+gh variable set DASHBOARD_PUBLIC_URL_EEAI --repo "$R" --body 'https://…'
+gh variable set DASHBOARD_PUBLIC_URL_RSI  --repo "$R" --body 'https://…'
+gh variable set DASHBOARD_DEPLOY_PORT     --repo "$R" --body '22'   # only if not 22
+```
+
+The public URL check accepts HTTP 200 for a public site and 401 or a sign-in
+redirect for a protected one.
+
+#### Before this setup is done
+
+Merging the workflows changes nothing in production. The scheduled
+`dashboard-status` starts running on `main` every four hours and, until the
+status key, host, pinned host key and both `TS_OAUTH_*` secrets exist in
+`production-status`, prints a notice, skips every later step and ends green:
+no tailnet join, no SSH, no alert. That holds in each state the environment
+can be in:
+
+- **It does not exist yet.** GitHub creates an environment the first time a
+  job names one, with no protection rules and no secrets, and the job then
+  runs. So the first scheduled run after the merge creates an empty
+  `production-status` and skips. This is GitHub's documented behaviour; it
+  has not been observed in this repository, so look at the first scheduled
+  run after merging. To avoid relying on it, run the `production-status`
+  commands of 6a before merging.
+- **It exists and is empty**, created that way or by 6a: the run skips.
+- **Some of the five secrets are set:** the scheduled run still skips, and a
+  manual run fails with a message listing the five names.
+
+An environment that GitHub created this way has **no branch rule**, and
+anyone with write access can cause one to be created by naming it in a
+workflow on a branch. That is harmless while it is empty, and it is the reason
+6a comes before 6b. Only repository admins can change an environment's rules
+or secrets.
+
+A manual `dashboard-deploy` or `dashboard-rollback` before setup fails at the
+tailnet step with nothing changed. Before 6a it also starts without waiting
+for an approval, because an automatically created `production` has no
+reviewers.
+
+#### The Deployments list
+
+GitHub records a deployment each time a job uses an environment. The
+repository's **Deployments** page (and the "Deployments" box on its front
+page) therefore gains a `production-status` entry every four hours, about six
+a day, plus one for each manual status run, including runs that skipped. They
+are records only: nothing is deployed, and a red status run shows there as a
+failed deployment. Real changes are the entries under `production`; filter the
+page by environment to see only those. (The workflow syntax has
+`deployment: false` to use an environment without a record. It is not used
+here because it has not been checked that the branch rule still applies with
+it.)
+
+#### Production approvers
+
+The `production` environment has two required reviewers: the repository owner
+and one coworker. One approval is enough, and **Prevent self-review is left
+off**, so either of them may approve a run they started. This is the owner's
+decision: during a leave one person must be able to deploy or roll back
+alone. What the approval then adds is that nobody else with write access can
+deploy, and that each deploy takes a deliberate second click on a page that
+shows the pinned commit. It is not a two-person rule.
+
+Plan: environments, required reviewers and deployment branch rules are
+available on public repositories on every GitHub plan, which covers this
+repository. If the repository were made private on a Free plan, GitHub would
+ignore the protection rules and environment secrets; on a Pro or Team plan it
+would keep the branch rules but not the required reviewers. Reviewers need at
+least read access; both have write. Repository
+admins can bypass the approval by default (**Allow administrators to bypass
+configured protection rules**); leave that on unless the owner decides
+otherwise, since it is the fallback if both approvers are unavailable.
+
+#### Where the secrets live, and what that risks
+
+No workflow on a branch other than `main` can read any of these secrets, and
+neither can a pull request from a fork. A job that names `production` or
+`production-status` from another branch is refused by the environment's
+branch rule before its first step, so it gets no tailnet credential, no SSH
+key, no host address and no webhook.
+
+- `production` secrets are released to a job on `main` after one of the two
+  approvers has approved it.
+- `production-status` secrets are released to any job on `main` that names
+  the environment, with no approval. That is what lets the schedule run, and
+  it is why this environment holds the status key, which the server limits to
+  `status`, and never the deploy key.
+
+What remains, and who can do it:
+
+- **Anyone with write access** can start `dashboard-status` on `main`. It
+  runs the workflow as merged, which prints the status table described at the
+  top and nothing else.
+- **Anyone who can change the workflows on `main`** can make a `main` job read
+  the `production-status` secrets, and with them join the tailnet as a
+  `tag:ci-dashboard` device and run `status`. They still cannot deploy, roll
+  back or get a shell: `sshd` accepts keys only, the status key is limited to
+  `status`, and the deploy key needs an approver. The `main` ruleset from 6a
+  is the boundary for the status route: such a change has to arrive as a pull
+  request with green tests, where it is public and attributed. The ruleset
+  does not require a second person's approval, so it makes this visible
+  rather than impossible for someone with write access. Without the ruleset
+  there is no boundary at all: a direct push to `main` would do.
+- **Repository admins** can change either environment's rules and secrets,
+  and the `main` ruleset.
+- The same Tailscale credential is in both environments, so the tailnet
+  policy in 0a is still what limits it to one TCP port on one server.
+
+The cost of this placement is two copies of the host, host key and tailnet
+credential to keep in step ("Rotating or revoking a key" below) and the
+deployment records described above.
+
+Finally delete the private keys from the trusted machine
+(`shred -u dashboard-deploy dashboard-status`), and run `dashboard-status`
+once from the Actions page.
+
+### Rotating or revoking a key
+
+- **SSH key:** remove its line from `authorized_keys` on forecast-prod (access
+  ends at once), then repeat steps 1, 3, 4 and the matching `gh secret set`
+  from 6b (the deploy key is in `production`, the status key in
+  `production-status`).
+- **Tailscale credential:** revoke it in the Tailscale admin console
+  (**Settings → Trust credentials**), which stops new nodes from joining;
+  remove any `tag:ci-dashboard` machine still listed under **Machines**. Then
+  repeat 0d and the `gh secret set TS_OAUTH_*` commands in 6b for **both**
+  environments; with only one updated, either status or deploy fails at
+  `join the tailnet`.
+- **Host address or host key changed:** set `DASHBOARD_DEPLOY_HOST` and
+  `DASHBOARD_DEPLOY_KNOWN_HOSTS` again in both environments.
+- **Cut all workflow access at once:** delete the `tag:ci-dashboard` rule
+  from the tailnet policy, or stop `sshd` on forecast-prod
+  (`sudo systemctl disable --now ssh`). Operators still have the provider
+  gateway.
+
+## Before the operator goes on leave
+
+- [ ] One-time setup complete; step 4 passed and its temporary tailnet rule is
+      removed; `dashboard-status` green on its schedule for at least two days.
+- [ ] The server's `sshd` has come back on the tailnet address after a reboot
+      (step 0c), or the next reboot is planned while the operator is here.
+- [ ] The tailnet has a second admin who is not on leave. The server shows
+      "Expiry disabled" under **Machines**, the OAuth credential does not
+      expire during the leave, and the tailnet's plan and billing do not
+      depend on a personal account that could lapse.
+- [ ] No production schedule depends on a personal machine. On each personal
+      or development host, read (do not edit) `crontab -l`,
+      `systemctl list-timers --all` and `systemctl --user list-timers --all`.
+      Anything that touches the dashboards or forecasts is either retired or
+      moved to forecast-prod: as an entry in `jobs.json` if it is a
+      scheduled job, as a unit beside the tick timer otherwise. Disable the
+      old copy only after the new one has run once.
+- [ ] `dashboard-status` shows `Jobs enabled: yes` for every dashboard that
+      should be scheduled, and the Slack alert has been seen to arrive (run
+      `dashboard-status` with a large `since_hours` that includes a known old
+      failure, or temporarily point the webhook at a test channel).
+- [ ] The coworker, from their own account, without help:
+  - [ ] runs `dashboard-status` and reads the Summary;
+  - [ ] runs `dashboard-deploy` for one dashboard in `standard` mode at
+        current `main` and sees status and public URL pass;
+  - [ ] runs `dashboard-rollback` for that dashboard, then deploys again.
+- [ ] The `production` environment lists the owner and the coworker as
+      required reviewers with **Prevent self-review** off, and the coworker
+      has approved one of their own runs.
+- [ ] The `main` ruleset is active: `gh api "repos/$R/rules/branches/main"
+      --jq '[.[].type] | sort'` prints `deletion`, `non_fast_forward`,
+      `pull_request` and `required_status_checks`, and a direct push to
+      `main` has been seen to be rejected.
+- [ ] Both environments allow `main` only (the check in 6a), and
+      `gh secret list --repo "$R"` shows no `DASHBOARD_*` or `TS_OAUTH_*`
+      name at repository level.
+- [ ] Escalation contacts above are filled in, and someone other than the
+      operator has shell access to forecast-prod for the cases the workflows
+      cannot handle.
+- [ ] Provider API keys, the alert channels in `alerts.json`, domain and TLS
+      renewals do not expire or bill to a personal account during the leave.
