@@ -1,8 +1,8 @@
 /* Original model explanations; no generated ensemble or revision narrative. */
 const RATIONALES = window.__RATIONALES__ || { calls: {}, questions: {} };
 // Horizon keys are shared with the severity ladder, whose labels carry the
-// dated window ("within 12 months (by 2027-09-16)"); fall back to "by <key>".
-const rationaleHorizonLabel = h => (((typeof G2 !== "undefined" && G2) || {}).horizonLabels || {})[h] || "by " + h;
+// dated window ("within 12 months (by 2027-09-16)"); fall back to the shared key formatter.
+const rationaleHorizonLabel = h => (((typeof G2 !== "undefined" && G2) || {}).horizonLabels || {})[h] || horizonLabel(h);
 const rationalePct = v => (v == null ? "—" : Number(v.toPrecision(4)) + "%");
 function RationaleSources({ sources }) {
   if (!sources.length) return <p>No sources recorded for this explanation.</p>;

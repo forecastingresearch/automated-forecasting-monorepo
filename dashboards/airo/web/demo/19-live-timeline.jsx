@@ -134,7 +134,7 @@ function TimelineChart({ q, snapshots, horizon, scale }) {
   const cw = useContainerWidth(box, 880);
   const narrow = cw < 620;
   const W = Math.max(320, cw), H = narrow ? 340 : 400;
-  const pad = { l: loss ? 74 : 54, r: narrow ? 16 : 128, t: 18, b: 44 };
+  const pad = { l: loss ? 74 : 54, r: narrow ? 16 : 190, t: 18, b: 44 };
   const n = snapshots.length;
   // Runs sit where they fall in calendar time -- a two-day gap is a third of
   // a six-day span -- never one slot per run. Labels that would collide give
@@ -279,7 +279,7 @@ function TimelineChart({ q, snapshots, horizon, scale }) {
         </g>}
         {!narrow && endLabel && (
           <text x={Math.max(x(endLabel.xi), ...variantDots.filter(d => d.i === endLabel.xi).map(d => d.cx)) + 10} y={endLabel.y + 4} fontSize="11.5" fill="var(--ink)" className="mono" fontWeight="700">
-            by {h} {fmtV(endLabel.v)}
+            {horizonLabel(h)} {fmtV(endLabel.v)}
           </text>
         )}
 
@@ -442,7 +442,7 @@ function TimelinePanelCurrent({ qid = TL_HEADLINE, title = "Probability of an AI
           <h2 style={{ fontSize: 22, marginTop: 0, marginBottom: 4 }}>{title}</h2>
           <p style={{ color: "var(--ink-soft)", fontSize: 13.5, margin: 0 }}>{sub}</p>
         </div>
-        <Toggle options={q.horizons.map(h => ({ key: h, label: "by " + h }))} value={hz} onChange={setHz} />
+        <Toggle options={q.horizons.map(h => ({ key: h, label: horizonLabel(h) }))} value={hz} onChange={setHz} />
       </div>
 
       {/* No rail: the chart takes the panel's full width, as Graph 2's does. */}
@@ -471,7 +471,7 @@ function TimelinePanelCurrent({ qid = TL_HEADLINE, title = "Probability of an AI
         )}
 
         <div style={{ display: "flex", gap: 22, marginTop: 12, paddingTop: 14, borderTop: "1px solid var(--line-soft)", flexWrap: "wrap", alignItems: "flex-start" }}>
-          <Stat label={(staleAt ? "As of " + staleAt : "Latest") + " — ensemble median, by " + hz} value={fmtV(latest)} color="var(--ink)" />
+          <Stat label={(staleAt ? "As of " + staleAt : "Latest") + " — ensemble median, " + horizonLabel(hz)} value={fmtV(latest)} color="var(--ink)" />
           <Stat label={"Change since " + snapshots[0].label} value={loss ? tlFmtRatio(delta) : tlFmtD(delta)} color={flat ? "var(--ink-soft)" : (up ? "var(--model)" : "var(--super)")} />
           <div style={{ marginLeft: "auto" }}>
             <button className="linkbtn" onClick={() => setShowTable(v => !v)}>

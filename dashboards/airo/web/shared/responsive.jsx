@@ -43,10 +43,16 @@ function useNarrow(px) {
   return narrow;
 }
 
-// "within 6 months" -> "6 mo", "by 2030" -> "2030": the horizon labels a
+// Calendar-year labels share the backend formatter's end-of-year meaning.
+// Key-only callers keep relative horizons as "by 6mo" / "by 12mo".
+function horizonLabel(h) {
+  return /^\d{4}$/.test(String(h)) ? "by end of " + h : "by " + h;
+}
+
+// "within 6 months" -> "6 mo", "by end of 2030" -> "end 2030": labels a
 // phone-width axis has room for.
 function shortHorizon(s) {
-  return String(s).replace(/^within\s+/i, "").replace(/\s*months?$/i, " mo").replace(/^by\s+/i, "");
+  return String(s).replace(/^within\s+/i, "").replace(/\s*months?$/i, " mo").replace(/^by end of\s+/i, "end ").replace(/^by\s+/i, "");
 }
 
 // Keep only ticks at least `minGap` px apart (in axis order); 0 keeps all.
