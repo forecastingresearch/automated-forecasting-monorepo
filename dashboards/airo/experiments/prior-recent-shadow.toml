@@ -1,9 +1,11 @@
 # Baseline plus current news and its own previous complete ensemble.
+# Off the schedule since the split schedule of 2026-12 (experiments/airo.toml):
+# run by hand only. Its earlier rows stay in results/experiments/.
 scenarios = "data/combined_conditions.json"
 instrument = "minimal"
 harness = "pi"
 publish = false
-cadence = ["wed", "fri"]
+cadence = "manual"
 
 [conditions.prior-recent-shadow]
 prior_baseline = true

@@ -224,6 +224,27 @@ published series asks), `data/eci_conditions.json` (fixed ECI levels),
 (`code/refresh_panel.sh`), runs whatever is due (the published series on
 Wednesdays and Fridays) and publishes the rebuilt page with
 `code/publish_dashboard.sh`.
+
+**What each run asks (the split schedule, 2026-12).** `experiments/airo.toml`
+sets it, and `python3 -m redlines.experiments schedule` prints the days ahead:
+
+| Run | Baseline prompt | The other four prompts |
+| --- | --- | --- |
+| Every Wednesday and Friday | the headline question ("Probability of an AI catastrophe") and the severity ladders ("How risk scales with severity"), unconditionally | the headline question |
+| Every fourth week (28 days from `anchor`, first on 2026-12-30) | the whole survey: every question, the policy and capability scenarios, the ECI forecast | the headline question |
+
+So the front page's two graphs always share a date, and the headline number is
+still the mean of five prompts. The severity ladders, the other questions and
+the conditional panels are the baseline prompt's alone from the first
+split-schedule run (before it, the mean of five). Between full-survey dates
+the Capability and Policy-levers tabs, Graph 1's blob and the FAQ's prompt
+stay on the last full-survey date and say so; the data bank and the
+rationales keep every question, each at the date of its latest run. A row
+written by a call that asked part of the survey carries `scope`
+(`headline` or `front-page`); a whole-survey row carries no such field, as
+before the split. To ask a different part on a run by hand, pass
+`--scope full` (or a scope's name) to `code/run_unified.py`; `--dry-run
+--date YYYY-MM-DD` prints what a date's calls would be sent.
 Each call ends with a debrief turn (since 2026-09-15): per question group, the
 sources that mattered most, the most compelling arguments, the most likely
 pathway to catastrophe and the base rate, in the model's own words, exported

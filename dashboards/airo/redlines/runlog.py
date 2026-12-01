@@ -89,6 +89,64 @@ def series_rows(rows):
     return [r for r in instrument_rows(rows) if elicitation_date(r) >= SERIES_START]
 
 
+def is_partial(row):
+    """Did this row's call ask a part of the survey (a scope) rather than all
+    of it? Since the split schedule of 2026-12 (redlines.experiments) a call
+    may ask some of the questions, with no scenario, and its rows say so
+    (`scope`). A row without the stamp is a whole-survey row: every row from
+    before the split, and the full-survey days since."""
+    return bool(row.get("scope"))
+
+
+def asked_questions(day_rows):
+    """The question ids one batch date set out to ask, or None for the whole
+    set as of that date (some call that day asked the whole survey). A scoped
+    call writes a row for every question it was asked, answered or not
+    (code/run_unified.py), so on a day of scoped calls alone the ids present
+    are the ids asked."""
+    if any(not is_partial(r) for r in day_rows):
+        return None
+    return {r["question_id"] for r in day_rows}
+
+
+def latest_reading(rows, wanted=None, labels=None):
+    """The newest batch date that asked every question in `wanted` (default:
+    the whole set): that date's complete panel rows, all of them, else [].
+
+    A latest-reading chart shows one batch date (latest_instrument_rows says
+    why). Since the split schedule not every date asks every question, so
+    each chart names the questions it draws and reads the newest date that
+    asked them: the severity ladders are asked every run, the whole survey
+    every fourth week. A date that asked them and came back incomplete still
+    blanks the chart rather than handing it an older date's numbers.
+    """
+    by_day = rows_by_day(instrument_rows(rows))
+    for day in sorted(by_day, reverse=True):
+        asked = asked_questions(by_day[day])
+        if asked is None or (wanted is not None and set(wanted) <= asked):
+            return complete_panel_rows(by_day[day], labels)
+    return []
+
+
+def latest_readings(rows, labels=None):
+    """Every question's newest reading: for each question, the rows of the
+    newest batch date that asked it, when that date is a complete panel
+    reading. A table of every question (the data bank, the rationales) reads
+    this; its rows can then be of different dates, and each says which
+    (elicitation_date). On a log of whole-survey dates alone this is
+    latest_reading()."""
+    by_day = rows_by_day(instrument_rows(rows))
+    out, seen = [], set()
+    for day in sorted(by_day, reverse=True):
+        asked = asked_questions(by_day[day])
+        complete = complete_panel_rows(by_day[day], labels)
+        out += [r for r in complete if r["question_id"] not in seen]
+        if asked is None:
+            break
+        seen |= asked
+    return out
+
+
 def latest_instrument_rows(rows):
     """One batch date for a latest-reading chart and its incident windows.
 
@@ -106,6 +164,11 @@ def complete_panel_rows(rows, labels=None):
     Filter the configured roster before checking every question/scenario/
     horizon cell. A partially completed run cannot redefine the ensemble or
     borrow missing answers from another date. Raw downloads remain unfiltered.
+
+    Complete means complete for what the date asked (asked_questions): the
+    whole set when any call asked the whole survey, else the questions its
+    scoped calls asked, each call having returned a row for every question it
+    was handed (`batch_size`).
     """
     from .registry import PANEL_K, published_panel
     from .questions import questions_asked_on
@@ -119,6 +182,16 @@ def complete_panel_rows(rows, labels=None):
     # is not owed by an earlier run (redlines.questions.questions_asked_on).
     questions = questions_asked_on(rows[0]["run_date"])
     rows = [r for r in rows if r["label"] in labels]
+    asked = asked_questions(rows)
+    if asked is not None:
+        # Scoped calls alone: nothing outside the set, and no call short of
+        # the questions it was asked.
+        calls = defaultdict(set)
+        for r in rows:
+            calls[(r.get("call_id"), r.get("batch_size"))].add(r["question_id"])
+        if not asked <= set(questions) or any(len(ids) != size for (_, size), ids in calls.items()):
+            return []
+        questions = {q: questions[q] for q in asked}
     if {r["label"] for r in rows} != labels or {r["question_id"] for r in rows} != set(questions):
         return []
     cells = defaultdict(set)

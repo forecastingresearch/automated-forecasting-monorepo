@@ -462,8 +462,55 @@ def side_prompt(policies, today):
                               what="forecast" if len(es) == 1 else f"{len(es)} forecasts")
 
 
+# A SCOPE (2026-12, the split schedule; redlines/experiments.py): a part of
+# the survey's questions, asked with no scenario and no quantity beside the
+# grid. The question blocks are build_prompt's, as in every joint prompt; the
+# rest is the minimal instrument's wording with the conditions taken out, so
+# a scope is the minimal instrument's alone (experiments._check_scope). A
+# variant's instruction goes in before the delivery paragraph, where the
+# minimal instrument puts it.
+PROMPT_SCOPE = """Today is {today}.
+
+{head}
+
+{blocks}
+Horizons: {horizons}. Each question names the ones it is asked over -- answer
+those and no others.
+
+Deliver the probabilities with submit_cells, in as many calls as you like: any
+subset of the {cells} question x horizon cells per call, each cell with one
+probability in [0,1], keyed "{uncond_key}"; a later call for a cell
+replaces the earlier one. Then call submit_forecast ONCE,
+with a short rationale, the sources you used, and any cells not yet delivered."""
+SCOPE_DELIVERY = "each cell with one\nprobability in [0,1], keyed"
+SCOPE_UNSUPPORTED = ("prior_baseline", "news_cache", "recent_news")
+
+
+def scope_set(policies):
+    """The scenario set as a scope asks it: no scenario, nothing beside the grid."""
+    return dict(policies, conditions=[], elicits=[], elicit=None, scope_only=True)
+
+
+def scope_batch(by_group, ids):
+    """The batch narrowed to the questions a scope asks, groups kept."""
+    ids = set(ids)
+    return {g: [q for q in qs if q["id"] in ids] for g, qs in by_group.items()}
+
+
+def scope_prompt(blocks, n, cells, horizons_line, today):
+    head = ("Below is 1 question. Answer it at every horizon it is asked over." if n == 1 else
+            f"Below are {n} questions. Answer\nall of them: every question x horizon cell, once.")
+    return PROMPT_SCOPE.format(today=today.isoformat(), head=head, blocks=blocks, horizons=horizons_line,
+                               cells=cells, uncond_key=UNCONDITIONAL_KEY)
+
+
 def condition_prompt(prompt, condition):
     """The joint prompt as a condition asks it: its instrument, its variant."""
+    if SCOPE_DELIVERY in prompt:
+        if condition["instrument"] != "minimal" or any(condition.get(k) for k in SCOPE_UNSUPPORTED):
+            raise ValueError(f"condition {condition['id']} asks the whole survey; it has no scoped form")
+        text, at = VARIANTS[condition["variant"]], prompt.index("Deliver the probabilities with submit_cells")
+        return prompt[:at] + (text + "\n\n" if text else "") + prompt[at:]
     if SIDE_DELIVERY in prompt:
         if any(condition.get(k) for k in SIDE_UNSUPPORTED):
             raise ValueError(f"condition {condition['id']} needs question cells; it has no side-only form")
@@ -1167,6 +1214,10 @@ def build_prompt_joint(groups, by_group, horizons, spec, scenarios, policies, to
     tail_at = base.index("\nHorizons: ")
     assert base.startswith(head), "build_prompt's head changed; update build_prompt_joint"
     blocks = base[len(head):tail_at]
+    if policies.get("scope_only"):
+        asked = [h for h in horizons if any(h in q["horizons"] for qs in by_group.values() for q in qs)]
+        hz = ", ".join(f"{h} ({horizon_label(h, spec, today, calendar_year_end=False)})" for h in asked)
+        return scope_prompt(blocks, n, cells, hz, today), n, cells
     hz = ", ".join(f"{h} ({horizon_label(h, spec, today, calendar_year_end=False)})" for h in horizons)
     k = len(scenarios) + 1
     groups = set_groups(policies)
@@ -1285,7 +1336,10 @@ def run_one_joint(label, model_id, groups, by_group, horizons, run_id, retries, 
     extra = {**({"url_block_patterns": guard} if guard else {}),
              **({"search": search} if search != "tavily" else {}),
              # Not in the published number: redlines.runlog.pooled_rows.
-             **({"pooled": False} if not condition["pooled"] else {})}
+             **({"pooled": False} if not condition["pooled"] else {}),
+             # The part of the survey this call asked, when not all of it
+             # (redlines.experiments.asking; redlines.runlog.is_partial).
+             **({"scope": condition["asks"]} if condition.get("asks", experiments.FULL) != experiments.FULL else {})}
     call_env = {**({BLOCK_ENV: own_guard} if own_guard else {}),
                 SEARCH_ENV: search}
     if condition.get("news_cache") or condition.get("recent_news"):
@@ -1572,6 +1626,9 @@ def main():
     ap.add_argument("--prior-publication", default=os.environ.get("AIRO_PRIOR_PUBLICATION"),
                     help="published site directory to freeze for prior-baseline shadow")
     ap.add_argument("--news-snapshot", help="private frozen news JSON for news-cache conditions")
+    ap.add_argument("--scope", help="what every condition of this run asks, whatever the schedule says: "
+                                    "'full' (the whole survey) or one of the experiment's scopes "
+                                    "(default: each condition's scope for today, redlines.experiments.scope_on)")
     ap.add_argument("--smoke", action="store_true",
                     help="one model only; rows go to results/experiments/")
     ap.add_argument("--models", help="comma-separated label filter")
@@ -1588,7 +1645,11 @@ def main():
                     help="allow runs without the selected search API keys")
     ap.add_argument("--dry-run", action="store_true",
                     help="print each condition's prompt and exit; no model is called")
+    ap.add_argument("--date", type=date.fromisoformat,
+                    help="with --dry-run: the prompts as of this UTC date (default: today)")
     args = ap.parse_args()
+    if args.date and not args.dry_run:
+        sys.exit("--date is for --dry-run: a run is made on the day it is made")
     try:
         exp = experiments.load(args.experiment)
     except (OSError, ValueError) as e:
@@ -1597,6 +1658,9 @@ def main():
     if unknown:
         sys.exit(f"unknown --condition {unknown}; {exp['name']} has {', '.join(exp['conditions'])}")
     conditions = [exp["conditions"][c] for c in (args.condition or exp["conditions"])]
+    if args.scope and args.scope != experiments.FULL and args.scope not in exp["scopes"]:
+        sys.exit(f"unknown --scope {args.scope!r}; {exp['name']} has "
+                 f"{', '.join([experiments.FULL, *exp['scopes']])}")
     # One run writes one scenario set's rows to one place: conditions that ask
     # different sets, or publish differently, run as separate invocations.
     if len({c["scenarios"] for c in conditions}) > 1 or len({c["publish"] for c in conditions}) > 1:
@@ -1642,7 +1706,7 @@ def main():
 def run(args, exp, conditions, path, publish):
     """Each condition's calls: the whole instrument per call, one call per
     model per repeat. Unconditional slice -> out; every row -> cond_out."""
-    today = datetime.now(timezone.utc).date()
+    today = getattr(args, "date", None) or datetime.now(timezone.utc).date()
     policies = load_policies(path)
     scenarios = list(policies["conditions"])
     published_set = os.path.abspath(path) in {os.path.abspath(p) for p in PUBLISHED_SETS}
@@ -1711,6 +1775,35 @@ def run(args, exp, conditions, path, publish):
             out = os.devnull
             if os.path.basename(cond_out).startswith("conditional_runs"):
                 cond_out = os.path.join(os.path.dirname(cond_out), f"side_runs_{slug}", f"{run_id}.jsonl")
+    # WHAT EACH CONDITION ASKS TODAY (redlines.experiments.scope_on): the whole
+    # survey, or a scope -- some of its questions, with no scenario. `parts`
+    # holds what a scope's calls are handed in place of the whole survey's
+    # batch, scenarios and set.
+    side_only = not any(by_group.values())
+    conditions = [experiments.asking(exp, c, getattr(args, "scope", None) or experiments.scope_on(exp, c, today))
+                  for c in conditions]
+    parts = {}
+    for c in conditions:
+        scope = c["asks"]
+        if scope == experiments.FULL or scope in parts:
+            continue
+        ids = experiments.scope_questions(exp, scope, [q["id"] for qs in by_group.values() for q in qs])
+        parts[scope] = (scope_batch(by_group, ids), [], scope_set(policies))
+    # A scope with no open question has nothing to ask (a side-only run asks
+    # only the whole survey's open quantities).
+    empty = {s for s, (batch, _, _) in parts.items() if not any(batch.values())}
+    for c in conditions:
+        if c["asks"] in empty:
+            print(f"    SKIP condition {c['id']}: scope {c['asks']} has no open question")
+    conditions = [c for c in conditions if c["asks"] not in empty]
+    if not conditions:
+        return resolutions.no_open_targets()
+    if side_only and not any(c["asks"] == experiments.FULL for c in conditions):
+        return resolutions.no_open_targets()
+
+    def part(c):
+        return parts.get(c["asks"], (by_group, scenarios, policies))
+
     prompt, n, cells = build_prompt_joint(groups, by_group, horizons, spec, scenarios,
                                           policies, today)
     for el in set_elicits(resolve_set(policies, today)):
@@ -1718,10 +1811,12 @@ def run(args, exp, conditions, path, publish):
               + (f" (run date + {el['target_months']} months)" if el.get("target_months") else ""))
     if args.dry_run:
         for c in conditions:
-            p = condition_prompt(prompt, c)
+            batch, asked, its_set = part(c)
+            p, qn, qcells = build_prompt_joint(groups, batch, horizons, spec, asked, its_set, today)
+            p = condition_prompt(p, c)
             print(f"##### {exp['name']} / {c['id']} [{slug}: {proto}; {condition_line(c)}]: "
-                  f"{n} questions, {cells} cells x (unconditional + {len(scenarios)} "
-                  f"scenarios) = {cells * (len(scenarios) + 1)} probabilities, {len(p)} chars #####")
+                  f"{qn} questions, {qcells} cells x (unconditional + {len(asked)} "
+                  f"scenarios) = {qcells * (len(asked) + 1)} probabilities, {len(p)} chars #####")
             print(p)
             print(f"##### URL GUARD ({BLOCK_ENV}): "
                   f"{c['url_block_patterns'] or os.environ.get(BLOCK_ENV) or 'off'} #####")
@@ -1757,9 +1852,11 @@ def run(args, exp, conditions, path, publish):
     calls = [(c, f"joint#{i + 1}", label, model)
              for c in conditions for i in range(c["repeats"])
              for label, model in panels[c["model_set"]][0]]
-    print(f"run {run_id} experiment {exp['name']}, protocol {proto} [set {slug}]: {len(calls)} calls, "
-          f"{n} questions x {len(horizons)} horizons = {cells} cells x (unconditional + "
-          f"{len(scenarios)} scenarios) = {cells * (len(scenarios) + 1)} probabilities each")
+    print(f"run {run_id} experiment {exp['name']}, protocol {proto} [set {slug}]: {len(calls)} calls; "
+          f"the whole survey is {n} questions x {len(horizons)} horizons = {cells} cells x (unconditional + "
+          f"{len(scenarios)} scenarios) = {cells * (len(scenarios) + 1)} probabilities")
+    for scope, (batch, _, _) in parts.items():
+        print(f"    scope {scope}: {sum(len(qs) for qs in batch.values())} question(s), unconditional only")
     for c in conditions:
         print(f"    {c['id']:12} {condition_line(c)}")
     models = {m for ms in panels.values() for m in ms[0]}
@@ -1777,7 +1874,7 @@ def run(args, exp, conditions, path, publish):
         cond_out = str(run_file(cond_out, run_id))
     os.makedirs(os.path.dirname(os.path.abspath(cond_out)), exist_ok=True)
     execute_calls(args, exp, conditions, panels, calls, out, cond_out, groups, by_group, horizons,
-                  run_id, spec, scenarios, policies, today, publish)
+                  run_id, spec, scenarios, policies, today, publish, parts=parts)
     if (os.environ.get("AIRO_PAIRED_RATIONALE") == "1" and exp["name"] == "prior-recent-shadow"
             and not publish and not args.models and not args.smoke and len(conditions) == 1):
         # The control has completed and advanced its own pointer. Reuse the original
@@ -1792,14 +1889,20 @@ def run(args, exp, conditions, path, publish):
 
 
 def execute_calls(args, exp, conditions, panels, calls, out, cond_out, groups, by_group, horizons,
-                  run_id, spec, scenarios, policies, today, publish):
+                  run_id, spec, scenarios, policies, today, publish, parts=None):
+    """`parts`: {scope: (by_group, scenarios, policies)} for the calls that ask
+    a scope in place of the whole survey (run())."""
     lock = threading.Lock()
+
+    def part(c):
+        return (parts or {}).get(c.get("asks"), (by_group, scenarios, policies))
+
     done = failed = failed_aside = 0
     spent = 0.0
     with open(out, "a") as f, open(cond_out, "a") as fc, \
             cf.ThreadPoolExecutor(max_workers=args.workers) as ex:
-        futs = {ex.submit(run_one_joint, label, model, groups, by_group, horizons, run_id,
-                          args.retries, spec, scenarios, policies, c, exp["name"], arm,
+        futs = {ex.submit(run_one_joint, label, model, groups, part(c)[0], horizons, run_id,
+                          args.retries, spec, part(c)[1], part(c)[2], c, exp["name"], arm,
                           panels[c["model_set"]][1], today): (c, arm, label)
                 for c, arm, label, model in calls}
         for fut in cf.as_completed(futs):
@@ -1852,6 +1955,7 @@ def condition_line(c):
     return (f"variant {c['variant']}, {c['instrument']} instrument, {c['harness']} loop, "
             f"{c['model_set']}" + (f" x{c['repeats']}" if c["repeats"] > 1 else "")
             + ("" if c["pooled"] else ", not pooled") + (", URL guard" if c["url_block_patterns"] else "")
+            + (f", scope {c['asks']}" if c.get("asks", experiments.FULL) != experiments.FULL else "")
             + (", no forced-turn cap" if c.get("max_turns") == 0 else ""))
 
 

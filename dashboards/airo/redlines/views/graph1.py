@@ -50,7 +50,7 @@ from ..questions import (horizon_label, horizon_sort_key, human_baselines,
 from ..rail import grouping as rail_grouping, panel_questions as rail_questions
 from ..registry import model_colors
 from ..runlog import answered_horizons, current_rows, grounding, latest_pooled, load_runlog, instrument_info
-from ..runlog import latest_instrument_rows, complete_panel_rows
+from ..runlog import latest_reading
 from ..runlog import elicitation_date
 
 MODEL_COLORS = model_colors()
@@ -217,7 +217,10 @@ def build():
     spec = load_ladder()
     qs = rail_questions(spec)
     per_q, categories = rail_grouping(qs, spec)
-    rows = complete_panel_rows(latest_instrument_rows(load_runlog()))
+    # The newest date that asked the whole set (redlines.runlog.latest_reading):
+    # this chart draws every question, and since the split schedule only a
+    # full-survey date asks them all.
+    rows = latest_reading(load_runlog())
     # The axis is the spec's grid INTERSECTED with what has been answered, so a
     # horizon added to the question set does not show up as an empty column
     # before the run that fills it. See runlog.answered_horizons.

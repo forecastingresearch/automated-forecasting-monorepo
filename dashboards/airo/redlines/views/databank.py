@@ -30,7 +30,7 @@ graph1's port made.
 import json
 import statistics
 
-from ..runlog import latest_instrument_rows, complete_panel_rows
+from ..runlog import elicitation_date, latest_readings
 from ..runlog import instrument_info
 from ..config import XRISK_CANARIES_ROOT
 from ..questions import (all_questions, horizon_label, horizon_sort_key,
@@ -67,7 +67,12 @@ def _bottom_line_rows():
     (question-set author, 2026-08-19). `horizons` is the union across rows, in
     resolve order, so the panel can offer them as a toggle without re-deriving.
     """
-    rows = complete_panel_rows(latest_instrument_rows(load_runlog()))
+    # Each question's newest reading (redlines.runlog.latest_readings): since
+    # the split schedule the headline question and the ladders are newer than
+    # the rest between full-survey dates, and a row says which date it is of
+    # (`asOf`) when the table holds more than one.
+    rows = latest_readings(load_runlog())
+    mixed = len({elicitation_date(r) for r in rows}) > 1
     # Newest date per pair, that day's calls pooled to their mean
     # (redlines.runlog.pool) -- identical to latest_per() with one call a day.
     # The current panel's latest reading (redlines.runlog.current_rows).
@@ -134,6 +139,7 @@ def _bottom_line_rows():
             # question yet — true of 33 of the 35, until the September round.
             "superSource": None,
             "source": "incident ladder" if is_ladder else "cross-cutting",
+            **({"asOf": max(elicitation_date(r) for (q, _), r in latest.items() if q == qid)} if mixed else {}),
         })
     horizons = [{"key": hh, "label": horizon_label(hh, spec)}
                 for hh in sorted(seen_h, key=lambda x: horizon_sort_key(x, spec))]
@@ -196,7 +202,7 @@ def build(include_canaries=False):
     can = _canary_rows() if include_canaries else []
     blob = {
         "rows": bl + can,
-        "instrumentInfo": instrument_info(complete_panel_rows(latest_instrument_rows(load_runlog()))),
+        "instrumentInfo": instrument_info(latest_readings(load_runlog())),
         "horizons": horizons,
         "counts": {"bottomLine": len(bl), "canary": len(can)},
     }

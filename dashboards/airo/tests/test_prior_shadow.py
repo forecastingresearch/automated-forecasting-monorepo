@@ -94,10 +94,11 @@ def test_prompt_additions_and_schedule():
         assert actual.startswith(base+'\n\n')
         assert prior_forecast.URL in actual[len(base):]
         assert experiments.VARIANTS['ai-banned'] not in actual
-        for d in [date(2026,11,18),date(2026,11,20)]:
-            assert (name,False,[name]) in experiments.due(d)
-            assert not any('recent-shadow-noairo' in ids for _,_,ids in experiments.due(d))
-        assert (name,False,[name]) not in experiments.due(date(2026,11,16))
+        # Off the schedule since the split schedule of 2026-12: by hand only.
+        assert c['cadence'] == 'manual'
+        for d in [date(2026,11,16),date(2026,11,18),date(2026,11,20),date(2026,12,30)]:
+            assert not any(name in ids or 'recent-shadow-noairo' in ids for _,_,ids in experiments.due(d))
+        assert (name,False,[name]) in experiments.due(date(2026,11,18),[name])
 
 @pytest.mark.parametrize('name', ['prior-baseline-shadow','prior-recent-shadow'])
 def test_call_scoped_files_and_baseline_settings(name,monkeypatch):
