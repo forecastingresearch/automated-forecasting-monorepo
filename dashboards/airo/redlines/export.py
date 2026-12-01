@@ -185,13 +185,20 @@ RATIONALE_COLUMNS = ["elicited_at", "run_id", "protocol", "experiment", "model",
 
 
 def _rationale_lines(rows):
-    # Each row of a call has the same rationale. Keep the first row of each call.
-    seen = set()
+    # Each row of a call has the same rationale and sources. Keep the first row
+    # of each call. Stop if a row has no call_id or if the rows of a call disagree.
+    kept = {}
     for r in rows:
-        call_id = r.get("call_id") or ""
-        if call_id in seen:
+        call_id = r.get("call_id")
+        if not call_id:
+            raise ValueError(f"rationale row without call_id (run {r.get('run_id')})")
+        rationale = r.get("rationale") or ""
+        sources = " | ".join(s for s in (r.get("key_sources") or []) if isinstance(s, str))
+        if call_id in kept:
+            if kept[call_id] != (rationale, sources):
+                raise ValueError(f"call {call_id}: rows disagree on rationale or sources")
             continue
-        seen.add(call_id)
+        kept[call_id] = (rationale, sources)
         yield {
             "elicited_at": r.get("elicited_at", ""),
             "run_id": r.get("run_id", ""),
@@ -207,8 +214,8 @@ def _rationale_lines(rows):
             "call_id": call_id,
             "grounded": "" if r.get("grounded") is None else int(bool(r.get("grounded"))),
             "search_hits": r.get("search_hits") if r.get("search_hits") is not None else "",
-            "rationale": r.get("rationale") or "",
-            "sources": " | ".join(s for s in (r.get("key_sources") or []) if isinstance(s, str)),
+            "rationale": rationale,
+            "sources": sources,
             "panel_set": _panel(r)[0], "panel_snapshot": _panel(r)[1],
         }
 

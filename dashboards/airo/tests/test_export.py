@@ -51,6 +51,15 @@ class TestDownloads(unittest.TestCase):
         with_text = sum(1 for d in r if d["rationale"].strip())
         self.assertGreater(with_text, 0.9 * len(r))
 
+    def test_rationale_lines_reject_a_missing_call_id_and_rows_that_disagree(self):
+        row = {"call_id": "c1", "rationale": "a", "key_sources": ["s"]}
+        self.assertEqual(len(list(export._rationale_lines([row, dict(row)]))), 1)
+        for bad in ([row, dict(row, rationale="b")],
+                    [row, dict(row, key_sources=["t"])],
+                    [dict(row, call_id="")]):
+            with self.assertRaises(ValueError):
+                list(export._rationale_lines(bad))
+
     def test_bundle_carries_the_csvs_the_raw_logs_the_questions_and_a_readme(self):
         import zipfile
         with tempfile.TemporaryDirectory() as tmp:
