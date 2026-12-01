@@ -14,14 +14,22 @@ class Dashboard:
     block: str = ''            # survey payload used to validate publications
     assembled: str = ''        # optional preassembled frontend relative to project
     refresh: tuple = ()        # optional data-only command after the release Python
+    rebuilt: str = ''          # regex of state/results files that the build makes again; not copied to the bucket
+    questions: str = ''        # regex of the question and scenario files in project data/; copied to the bucket
 
 
 AIRO_FILES = ('forecasts.csv', 'rationales.csv', 'debriefs.csv', 'redlines-data.zip')
+# The AIRO build makes these files again from the raw run logs and state/data.
+AIRO_REBUILT = (r'^((graph[12]|databank|timeline|conditional|capability|axes|method|rationales)_data\.json'
+                r'|(forecasts|rationales|debriefs)\.csv|redlines-data\.zip|validation/latest-integrity\.json)$')
+# The question sets of each instrument version and the scenario (condition) files.
+AIRO_QUESTIONS = r'instruments/|autoarc_\w+\.json$|\w+_conditions\.json$'
 DASHBOARDS = {
     # AIRO has its own accrual, eligibility and publication scripts.
     'airo': Dashboard('dashboards/airo', 'web/demo', (), (), AIRO_FILES,
                       ('forecasts.csv', 'rationales.csv', 'redlines-data.zip'),
-                      (('web/img', 'web/img'), ('web/fonts', 'web/fonts')), assembled='index.html'),
+                      (('web/img', 'web/img'), ('web/fonts', 'web/fonts')), assembled='index.html',
+                      rebuilt=AIRO_REBUILT, questions=AIRO_QUESTIONS),
     'eeai': Dashboard('dashboards/eeai', 'eeai/web',
                       ('-m', 'eeai', 'build', '--publication', '--runs', '{results}', '--site', '{site}'),
                       ('-m', 'eeai', 'run', '--out', '{results}'),
