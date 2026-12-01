@@ -7,8 +7,10 @@ run and each scenario: fit every quantile set (metalog.Fit), draw `worlds`
 independent worlds, apply the identities (identities.compute). The
 unconditional forecast mixes a model's scenario worlds by its own scenario
 probabilities; the ensemble mixes the models' worlds with equal weight. Each
-outcome is summarized, per year, as its 5th, 25th, 50th, 75th and 95th
-percentiles across worlds: the median and the 50% and 90% intervals.
+outcome is summarized, per year, as its percentiles across worlds (PCTS: the
+5th, 10th, 25th, 50th, 75th, 90th and 95th; the summary lists them as
+`percentiles`): the median and the 50%, 80% and 90% intervals. The 80% one is
+the survey's, so the page can set the two side by side.
 
 Draws are independent across components and years, as the design note's v0
 agrees: levels' intervals understate uncertainty, and a year-on-year growth
@@ -24,7 +26,7 @@ from .. import config
 from . import instrument as I
 from . import spec as M
 
-PCTS = (5, 25, 50, 75, 95)
+PCTS = (5, 10, 25, 50, 75, 90, 95)
 TRANSFORM_CODE = {"none": 0, "log": 1, "logit": 2}
 SHAPE = {"industry": ("I",), "occupation": ("O",), "cell": ("I", "O"), "scalar": ()}
 # The identities' vector outcomes and what their last axis is.
@@ -74,7 +76,7 @@ def _quantiles(spec, rows_by_id, cid, year, scenario):
 
 
 def summarize(np, arr, decimals=5):
-    """(worlds, years[, k]) -> [[q05..q95] per year] (or per k, then per year); NaN -> None
+    """(worlds, years[, k]) -> [[one value per PCTS] per year] (or per k, then per year); NaN -> None
     (a growth rate's 2025, which has no year before it)."""
     import warnings
     with warnings.catch_warnings():
@@ -151,7 +153,8 @@ def run(path, worlds=10000, seed=20261118, record=None):
     official = {k.removeprefix("official."): v["value"] for k, v in record.items() if k.startswith("official.")}
     blob = {"run_id": Path(path).stem, "run_date": rows[0]["run_date"], "instrument": rows[0]["instrument"],
             "synthetic": any(r.get("synthetic") for r in rows), "seed": seed, "worlds": worlds,
-            "years": [spec["base_year"]] + spec["years"], "systems": [], "skipped": {}, "probabilities": {},
+            "years": [spec["base_year"]] + spec["years"], "percentiles": list(PCTS),
+            "systems": [], "skipped": {}, "probabilities": {},
             "summaries": {}, "diagnostics": {}, "official": official}
     # Each model is summarized as soon as it is simulated, and only its share of
     # the ensemble's worlds is kept, so memory holds one model's worlds at a time.

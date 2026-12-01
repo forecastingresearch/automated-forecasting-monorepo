@@ -24,6 +24,9 @@ from pathlib import Path
 
 from . import config, export, survey as S
 
+# The questions the page builds up from parts: id -> how (eeai/model/detailed.py).
+DETAILED = {"gdp_growth": "gdp"}
+
 
 def load_runs(runs_dir=None, instrument=None):
     """[(run_id, rows)] oldest first, rows under `instrument` (a name or a list of names) only."""
@@ -77,14 +80,26 @@ def _part1(survey, calls):
     return out
 
 
-def build(survey=None, history=None, runs=None, outcomes=None):
+def build(survey=None, history=None, runs=None, outcomes=None, detailed=None):
+    """-> the page's data. detailed: {question id: its detailed forecast (eeai/model/detailed.py)}, for
+    the questions the page builds up from parts; such a question opens the detailed dialog even
+    without one (it says no model run has been published yet)."""
     outcomes = outcomes or {}
+    detailed = detailed or {}
     survey = survey or S.load()
     history = history if history is not None else S.history()
     runs = runs if runs is not None else load_runs(instrument=S.instruments(survey))
     scenarios = [{"id": S.UNCONDITIONAL, "label": "Unconditional", "summary": None}] + [
         {"id": s["id"], "label": s["label"], "summary": s["indicators"][0]["text"]} for s in survey["scenarios"]["items"]]
     blob = {"instrument": survey["instrument"], "source": survey["source"], "scenarios": scenarios,
+            # The scenarios in full, as the panel reads them: the detailed dialog's Scenarios view.
+            "scenario_text": {k: survey["scenarios"].get(k) for k in ("preamble", "items", "footnote")},
+            # The human survey's own questions that a panel question is not identical to (as_surveyed false):
+            # the detailed dialog quotes one beside the human forecasts it compares with.
+            "survey_questions": [{k: sq.get(k) for k in ("id", "title", "stem", "horizons", "details", "unit", "decimals")}
+                                 for sq in survey.get("survey_questions", [])
+                                 if any(q.get("survey_question") == sq["id"] and not q.get("as_surveyed", True)
+                                        for q in survey["questions"])],
             "synthetic": any(r.get("synthetic") for _, rows in runs for r in rows),
             # The zip main() writes beside the page; the "Download data" button's link.
             "download": export.NAME if runs else None,
@@ -116,6 +131,13 @@ def build(survey=None, history=None, runs=None, outcomes=None):
     for q in survey["questions"]:
         item = {k: q[k] for k in ("id", "title", "short", "category", "unit", "decimals", "uncertainty", "stem", "details")}
         item["preamble"] = q.get("preamble")
+        item["period"] = q.get("period")
+        # The human forecasts drawn beside this question's are the survey question's, when it is this one as worded.
+        item["survey_question"] = q.get("survey_question", q["id"])
+        item["human_question"] = item["survey_question"] if q.get("as_surveyed", True) else None
+        # "detailed": built up from parts by the economy model (its dialog shows how); null until a model run is published.
+        item["basis"] = "detailed" if q["id"] in DETAILED else None
+        item["detailed"] = detailed.get(q["id"])
         item["resolution_text"] = S.resolution_text(q["resolution"])
         series = history.get(q["history"], [])
         item["history"] = [[d, v] for d, v in series]
@@ -166,6 +188,8 @@ def build(survey=None, history=None, runs=None, outcomes=None):
                                "problems": r.get("problems") or []}
                               for r in sorted(rows, key=lambda r: rank.get(r["label"], 99))]
         blob["questions"].append(item)
+    # Made-up model results make the page placeholder data too (and a publication refuses it).
+    blob["synthetic"] = blob["synthetic"] or any(d.get("synthetic") for d in detailed.values())
     return blob
 
 
@@ -196,7 +220,20 @@ def main(args):
     from . import baselines
     baseline, history_bytes = baselines.snapshot()
     history = S.read_history(io.StringIO(history_bytes.decode()))
-    blob = build(survey, history=history, runs=runs, outcomes=outcomes)
+    # The detailed forecasts: the economy model's latest simulation summary (a
+    # publication refuses synthetic or incomplete ones, as it does survey runs).
+    from .model import detailed as model_detailed, export as model_export
+    sims = model_detailed.load_sims(getattr(args, "model_sims", None))
+    if getattr(args, "publication", False):
+        model_detailed.check_publishable(sims)
+    model_runs = getattr(args, "model_runs", None)
+    detailed = {}
+    if sims:
+        for q in survey["questions"]:
+            if q["id"] in DETAILED:
+                detailed[q["id"]] = getattr(model_detailed, DETAILED[q["id"]])(
+                    sims[-1], model_runs, history.get(q["history"], []), [h["id"] for h in q["horizons"]])
+    blob = build(survey, history=history, runs=runs, outcomes=outcomes, detailed=detailed)
     blob["outcome_snapshot_id"] = snapshot_id
     from .human import load as load_human_summary
     vintage, human = load_human_summary()
@@ -217,18 +254,13 @@ def main(args):
         out = kit.write_site(Path(args.site) if args.site else config.SITE, page(blob),
                              assets={f"web/{sub}": config.PAGE_DIR / sub for sub in ("img", "fonts")}) / "index.html"
     if runs or human:
-        export.bundle(out.with_name(export.NAME), survey, runs, args.runs, outcomes, history_bytes, human=human, vintage=vintage, baseline=baseline)
-    # The economy model's page beside the survey's (eeai/model/build.py), linked from both headers.
-    from .model import build as model_build
-    # (under --publication, a synthetic or incomplete model summary fails the build, as the survey's runs do)
-    model = model_build.write(out.parent, getattr(args, "model_sims", None), getattr(args, "model_runs", None),
-                              publication=getattr(args, "publication", False))
+        export.bundle(out.with_name(export.NAME), survey, runs, args.runs, outcomes, history_bytes, human=human, vintage=vintage,
+                      baseline=baseline, model_files=model_export.files(sims[-1], model_runs) if sims else ())
     if args.json:
         Path(args.json).write_text(json.dumps(blob, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"{out}: {len(runs)} run(s), {len(blob['questions'])} questions"
           + (f", latest {blob['latest']['date']} ({', '.join(blob['latest']['models'])})" if blob["latest"] else ", no runs yet")
           + (" -- SYNTHETIC DATA" if blob["synthetic"] else ""))
-    print(f"{out.with_name('model.html')}: "
-          + (f"latest {model['latest']['date']} ({', '.join(model['latest']['models'])})" if model["latest"] else "no simulation yet")
-          + (" -- SYNTHETIC DATA" if model["synthetic"] else ""))
+    print("detailed forecasts: " + (f"economy model run {sims[-1][0]} ({', '.join(sims[-1][1]['systems'])})"
+                                     + (" -- SYNTHETIC DATA" if sims[-1][1].get("synthetic") else "") if sims else "no model run yet"))
     return 0

@@ -30,6 +30,21 @@ What is ADDED (2026-11-11): each question is also asked at the beginning of
 2027, 2028 and 2029, in the survey's 2030 wording with its years moved back
 (`added` on the horizon), so forecasts start resolving before 2030.
 
+The output keeps two lists. `survey_questions` are the survey's questions as
+the human experts answered them: the survey's wording and its dates (2030 and
+2050) only; the human forecasts on the page are answers to these.
+`questions` are what the AI panel is asked. Most are a survey question with
+the added dates, and each names its survey question (`survey_question`).
+`as_surveyed` says whether its forecasts can be set beside the human ones as
+they are.
+
+What is REPLACED (2026-11-30): the survey asks GDP growth annualized over five
+years only to spare the experts' time. The panel is asked the question FRI
+wants answered instead -- growth in each year to 2030, then five-year
+averages (WRITTEN, below) -- which is also the economy model's definition
+(eeai/data/model/components.json), so the two compare exactly. Its human
+comparison goes through the survey's question (`as_surveyed` false).
+
 Everything specific to this reading of the survey -- ids, units, which CSV
 series is which question's history -- is the QUESTIONS table below.
 """
@@ -48,8 +63,10 @@ HISTORY_OUT = ROOT / "eeai" / "data" / "history.csv"
 # 2027, 2028 and 2029 (NEAR), so forecasts start resolving before 2030. The
 # survey's own dates and wording are unchanged, so v1 rows continue under v2.
 # v3 states the resolution convention in the prompt and pins the baseline.
-INSTRUMENT = "eeai-survey-v3"
-CONTINUES = ["eeai-survey-v2", "eeai-survey-v1"]
+# v4 (2026-11-30) asks GDP growth by year (gdp_growth) instead of the survey's
+# five-year question (gdp); the other questions continue unchanged.
+INSTRUMENT = "eeai-survey-v4"
+CONTINUES = ["eeai-survey-v3", "eeai-survey-v2", "eeai-survey-v1"]
 NEAR = (2027, 2028, 2029)
 
 SCENARIOS = [("slow", "Slow Progress"), ("moderate", "Moderate Progress"), ("rapid", "Rapid Progress")]
@@ -135,6 +152,56 @@ QUESTIONS = [
          short="AI share of electricity use", history="ai_electricity", unit="% of U.S. electricity",
          bounds=(0, 100), decimals=1),
 ]
+
+# The questions FRI writes itself, in place of the survey question they are
+# keyed by. Each has every field a survey question has, plus:
+#   range_scenarios  the scenarios asked for p10 and p90 (here: all four)
+#   period "year"    a horizon is a whole year, so it is asked until the year ends
+#   history_start    the first year of a history series the survey did not chart
+#                    (eeai refresh reads it from FRED; there is no seed to continue)
+_LATER = (2035, 2040, 2045, 2050)
+WRITTEN = {
+    "gdp": {
+        "id": "gdp_growth", "title": "Real GDP Growth by Year", "short": "Real GDP growth",
+        "category": "Economic Activity", "unit": "% per year", "bounds": [-100, 1000], "decimals": 1,
+        "uncertainty": True, "range_scenarios": ["unconditional", "slow", "moderate", "rapid"],
+        "period": "year", "preamble": None,
+        "stem": "What will be the growth rate, in percent, of the real Gross Domestic Product (GDP) of the U.S.",
+        "horizons": [{"id": str(y), "text": f"in {y}?", "added": True} for y in range(2026, 2031)]
+                    + [{"id": str(y), "text": f"per year on average from {y - 4} to {y}?", "added": True} for y in _LATER],
+        "details": (
+            "Gross Domestic Product (GDP) measures the total value of goods and services a country produces in a "
+            "given period of time. Real GDP is the GDP after adjusting for inflation, so it captures changes in "
+            "actual output rather than just price changes.\n\n"
+            "A year's growth rate is the percent change in real GDP from the previous year to that year, comparing "
+            "annual totals, as the U.S. Bureau of Economic Analysis publishes it. For 2026 to 2030, give the growth "
+            "rate in that single year. For 2035, 2040, 2045 and 2050, give the average annual growth rate over the "
+            "five years ending in that year: the constant yearly rate that would take real GDP from its level five "
+            "years earlier to its level in that year. For 2035 that is\n\n"
+            "(real GDP in 2035 / real GDP in 2030)^(1/5) - 100%\n\n"
+            "If you believe the question becomes invalid—for example, if human economic activity ceases—please "
+            "enter -100% for the corresponding percentile and explain your reasoning below.\n\n"
+            "The historical data, as well as more information, can be found on FRED "
+            "(https://fred.stlouisfed.org/series/A191RL1A225NBEA) (data from U.S. Bureau of Economic Analysis), "
+            "which we will use to resolve this question. Each point is one year's growth rate: the point dated "
+            "January 1, 2025, is the growth from 2024 to 2025."),
+        "history": "gdp_annual", "history_start": 1930, "resolver": "fred",
+        "resolution": {"version": 1, "method": "annual_growth", "series": "A191RL1A225NBEA", "vintage": "first_complete"},
+    },
+}
+
+
+def split(parsed):
+    """The survey's questions as parsed -> (survey_questions, questions): the
+    survey's as the experts answered them, and the panel's (module docstring)."""
+    survey_questions, questions = [], []
+    for q in parsed:
+        survey_questions.append({**q, "horizons": [{"id": h["id"], "text": h["text"]}
+                                                   for h in q["horizons"] if not h["added"]]})
+        written = WRITTEN.get(q["id"])
+        questions.append({**written, "survey_question": q["id"], "as_surveyed": False} if written
+                         else {**q, "survey_question": q["id"], "as_surveyed": True})
+    return survey_questions, questions
 
 
 def clean(text):
@@ -222,9 +289,10 @@ def near_horizons(horizons):
 
 
 def build():
-    if not (SOURCE / "survey.md").exists():
-        raise SystemExit(f"the survey documents are not at {SOURCE.relative_to(ROOT)}/ (internal to FRI, "
-                         "not in the repository); the tracked eeai/data/questions.json stands")
+    missing = [name for name in ("survey.md", "supplementary.md", "history.csv") if not (SOURCE / name).exists()]
+    if missing:
+        raise SystemExit(f"{', '.join(missing)} not at {SOURCE.relative_to(ROOT)}/ (the survey documents are internal "
+                         "to FRI, not in the repository); the tracked eeai/data/questions.json stands")
     survey = (SOURCE / "survey.md").read_text(encoding="utf-8")
     supp = (SOURCE / "supplementary.md").read_text(encoding="utf-8")
     part1, part3 = section(survey, "Part 1: AI Progress", 2), section(survey, "Part 3: Economic Outcomes Conditional on AI Progress", 2)
@@ -285,6 +353,7 @@ def build():
     percentiles = re.sub(r" ?In the illustration below, [^.]*\.(?:\d+\.)?", "", percentiles)
     percentiles = percentiles.replace("In this section, we ask", "We ask")
     percentiles = re.sub(r"\n+(?=Your \d0th percentile)", "\n\n", percentiles)
+    survey_questions, panel_questions = split(questions)
     doc = {
         "instrument": INSTRUMENT,
         "continues": CONTINUES,
@@ -295,7 +364,8 @@ def build():
         "instructions": {"percentiles": percentiles.strip(), "conditional": conditional.strip(),
                          "rationale": re.sub(r"^Rationale question in each forecasting question:\s*", "", rationale.strip())},
         "part1": part1_questions,
-        "questions": questions,
+        "questions": panel_questions,
+        "survey_questions": survey_questions,
     }
     hist_rows = sorted(((q["history"], d, v) for q in questions for d, v in history[q["history"]]),
                        key=lambda r: ([x["history"] for x in questions].index(r[0]), r[1]))

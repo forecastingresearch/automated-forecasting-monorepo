@@ -1,4 +1,5 @@
-"""EEAI's economy model: the definition, the instrument, a run without calls, the metalog, the identities, the pages."""
+"""EEAI's economy model: the definition, the instrument, a run without calls, the metalog, the identities,
+and the detailed forecast it gives the page."""
 import json
 import sys
 import tempfile
@@ -13,7 +14,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from eeai import config
-from eeai.model import build as mbuild
+from eeai.model import detailed as mdetailed
 from eeai.model import instrument as I
 from eeai.model import run, synthetic
 from eeai.model import spec as M
@@ -265,7 +266,7 @@ class TestIdentities(unittest.TestCase):
 
 
 @needs_numpy
-class TestSimulationAndPages(unittest.TestCase):
+class TestSimulationAndDetailedForecast(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
@@ -295,8 +296,9 @@ class TestSimulationAndPages(unittest.TestCase):
         self.assertEqual(set(a["summaries"]["ensemble"]), {"unconditional", "slow", "moderate", "rapid"})
         gdp = a["summaries"]["ensemble"]["unconditional"]["gdp_growth"]
         self.assertEqual(len(gdp), 10)                               # 2025, then the nine years asked
-        self.assertEqual(gdp[0], [None] * 5)
-        self.assertTrue(all(c[0] <= c[2] <= c[4] for c in gdp[1:]))
+        self.assertEqual(a["percentiles"], [5, 10, 25, 50, 75, 90, 95])
+        self.assertEqual(gdp[0], [None] * 7)
+        self.assertTrue(all(c == sorted(c) for c in gdp[1:]))
         self.assertEqual(len(a["summaries"]["Model A"]["rapid"]["sector_growth"]), 22)
         self.assertTrue(a["synthetic"])
 
@@ -312,88 +314,98 @@ class TestSimulationAndPages(unittest.TestCase):
         self.assertEqual(blob["systems"], ["Model A"])
         self.assertIn("Model B", blob["skipped"])
 
-    def test_the_site_holds_both_pages(self):
-        from eeai import build
+    def summary(self, worlds=200):
         from eeai.model import simulate
+        if not hasattr(type(self), "_summary"):
+            type(self)._summary = simulate.run(self.run_file, worlds=worlds)
+        return type(self)._summary
+
+    def test_the_detailed_forecast_is_in_the_surveys_cell_shape(self):
+        s = self.summary()
+        horizons = [h["id"] for h in next(q for q in json.loads(config.QUESTIONS.read_text())["questions"]
+                                          if q["id"] == "gdp_growth")["horizons"]]
+        d = mdetailed.gdp((s["run_id"], s), self.dir / "runs", [("2025-01-01", 2.0)], horizons)
+        self.assertEqual(d["years"], horizons)                                     # the question's dates are the model's
+        self.assertEqual(d["models"], ["Model A", "Model B"])
+        cell = d["ensemble"]["2030"]["moderate"]
+        self.assertEqual(set(cell), {"p10", "p50", "p90"})
+        self.assertLessEqual(cell["p10"], cell["p50"])
+        self.assertLessEqual(cell["p50"], cell["p90"])
+        pcts = s["percentiles"]
+        self.assertEqual(cell["p50"], round(s["summaries"]["ensemble"]["moderate"]["gdp_growth"][5][pcts.index(50)], 3))
+        self.assertEqual(set(d["by_model"]["Model A"]["2050"]), {"unconditional", "slow", "moderate", "rapid"})
+        # Industries: the ensemble's cells and each model's medians, [industry][date].
+        growth = d["sectors"]["ensemble"]["rapid"]["growth"]
+        self.assertEqual((len(growth), len(growth[0])), (len(d["industries"]), len(horizons)))
+        self.assertIsInstance(d["sectors"]["models"]["Model B"]["slow"]["contribution"][0][0], float)
+        self.assertEqual(d["diagram"]["moderate"]["gdp_index"][0], 1.0)            # 2025 first, an index with 2025 = 1
+        with self.assertRaisesRegex(ValueError, "not the question's"):
+            mdetailed.gdp((s["run_id"], s), self.dir / "runs", [], horizons[:-1])
+
+    def test_each_models_industry_rationales_come_from_its_run(self):
+        s = self.summary()
+        d = mdetailed.gdp((s["run_id"], s), self.dir / "runs")
+        self.assertEqual(set(d["rationales"]), {"Model A", "Model B"})
+        self.assertEqual(set(d["rationales"]["Model A"]), {"slow", "moderate", "rapid"})
+        self.assertEqual(set(d["rationales"]["Model A"]["moderate"]), {i["id"] for i in M.load()["industries"]})
+        self.assertEqual(mdetailed.gdp((s["run_id"], s), self.dir / "no-runs")["rationales"], {})
+
+    def test_the_human_windows_restate_the_forecast_as_the_survey_asked(self):
+        s = self.summary()
+        d = mdetailed.gdp((s["run_id"], s), self.dir / "runs", [("2024-01-01", 2.8), ("2025-01-01", 2.0)])
+        pcts, ens = s["percentiles"], s["summaries"]["ensemble"]
+        # 2030: the survey's window is growth from 2024 to 2029 -- 2025's published growth, then the model's 2025 to 2029.
+        g = ens["rapid"]["gdp_index"][s["years"].index("2029")][pcts.index(50)]
+        self.assertAlmostEqual(d["human"]["2030"]["rapid"]["p50"], ((1.02 * g) ** (1 / 5) - 1) * 100, places=3)
+        self.assertEqual(d["human"]["growth_2025"], 2.0)
+        # 2050: the model's own 2046-2050 average, the nearest window it has.
+        self.assertEqual(d["human"]["2050"]["slow"]["p50"],
+                         round(ens["slow"]["gdp_growth"][s["years"].index("2050")][pcts.index(50)], 3))
+        # Without 2025's figure, 2030 is left out.
+        self.assertEqual(mdetailed.gdp((s["run_id"], s), self.dir / "runs")["human"]["2030"], {})
+
+    def test_the_site_carries_the_detailed_forecast_and_the_models_files(self):
+        from eeai import build
+        from dashboard import page as kit
+        s = self.summary()
         sims = self.dir / "sims"
         sims.mkdir(exist_ok=True)
-        blob = simulate.run(self.run_file, worlds=200)
-        (sims / f"{blob['run_id']}.json").write_text(json.dumps(blob))
+        (sims / f"{s['run_id']}.json").write_text(json.dumps(s))
         site = self.dir / "site"
-        args = SimpleNamespace(runs=str(self.dir / "no-survey-runs"), out=None, site=str(site), json=None,
-                               model_sims=str(sims), model_runs=str(self.dir / "runs"))
-        build.main(args)
-        index, model = (site / "index.html").read_text(), (site / "model.html").read_text()
-        self.assertIn('href: "model.html"', (config.PAGE_DIR / "20-app.js").read_text())      # the survey links to the model
-        self.assertIn("<!--EEAI_DATA-->", index)
-        self.assertIn("<!--EEAI_MODEL_DATA-->", model)
-        self.assertNotIn("EEAI_MODEL_DATA", index)
-        from dashboard import page as kit
-        data = json.loads(kit.blocks(model.encode())["EEAI_MODEL_DATA"].split(b"= ", 1)[1].rsplit(b";</script>", 1)[0])
-        self.assertEqual(data["latest"]["models"], ["Model A", "Model B"])
-        self.assertTrue(data["synthetic"])
-        with zipfile.ZipFile(site / mbuild.NAME) as z:
+        build.main(SimpleNamespace(runs=str(self.dir / "no-survey-runs"), out=None, site=str(site), json=None,
+                                   model_sims=str(sims), model_runs=str(self.dir / "runs")))
+        self.assertEqual(sorted(p.name for p in site.iterdir() if p.is_file()), ["eeai-data.zip", "index.html"])
+        html = (site / "index.html").read_bytes()
+        data = json.loads(kit.blocks(html)["EEAI_DATA"].split(b"= ", 1)[1].rsplit(b";</script>", 1)[0])
+        gdp = next(q for q in data["questions"] if q["id"] == "gdp_growth")
+        self.assertEqual(gdp["basis"], "detailed")
+        self.assertEqual(gdp["detailed"]["run_id"], s["run_id"])
+        self.assertIsNone(gdp["human_question"])                    # its survey question asks something else
+        self.assertTrue(data["synthetic"])                          # made-up model results make the page placeholder data
+        self.assertTrue(all(q["basis"] is None and q["detailed"] is None for q in data["questions"] if q["id"] != "gdp_growth"))
+        with zipfile.ZipFile(site / "eeai-data.zip") as z:
             names = z.namelist()
-        self.assertIn("quantiles.csv", names)
-        self.assertIn("runs/2026-11-18T0000Z.jsonl", names)
-        # The detail cards' data beside the page: the inputs (2025 first) and the intermediate totals, not the outcomes.
-        # The History view: each run's ensemble headline forecasts, with that run's years.
-        self.assertEqual([r["run_id"] for r in data["history"]], ["2026-11-18T0000Z"])
-        self.assertEqual(data["history"][0]["years"], data["years"])
-        self.assertEqual(set(data["history"][0]["cells"]["moderate"]), {h[0] for h in mbuild.HEADLINE})
-        self.assertEqual(data["inputs"], mbuild.INPUTS)
-        inputs = json.loads((site / mbuild.INPUTS).read_text())
-        moderate = inputs["ensemble"]["moderate"]
-        self.assertEqual(len(moderate["in.Q"]), len(data["industries"]))                   # one row per industry
-        self.assertEqual(len(moderate["in.Q"][0]), len(data["years"]))                     # then per year, 2025 first
-        self.assertEqual(moderate["in.Q"][0][0][2], 1.0)                                  # an index, 2025 = 1
-        self.assertIn("labor_force", moderate)
-        self.assertNotIn("gdp_growth", moderate)
-        self.assertIn("unconditional", inputs["Model A"])
+        self.assertIn("model/quantiles.csv", names)
+        self.assertIn("model/runs/2026-11-18T0000Z.jsonl", names)
 
     def test_a_publication_refuses_synthetic_or_incomplete_model_summaries(self):
-        from eeai.model import simulate
-        blob = simulate.run(self.run_file, worlds=50)
-        sims = self.dir / "pub-sims"
-        sims.mkdir(exist_ok=True)
-        (sims / f"{blob['run_id']}.json").write_text(json.dumps(blob))
+        s = self.summary()
         with self.assertRaisesRegex(ValueError, "synthetic"):
-            mbuild.write(self.dir / "pub-site", sims, publication=True)
-        (sims / f"{blob['run_id']}.json").write_text(json.dumps({**blob, "synthetic": False, "skipped": {"Model B": "incomplete"}}))
+            mdetailed.check_publishable([(s["run_id"], s)])
         with self.assertRaisesRegex(ValueError, "incomplete"):
-            mbuild.write(self.dir / "pub-site", sims, publication=True)
-        (sims / f"{blob['run_id']}.json").write_text(json.dumps({**blob, "synthetic": False}))
-        self.assertEqual(mbuild.write(self.dir / "pub-site", sims, publication=True)["latest"]["models"], ["Model A", "Model B"])
-        mbuild.write(self.dir / "preview-site", sims)                    # (a preview build takes anything)
+            mdetailed.check_publishable([(s["run_id"], {**s, "synthetic": False, "skipped": {"Model B": "incomplete"}})])
+        mdetailed.check_publishable([(s["run_id"], {**s, "synthetic": False})])
+
+    def test_a_summary_from_before_the_10th_and_90th_percentiles_is_refused(self):
+        s = self.summary()
+        old = {k: v for k, v in s.items() if k != "percentiles"}
+        with self.assertRaisesRegex(ValueError, "simulate its run file again"):
+            mdetailed.gdp((s["run_id"], old))
 
     def test_a_synthetic_run_is_never_simulated_into_results(self):
         from eeai.model import simulate
         with self.assertRaises(SystemExit):
             simulate.main(SimpleNamespace(run_file=str(self.run_file), out=None, worlds=10, seed=1))
-
-    def test_the_detail_cards_name_only_series_the_simulation_has(self):
-        import re
-        from eeai.model import simulate
-        blob = simulate.run(self.run_file, worlds=50)
-        have = set(blob["summaries"]["ensemble"]["moderate"])
-        src = (config.MODEL_PAGE_DIR / "25-recipes.js").read_text()
-        recipes = src.split("const RECIPES = {", 1)[1].split("\nconst MEASURES", 1)[0]
-        recipes = re.sub(r'GROWTH\("[^"]*"\)', "", recipes)                             # (an equation's symbol, not a series)
-        named = set(re.findall(r'"((?:in\.)?[A-Za-z_0-9]+)"', recipes)) - {"sigma"}   # (the occupation mix is not listed)
-        self.assertEqual(named - have, set())
-        series = set(re.findall(r'^  "?([A-Za-z_.0-9]+)"?: \{', src.split("const SERIES = {", 1)[1].split("\n};", 1)[0], re.M))
-        self.assertEqual(named - series, set(), "every series a card names has a label and unit")
-        cards = set(re.findall(r"^  (\w+): \{", recipes, re.M))
-        self.assertEqual(cards, {h[0] for h in mbuild.HEADLINE})
-        # What the page does not carry, the inputs file must.
-        page = {h[0] for h in mbuild.HEADLINE} | {d[0] for d in mbuild.DECOMPOSITION} | {x[0] for x in mbuild.SECTOR} | {x[0] for x in mbuild.OCCUPATION}
-        self.assertEqual({n for n in named - page if not n.startswith("in.")} - set(mbuild.INTERMEDIATE), set())
-
-    def test_the_model_page_without_a_simulation_says_so(self):
-        blob = mbuild.build([])
-        self.assertIsNone(blob["latest"])
-        self.assertIn("No forecasts yet", (config.MODEL_PAGE_DIR / "30-app.js").read_text())
-        self.assertIn("<!--EEAI_MODEL_DATA-->", mbuild.page(blob))
 
 
 if __name__ == "__main__":

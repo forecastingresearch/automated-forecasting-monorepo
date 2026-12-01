@@ -116,6 +116,10 @@ def main(args):
         from . import synthetic
         harness_run = synthetic.harness_run(survey, history, today)
     else:
+        # A series FRI added (gdp_growth's annual growth) exists only once `eeai refresh` has read it from FRED.
+        empty = [q["id"] for q in survey["questions"] if not history.get(q["history"])]
+        if empty:
+            sys.exit(f"no history for {', '.join(empty)}: run `python3 -m eeai refresh` first, so the prompt has the record")
         from fri_forecaster import keys
         have = keys.load_keys()
         if "TAVILY_API_KEY" not in have and not args.allow_ungrounded:

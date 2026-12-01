@@ -4,10 +4,15 @@
 const D = window.__EEAI__ || { questions: [], runs: [], scenarios: [] };
 const referenceYear = Number((D.latest?.date || D.human_extracted_on || new Date().toISOString()).slice(0, 4));
 const dates = [...new Set(D.questions.flatMap(q => q.horizons.map(z => z.id)))].sort();
+// Near-term: the next five years (and this one, for a question about a whole year: growth in 2026
+// is still ahead in 2026). Long-term: 2030 and 2050, and the five-yearly dates between them where
+// a question has them (GDP growth by year).
 const terms = {
-  near: dates.filter(year => +year > referenceYear && +year <= referenceYear + 5),
-  long: dates.filter(year => year === "2030" || year === "2050"),
+  near: dates.filter(year => +year >= referenceYear && +year <= referenceYear + 5),
+  long: dates.filter(year => +year >= 2030 && +year % 5 === 0),
 };
+// The dates a question's charts show in the selected term.
+const yearsFor = q => terms[state.term].filter(year => +year > referenceYear || q.period === "year");
 const said = new URLSearchParams(location.hash.slice(1));
 const savedYear = said.get("horizon");
 const savedTerm = said.get("term");
@@ -61,16 +66,16 @@ function viewToggle(where) {
 }
 function chartOptions(q, size) {
   const headline = q.id in headlineMeasures;
-  return { ...state, size, headline, years: terms[state.term], referenceYear, target: horizonOf(q),
+  return { ...state, size, headline, years: yearsFor(q), referenceYear, target: horizonOf(q),
     view: historyOf.has(headline ? "hero" : "grid") ? "history" : "now", order: D.latest?.models || [] };
 }
 function chartBox(q, size) {
   const box = h("div", { class: "chart" });
-  charts.push(previous => drawChart(box, q, { ...chartOptions(q, size), previousScale: previous?.get(q.id) }));
+  charts.push(previous => drawChart(box, shown(q), { ...chartOptions(q, size), previousScale: previous?.get(q.id) }));
   return box;
 }
 function horizonOf(q) {
-  const visible = q.horizons.filter(z => terms[state.term].includes(z.id));
+  const visible = q.horizons.filter(z => yearsFor(q).includes(z.id));
   return visible.find(z => z.id === state.horizon)?.id || visible.at(-1)?.id;
 }
 const unitWord = q => q.unit === "% per year" ? "per year" : q.unit.startsWith("%") ? q.unit.slice(1).trim() : q.unit;
@@ -90,7 +95,7 @@ function legend(range, history, questions) {
   const series = state.split ? SCEN : [UNCOND];
   for (const panel of HUMAN_PANELS) {
     const available = questions.some(q => q.horizons.some(z => (history ? z.id === horizonOf(q) : terms[state.term].includes(z.id))
-      && series.some(sc => humanCell(q.id, z.id, sc.id, panel.id))));
+      && series.some(sc => humanCell(humanOf(q), z.id, sc.id, panel.id))));
     if (available) items.push(h("span", { class: "legend-" + panel.id }, h("i", { class: "survey-dot " + panel.id }), panel.label));
   }
   return h("div", { class: "legend" }, items);
@@ -106,7 +111,7 @@ function modelTable(q, hz) {
   const cols = ["unconditional", "slow", "moderate", "rapid"];
   const modelRows = Object.entries(runFor(q, hz).models || {}).filter(([, forecasts]) =>
     cols.some(sc => forecasts[hz]?.[sc]?.p50 != null));
-  const panels = HUMAN_PANELS.filter(panel => cols.some(sc => humanCell(q.id, hz, sc, panel.id)));
+  const panels = HUMAN_PANELS.filter(panel => cols.some(sc => humanCell(humanOf(q), hz, sc, panel.id)));
   const hasMedian = cols.some(sc => val(q, hz, sc) != null);
   if (!hasMedian && !modelRows.length && !panels.length) return null;
   const group = (title, date) => h("tr", { class: "source-group" },
@@ -119,7 +124,7 @@ function modelTable(q, hz) {
     panels.length > 0 && h("tbody", {}, group("Human forecasts", humanSurveyDate),
       panels.map(panel =>
         h("tr", {}, h("th", { scope: "row" }, panel.label), cols.map(sc => {
-          const at = stat => humanCell(q.id, hz, sc, panel.id, stat);
+          const at = stat => humanCell(humanOf(q), hz, sc, panel.id, stat);
           const median = at("p50");
           if (!median) return h("td", {}, "–");
           const lo = at("p10"), hi = at("p90");
@@ -162,6 +167,7 @@ const defined = q => [
 function forecastCard(q, card) {
   const trigger = card.querySelector(".forecast-trigger");
   return forecastDialog.bind(card, trigger, opener => {
+    if (q.basis === "detailed") return detailedDialog(q, opener);
     const views = [
       ["Forecasts", body => {
         const tables = q.horizons.map(z => modelTable(q, z.id)).filter(Boolean);
@@ -176,20 +182,27 @@ function forecastCard(q, card) {
     const observed = outcomes(q);
     if (observed) views.push(["Outcomes", body => body.append(observed)]);
     forecastDialog.show(opener, q.category, q.short, views);
-    const dialog = document.getElementById("question-dialog");
-    const options = chartOptions(q, "hero");
-    const box = h("div", { class: "chart" });
-    const figure = h("div", { class: "dialog-chart" }, box,
-      legend(q.uncertainty && "80% range", options.view === "history", [q]));
-    dialog.querySelector("#question-views").before(figure);
-    const draw = () => drawChart(box, q, options);
-    draw();
-    window.addEventListener("resize", draw);
-    dialog.addEventListener("close", () => {
-      window.removeEventListener("resize", draw);
-      figure.remove();
-    }, { once: true });
+    dialogChart(q);
   });
+}
+// The open dialog's chart, above its views: the question's forecast as the card draws it, larger.
+// extra (optional): a function returning chart options that override the card's, read at each
+// redraw (the detailed dialog's picked date). -> the redraw function.
+function dialogChart(q, extra = () => ({})) {
+  const dialog = document.getElementById("question-dialog");
+  const options = () => ({ ...chartOptions(q, "hero"), ...extra() });
+  const box = h("div", { class: "chart" });
+  const figure = h("div", { class: "dialog-chart" }, box,
+    legend(q.uncertainty && "80% range", options().view === "history", [q]));
+  dialog.querySelector("#question-views").before(figure);
+  const draw = () => drawChart(box, q, options());
+  draw();
+  window.addEventListener("resize", draw);
+  dialog.addEventListener("close", () => {
+    window.removeEventListener("resize", draw);
+    figure.remove();
+  }, { once: true });
+  return draw;
 }
 
 function forecastTitle(text) {
@@ -197,7 +210,7 @@ function forecastTitle(text) {
 }
 
 const headlineMeasures = {
-  gdp: ["Real GDP growth", "Annualized over the preceding five years"],
+  gdp_growth: ["Real GDP growth", "Growth in each year to 2030; after that, the average over five years"],
   lfpr: ["Labor force participation", "Share of U.S. civilian noninstitutional residents aged 16+ in the labor force"],
   wealth_inequality: ["Wealth inequality", "Share of U.S. wealth held by the top 10%"],
 };
@@ -207,20 +220,21 @@ function headlines(questions) {
     controls("hero"), legend("80% range, where available", historyOf.has("hero"), questions),
     h("div", { class: "headline-grid" }, questions.map(q => {
       const [title, measure] = headlineMeasures[q.id], hz = horizonOf(q);
-      return forecastCard(q, h("article", { class: "tile headline forecast-card" }, h("h3", {}, forecastTitle(title)), h("p", { class: "sub" }, measure),
+      return forecastCard(q, h("article", { class: "tile headline forecast-card" }, h("h3", {}, forecastTitle(title)),
+        q.basis === "detailed" && detailedTag(q), h("p", { class: "sub" }, measure),
         hz && !state.split && h("div", { class: "headline-values" },
-          h("small", {}, "Model panel median"), h("b", { class: "mono" }, fmt(q, val(q, hz, "unconditional")))),
-        hz && h("small", {}, q.id === "gdp" ? `${hz - 5}–${hz}` : `Beginning of ${hz}`),
+          h("small", {}, "Model panel median"), h("b", { class: "mono" }, fmt(q, val(shown(q), hz, "unconditional")))),
+        hz && h("small", {}, horizonLabel(q, hz)),
         chartBox(q, "headline")));
     })));
 }
 
 function tile(q) {
-  const hz = horizonOf(q), v = val(q, hz, "unconditional"), p10 = val(q, hz, "unconditional", "p10"), p90 = val(q, hz, "unconditional", "p90");
+  const hz = horizonOf(q), d = shown(q), v = val(d, hz, "unconditional"), p10 = val(d, hz, "unconditional", "p10"), p90 = val(d, hz, "unconditional", "p90");
   return forecastCard(q, h("article", { class: "tile forecast-card" },
-    h("div", { class: "cat" }, q.category), h("h3", {}, forecastTitle(q.short)),
+    h("div", { class: "cat" }, q.category, q.basis === "detailed" && detailedTag(q)), h("h3", {}, forecastTitle(q.short)),
     hz && (state.split
-      ? h("div", { class: "num chips mono" }, SCEN.map(sc => h("span", { title: sc.label }, h("i", { class: "sw dot", style: `color: ${sc.color}` }), h("b", {}, fmt(q, val(q, hz, sc.id))))), h("span", {}, `${unitWord(q)} in ${hz}`))
+      ? h("div", { class: "num chips mono" }, SCEN.map(sc => h("span", { title: sc.label }, h("i", { class: "sw dot", style: `color: ${sc.color}` }), h("b", {}, fmt(q, val(d, hz, sc.id))))), h("span", {}, `${unitWord(q)} in ${hz}`))
       : h("div", { class: "num mono" }, h("b", {}, fmt(q, v)), ` ${unitWord(q)} in ${hz}`, p10 != null && ` · 80%: ${fmt(q, p10, true)} to ${fmt(q, p90, true)}`)),
     chartBox(q, "mini")));
 }
@@ -313,7 +327,6 @@ function render(previous) {
       h("div", { class: "top" },
         h("a", { href: "https://forecastingresearch.org", title: "Forecasting Research Institute" }, h("img", { class: "brand-logo", src: "web/img/fri-logo.svg", alt: "Forecasting Research Institute", width: 231, height: 37 })),
         download()),
-      h("nav", { class: "pages", "aria-label": "EEAI pages" }, h("a", { href: "index.html", "aria-current": "page" }, "Survey"), h("a", { href: "model.html" }, "Economy model")),
       h("h1", {}, "EEAI (Economic Effects of AI)"),
       h("p", { class: "lede" }, "A panel of frontier AI models takes FRI's Economic Effects of AI survey: where the US economy is heading by 2030 and 2050, and how that depends on how fast AI improves."),
       L && h("p", { class: "meta" }, `Latest run ${L.date} · ${L.models.join(", ")} · each model searches the web before answering`),

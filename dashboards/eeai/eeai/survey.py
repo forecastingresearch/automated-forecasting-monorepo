@@ -37,13 +37,22 @@ def scenario_ids(survey):
 
 
 def percentiles(question, scenario):
-    return PERCENTILES if question["uncertainty"] and scenario in UNCERTAINTY_SCENARIOS else ("p50",)
+    """The percentiles asked under a scenario. A question FRI wrote names its own
+    `range_scenarios`; a survey question follows the survey's uncertainty tag."""
+    ranged = question.get("range_scenarios")
+    if ranged is None:
+        ranged = UNCERTAINTY_SCENARIOS if question["uncertainty"] else ()
+    return PERCENTILES if scenario in ranged else ("p50",)
 
 
 def horizons(question, today=None):
     """The question's dates; with `today` (a date), only those still ahead.
     A date is the beginning of its year, as the survey words it: once it has
-    passed, the panel is no longer asked about it and its last forecast stands."""
+    passed, the panel is no longer asked about it and its last forecast stands.
+    A question with `period: "year"` asks about the whole year instead (growth
+    in 2026), so it is asked until the year is over."""
+    if question.get("period") == "year":
+        return [h for h in question["horizons"] if today is None or int(h["id"]) >= today.year]
     return [h for h in question["horizons"] if today is None or int(h["id"]) > today.year
             or (int(h["id"]) == today.year and (today.month, today.day) == (1, 1))]
 
@@ -70,6 +79,7 @@ def resolution_text(rule):
     descriptions = {
         "january": "Use January of the horizon year.",
         "five_year_growth": "Compound the five annual growth rates preceding the horizon year.",
+        "annual_growth": "Use the horizon year's annual growth rate; from 2035 on, compound the five annual growth rates ending in the horizon year.",
         "q4_five_year_growth": "Compound the five Q4 year-over-year growth rates preceding the horizon year.",
         "employment_share": "Divide the sum of the January payroll counts by the January civilian labor force.",
         "anchored_index": "Scale the horizon year's Q1 index to the survey's Q1 2023 labor share.",
