@@ -6,6 +6,11 @@ each sum to 100 still sums to 100). Every member must have every entry: a
 partial ensemble is a different system, so the build refuses one unless told
 --allow-partial, and then says which values rest on fewer members.
 
+With --ratings (the file `python -m leap rate` wrote for this run), every
+entry also carries `resolution_confidence`, the lower median of the members'
+ratings (leap.confidence), and a null `rationale`. Without it the file is
+exactly what it was before ratings existed.
+
 The file is named <model>.<question_set>.json and is checked with the
 organisers' validator before the build reports success.
 """
@@ -40,8 +45,14 @@ def pool(question_set, rows):
     return forecasts, short
 
 
-def submission(question_set, rows, *, organization, model, model_organization):
+def submission(question_set, rows, *, organization, model, model_organization, rating_rows=None):
+    """`rating_rows`: a ratings file's rows, to put `resolution_confidence` on every entry."""
     forecasts, short = pool(question_set, rows)
+    if rating_rows is not None:
+        from . import confidence
+        if short:
+            sys.exit(f"not built: {len(short)} entries lack a member, and ratings are of a whole ensemble's predictions")
+        forecasts = confidence.merge(forecasts, confidence.for_build(question_set, rows, rating_rows, forecasts))
     return {"organization": organization, "model": model, "model_organization": model_organization,
             "benchmark": question_set["benchmark"], "question_set": question_set["question_set"],
             "forecasts": forecasts}, short
@@ -54,13 +65,18 @@ def main(args):
     if not rows:
         sys.exit(f"{args.run}: no rows for question set {question_set['question_set']}")
     members = list(dict.fromkeys(r["label"] for r in rows))
+    ratings = getattr(args, "ratings", None)
     built, short = submission(question_set, rows, organization=args.organization, model=args.model,
-                              model_organization=args.model_organization)
+                              model_organization=args.model_organization,
+                              rating_rows=run.load_rows(ratings) if ratings else None)
     for qid, entry, have, _ in short:
         print(f"SHORT   {qid} {entry}: {len(have)} of {len(members)} members ({', '.join(have) or 'none'})")
     if short and not args.allow_partial:
         sys.exit(f"not built: {len(short)} entries lack a member. Ask again (run --resume), or pass --allow-partial.")
     errors, warnings = validate_submission.validate(built, question_set)
+    if ratings:
+        from . import confidence
+        errors = errors + confidence.check(built["forecasts"])
     for line in errors:
         print(f"ERROR   {line}")
     for line in warnings:
@@ -72,5 +88,6 @@ def main(args):
     out.write_text(json.dumps(built, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     values = sum(len(instrument.value_keys(q)) * len(instrument.entries(q)) for q in question_set["questions"])
     print(f"{out}: {len(built['forecasts'])} entries, {values} values, mean of {len(members)} members "
-          f"({', '.join(members)}); validator: {len(errors)} errors, {len(warnings)} warnings")
+          f"({', '.join(members)}){'; resolution_confidence on every entry' if ratings else ''}; "
+          f"validator: {len(errors)} errors, {len(warnings)} warnings")
     return 0
