@@ -778,22 +778,36 @@ Each command names its environment with `--env`. Never run `gh secret set` for
 these names without it.
 
 ```sh
-# production: deploy and rollback.
+# production: deploy, rollback and probe.
 gh secret set DASHBOARD_DEPLOY_SSH_KEY     --repo "$R" --env production < dashboard-deploy
-gh secret set DASHBOARD_DEPLOY_HOST        --repo "$R" --env production --body '<service account>@<100.x.y.z>'
+gh secret set DASHBOARD_DEPLOY_HOST        --repo "$R" --env production --body '<service account>@127.0.0.1'
 gh secret set DASHBOARD_DEPLOY_KNOWN_HOSTS --repo "$R" --env production < known_hosts.pin
+# Route option A (GCP IAP + GitHub OIDC, preferred on GCP — no Tailscale needed):
+gh secret set GCP_WIF_PROVIDER             --repo "$R" --env production --body 'projects/<num>/locations/global/workloadIdentityPools/github-actions/providers/github'
+gh secret set GCP_SERVICE_ACCOUNT          --repo "$R" --env production --body 'github-dashboard-gate@<project>.iam.gserviceaccount.com'
+gh secret set GCP_PROJECT                  --repo "$R" --env production --body '<project>'
+gh secret set GCP_ZONE                     --repo "$R" --env production --body '<zone>'
+gh secret set GCP_INSTANCE                 --repo "$R" --env production --body 'forecast-prod'
+# Route option B (legacy Tailscale):
 gh secret set TS_OAUTH_CLIENT_ID           --repo "$R" --env production          # paste the OAuth client ID from 0d when prompted
 gh secret set TS_OAUTH_SECRET              --repo "$R" --env production          # paste the OAuth client secret when prompted
 
-# production-status: the read-only check. Same host, host key and tailnet credential; its own SSH key.
+# production-status: the read-only check. Same host, host key and route credential; its own SSH key.
 gh secret set DASHBOARD_STATUS_SSH_KEY     --repo "$R" --env production-status < dashboard-status
-gh secret set DASHBOARD_DEPLOY_HOST        --repo "$R" --env production-status --body '<service account>@<100.x.y.z>'
+gh secret set DASHBOARD_DEPLOY_HOST        --repo "$R" --env production-status --body '<service account>@127.0.0.1'
 gh secret set DASHBOARD_DEPLOY_KNOWN_HOSTS --repo "$R" --env production-status < known_hosts.pin
+# Route option A (GCP IAP + GitHub OIDC):
+gh secret set GCP_WIF_PROVIDER             --repo "$R" --env production-status --body 'projects/<num>/locations/global/workloadIdentityPools/github-actions/providers/github'
+gh secret set GCP_SERVICE_ACCOUNT          --repo "$R" --env production-status --body 'github-dashboard-gate@<project>.iam.gserviceaccount.com'
+gh secret set GCP_PROJECT                  --repo "$R" --env production-status --body '<project>'
+gh secret set GCP_ZONE                     --repo "$R" --env production-status --body '<zone>'
+gh secret set GCP_INSTANCE                 --repo "$R" --env production-status --body 'forecast-prod'
+# Route option B (legacy Tailscale):
 gh secret set TS_OAUTH_CLIENT_ID           --repo "$R" --env production-status   # same client ID
 gh secret set TS_OAUTH_SECRET              --repo "$R" --env production-status   # same client secret
 gh secret set DASHBOARD_OPS_SLACK_WEBHOOK  --repo "$R" --env production-status   # optional; paste the webhook URL when prompted
 
-# Check: five names, then five or six, then none of them at repository level.
+# Check: no DASHBOARD_*, GCP_*, or TS_OAUTH_* secrets at repository level.
 gh secret list --repo "$R" --env production
 gh secret list --repo "$R" --env production-status
 gh secret list --repo "$R"

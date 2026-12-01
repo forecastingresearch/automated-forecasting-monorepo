@@ -2,9 +2,11 @@
 # hours. Runbook: packages/ops/HANDOFF.md.
 #
 # Uses its own key, which the gate restricts to `status` (`--allow status` in
-# authorized_keys). The job first joins the tailnet as an ephemeral node
-# tagged tag:ci-dashboard (TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET);
-# forecast-prod's sshd listens only there.
+# authorized_keys). The job reaches forecast-prod's sshd either through a GCP
+# IAP TCP tunnel authenticated via GitHub OIDC (preferred on GCP:
+# GCP_WIF_PROVIDER / GCP_SERVICE_ACCOUNT / GCP_PROJECT / GCP_ZONE /
+# GCP_INSTANCE) or over a tailnet as an ephemeral node tagged tag:ci-dashboard
+# (TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET).
 #
 # Every secret this job reads is a secret of the `production-status`
 # environment, which allows deployments from `main` only and has no required
@@ -37,6 +39,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   group: dashboard-status
@@ -61,39 +64,66 @@ jobs:
       - name: configured?
         id: configured
         env:
-          # Only this step and the join step see the tailnet credential.
+          # Only this step and the route steps see transport credentials.
+          GCP_WIF_PROVIDER: ${{ secrets.GCP_WIF_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          GCP_PROJECT: ${{ secrets.GCP_PROJECT }}
+          GCP_ZONE: ${{ secrets.GCP_ZONE }}
+          GCP_INSTANCE: ${{ secrets.GCP_INSTANCE }}
           TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
         run: |
-          if [ -n "$GATE_SSH_KEY" ] && [ -n "$GATE_HOST" ] && [ -n "$GATE_KNOWN_HOSTS" ] \
-              && [ -n "$TS_OAUTH_CLIENT_ID" ] && [ -n "$TS_OAUTH_SECRET" ]; then
+          transport=""
+          if [ -n "$GCP_WIF_PROVIDER" ] && [ -n "$GCP_SERVICE_ACCOUNT" ] \
+              && [ -n "$GCP_PROJECT" ] && [ -n "$GCP_ZONE" ] && [ -n "$GCP_INSTANCE" ]; then
+            transport="iap"
+          elif [ -n "$TS_OAUTH_CLIENT_ID" ] && [ -n "$TS_OAUTH_SECRET" ]; then
+            transport="tailscale"
+          fi
+          if [ -n "$GATE_SSH_KEY" ] && [ -n "$GATE_HOST" ] && [ -n "$GATE_KNOWN_HOSTS" ] && [ -n "$transport" ]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "transport=$transport" >> "$GITHUB_OUTPUT"
           elif [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            echo "::notice::The production-status environment has no status key or tailnet credential yet (packages/ops/HANDOFF.md, one-time setup); skipping."
+            echo "::notice::The production-status environment has no status key or route credential yet (packages/ops/HANDOFF.md, one-time setup); skipping."
             echo "ready=false" >> "$GITHUB_OUTPUT"
           else
-            echo "::error::DASHBOARD_STATUS_SSH_KEY, DASHBOARD_DEPLOY_HOST, DASHBOARD_DEPLOY_KNOWN_HOSTS, TS_OAUTH_CLIENT_ID and TS_OAUTH_SECRET must be set as secrets of the production-status environment."; exit 1
+            echo "::error::DASHBOARD_STATUS_SSH_KEY, DASHBOARD_DEPLOY_HOST, DASHBOARD_DEPLOY_KNOWN_HOSTS and either GCP IAP (GCP_WIF_PROVIDER, GCP_SERVICE_ACCOUNT, GCP_PROJECT, GCP_ZONE, GCP_INSTANCE) or Tailscale (TS_OAUTH_CLIENT_ID, TS_OAUTH_SECRET) secrets must be set in the production-status environment."; exit 1
           fi
           printf '%s' "$SINCE_HOURS" | grep -Eqx '[0-9]{1,4}' || { echo "::error::since_hours must be a whole number"; exit 1; }
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         if: steps.configured.outputs.ready == 'true'
         with:
           persist-credentials: false
-      # Join the tailnet as an ephemeral node tagged tag:ci-dashboard. The tailnet
-      # policy lets that tag reach forecast-prod's sshd and nothing else; the
-      # action logs the node out when the job ends, which removes it.
+      # Route A (preferred on GCP): authenticate via GitHub OIDC and open a local IAP TCP tunnel.
+      - name: authenticate to GCP
+        if: steps.configured.outputs.ready == 'true' && steps.configured.outputs.transport == 'iap'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - name: set up gcloud
+        if: steps.configured.outputs.ready == 'true' && steps.configured.outputs.transport == 'iap'
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - name: open IAP tunnel
+        if: steps.configured.outputs.ready == 'true' && steps.configured.outputs.transport == 'iap'
+        env:
+          GCP_PROJECT: ${{ secrets.GCP_PROJECT }}
+          GCP_ZONE: ${{ secrets.GCP_ZONE }}
+          GCP_INSTANCE: ${{ secrets.GCP_INSTANCE }}
+        run: packages/ops/gate_iap_tunnel.sh
+      # Route B (legacy Tailscale): join the tailnet as an ephemeral node tagged tag:ci-dashboard.
       - name: join the tailnet
-        if: steps.configured.outputs.ready == 'true'
+        if: steps.configured.outputs.ready == 'true' && steps.configured.outputs.transport == 'tailscale'
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci-dashboard
           log-mode: quiet
-      - name: wait for the server on the tailnet
+      - name: wait for the server
         if: steps.configured.outputs.ready == 'true'
         # Not fatal here: the status step reports an unreachable server and alerts.
-        run: packages/ops/gate_wait.sh || echo "::warning::forecast-prod did not answer over the tailnet"
+        run: packages/ops/gate_wait.sh || echo "::warning::forecast-prod did not answer"
       - name: status
         id: status
         if: steps.configured.outputs.ready == 'true'
@@ -109,6 +139,9 @@ jobs:
           cat status.md >> "$GITHUB_STEP_SUMMARY"
           cat status.md
           exit "$code"
+      - name: close IAP tunnel
+        if: always() && steps.configured.outputs.ready == 'true' && steps.configured.outputs.transport == 'iap'
+        run: packages/ops/gate_iap_tunnel.sh stop
       - name: alert
         if: failure() && steps.status.outcome == 'failure'
         run: |

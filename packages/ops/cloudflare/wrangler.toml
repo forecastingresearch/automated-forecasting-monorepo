@@ -1,0 +1,37 @@
+# Cloudflare Worker serving AIRO, RSI, and EEAI static publications from R2.
+#
+# Deploy each dashboard Worker:
+#   npx wrangler deploy --env airo
+#   npx wrangler deploy --env rsi
+#   npx wrangler deploy --env eeai
+#
+# Custom domains (*.forecastingresearch.org) and Cloudflare Access settings
+# (ACCESS_TEAM_DOMAIN / ACCESS_AUD for eeai) are configured per environment
+# once the zone / custom hostnames are attached.
+main = "worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[env.airo]
+name = "fri-airo"
+vars = { DASHBOARD = "airo", REQUIRE_ACCESS = "false" }
+
+[[env.airo.r2_buckets]]
+binding = "FRI_SITES"
+bucket_name = "fri-sites"
+
+[env.rsi]
+name = "fri-rsi"
+vars = { DASHBOARD = "rsi", REQUIRE_ACCESS = "false" }
+
+[[env.rsi.r2_buckets]]
+binding = "FRI_SITES"
+bucket_name = "fri-sites"
+
+[env.eeai]
+name = "fri-eeai"
+vars = { DASHBOARD = "eeai", REQUIRE_ACCESS = "true" }
+
+[[env.eeai.r2_buckets]]
+binding = "FRI_SITES"
+bucket_name = "fri-sites"
