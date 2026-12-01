@@ -17,6 +17,7 @@ import subprocess
 import sys
 from threading import Thread
 import time
+import urllib.request
 import uuid
 import zipfile
 
@@ -512,7 +513,19 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         run(['git', '-C', self.mirror, 'merge-base', '--is-ancestor', sha, 'main'])
         deadline = time.monotonic() + 1800
         while True:
-            checks = json.loads(output(['gh', 'api', f"repos/{self.config['github_repository']}/commits/{sha}/check-runs?per_page=100"]))['check_runs']
+            api_path = f"repos/{self.config['github_repository']}/commits/{sha}/check-runs?per_page=100"
+            try:
+                raw_checks = output(['gh', 'api', api_path])
+            except subprocess.CalledProcessError as exc:
+                if exc.returncode != 4:
+                    raise
+                req = urllib.request.Request(
+                    f'https://api.github.com/{api_path}',
+                    headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'fri-dashboard-ops/1.0'},
+                )
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    raw_checks = resp.read().decode('utf-8')
+            checks = json.loads(raw_checks)['check_runs']
             # GitHub returns newest first. A newer failure must not be hidden by an old pass.
             latest = {}
             for check in sorted(checks, key=lambda x: x['id'], reverse=True):
