@@ -926,6 +926,121 @@ def test_wait_polls_pinned_commit_until_required_checks_pass(runtime, monkeypatc
     assert runtime.merged_sha(sha, wait=True) == sha
 
 
+class _Reply:
+    def __init__(self, checks):
+        self.body = json.dumps({'check_runs': checks}).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        return self.body
+
+
+def _passing_checks():
+    return [{'id': i, 'name': name, 'status': 'completed', 'conclusion': 'success',
+             'app': {'slug': 'github-actions'}} for i, name in enumerate(sorted(p.REQUIRED_CHECKS))]
+
+
+def _gate_without_gh(runtime, monkeypatch, replies, gh_exit=4):
+    """merged_sha with gh failing as given and api.github.com answering from `replies`."""
+    runtime.config.update(repository='test', github_repository='example/project')
+    sha = 'c' * 40
+    requests, sleeps = [], []
+
+    def answer(argv, **kw):
+        if argv[0] == 'gh':
+            raise subprocess.CalledProcessError(gh_exit, argv)
+        return sha
+
+    def urlopen(req, timeout=None):
+        requests.append(req)
+        reply = replies.pop(0)
+        if isinstance(reply, BaseException):
+            raise reply
+        return _Reply(reply)
+
+    monkeypatch.setattr(p, 'output', answer)
+    monkeypatch.setattr(p, 'run', lambda *a, **kw: None)
+    monkeypatch.setattr(p.time, 'sleep', sleeps.append)
+    monkeypatch.setattr(p.urllib.request, 'urlopen', urlopen)
+    return sha, requests, sleeps
+
+
+def test_checks_are_read_anonymously_when_gh_is_not_logged_in(runtime, monkeypatch):
+    sha, requests, sleeps = _gate_without_gh(runtime, monkeypatch, [_passing_checks()])
+    assert runtime.merged_sha(sha) == sha
+    (req,) = requests
+    assert req.full_url == f'https://api.github.com/repos/example/project/commits/{sha}/check-runs?per_page=100'
+    assert not any(k.lower() == 'authorization' for k in req.headers)
+    assert sleeps == []
+
+
+@pytest.mark.parametrize('gh_exit', [1, 2, 127])
+def test_any_other_gh_failure_still_stops_the_deploy(runtime, monkeypatch, gh_exit):
+    sha, requests, _ = _gate_without_gh(runtime, monkeypatch, [_passing_checks()], gh_exit=gh_exit)
+    with pytest.raises(subprocess.CalledProcessError):
+        runtime.merged_sha(sha)
+    assert requests == []
+
+
+def test_the_anonymous_path_applies_the_same_rule_to_the_checks(runtime, monkeypatch):
+    failing = _passing_checks() + [{'id': 100, 'name': 'reproduce', 'status': 'completed', 'conclusion': 'failure',
+                                    'app': {'slug': 'github-actions'}}]
+    sha, _, _ = _gate_without_gh(runtime, monkeypatch, [failing])
+    with pytest.raises(RuntimeError, match='Required checks have not passed for this commit: reproduce'):
+        runtime.merged_sha(sha)
+
+    # A check of the right name from another app does not count.
+    foreign = [dict(c, app={'slug': 'someone-else'}) for c in _passing_checks()]
+    sha, _, _ = _gate_without_gh(runtime, monkeypatch, [foreign])
+    with pytest.raises(RuntimeError, match='Required checks have not passed'):
+        runtime.merged_sha(sha)
+
+    # Missing or pending checks are not a pass, and without --wait there is no second look.
+    for checks in ([], [dict(c, status='in_progress', conclusion=None) for c in _passing_checks()]):
+        sha, requests, sleeps = _gate_without_gh(runtime, monkeypatch, [checks, _passing_checks()])
+        with pytest.raises(RuntimeError, match='Required checks have not passed'):
+            runtime.merged_sha(sha)
+        assert len(requests) == 1 and sleeps == []
+
+
+def test_anonymous_waiting_stays_inside_the_hourly_limit(runtime, monkeypatch):
+    pending = [dict(c, status='in_progress', conclusion=None) for c in _passing_checks()]
+    sha, requests, sleeps = _gate_without_gh(runtime, monkeypatch, [pending, pending, _passing_checks()])
+    assert runtime.merged_sha(sha, wait=True) == sha
+    assert len(requests) == 3
+    assert sleeps == [p.ANONYMOUS_CHECK_POLL_SECONDS] * 2
+    # The whole 30-minute wait makes fewer requests than one address is allowed in an hour.
+    assert 1800 / p.ANONYMOUS_CHECK_POLL_SECONDS + 1 <= 30
+    assert p.CHECK_POLL_SECONDS == 15
+
+
+@pytest.mark.parametrize('code, text', [(403, 'hourly limit'), (429, 'hourly limit'), (404, 'not public'), (500, 'HTTP 500')])
+def test_an_unreadable_anonymous_reply_is_a_clear_refusal(runtime, monkeypatch, code, text):
+    error = p.urllib.error.HTTPError('https://api.github.com/x', code, 'no', {}, None)
+    sha, _, _ = _gate_without_gh(runtime, monkeypatch, [error])
+    with pytest.raises(RuntimeError, match='Required checks could not be read') as raised:
+        runtime.merged_sha(sha, wait=True)
+    assert text in str(raised.value) and 'Nothing was deployed' in str(raised.value)
+
+    # Hitting the limit part-way through a wait is the same refusal, not a traceback from urllib.
+    pending = [dict(c, status='in_progress', conclusion=None) for c in _passing_checks()]
+    error = p.urllib.error.HTTPError('https://api.github.com/x', code, 'no', {}, None)
+    sha, _, _ = _gate_without_gh(runtime, monkeypatch, [pending, error])
+    with pytest.raises(RuntimeError, match='Required checks could not be read'):
+        runtime.merged_sha(sha, wait=True)
+
+
+def test_an_unreachable_github_is_a_refusal_too(runtime, monkeypatch):
+    sha, _, _ = _gate_without_gh(runtime, monkeypatch, [p.urllib.error.URLError('timed out')])
+    with pytest.raises(RuntimeError, match='could not be read.*timed out'):
+        runtime.merged_sha(sha)
+
+
 def test_forecastbench_status_uses_round_env_without_operation_lock(runtime, capfd):
     active = release(runtime, 'active')
     p.link(active, runtime.current)

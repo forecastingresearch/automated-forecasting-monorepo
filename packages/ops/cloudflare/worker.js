@@ -8,19 +8,34 @@
  *
  * Security invariants:
  * - Only GET and HEAD are accepted.
+ * - One Worker serves exactly one dashboard: the one named by env.DASHBOARD,
+ *   which must be a known dashboard. The request hostname never selects the
+ *   dashboard. A request for another dashboard's hostname is refused (421), so
+ *   a custom domain attached to the wrong Worker serves nothing.
+ * - Whether a dashboard is private is decided here, in code (PRIVATE_DASHBOARDS),
+ *   not by configuration. A private dashboard always requires access, whatever
+ *   env.REQUIRE_ACCESS says, and is never served with a public Cache-Control.
+ *   env.REQUIRE_ACCESS === "true" can additionally protect a public dashboard;
+ *   no setting can make a private one public.
+ * - Access means a valid Cloudflare Access JWT (verified against
+ *   env.ACCESS_TEAM_DOMAIN and env.ACCESS_AUD) or the operator preview bearer
+ *   token if one is configured. If neither is configured, the Worker fails
+ *   closed with 403.
+ * - The active manifest must name the dashboard this Worker serves.
  * - Paths are resolved strictly against the active release manifest (no R2
  *   prefix traversal or arbitrary key lookup).
- * - When env.REQUIRE_ACCESS === "true" (e.g. EEAI), requests MUST present a
- *   valid Cloudflare Access JWT (verified against env.ACCESS_TEAM_DOMAIN and
- *   env.ACCESS_AUD) or an explicit operator preview bearer token if configured.
- *   If neither is configured, the Worker fails closed with 403.
  */
 
-const HOST_DASHBOARDS = {
+export const HOST_DASHBOARDS = {
   "airo.forecastingresearch.org": "airo",
   "rsi.forecastingresearch.org": "rsi",
   "eeai.forecastingresearch.org": "eeai",
 };
+
+export const KNOWN_DASHBOARDS = new Set(["airo", "rsi", "eeai"]);
+// Dashboards that must never be served without access. Keep in step with
+// PRIVATE_DASHBOARDS in packages/ops/publish_r2.py.
+export const PRIVATE_DASHBOARDS = new Set(["eeai"]);
 
 const MANIFEST_CACHE_MS = 3000;
 const JWKS_CACHE_MS = 5 * 60 * 1000;
@@ -120,8 +135,13 @@ async function verifyAccessJwt(jwt, teamDomain, expectedAud) {
   return crypto.subtle.verify("RSASSA-PKCS1-v1_5", cryptoKey, signature, signingInput);
 }
 
-async function checkAccess(request, env) {
-  if (String(env.REQUIRE_ACCESS || "").toLowerCase() !== "true") {
+export function requiresAccess(dashboard, env) {
+  if (PRIVATE_DASHBOARDS.has(dashboard)) return true;
+  return String(env.REQUIRE_ACCESS || "").trim().toLowerCase() === "true";
+}
+
+async function checkAccess(request, env, dashboard) {
+  if (!requiresAccess(dashboard, env)) {
     return { allowed: true, mode: "public" };
   }
 
@@ -161,15 +181,55 @@ async function checkAccess(request, env) {
   }
 }
 
-function resolveDashboard(request, env) {
-  const host = new URL(request.url).hostname.toLowerCase();
-  if (Object.prototype.hasOwnProperty.call(HOST_DASHBOARDS, host)) {
-    return HOST_DASHBOARDS[host];
+/**
+ * The dashboard this Worker serves, or the reason it serves nothing.
+ * env.DASHBOARD is the only selector. A hostname that belongs to a dashboard
+ * must belong to this one.
+ */
+export function resolveDashboard(request, env) {
+  const dashboard = String(env.DASHBOARD || "").trim().toLowerCase();
+  if (!KNOWN_DASHBOARDS.has(dashboard)) {
+    return { error: "Dashboard not configured", status: 500 };
   }
-  return (env.DASHBOARD || "").trim().toLowerCase();
+  const host = new URL(request.url).hostname.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(HOST_DASHBOARDS, host) && HOST_DASHBOARDS[host] !== dashboard) {
+    return { error: "Misdirected Request", status: 421 };
+  }
+  return { dashboard };
 }
 
-function normalizePath(pathname) {
+/**
+ * Parse a Range header against a known object size.
+ * Returns null to serve the whole object (no header, another unit, several
+ * ranges, or bad syntax, which RFC 9110 says to ignore), {unsatisfiable: true}
+ * for 416, or {offset, length} for one satisfiable range.
+ */
+export function parseRange(header, size) {
+  if (!header) return null;
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!match) return null;
+  const [, first, last] = match;
+  if (first === "" && last === "") return null;
+  if (first === "") {
+    const suffix = Number(last);
+    if (!Number.isSafeInteger(suffix)) return null;
+    if (suffix === 0 || size === 0) return { unsatisfiable: true };
+    const length = Math.min(suffix, size);
+    return { offset: size - length, length };
+  }
+  const start = Number(first);
+  if (!Number.isSafeInteger(start)) return null;
+  let end = size - 1;
+  if (last !== "") {
+    const requested = Number(last);
+    if (!Number.isSafeInteger(requested) || requested < start) return null;
+    end = Math.min(requested, size - 1);
+  }
+  if (start >= size) return { unsatisfiable: true };
+  return { offset: start, length: end - start + 1 };
+}
+
+export function normalizePath(pathname) {
   let decoded;
   try {
     decoded = decodeURIComponent(pathname);
@@ -195,7 +255,11 @@ async function loadManifest(bucket, dashboard, bypassCache) {
   const obj = await bucket.get(`${dashboard}/current.json`);
   if (!obj) return null;
   const manifest = await obj.json();
-  if (!manifest || typeof manifest !== "object" || typeof manifest.files !== "object") {
+  if (!manifest || typeof manifest !== "object" || !manifest.files || typeof manifest.files !== "object") {
+    return null;
+  }
+  // A manifest published for another dashboard is never served from here.
+  if (manifest.dashboard !== dashboard) {
     return null;
   }
   manifestCache.set(dashboard, { at: now, manifest });
@@ -233,18 +297,20 @@ export default {
     }
 
     const url = new URL(request.url);
-    const isPrivate = String(env.REQUIRE_ACCESS || "").toLowerCase() === "true";
+    const resolved = resolveDashboard(request, env);
+    if (resolved.error) {
+      const headers = new Headers({ "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+      applySecurityHeaders(headers, url.hostname, true);
+      return new Response(resolved.error, { status: resolved.status, headers });
+    }
+    const dashboard = resolved.dashboard;
+    const isPrivate = requiresAccess(dashboard, env);
 
-    const access = await checkAccess(request, env);
+    const access = await checkAccess(request, env, dashboard);
     if (!access.allowed) {
-      const headers = new Headers({ "Content-Type": "text/plain; charset=utf-8" });
+      const headers = new Headers({ "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store" });
       applySecurityHeaders(headers, url.hostname, true);
       return new Response(access.message, { status: access.status, headers });
-    }
-
-    const dashboard = resolveDashboard(request, env);
-    if (!dashboard) {
-      return new Response("Dashboard not configured", { status: 404 });
     }
 
     const relPath = normalizePath(url.pathname);
@@ -263,15 +329,17 @@ export default {
       return new Response("No active publication", { status: 503 });
     }
 
-    let entry = manifest.files[relPath];
-    let resolvedPath = relPath;
+    const files = manifest.files;
+    const has = (key) => Object.prototype.hasOwnProperty.call(files, key);
+    const entry = has(relPath) ? files[relPath] : undefined;
+    const resolvedPath = relPath;
     if (!entry && !url.pathname.endsWith("/")) {
       const dirIndex = `${relPath}/index.html`;
-      if (manifest.files[dirIndex]) {
+      if (has(dirIndex)) {
         return Response.redirect(`${url.origin}${url.pathname}/${url.search}`, 301);
       }
     }
-    if (!entry || typeof entry.sha256 !== "string") {
+    if (!entry || typeof entry.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(entry.sha256)) {
       return new Response("Not Found", { status: 404 });
     }
 
@@ -304,28 +372,62 @@ export default {
       return new Response(null, { status: 200, headers });
     }
 
-    const hasRange = request.headers.has("Range");
-    const obj = await env.FRI_SITES.get(blobKey, hasRange ? { range: request.headers } : undefined);
+    const baseHeaders = () => {
+      const headers = new Headers({
+        "Content-Type": entry.content_type || "application/octet-stream",
+        "Accept-Ranges": "bytes",
+        ETag: etag,
+        "Cache-Control": cacheControlFor(resolvedPath, isPrivate),
+        "X-FRI-Release": String(manifest.release || ""),
+      });
+      applySecurityHeaders(headers, url.hostname, isPrivate);
+      return headers;
+    };
+
+    // The range is worked out here from the object's real size and passed to
+    // R2 as an explicit offset and length, so the status, Content-Range and
+    // Content-Length never depend on how R2 describes the range it returned
+    // (a suffix request can come back as {suffix: N}).
+    let range = null;
+    const rangeHeader = request.headers.get("Range");
+    const ifRange = request.headers.get("If-Range");
+    if (rangeHeader && (!ifRange || ifRange === etag)) {
+      let size = entry.size;
+      if (!Number.isSafeInteger(size) || size < 0) {
+        const headObj = await env.FRI_SITES.head(blobKey);
+        if (!headObj) {
+          return new Response("Publication blob missing", { status: 503 });
+        }
+        size = headObj.size;
+      }
+      range = parseRange(rangeHeader, size);
+      if (range && range.unsatisfiable) {
+        const headers = baseHeaders();
+        headers.delete("Content-Type");
+        headers.set("Content-Range", `bytes */${size}`);
+        return new Response(null, { status: 416, headers });
+      }
+      if (range) range.size = size;
+    }
+
+    const obj = await env.FRI_SITES.get(
+      blobKey,
+      range ? { range: { offset: range.offset, length: range.length } } : undefined,
+    );
     if (!obj) {
       return new Response("Publication blob missing", { status: 503 });
     }
 
-    const headers = new Headers({
-      "Content-Type": entry.content_type || "application/octet-stream",
-      "Accept-Ranges": "bytes",
-      ETag: etag,
-      "Cache-Control": cacheControlFor(resolvedPath, isPrivate),
-      "X-FRI-Release": String(manifest.release || ""),
-    });
-    applySecurityHeaders(headers, url.hostname, isPrivate);
-
+    const headers = baseHeaders();
     let status = 200;
-    if (hasRange && obj.range && typeof obj.range.offset === "number" && typeof obj.range.length === "number") {
-      const start = obj.range.offset;
-      const length = obj.range.length;
-      const end = start + length - 1;
-      headers.set("Content-Range", `bytes ${start}-${end}/${obj.size}`);
-      headers.set("Content-Length", String(length));
+    if (range) {
+      if (obj.size !== range.size) {
+        // The blob is not the size the range was computed for; do not send a mislabelled part.
+        return new Response("Publication blob does not match its manifest", { status: 503 });
+      }
+      const end = range.offset + range.length - 1;
+      headers.set("Content-Range", `bytes ${range.offset}-${end}/${range.size}`);
+      headers.set("Content-Length", String(range.length));
       status = 206;
     } else {
       headers.set("Content-Length", String(obj.size));

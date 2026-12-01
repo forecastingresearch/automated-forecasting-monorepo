@@ -17,6 +17,7 @@ import subprocess
 import sys
 from threading import Thread
 import time
+import urllib.error
 import urllib.request
 import uuid
 import zipfile
@@ -40,6 +41,10 @@ PROJECTS = (FORECASTER, 'packages/dashboard', AIRO, 'dashboards/eeai', FORECASTB
 LAUNCHER = 'code/production.py'
 
 REQUIRED_CHECKS = {'test (py3.11)', 'test (py3.12)', 'test (py3.13)', 'reproduce'}
+CHECK_POLL_SECONDS = 15
+# Without a login GitHub allows 60 requests an hour per address, shared with
+# everything else on the server. A 30-minute wait at this interval makes 20.
+ANONYMOUS_CHECK_POLL_SECONDS = 90
 GENERATED_DATA = ('epoch_capabilities_index_*.csv', 'auto_models.json',
                   'eci_self_conditions.json', 'eci_self6mo_conditions.json', 'combined_conditions.json',
                   'eci_trend_current.json', 'eci_trend_status.json')
@@ -513,19 +518,7 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         run(['git', '-C', self.mirror, 'merge-base', '--is-ancestor', sha, 'main'])
         deadline = time.monotonic() + 1800
         while True:
-            api_path = f"repos/{self.config['github_repository']}/commits/{sha}/check-runs?per_page=100"
-            try:
-                raw_checks = output(['gh', 'api', api_path])
-            except subprocess.CalledProcessError as exc:
-                if exc.returncode != 4:
-                    raise
-                req = urllib.request.Request(
-                    f'https://api.github.com/{api_path}',
-                    headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'fri-dashboard-ops/1.0'},
-                )
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    raw_checks = resp.read().decode('utf-8')
-            checks = json.loads(raw_checks)['check_runs']
+            checks, anonymous = self.check_runs(sha)
             # GitHub returns newest first. A newer failure must not be hidden by an old pass.
             latest = {}
             for check in sorted(checks, key=lambda x: x['id'], reverse=True):
@@ -537,8 +530,46 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
             terminal = any(latest[name]['status'] == 'completed' for name in failed if name in latest)
             if not wait or terminal or time.monotonic() >= deadline:
                 raise RuntimeError('Required checks have not passed for this commit: ' + ', '.join(sorted(failed)))
-            time.sleep(15)
+            time.sleep(ANONYMOUS_CHECK_POLL_SECONDS if anonymous else CHECK_POLL_SECONDS)
         return sha
+
+    def check_runs(self, sha):
+        """The commit's check runs, and whether they were read without a GitHub login.
+
+        `gh api` is used when gh is logged in. When it is not (gh exits 4), the
+        public API is read anonymously, which only works while the repository
+        is public. Whichever way they were read, the same rule decides whether
+        the commit may deploy; a reply that cannot be read stops the deploy.
+        """
+        api_path = f"repos/{self.config['github_repository']}/commits/{sha}/check-runs?per_page=100"
+        try:
+            return json.loads(output(['gh', 'api', api_path]))['check_runs'], False
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode != 4:
+                raise
+        req = urllib.request.Request(
+            f'https://api.github.com/{api_path}',
+            headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'fri-dashboard-ops/1.0'},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return json.loads(resp.read().decode('utf-8'))['check_runs'], True
+        except urllib.error.HTTPError as exc:
+            if exc.code in (403, 429):
+                reason = "GitHub's hourly limit for requests without a login was reached"
+            elif exc.code == 404:
+                reason = 'the repository is not public (or the commit is unknown to GitHub)'
+            else:
+                reason = f'GitHub answered HTTP {exc.code}'
+            raise RuntimeError(
+                f'Required checks could not be read for this commit without a GitHub login: {reason}. '
+                'Nothing was deployed. Log gh in on the server (gh auth login), or try again later.'
+            ) from None
+        except urllib.error.URLError as exc:
+            raise RuntimeError(
+                f'Required checks could not be read for this commit without a GitHub login: {exc.reason}. '
+                'Nothing was deployed.'
+            ) from None
 
     def stage_data(self, code, copy_results=True):
         # Build on a private copy: a failed candidate cannot alter live forecast data.

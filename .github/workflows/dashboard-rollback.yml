@@ -126,18 +126,9 @@ jobs:
           cat status.md
           [ -z "${failed:-}" ]
       - name: public URL
-        run: |
-          if [ -z "$PUBLIC_URL" ]; then
-            echo "::warning::DASHBOARD_PUBLIC_URL_$DASHBOARD is not set; public check skipped."
-            echo "Public URL: not configured (check skipped)" > public.md; exit 0
-          fi
-          # Liveness only; curl's own messages would name the host, so they are dropped.
-          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 --retry 3 --retry-delay 5 "$PUBLIC_URL" 2> /dev/null || true)
-          case "$code" in
-            200|301|302|303|307|308|401|403) echo "Public URL answered HTTP $code" | tee public.md ;;
-            *) echo "Public URL answered HTTP ${code:-none}" | tee public.md
-               echo "::error::public URL check failed (HTTP ${code:-none})"; exit 1 ;;
-          esac
+        # 200 for a public site. 401/403 pass for eeai only (access-protected);
+        # for airo and rsi they mean the public site is broken.
+        run: packages/ops/public_url_check.sh public.md
       - name: close IAP tunnel
         if: always() && steps.route.outputs.transport == 'iap'
         run: packages/ops/gate_iap_tunnel.sh stop
