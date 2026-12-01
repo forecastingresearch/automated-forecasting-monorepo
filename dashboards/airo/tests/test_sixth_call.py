@@ -266,7 +266,7 @@ class TestSixthCallLaunch(unittest.TestCase):
         self.assertEqual([e["check"] for e in report["errors"]][:1], ["complete_unique_grid"])
 
     def test_a_sixth_not_due_and_not_run_is_no_warning(self):
-        # 2026-10-19 is a Monday, a day airo's cadence (wed, fri) runs nothing:
+        # 2026-10-19 is a Monday, a day airo's cadence (tue, fri) runs nothing:
         # the five were run by hand, the sixth was not, and nothing is owed.
         results = Path(self.tmp.name) / "sixth-not-due"
         write_run(results, self.rows, drop=[(label, "ai-banned") for label in self.labels])

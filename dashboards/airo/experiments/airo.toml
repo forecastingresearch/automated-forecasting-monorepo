@@ -22,11 +22,14 @@ instrument = "minimal"
 harness = "pi"
 publish = true
 # Twice weekly since 2026-09-16 (code/cron_run.sh asks what is due each day
-# at 12:00 UTC).
-cadence = ["wed", "fri"]
+# at 12:00 UTC): Wednesdays and Fridays until 2026-12, Tuesdays and Fridays
+# since, so the two runs sit more evenly in the week. The cadence says when
+# the cron runs, not what a call is asked: it is in no condition's hash, and
+# the Wednesday rows already stored read and validate as before.
+cadence = ["tue", "fri"]
 
 # THE SPLIT SCHEDULE (2026-12; redlines/experiments.py says what a scope is).
-# Every Wednesday and Friday keeps the front page's two graphs on one date:
+# Every Tuesday and Friday keeps the front page's two graphs on one date:
 #   - all five prompts ask the headline question, "Probability of an AI
 #     catastrophe" (scope `headline`), so its published number stays the mean
 #     of the five;
@@ -39,8 +42,12 @@ cadence = ["wed", "fri"]
 #
 # To change it:
 #   - how often the whole survey runs: `every_days` (a whole number of weeks);
-#   - which run it is: `anchor`, a day the conditions run. Full-survey days
-#     are the anchor and every `every_days` days after it, whatever ran before;
+#   - which run it is: `anchor`, a day the conditions run (a Tuesday or a
+#     Friday; loading refuses any other). Full-survey days are the anchor and
+#     every `every_days` days after it, whatever ran before, and no day
+#     before the anchor is one: moving the anchor later changes no past day.
+#     The launch validator holds each date to this (a full-survey day whose
+#     baseline asked less fails publication);
 #   - all five prompts on the whole survey that day: move `full_survey = true`
 #     from [conditions.none] up here, beside `scope`;
 #   - the old schedule (every prompt, the whole survey, every run): delete
@@ -61,7 +68,7 @@ questions = ["catastrophe:ai", "ladder:*"]
 
 [full_survey_days]
 every_days = 28
-anchor = "2026-12-30"
+anchor = "2026-12-29"
 
 [conditions.none]
 scope = "front-page"

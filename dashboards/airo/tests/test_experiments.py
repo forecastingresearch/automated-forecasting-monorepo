@@ -150,8 +150,8 @@ model_set = "frontier5"
 class TestCadence(unittest.TestCase):
     """When the cron runs a condition, and what is due on a day."""
 
-    def test_airo_runs_wednesdays_and_fridays_and_the_axes_by_hand(self):
-        self.assertEqual({tuple(c["cadence"]) for c in AIRO["conditions"].values() if c["pooled"]}, {("wed", "fri")})
+    def test_airo_runs_tuesdays_and_fridays_and_the_axes_by_hand(self):
+        self.assertEqual({tuple(c["cadence"]) for c in AIRO["conditions"].values() if c["pooled"]}, {("tue", "fri")})
         for name in ("axes", "paperaxes"):
             self.assertEqual({c["cadence"] for c in experiments.load(name)["conditions"].values()}, {"manual"})
 
