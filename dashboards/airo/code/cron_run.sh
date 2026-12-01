@@ -177,6 +177,14 @@ PANEL="$(sed -n 's/^panel: //p' "$LOG" | tail -1)"
 # publishes withholds publication; any other failure pages and the rest go
 # ahead. Its preflight also refuses an Epoch snapshot from another day or
 # scenario sets not built from the newest one (code/check_eci_snapshot.py).
+# THE SPLIT SCHEDULE (2026-12; experiments/airo.toml): the run below is still
+# one run_unified over the five pooled conditions, and the runner decides from
+# the date what each asks (redlines.experiments.scope_on) -- the headline
+# question under all five and the severity ladders under the baseline on an
+# ordinary Wednesday or Friday; the whole survey under the baseline every
+# fourth week. The prior-forecast shadows left the schedule with it. What
+# follows describes the whole survey, which is what every call asked until
+# then.
 # THE AIRO EXPERIMENT (experiments/airo.toml; redlines/experiments.py since
 # 2026-10-21): the combined instrument under six conditions, one call per
 # model each -- 24 calls. Five are pooled (Jason's five prompts, combined-v10,

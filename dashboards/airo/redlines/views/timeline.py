@@ -151,15 +151,19 @@ def condition_cells(rows):
     for dates asked under more than one condition (redlines.experiments;
     airo: the five pooled prompts), else {}. A model asked a condition more
     than once that day gets the mean. An old row's condition is its prompt
-    variant (redlines.logs.read_row)."""
+    variant (redlines.logs.read_row). Since the split schedule of 2026-12 a
+    date's five prompts all ask the headline question and the baseline alone
+    asks the rest: on such a date a question asked under one condition keeps
+    that condition's cell, so it is drawn as what it is."""
     by = defaultdict(lambda: defaultdict(lambda: defaultdict(lambda: defaultdict(list))))
     for r in public_timeline_rows(rows):
         v = r.get("condition") or r.get("variant") or "none"
         for f in r["forecasts"]:
             by[(elicitation_date(r), r["question_id"])][v][f["horizon"]][r["label"]].append(100 * f["probability"])
+    several = {day for (day, _), per in by.items() if len(per) > 1}
     return {key: {v: {h: {m: round(statistics.mean(ps), 3) for m, ps in ms.items()} for h, ms in hs.items()}
                   for v, hs in per.items()}
-            for key, per in by.items() if len(per) > 1}
+            for key, per in by.items() if key[0] in several}
 
 
 def condition_variants(rows):

@@ -967,7 +967,10 @@ class TestCombinedSet(unittest.TestCase):
         from redlines.logs import iter_rows
         ru = self.ru
         exp = experiments.load("airo")
-        asked = [c for c in exp["conditions"].values() if not any(c.get(k) for k in ru.SIDE_UNSUPPORTED)]
+        # The quantity beside the grid belongs to the whole survey: a
+        # condition that asks a scope that day has no side-only form.
+        asked = [c for c in exp["conditions"].values() if not any(c.get(k) for k in ru.SIDE_UNSUPPORTED)
+                 and experiments.scope_on(exp, c, date(2026, 11, 30)) == experiments.FULL]
         self.assertTrue(asked)
         with tempfile.TemporaryDirectory() as tmp:
             code, seen, root = self._run_with_ledger(tmp, close_eci=False)

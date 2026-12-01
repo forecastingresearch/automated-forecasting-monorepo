@@ -38,6 +38,7 @@ function LiveDataBankCurrent() {
       })
     : rows.map(r => ({ r, hk: null, hlabel: r.horizon }));
   const shown = drows.slice(0, limit);
+  const asOfDates = [...new Set(DB.rows.map(r => r.asOf).filter(Boolean))].sort().reverse();
   const fmtP = v => (v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1) : v.toFixed(2)) + "%";
   // The cell a display-row shows: {median, n} or null.
   const at = d => d.hk == null
@@ -94,7 +95,7 @@ function LiveDataBankCurrent() {
                   <td style={{ ...td, color: "var(--ink-soft)" }}>{r.category}</td>
                   <td style={{ ...td, color: "var(--ink-soft)" }}>{at(d) ? d.hlabel : "—"}</td>
                   <td style={{ ...td, textAlign: "right" }} className="mono"
-                    title={at(d) ? "median of " + at(d).n + " model" + (at(d).n > 1 ? "s" : "") : undefined}>
+                    title={at(d) ? "median of " + at(d).n + " model" + (at(d).n > 1 ? "s" : "") + (r.asOf ? ", as of " + r.asOf : "") : undefined}>
                     {at(d) ? fmtP(at(d).median) : "—"}
                   </td>
                   
@@ -139,6 +140,11 @@ function LiveDataBankCurrent() {
         <span style={{ fontSize: 12.5, color: "var(--ink-faint)" }}>
           showing {shown.length} of {drows.length} {hz === "all" ? "forecasts (question × horizon)" : "questions"} · model median = the ensemble median; hover a value for how many models answered
           {filter === "canary" ? " · “moves” = points the linked catastrophic forecast swings on resolution" : ""}
+          {/* Since the split schedule (2026-12) the headline question and the
+              severity ladders are asked every run and the other questions
+              every fourth week: the blob dates each row (`asOf`) when the
+              table holds more than one date, and this line says which. */}
+          {asOfDates.length > 1 ? " · each question is as of its latest run: " + asOfDates.join(" or ") + " (the date is on each row’s hover)" : ""}
         </span>
         {/* ALL means all: every question at every horizon, not the longest
             horizon of each (Nick, 2026-08-19). */}

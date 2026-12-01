@@ -4,8 +4,7 @@ import json
 from collections import defaultdict
 
 from ..experiments import DEFAULT_VARIANT, PUBLISHED, VARIANTS, load as load_experiment
-from ..runlog import (load_runlog, complete_panel_rows, latest_instrument_rows,
-                      current_rows, elicitation_date)
+from ..runlog import load_runlog, latest_readings, current_rows, elicitation_date
 
 
 def _call_id(row):
@@ -44,7 +43,9 @@ def _prompt_metadata(row, recorded, prompts):
 
 def build():
     all_rows = load_runlog()
-    rows = current_rows(complete_panel_rows(latest_instrument_rows(all_rows)))
+    # Each question's newest reading, as the charts and the data bank draw it
+    # (redlines.runlog.latest_readings); a call says its own date.
+    rows = current_rows(latest_readings(all_rows))
     debriefs = {r['call_id']: r['debrief'] for r in all_rows if r.get('debrief')}
     recorded = {_call_id(r): r for r in all_rows if r.get('prompt')}
     calls, prompts, questions = {}, {}, defaultdict(lambda: defaultdict(list))

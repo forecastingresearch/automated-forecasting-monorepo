@@ -25,6 +25,19 @@ today and runs each group. The pooled conditions share one cadence, and a
 published condition outside them runs only on days they run (a rule from
 when the Timeline drew its line beside theirs, until 2026-10-21).
 
+WHAT A CALL ASKS ON A DAY (2026-12, the split schedule). A condition asks
+the whole survey -- every question, unconditionally and under every scenario
+-- unless it names a SCOPE: a part of the survey, asked unconditionally, that
+the experiment defines under [scopes.<name>] as a list of question ids
+(`*` matches, "ladder:*"). An experiment with a [full_survey_days] table also has
+FULL-SURVEY DAYS: every `every_days` days counting from `anchor`. On those
+days a condition with `full_survey = true` asks the whole survey instead of
+its scope. Which days those are depends on the date alone, so a rerun of a
+day asks what the first run asked. scope_on() answers for one condition and
+one day; `python -m redlines.experiments schedule` lists the days ahead. A
+row of a call that asked a scope says so (`scope`); a whole-survey row
+carries no such stamp, as before the split.
+
 code/run_unified.py --experiment NAME runs an experiment's conditions (all
 of them, or those named with --condition), whatever their cadence. Every row
 a call writes carries the experiment's name, the condition's id, and condition_sha256, a hash of
@@ -35,6 +48,7 @@ Stdlib only (tomllib), like the rest of the build stage: the views read
 experiments/airo.toml for what the published series asks.
 """
 import argparse
+import fnmatch
 import hashlib
 import json
 import re
@@ -85,10 +99,15 @@ DEFAULTS = {
 
     "publish": False,                 # rows go to the scenario set's own logs, which the page reads
     "cadence": "manual",              # when the cron runs it: weekdays (UTC), or "manual"
+    "scope": "full",                  # the part of the survey it asks: FULL, or one of [scopes.<name>]
+    "full_survey": False,             # on the experiment's full-survey days, ask the whole survey
 }
 # Settings that say where a condition's rows go, how many calls it makes or
-# when, not what a call is asked: outside the hash.
-UNHASHED = ("publish", "repeats", "cadence")
+# when, not what a call is asked: outside the hash. What a call was asked on
+# its day is hashed by asking().
+UNHASHED = ("publish", "repeats", "cadence", "scope", "full_survey")
+# The whole survey: every question, unconditionally and under every scenario.
+FULL = "full"
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 ORDINALS = ("1st", "2nd", "3rd", "4th", "5th")
 
@@ -104,7 +123,9 @@ def names():
 
 
 def load(name):
-    """-> {"name", "path", "pooled": [ids], "conditions": {id: condition}}.
+    """-> {"name", "path", "pooled": [ids], "conditions": {id: condition},
+    "scopes": {name: [question id patterns]}, "full_survey": None or
+    {"every_days", "anchor"}}.
 
     A condition is a dict of every setting in DEFAULTS, resolved (the
     condition's own table over the experiment's over the defaults), plus
@@ -115,6 +136,8 @@ def load(name):
     raw = tomllib.loads(path.read_text())
     tables = raw.pop("conditions", None) or {}
     pooled = raw.pop("pooled", [])
+    scopes = _scopes(raw.pop("scopes", None) or {}, path.name)
+    full_survey = _full_survey(raw.pop("full_survey_days", None), path.name)
     shared = _settings(raw, path.name)
     if not tables:
         raise ValueError(f"{path.name}: no [conditions.<id>] tables")
@@ -126,9 +149,11 @@ def load(name):
         where = f"{path.name} [conditions.{cid}]"
         s = {**DEFAULTS, **shared, **_settings(own, where)}
         _check(s, cid in pooled, where)
+        _check_scope(s, scopes, full_survey, where)
         conditions[cid] = {"id": cid, **s, "pooled": cid in pooled, "sha256": condition_sha256(s)}
     _check_cadences(conditions, path.name)
-    return {"name": path.stem, "path": path, "pooled": list(pooled), "conditions": conditions}
+    return {"name": path.stem, "path": path, "pooled": list(pooled), "conditions": conditions,
+            "scopes": scopes, "full_survey": full_survey}
 
 
 def condition_sha256(settings):
@@ -147,6 +172,48 @@ def condition_sha256(settings):
     if keep["search"] == "tavily":  # historical runs lacked a search field
         del keep["search"]
     return hashlib.sha256(json.dumps(keep, sort_keys=True).encode()).hexdigest()
+
+
+def is_full_survey(experiment, day):
+    """Is `day` (a date, UTC) one of the experiment's full-survey days? They
+    are `anchor`, and every `every_days` days after it."""
+    fs = experiment.get("full_survey")
+    if not fs:
+        return False
+    since = (day - fs["anchor"]).days
+    return since >= 0 and since % fs["every_days"] == 0
+
+
+def scope_on(experiment, condition, day):
+    """The part of the survey this condition asks on `day`: FULL, or the name
+    of one of the experiment's scopes."""
+    if condition["full_survey"] and is_full_survey(experiment, day):
+        return FULL
+    return condition["scope"]
+
+
+def scope_questions(experiment, scope, ids):
+    """The ids, in their order, that a scope asks. FULL asks them all."""
+    if scope == FULL:
+        return list(ids)
+    patterns = experiment["scopes"][scope]
+    return [i for i in ids if any(fnmatch.fnmatchcase(i, p) for p in patterns)]
+
+
+def asking(experiment, condition, scope):
+    """The condition as it asks `scope`: `asks` names the scope, and `sha256`
+    covers it, so a row that asked a part of the survey never passes for one
+    that asked all of it. A whole-survey call keeps the condition's own hash,
+    which is every row's from before the split."""
+    if scope == FULL:
+        return dict(condition, asks=FULL)
+    if scope not in experiment["scopes"]:
+        raise ValueError(f"{experiment['name']}: unknown scope {scope!r}; "
+                         f"choose from {[FULL, *experiment['scopes']]}")
+    part = {"condition": condition_sha256(condition), "scope": scope,
+            "questions": experiment["scopes"][scope]}
+    return dict(condition, asks=scope,
+                sha256=hashlib.sha256(json.dumps(part, sort_keys=True).encode()).hexdigest())
 
 
 def baseline(experiment):
@@ -195,6 +262,53 @@ def _settings(table, where):
     if unknown:
         raise ValueError(f"{where}: unknown setting(s) {unknown}; a condition has {sorted(DEFAULTS)}")
     return dict(table)
+
+
+def _scopes(tables, where):
+    """[scopes.<name>] -> {name: [question id patterns]}."""
+    out = {}
+    for name, table in tables.items():
+        questions = table.get("questions") if isinstance(table, dict) else None
+        if name == FULL or not isinstance(table, dict) or set(table) != {"questions"} or not questions \
+                or not isinstance(questions, list) or not all(isinstance(q, str) and q for q in questions):
+            raise ValueError(f"{where} [scopes.{name}]: a scope is `questions`, a list of question ids "
+                             f"(`*` matches), and {FULL!r} is the whole survey's name")
+        out[name] = list(questions)
+    return out
+
+
+def _full_survey(table, where):
+    """[full_survey_days] -> {"every_days", "anchor": date}, or None without one."""
+    if table is None:
+        return None
+    every = table.get("every_days") if isinstance(table, dict) else None
+    try:
+        anchor = date.fromisoformat(table["anchor"])
+    except (KeyError, TypeError, ValueError):
+        anchor = None
+    if set(table) != {"every_days", "anchor"} or type(every) is not int or every < 7 or every % 7 or not anchor:
+        raise ValueError(f"{where} [full_survey_days]: needs `every_days`, a whole number of weeks in days, "
+                         "and `anchor`, the first full-survey day (YYYY-MM-DD)")
+    return {"every_days": every, "anchor": anchor}
+
+
+def _check_scope(s, scopes, full_survey, where):
+    if s["scope"] != FULL and s["scope"] not in scopes:
+        raise ValueError(f"{where}: scope {s['scope']!r} is not {FULL!r} or one of {sorted(scopes)}")
+    if not isinstance(s["full_survey"], bool):
+        raise ValueError(f"{where}: full_survey must be boolean")
+    # A scope is the minimal instrument's questions with no scenario: the
+    # prompts that hand the model an earlier grid or news about it are the
+    # whole survey's.
+    if s["scope"] != FULL and (s["instrument"] != "minimal" or s["prior_baseline"] or s["news_cache"]):
+        raise ValueError(f"{where}: a scope needs the minimal instrument without prior or news inputs")
+    if s["full_survey"]:
+        if not full_survey:
+            raise ValueError(f"{where}: full_survey = true needs the experiment's [full_survey_days] table")
+        # A full-survey day the condition does not run on would never come.
+        if s["cadence"] != "manual" and not is_due(s, full_survey["anchor"]):
+            raise ValueError(f"{where}: the full-survey anchor {full_survey['anchor']} is not a day "
+                             f"its cadence {s['cadence']} runs")
 
 
 def _check(s, pooled, where):
@@ -277,7 +391,22 @@ def main(argv=None):
                                    "'<experiment> <publish|aside> <condition>...'")
     d.add_argument("names", nargs="*", help="these experiments, every condition (default: what is due)")
     d.add_argument("--date", type=date.fromisoformat, help="as of this UTC date (default: today)")
+    s = sub.add_parser("schedule", help="what each due condition asks, day by day: "
+                                        "'<date> <experiment> <scope>: <condition>...'")
+    s.add_argument("--date", type=date.fromisoformat, help="from this UTC date (default: today)")
+    s.add_argument("--days", type=int, default=28, help="how many days to list (default: 28)")
     args = ap.parse_args(argv)
+    if args.cmd == "schedule":
+        start = args.date or datetime.now(timezone.utc).date()
+        for day in (start + timedelta(days=i) for i in range(args.days)):
+            for name, _, ids in due(day):
+                exp = load(name)
+                by_scope = {}
+                for cid in ids:
+                    by_scope.setdefault(scope_on(exp, exp["conditions"][cid], day), []).append(cid)
+                for scope, cids in by_scope.items():
+                    print(day.isoformat(), WEEKDAYS[day.weekday()], name, f"{scope}:", *cids)
+        return
     for name, publish, ids in due(args.date, args.names):
         print(name, "publish" if publish else "aside", *ids)
 
