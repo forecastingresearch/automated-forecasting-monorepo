@@ -222,7 +222,7 @@ published series asks), `data/eci_conditions.json` (fixed ECI levels),
 (`code/pull.sh`, so what is merged is what runs) and runs
 `code/cron_run.sh` at 12:00 UTC, which refreshes the panel from Epoch's index
 (`code/refresh_panel.sh`), runs whatever is due (the published series on
-Wednesdays and Fridays) and publishes the rebuilt page with
+Tuesdays and Fridays; Wednesdays and Fridays until 2026-12) and publishes the rebuilt page with
 `code/publish_dashboard.sh`.
 
 **What each run asks (the split schedule, 2026-12).** `experiments/airo.toml`
@@ -230,8 +230,8 @@ sets it, and `python3 -m redlines.experiments schedule` prints the days ahead:
 
 | Run | Baseline prompt | The other four prompts |
 | --- | --- | --- |
-| Every Wednesday and Friday | the headline question ("Probability of an AI catastrophe") and the severity ladders ("How risk scales with severity"), unconditionally | the headline question |
-| Every fourth week (28 days from `anchor`, first on 2026-12-30) | the whole survey: every question, the policy and capability scenarios, the ECI forecast | the headline question |
+| Every Tuesday and Friday | the headline question ("Probability of an AI catastrophe") and the severity ladders ("How risk scales with severity"), unconditionally | the headline question |
+| Every fourth week (28 days from `anchor`, first on Tuesday 2026-12-29) | the whole survey: every question, the policy and capability scenarios, the ECI forecast | the headline question |
 
 So the front page's two graphs always share a date, and the headline number is
 still the mean of five prompts. The severity ladders, the other questions and

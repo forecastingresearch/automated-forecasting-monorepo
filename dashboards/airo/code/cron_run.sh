@@ -181,7 +181,7 @@ PANEL="$(sed -n 's/^panel: //p' "$LOG" | tail -1)"
 # one run_unified over the five pooled conditions, and the runner decides from
 # the date what each asks (redlines.experiments.scope_on) -- the headline
 # question under all five and the severity ladders under the baseline on an
-# ordinary Wednesday or Friday; the whole survey under the baseline every
+# ordinary Tuesday or Friday; the whole survey under the baseline every
 # fourth week. The prior-forecast shadows left the schedule with it. What
 # follows describes the whole survey, which is what every call asked until
 # then.

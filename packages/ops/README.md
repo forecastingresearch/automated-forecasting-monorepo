@@ -244,7 +244,7 @@ previous release. Forecast jobs retain their raw data even if publication fails.
 
 Since 2026-12 an AIRO forecast day does not ask every prompt the whole survey
 (`dashboards/airo/experiments/airo.toml`; `dashboards/airo/README.md` has the
-table). Every Wednesday and Friday the five prompts ask the headline question
+table). Every Tuesday and Friday the five prompts ask the headline question
 and the baseline prompt also asks the severity ladders; every fourth week the
 baseline asks the whole survey. The prior-forecast shadows no longer run.
 Nothing in `jobs.json` changes with it: the daily 12:00 UTC job still asks
@@ -258,11 +258,17 @@ python3 -m redlines.experiments schedule --days 35
 A full-survey day is the `anchor` in that file and every `every_days` days
 after it, whatever ran before. A full-survey day that fails or is missed is
 not made up on the next run: the panels that need the whole survey wait for
-the next full-survey day. To have it sooner, set `anchor` to the Wednesday or
+the next full-survey day. To have it sooner, set `anchor` to the Tuesday or
 Friday it should run on, then merge and deploy; the days after it follow from
 the new anchor. Publication validates each date against what its calls
 asked, so a front-page day publishes without the questions it did not ask,
 and the panels that need the whole survey stay on the last full-survey date.
+It also holds each call to the schedule: a call must have asked at least what
+its date owes (`scheduled_scope` in `latest-integrity.json`). A full-survey
+day whose baseline asked only the front page fails validation, and the job
+pages **publish FAILED**, instead of leaving the lower panels four more weeks
+old. A call that asked more than its date owes passes: a run by hand with
+`--scope full`, and every run from before the split schedule.
 
 ## Friday recent-news shadow: production handoff
 
@@ -333,7 +339,7 @@ python3 code/run_unified.py --experiment airo \
 ```
 
 The Friday listing must contain both the ordinary six-condition published
-group and `airo aside recent-shadow-noairo`. The Wednesday listing must not
+group and `airo aside recent-shadow-noairo`. The Tuesday listing must not
 contain the news shadow. These commands do not verify live RSS/Jev access;
 review the first poll receipt and the Friday shadow's snapshot/evidence logs.
 

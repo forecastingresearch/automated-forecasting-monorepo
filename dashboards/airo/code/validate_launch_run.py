@@ -17,6 +17,15 @@ its own questions, its own prompt, its own hash. The date is complete when
 every pooled condition is complete for what it asked, so a front-page date
 passes without the questions it did not ask and a full-survey date without
 scenarios from the prompts that asked the headline alone.
+
+A call is also held to the schedule (`scheduled_scope`): it must have asked
+at least what redlines.experiments.scope_on says its date owes. The whole
+survey covers every scope, and a scope covers another when it asks all of its
+questions. So a full-survey day whose baseline asked only the front page
+fails, rather than passing as a complete front-page day while the panels
+below wait four more weeks; a call that asked more than its date owes (a run
+by hand with --scope full, and every run from before the split, which all
+asked the whole survey) passes.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -272,6 +281,17 @@ def main():
                             'policies': its_set, 'prompt': scope_prompt, 'cells': scope_cells}
             check(bool(asked[scope]['qs']), 'scope_has_questions', {'experiment': name, 'scope': scope})
         part = {cid: asked[c['asks']] for cid, c in conds.items()}
+        # WHAT THE DATE OWED: each condition that ran asked at least its
+        # scheduled scope. Only the whole survey covers the whole survey.
+        for cid, c in conds.items():
+            owed = experiments.scope_on(exp, exp['conditions'][cid], args.date)
+            if side_only or owed == c['asks'] or c['asks'] == experiments.FULL \
+                    or not any((r.get('condition') or 'none') == cid for r in rows):
+                continue
+            covers = owed != experiments.FULL and set(
+                experiments.scope_questions(exp, owed, list(all_qs))) <= set(part[cid]['qs'])
+            check(covers, 'scheduled_scope', {'experiment': name, 'condition': cid,
+                                              'scheduled': owed, 'asked': c['asks']})
         # One call per model per published condition, each with its own
         # prompt. The pooled conditions make the grid; any other (the sixth)
         # is optional per model: absent, or complete.

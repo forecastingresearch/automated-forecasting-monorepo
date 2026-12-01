@@ -1,6 +1,6 @@
 """The split schedule (2026-12; experiments/airo.toml, redlines/experiments.py).
 
-Every Wednesday and Friday the five pooled prompts ask the headline question
+Every Tuesday and Friday the five pooled prompts ask the headline question
 ("Probability of an AI catastrophe") and the baseline also asks the severity
 ladders ("How risk scales with severity"); every fourth week the baseline asks
 the whole survey instead. The prior-forecast shadows are off the schedule.
@@ -58,10 +58,15 @@ LADDER = [q["id"] for q in load_ladder()["questions"]]
 EVERY = list(all_questions())
 ANCHOR = AIRO["full_survey"]["anchor"]
 
+# The pooled conditions' hashes on main before the run day moved (6fd65ef,
+# experiments/airo.toml as loaded there): the first twelve hex digits.
+PINNED = {"none": "b5ad6662c4e9", "independent": "940270894039", "recent": "abef05b831f4",
+          "critical": "665875fec9d2", "two-step": "3f3861056327"}
+
 # The four days, oldest first. BEFORE is a run as every run was before the
 # split (every prompt, the whole survey); the others are what the schedule
 # asks on their dates.
-BEFORE, FRONT, FULL, AFTER = date(2026, 12, 18), date(2026, 12, 23), date(2026, 12, 30), date(2027, 1, 1)
+BEFORE, FRONT, FULL, AFTER = date(2026, 12, 18), date(2026, 12, 22), date(2026, 12, 29), date(2027, 1, 1)
 DAYS = (BEFORE, FRONT, FULL, AFTER)
 OFFSET = {"none": 0.0, "independent": 0.001, "recent": 0.002, "critical": 0.003, "two-step": 0.004}
 # Each day's answers sit a little above the last, so a panel showing the
@@ -74,7 +79,7 @@ def labels():
 
 
 def answer(label, condition, day):
-    return 0.01 * (labels().index(label) + 1) + OFFSET[condition] + SHIFT[day]
+    return 0.01 * (labels().index(label) + 1) + OFFSET[condition] + SHIFT.get(day, 0.0)
 
 
 def variant_of(prompt):
@@ -157,13 +162,13 @@ class TestTheSchedule(unittest.TestCase):
         return {cid: experiments.scope_on(exp, exp["conditions"][cid], day) for cid in POOLED}
 
     def test_an_ordinary_run_day_is_the_front_page(self):
-        for day in (date(2026, 12, 2), date(2026, 12, 4), FRONT, date(2026, 12, 25), AFTER, date(2027, 1, 22)):
-            self.assertIn(day.weekday(), (2, 4))
+        for day in (date(2026, 12, 1), date(2026, 12, 4), FRONT, date(2026, 12, 25), AFTER, date(2027, 1, 22)):
+            self.assertIn(day.weekday(), (1, 4))                  # Tuesdays and Fridays
             self.assertEqual(self.scopes(day), {"none": "front-page", **{c: "headline" for c in OTHERS}}, day)
 
     def test_every_fourth_week_the_baseline_asks_the_whole_survey(self):
         full = [ANCHOR + dt.timedelta(days=28 * i) for i in range(6)]
-        self.assertEqual(full[:3], [date(2026, 12, 30), date(2027, 1, 27), date(2027, 2, 24)])
+        self.assertEqual(full[:3], [date(2026, 12, 29), date(2027, 1, 26), date(2027, 2, 23)])
         for day in full:
             self.assertTrue(experiments.is_full_survey(AIRO, day))
             self.assertEqual(self.scopes(day), {"none": "full", **{c: "headline" for c in OTHERS}}, day)
@@ -178,11 +183,39 @@ class TestTheSchedule(unittest.TestCase):
         for day in DAYS:
             self.assertEqual(self.scopes(day), self.scopes(day))
         self.assertFalse(experiments.is_full_survey(AIRO, ANCHOR - dt.timedelta(days=28)))   # none before the first
-        self.assertFalse(experiments.is_full_survey(AIRO, ANCHOR + dt.timedelta(days=2)))    # that week's Friday
+        self.assertFalse(experiments.is_full_survey(AIRO, ANCHOR + dt.timedelta(days=3)))    # that week's Friday
 
     def test_the_anchor_is_a_day_the_published_five_run(self):
         self.assertTrue(experiments.is_due(AIRO["conditions"]["none"], ANCHOR))
         self.assertEqual(AIRO["full_survey"]["every_days"], 28)
+        # Tuesdays and Fridays since 2026-12: the anchor is a Tuesday, so every full-survey day is.
+        self.assertEqual((ANCHOR, ANCHOR.weekday()), (date(2026, 12, 29), 1))
+        self.assertEqual({tuple(AIRO["conditions"][c]["cadence"]) for c in POOLED}, {("tue", "fri")})
+        for i in range(26):
+            day = ANCHOR + dt.timedelta(days=28 * i)
+            self.assertEqual(day.weekday(), 1)
+            self.assertTrue(experiments.is_due(AIRO["conditions"]["none"], day))
+
+    def test_moving_the_run_day_moved_no_hash(self):
+        # The cadence is when the cron runs, not what a call is asked: with the
+        # old Wednesday cadence every condition hashes as it does now, whole
+        # survey and scoped alike, so the Wednesday rows already stored replay.
+        text = (REPO / "experiments" / "airo.toml").read_text()
+        self.assertEqual(text.count('cadence = ["tue", "fri"]'), 1)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "airo.toml")
+            path.write_text(text.replace('cadence = ["tue", "fri"]', 'cadence = ["wed", "fri"]')
+                            .replace('anchor = "2026-12-29"', 'anchor = "2026-12-30"'))
+            old = experiments.load(str(path))
+        for cid, c in AIRO["conditions"].items():
+            self.assertEqual(old["conditions"][cid]["sha256"], c["sha256"], cid)
+            for scope in ("full", "headline", "front-page"):
+                if scope != "full" and c["instrument"] != "minimal":
+                    continue
+                self.assertEqual(experiments.asking(old, old["conditions"][cid], scope)["sha256"],
+                                 experiments.asking(AIRO, c, scope)["sha256"], (cid, scope))
+        # The five's hashes as main carried them before the run day moved (6fd65ef).
+        self.assertEqual({c: AIRO["conditions"][c]["sha256"][:12] for c in POOLED}, PINNED)
 
     def test_the_scopes_are_the_front_page_s_two_graphs(self):
         self.assertEqual(experiments.scope_questions(AIRO, "headline", EVERY), [HEADLINE])
@@ -191,9 +224,9 @@ class TestTheSchedule(unittest.TestCase):
         self.assertGreater(len(EVERY), len(LADDER) + 1)       # the whole survey asks more than the front page
 
     def test_what_is_due_is_the_published_five_and_no_shadow(self):
-        for day in DAYS + (date(2026, 12, 2), date(2026, 12, 4)):
+        for day in DAYS + (date(2026, 12, 1), date(2026, 12, 4)):
             self.assertEqual(experiments.due(day), [("airo", True, list(POOLED))], day)
-        for day in (date(2026, 12, 3), date(2026, 12, 26), date(2026, 12, 29)):
+        for day in (date(2026, 12, 2), date(2026, 12, 3), date(2026, 12, 26), date(2026, 12, 30)):    # Wednesdays too, now
             self.assertEqual(experiments.due(day), [], day)
         for name in ("prior-baseline-shadow", "prior-recent-shadow"):
             exp = experiments.load(name)
@@ -237,8 +270,8 @@ class TestTheSchedule(unittest.TestCase):
     def test_the_schedule_cli_lists_the_days_ahead(self):
         r = subprocess.run([sys.executable, "-m", "redlines.experiments", "schedule", "--date", "2026-12-28",
                             "--days", "5"], capture_output=True, text=True, cwd=REPO)
-        self.assertEqual(r.stdout, "2026-12-30 wed airo full: none\n"
-                                   "2026-12-30 wed airo headline: independent recent critical two-step\n"
+        self.assertEqual(r.stdout, "2026-12-29 tue airo full: none\n"
+                                   "2026-12-29 tue airo headline: independent recent critical two-step\n"
                                    "2027-01-01 fri airo front-page: none\n"
                                    "2027-01-01 fri airo headline: independent recent critical two-step\n", r.stderr)
 
@@ -558,6 +591,53 @@ class TestTheValidator(SplitDays):
             self.assertEqual(inst["probabilities"], 4 * probabilities, day)
             self.assertEqual(inst["probabilities"], inst["expected_probabilities"], day)
             self.assertTrue(report["passed_integrity_checks"])
+
+    def one_day(self, name, day, calls):
+        """A results folder with one day run as `calls`: [(conditions, scope or None for the schedule's)]."""
+        results = Path(self.tmp.name) / name / "results"
+        results.mkdir(parents=True)
+        for conditions, scope in calls:
+            run_day(results, day, scope=scope, conditions=conditions)
+        rc, report, log = validate(results, day)
+        return rc, report["errors"], report
+
+    def test_a_full_survey_day_run_as_the_front_page_fails(self):
+        # Every call complete for what it asked -- and the baseline asked less than the date owes.
+        rc, errors, _ = self.one_day("full-as-front", FULL, [(["none"], "front-page"), (OTHERS, None)])
+        self.assertEqual(rc, 1)
+        self.assertEqual(errors, [{"check": "scheduled_scope", "detail": {
+            "experiment": "airo", "condition": "none", "scheduled": "full", "asked": "front-page"}}])
+        rc, errors, _ = self.one_day("full-as-headline", FULL, [(POOLED, "headline")])
+        self.assertEqual((rc, [(e["check"], e["detail"]["condition"]) for e in errors]), (1, [("scheduled_scope", "none")]))
+
+    def test_a_front_page_day_whose_baseline_asked_the_headline_alone_fails(self):
+        rc, errors, _ = self.one_day("front-as-headline", FRONT, [(POOLED, "headline")])
+        self.assertEqual((rc, [(e["check"], e["detail"]) for e in errors]), (1, [("scheduled_scope", {
+            "experiment": "airo", "condition": "none", "scheduled": "front-page", "asked": "headline"})]))
+
+    def test_a_call_that_asked_more_than_the_date_owes_passes(self):
+        # By hand: the whole survey under every prompt on a front-page day; the front page under every prompt.
+        for name, calls in (("front-as-full", [(POOLED, "full")]), ("front-all-front", [(POOLED, "front-page")]),
+                            ("front-baseline-full", [(["none"], "full"), (OTHERS, None)])):
+            rc, errors, report = self.one_day(name, FRONT, calls)
+            self.assertEqual((rc, errors), (0, []), name)
+        self.assertEqual(report["experiments"]["airo"]["scopes"]["none"], "full")
+
+    def test_the_wednesday_runs_already_made_still_validate(self):
+        # Before the split: a Wednesday, every prompt on the whole survey (the rows of 2026-09-16 on).
+        # After it, under the Wednesday cadence: a Wednesday front-page run. Neither is a day the
+        # cron runs any more, and both are complete for what their date owes.
+        wednesday = date(2026, 12, 2)
+        self.assertEqual(wednesday.weekday(), 2)
+        self.assertFalse(experiments.is_due(AIRO["conditions"]["none"], wednesday))
+        for name, calls in (("wed-before-split", [(POOLED, "full")]),
+                            ("wed-split", [(["none"], "front-page"), (OTHERS, "headline")])):
+            rc, errors, report = self.one_day(name, wednesday, calls)
+            self.assertEqual((rc, errors), (0, []), name)
+            self.assertEqual(report["experiments"]["airo"]["pooled_calls"], 20)
+        # The old anchor's Wednesday is an ordinary day now; a whole survey run on it by hand passes.
+        rc, errors, _ = self.one_day("old-anchor", date(2026, 12, 30), [(["none"], "full"), (OTHERS, "headline")])
+        self.assertEqual((rc, errors), (0, []))
 
     def test_a_front_page_day_validates_whichever_day_came_before(self):
         # After a full-survey day, after another front-page day, and as the log's first day.
