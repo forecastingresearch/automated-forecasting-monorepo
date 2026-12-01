@@ -646,14 +646,24 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         run([*command, site.resolve(strict=True)], timeout=900, **streams)
 
     def backup(self, **streams):
-        """Copy new and changed files in state/results to the bucket. This does not delete bucket files."""
+        """Copy new and changed files to the bucket. This does not delete bucket files.
+
+        The bucket keeps each file that the build cannot make again from the raw files:
+        state/results without the rebuilt files, state/data, and the questions of the release."""
         bucket = self.config.get('results_bucket')
         if not bucket:
             return
         code = self.current.resolve(strict=True) / 'code'
-        run(['gcloud', 'storage', 'rsync', '--recursive', self.state / 'results',
-             f"{bucket.rstrip('/')}/{self.name}/results"],
-            env=self.environment(code, self.root / 'tmp'), timeout=3600, **streams)
+        copies = [(self.state / 'results', 'results', self.dashboard.rebuilt)]
+        if (self.state / 'data').is_dir():
+            copies.append((self.state / 'data', 'data', ''))
+        if self.dashboard.questions:
+            # Copy only the question and scenario files of the release data folder.
+            copies.append((code / self.dashboard.project / 'data', 'questions', f'^(?!{self.dashboard.questions})'))
+        for source, folder, exclude in copies:
+            run(['gcloud', 'storage', 'rsync', '--recursive', *(['--exclude', exclude] if exclude else []),
+                 source, f"{bucket.rstrip('/')}/{self.name}/{folder}"],
+                env=self.environment(code, self.root / 'tmp'), timeout=3600, **streams)
 
     def republish(self):
         with self.lock():

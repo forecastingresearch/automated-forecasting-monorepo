@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import importlib.util
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -546,6 +547,27 @@ def test_a_failed_bucket_copy_pages_and_the_job_still_succeeds(runtime, monkeypa
     assert copies == [[runtime.state / 'results', 'gs://bucket/airo/results']]
     assert [(j, t) for j, t, _ in sent] == [('airo', 'backup FAILED')]
     assert json.loads((runtime.root / 'runs/copy-fails.json').read_text())['status'] == 'succeeded'
+
+
+def test_the_bucket_copy_leaves_out_rebuilt_files_and_adds_data_and_questions(runtime, monkeypatch):
+    p.link(release(runtime, 'old'), runtime.current)
+    (runtime.state / 'data').mkdir(parents=True)
+    runtime.config['results_bucket'] = 'gs://bucket'
+    calls = []
+    monkeypatch.setattr(p, 'run', lambda argv, **kw: calls.append(argv[3:]))
+    runtime.backup()
+    rebuilt, questions = calls[0][2], calls[2][2]
+    assert [c[-2:] for c in calls] == [[runtime.state / 'results', 'gs://bucket/airo/results'],
+                                       [runtime.state / 'data', 'gs://bucket/airo/data'],
+                                       [runtime.current.resolve() / 'code' / p.AIRO / 'data', 'gs://bucket/airo/questions']]
+    assert calls[1] == ['--recursive', runtime.state / 'data', 'gs://bucket/airo/data']
+    excluded = lambda regex, path: bool(re.match(regex, path))
+    assert all(excluded(rebuilt, f) for f in ('graph1_data.json', 'forecasts.csv', 'redlines-data.zip'))
+    assert not any(excluded(rebuilt, f) for f in ('runs/2026-11-30T1200Z.jsonl', 'conditional_runs_combined.jsonl',
+                                                  'axes_runs/x.jsonl', 'graph3_data.json'))
+    assert not any(excluded(questions, f) for f in ('instruments/legacy-2026-08-31/autoarc_ladder.json',
+                                                    'autoarc_ladder.json', 'axes_conditions.json'))
+    assert all(excluded(questions, f) for f in ('causal/x.csv', 'human_baselines.json', 'instruments_old.json'))
 
 
 def test_a_failed_news_poll_is_a_notice_and_a_failed_run_a_page(runtime, monkeypatch):
