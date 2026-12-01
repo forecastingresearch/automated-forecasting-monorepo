@@ -1,0 +1,52 @@
+# Cloudflare Workers serving the AIRO, RSI and EEAI static publications from R2.
+# One Worker per dashboard, each bound to exactly one dashboard by DASHBOARD.
+#
+# Deploy each dashboard Worker:
+#   npx wrangler deploy --env airo
+#   npx wrangler deploy --env rsi
+#   npx wrangler deploy --env eeai
+#
+# What worker.js enforces whatever this file says:
+#   - a Worker serves only the dashboard named by DASHBOARD and refuses another
+#     dashboard's hostname, so a custom domain attached to the wrong Worker
+#     serves nothing;
+#   - EEAI always requires access (REQUIRE_ACCESS cannot turn that off).
+#
+# EEAI lives in its own bucket (fri-sites-private). The public Workers have no
+# binding to it, so no mistake in their configuration can reach EEAI's files.
+# Create it once: npx wrangler r2 bucket create fri-sites-private
+#
+# `wrangler deploy` replaces a Worker's plain-text vars with the ones declared
+# here, so nothing that must survive a deploy is set as a var in the dashboard.
+# The EEAI Access settings are Worker secrets, which deploys leave alone:
+#   npx wrangler secret put ACCESS_TEAM_DOMAIN   --env eeai   # <team>.cloudflareaccess.com
+#   npx wrangler secret put ACCESS_AUD           --env eeai   # the Access application's AUD tag
+#   npx wrangler secret put PREVIEW_BEARER_TOKEN --env eeai   # optional: operator preview on workers.dev
+# Until ACCESS_TEAM_DOMAIN and ACCESS_AUD are set, the EEAI Worker answers 403.
+main = "worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[env.airo]
+name = "fri-airo"
+vars = { DASHBOARD = "airo", REQUIRE_ACCESS = "false" }
+
+[[env.airo.r2_buckets]]
+binding = "FRI_SITES"
+bucket_name = "fri-sites"
+
+[env.rsi]
+name = "fri-rsi"
+vars = { DASHBOARD = "rsi", REQUIRE_ACCESS = "false" }
+
+[[env.rsi.r2_buckets]]
+binding = "FRI_SITES"
+bucket_name = "fri-sites"
+
+[env.eeai]
+name = "fri-eeai"
+vars = { DASHBOARD = "eeai", REQUIRE_ACCESS = "true" }
+
+[[env.eeai.r2_buckets]]
+binding = "FRI_SITES"
+bucket_name = "fri-sites-private"

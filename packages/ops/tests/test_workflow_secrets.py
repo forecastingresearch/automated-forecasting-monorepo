@@ -16,7 +16,17 @@ WORKFLOWS = OPS.parents[1] / '.github' / 'workflows'
 HANDOFF = (OPS / 'HANDOFF.md').read_text()
 SECRET = re.compile(r'\bsecrets\s*(?:\.\s*(\w+)|\[)')
 
-ROUTE = {'DASHBOARD_DEPLOY_HOST', 'DASHBOARD_DEPLOY_KNOWN_HOSTS', 'TS_OAUTH_CLIENT_ID', 'TS_OAUTH_SECRET'}
+ROUTE = {
+    'DASHBOARD_DEPLOY_HOST',
+    'DASHBOARD_DEPLOY_KNOWN_HOSTS',
+    'GCP_WIF_PROVIDER',
+    'GCP_SERVICE_ACCOUNT',
+    'GCP_PROJECT',
+    'GCP_ZONE',
+    'GCP_INSTANCE',
+    'TS_OAUTH_CLIENT_ID',
+    'TS_OAUTH_SECRET',
+}
 PLACEMENT = {
     'production': ROUTE | {'DASHBOARD_DEPLOY_SSH_KEY'},
     'production-status': ROUTE | {'DASHBOARD_STATUS_SSH_KEY', 'DASHBOARD_OPS_SLACK_WEBHOOK'},
@@ -105,7 +115,18 @@ def test_scheduled_status_stays_inert_until_the_environment_is_configured():
     first = steps[0]
     assert first.startswith('name: configured?\n') and 'id: configured\n' in first and 'uses:' not in first
     # An empty or newly created environment gives empty strings: skip on schedule, fail on a manual run.
-    for variable in ('GATE_SSH_KEY', 'GATE_HOST', 'GATE_KNOWN_HOSTS', 'TS_OAUTH_CLIENT_ID', 'TS_OAUTH_SECRET'):
+    for variable in (
+        'GATE_SSH_KEY',
+        'GATE_HOST',
+        'GATE_KNOWN_HOSTS',
+        'GCP_WIF_PROVIDER',
+        'GCP_SERVICE_ACCOUNT',
+        'GCP_PROJECT',
+        'GCP_ZONE',
+        'GCP_INSTANCE',
+        'TS_OAUTH_CLIENT_ID',
+        'TS_OAUTH_SECRET',
+    ):
         assert f'[ -n "${variable}" ]' in first
     assert first.index('"$GITHUB_EVENT_NAME" = schedule') < first.index('ready=false') < first.index('exit 1')
     assert len(steps) > 4
@@ -244,7 +265,7 @@ def test_probe_spends_money_so_it_waits_for_production_approval_and_prints_only_
     rollback = (WORKFLOWS / 'dashboard-rollback.yml').read_text()
     for pinned in re.findall(r'uses: \S+@[0-9a-f]{40} # v[\d.]+', rollback):
         assert pinned in text
-    assert len(re.findall(r'^\s+(?:- )?uses: ', code(text), re.M)) == 2 and 'packages/ops/gate_wait.sh' in job
+    assert len(re.findall(r'^\s+(?:- )?uses: ', code(text), re.M)) == 4 and 'packages/ops/gate_wait.sh' in job
     assert 'refs/heads/main' in job
     # One gate call, captured to a file; the only output read back is gate_result.py's line.
     assert job.count('packages/ops/gate_ssh.sh') == 1

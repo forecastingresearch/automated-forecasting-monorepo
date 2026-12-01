@@ -3,9 +3,10 @@
 # it has newly ranked into the panel. Nothing on the server is changed (no
 # registry row, snapshot, receipt or site), and it does not wait for or delay
 # a running forecast. Runbook: packages/ops/HANDOFF.md. Same forced-command
-# key and tailnet route as dashboard-deploy; every secret is a secret of the
-# `production` environment (reviewers, main only), because a probe makes a
-# small paid call with the production provider keys.
+# key and route (GCP IAP via OIDC, or legacy Tailscale) as dashboard-deploy;
+# every secret is a secret of the `production` environment (reviewers, main
+# only), because a probe makes a small paid call with the production provider
+# keys.
 #
 # This repository is public, and so are these logs and summaries. Output from
 # the server is captured to a file and never printed: the step prints a
@@ -30,6 +31,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 # Its own group: a waiting probe must never replace a waiting deploy or rollback.
 concurrency:
@@ -51,29 +53,60 @@ jobs:
       GATE_PORT: ${{ vars.DASHBOARD_DEPLOY_PORT }}
     steps:
       - name: check the request
+        id: route
+        env:
+          GCP_WIF_PROVIDER: ${{ secrets.GCP_WIF_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          GCP_PROJECT: ${{ secrets.GCP_PROJECT }}
+          GCP_ZONE: ${{ secrets.GCP_ZONE }}
+          GCP_INSTANCE: ${{ secrets.GCP_INSTANCE }}
+          TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
         run: |
           if [ "$GITHUB_REF" != "refs/heads/main" ]; then
             echo "::error::Run this workflow from main (got $GITHUB_REF)."; exit 1
           fi
           case "$DASHBOARD" in airo|eeai|rsi) ;; *) echo "::error::unknown dashboard"; exit 1 ;; esac
           case "$DRY_RUN" in true|false) ;; *) echo "::error::dry_run must be true or false"; exit 1 ;; esac
+          if [ -n "$GCP_WIF_PROVIDER" ] && [ -n "$GCP_SERVICE_ACCOUNT" ] \
+              && [ -n "$GCP_PROJECT" ] && [ -n "$GCP_ZONE" ] && [ -n "$GCP_INSTANCE" ]; then
+            echo "transport=iap" >> "$GITHUB_OUTPUT"
+          elif [ -n "$TS_OAUTH_CLIENT_ID" ] && [ -n "$TS_OAUTH_SECRET" ]; then
+            echo "transport=tailscale" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Configure either GCP IAP or Tailscale route secrets in the production environment."; exit 1
+          fi
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      # Join the tailnet as an ephemeral node tagged tag:ci-dashboard. The tailnet
-      # policy lets that tag reach forecast-prod's sshd and nothing else; the
-      # action logs the node out when the job ends, which removes it.
+      - name: authenticate to GCP
+        if: steps.route.outputs.transport == 'iap'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - name: set up gcloud
+        if: steps.route.outputs.transport == 'iap'
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - name: open IAP tunnel
+        if: steps.route.outputs.transport == 'iap'
+        env:
+          GCP_PROJECT: ${{ secrets.GCP_PROJECT }}
+          GCP_ZONE: ${{ secrets.GCP_ZONE }}
+          GCP_INSTANCE: ${{ secrets.GCP_INSTANCE }}
+        run: packages/ops/gate_iap_tunnel.sh
       - name: join the tailnet
+        if: steps.route.outputs.transport == 'tailscale'
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci-dashboard
           log-mode: quiet
-      - name: wait for the server on the tailnet
+      - name: wait for the server
         run: |
           packages/ops/gate_wait.sh || {
-            echo "::error::forecast-prod did not answer over the tailnet; nothing was called. See packages/ops/HANDOFF.md, \"When something fails\"."
+            echo "::error::forecast-prod did not answer; nothing was called. See packages/ops/HANDOFF.md, \"When something fails\"."
             exit 1
           }
       - name: probe
@@ -90,6 +123,9 @@ jobs:
             echo "::error::probe failed (exit $code). The full output is on the server: journalctl -t dashboard-gate"
             exit 1
           fi
+      - name: close IAP tunnel
+        if: always() && steps.route.outputs.transport == 'iap'
+        run: packages/ops/gate_iap_tunnel.sh stop
       - name: summary
         if: always()
         env:

@@ -2,13 +2,11 @@
 # Runbook: packages/ops/HANDOFF.md.
 #
 # The job holds a forced-command SSH key: on forecast-prod it can only run the
-# commands packages/ops/deploy_gate.py accepts. forecast-prod's sshd listens
-# only on a tailnet, which the job joins as an ephemeral node tagged
-# tag:ci-dashboard (TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET). The key, the host,
-# its pinned host key and the tailnet credential are all secrets of the
-# `production` environment, so the environment's reviewers and main-only
-# branch rule apply before any step sees them; there are no repository-level
-# secrets. Deployment itself is unchanged: the runtime
+# commands packages/ops/deploy_gate.py accepts. The job reaches forecast-prod's
+# sshd either through a GCP IAP TCP tunnel via GitHub OIDC (preferred on GCP) or
+# over a tailnet as an ephemeral node tagged tag:ci-dashboard. All credentials
+# are secrets of the `production` environment (reviewers, main only); there are
+# no repository-level secrets. Deployment itself is unchanged: the runtime
 # requires the commit to be on main with its checks green, builds a candidate,
 # and keeps the current release if anything fails.
 #
@@ -41,6 +39,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 # One production change per dashboard at a time. GitHub keeps one pending run
 # per group: a third request cancels the one already waiting.
@@ -105,6 +104,15 @@ jobs:
       PUBLIC_URL: ${{ vars[format('DASHBOARD_PUBLIC_URL_{0}', inputs.dashboard)] }}
     steps:
       - name: check the pinned commit
+        id: route
+        env:
+          GCP_WIF_PROVIDER: ${{ secrets.GCP_WIF_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          GCP_PROJECT: ${{ secrets.GCP_PROJECT }}
+          GCP_ZONE: ${{ secrets.GCP_ZONE }}
+          GCP_INSTANCE: ${{ secrets.GCP_INSTANCE }}
+          TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
         run: |
           if [ "$GITHUB_REF" != "refs/heads/main" ]; then
             echo "::error::Run this workflow from main (got $GITHUB_REF)."; exit 1
@@ -112,23 +120,45 @@ jobs:
           case "$DASHBOARD" in airo|eeai|rsi) ;; *) echo "::error::unknown dashboard"; exit 1 ;; esac
           case "$MODE" in standard|publish-data|keep-publication) ;; *) echo "::error::unknown mode"; exit 1 ;; esac
           printf '%s' "$COMMIT" | grep -Eqx '[0-9a-f]{40}' || { echo "::error::no pinned commit"; exit 1; }
+          if [ -n "$GCP_WIF_PROVIDER" ] && [ -n "$GCP_SERVICE_ACCOUNT" ] \
+              && [ -n "$GCP_PROJECT" ] && [ -n "$GCP_ZONE" ] && [ -n "$GCP_INSTANCE" ]; then
+            echo "transport=iap" >> "$GITHUB_OUTPUT"
+          elif [ -n "$TS_OAUTH_CLIENT_ID" ] && [ -n "$TS_OAUTH_SECRET" ]; then
+            echo "transport=tailscale" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Configure either GCP IAP or Tailscale route secrets in the production environment."; exit 1
+          fi
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      # Join the tailnet as an ephemeral node tagged tag:ci-dashboard. The tailnet
-      # policy lets that tag reach forecast-prod's sshd and nothing else; the
-      # action logs the node out when the job ends, which removes it.
+      - name: authenticate to GCP
+        if: steps.route.outputs.transport == 'iap'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - name: set up gcloud
+        if: steps.route.outputs.transport == 'iap'
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - name: open IAP tunnel
+        if: steps.route.outputs.transport == 'iap'
+        env:
+          GCP_PROJECT: ${{ secrets.GCP_PROJECT }}
+          GCP_ZONE: ${{ secrets.GCP_ZONE }}
+          GCP_INSTANCE: ${{ secrets.GCP_INSTANCE }}
+        run: packages/ops/gate_iap_tunnel.sh
       - name: join the tailnet
+        if: steps.route.outputs.transport == 'tailscale'
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci-dashboard
           log-mode: quiet
-      - name: wait for the server on the tailnet
+      - name: wait for the server
         run: |
           packages/ops/gate_wait.sh || {
-            echo "::error::forecast-prod did not answer over the tailnet; nothing was changed. See packages/ops/HANDOFF.md, \"When something fails\"."
+            echo "::error::forecast-prod did not answer; nothing was changed. See packages/ops/HANDOFF.md, \"When something fails\"."
             exit 1
           }
       - name: deploy
@@ -157,19 +187,12 @@ jobs:
           cat status.md
           [ -z "${failed:-}" ]
       - name: public URL
-        run: |
-          if [ -z "$PUBLIC_URL" ]; then
-            echo "::warning::DASHBOARD_PUBLIC_URL_$DASHBOARD is not set; public check skipped."
-            echo "Public URL: not configured (check skipped)" > public.md; exit 0
-          fi
-          # Liveness only; curl's own messages would name the host, so they are dropped.
-          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 --retry 3 --retry-delay 5 "$PUBLIC_URL" 2> /dev/null || true)
-          # 200 for a public site; 401 or a sign-in redirect for a protected one.
-          case "$code" in
-            200|301|302|303|307|308|401) echo "Public URL answered HTTP $code" | tee public.md ;;
-            *) echo "Public URL answered HTTP ${code:-none}" | tee public.md
-               echo "::error::public URL check failed (HTTP ${code:-none})"; exit 1 ;;
-          esac
+        # 200 for a public site. 401/403 pass for eeai only (access-protected);
+        # for airo and rsi they mean the public site is broken.
+        run: packages/ops/public_url_check.sh public.md
+      - name: close IAP tunnel
+        if: always() && steps.route.outputs.transport == 'iap'
+        run: packages/ops/gate_iap_tunnel.sh stop
       - name: summary
         if: always()
         env:

@@ -21,10 +21,22 @@ dashboards, with a fixed set of options, and passes them to `dashboardctl` as
 an argument list. Anything else is rejected and logged. Paid forecast runs,
 configuration changes and shell access are not reachable through it.
 
-The server's `sshd` listens only on a private Tailscale network (a tailnet).
-Each job joins it for its own duration as a temporary node tagged
-`tag:ci-dashboard`, which the tailnet policy allows to reach that one port and
-nothing else. Operators do not need a Tailscale account.
+The server's `sshd` is not reachable from the internet. A job reaches it by
+one of two routes, chosen by which secrets the environment holds:
+
+- **Tailscale** (step 0): `sshd` listens on a private Tailscale network (a
+  tailnet). Each job joins it for its own duration as a temporary node tagged
+  `tag:ci-dashboard`, which the tailnet policy allows to reach that one port
+  and nothing else.
+- **GCP IAP** (step 0e, only if the server is a Compute Engine VM): each job
+  proves to Google, with a GitHub OIDC token, that it is this repository's
+  workflow on `main` in one of the two environments, and opens an
+  Identity-Aware Proxy tunnel to that one port. No long-lived route credential
+  exists.
+
+If the five `GCP_*` secrets are all set, the IAP route is used; otherwise the
+Tailscale one. There is no fallback from one to the other during a run.
+Operators do not need a Tailscale or a Google account.
 
 Every credential is a secret of a GitHub environment that only `main` may
 use: `production` (approval required) for deploy, rollback and probe,
@@ -247,10 +259,13 @@ The read-only status key (`--allow status`) cannot run a probe.
 | Deploy fails in the `deploy` step with "the server command exited N" | The log gives the exit code only; the reason is on the server (`journalctl -t dashboard-gate`), so ask someone with server access if the cause is not one of the common ones: checks on the commit not green yet (wait, then run again), commit not on `main`, low disk. Run `dashboard-status` to confirm the previous release is still selected, then fix on `main` and deploy again. |
 | Deploy or rollback fails with "could not reach the server, or the connection dropped" | See "If the connection drops" above. Run `dashboard-status` before retrying. |
 | Deploy succeeds, `status` step fails with "selected release's code is X, expected Y" | The server is not on the commit you deployed. Run `dashboard-status`; if another deploy or a rollback ran in between, that explains it. Otherwise escalate. |
-| Deploy succeeds, `status` unreadable or `public URL` step fails | The new release is selected but did not verify. Run `dashboard-status`; if the site is wrong, run `dashboard-rollback`. For AIRO and RSI the public URL check is liveness only (any 200, redirect or 401 passes); only EEAI's deploy verifies that the served site is the new release. |
+| Deploy succeeds, `status` unreadable or `public URL` step fails | The new release is selected but did not verify. Run `dashboard-status`; if the site is wrong, run `dashboard-rollback`. For AIRO and RSI the public URL check is liveness only (200 or a redirect passes; 401 and 403 fail, because that is what a broken public site answers); for EEAI, which is access-protected, 401 and 403 pass too. Only EEAI's deploy verifies that the served site is the new release. |
 | Slack alert or red `dashboard-status`: a scheduled run `failed` at `publish FAILED` | Forecasts are saved. Fix the build on `main`, then deploy with mode `publish-data`. Do **not** rerun the paid forecast. |
 | A scheduled run `missed`, `expired` or `interrupted` | Nothing is caught up automatically, by design. An interrupted paid run needs someone with server access to inspect it; do not start a replacement run. Record it and escalate (below). |
-| `status unavailable` for every dashboard, or the step `wait for the server on the tailnet` fails or warns | The server is down, its Tailscale node is offline or was removed from the tailnet, the tailnet policy no longer lets `tag:ci-dashboard` reach it, `sshd` is not running, or the key was removed. A deploy or rollback that stops at the wait step has changed nothing. Nothing in the workflows can fix this; escalate to someone with server access and a tailnet admin. |
+| `status unavailable` for every dashboard, or the step `wait for the server` fails or warns | The server is down, `sshd` is not running, or the key was removed. On the Tailscale route also: its Tailscale node is offline or was removed from the tailnet, or the tailnet policy no longer lets `tag:ci-dashboard` reach it. On the IAP route also: the tunnel did not open (the service account lost its role on the instance, the firewall rule for the IAP range was removed, the instance was renamed or moved to another zone, or `sshd` no longer listens on the VM's internal address). A deploy or rollback that stops at the wait step has changed nothing. Nothing in the workflows can fix this; escalate to someone with server access and a tailnet or GCP project admin. |
+| The step `authenticate to GCP` fails | Google refused the job's identity: the workload identity provider, its attribute condition, or the service account binding (step 0e) was changed or deleted, or `GCP_WIF_PROVIDER` / `GCP_SERVICE_ACCOUNT` is wrong. Nothing was changed. A GCP project admin must repair it; the condition is the security boundary, so do not loosen it to make the step pass. |
+| The step `open IAP tunnel` fails | `GCP_PROJECT`, `GCP_ZONE` or `GCP_INSTANCE` is missing, or `DASHBOARD_DEPLOY_PORT` is not a number. A tunnel that starts but cannot connect shows up at `wait for the server` instead. Nothing was changed. |
+| A gate step fails at once with "could not reach the server" right after switching routes | The host key line for the new route is missing from `DASHBOARD_DEPLOY_KNOWN_HOSTS` (step 0e, "Cutover"). Nothing was changed. |
 | The step `join the tailnet` fails | The Tailscale OAuth credential (`TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`) is missing, revoked or no longer owns `tag:ci-dashboard`, or Tailscale is unavailable. Nothing was changed. Run again once; if it repeats, a tailnet admin must replace the credential ("Rotating or revoking" below). |
 | `dashboard-probe` is red: "cannot be run: `MODEL` (…)" | The next forecast run would stop on that model. "did not answer the probe" or "its lab's model list could not be read": the provider's own error is on the server (`journalctl -t dashboard-gate`); run it again once in case the provider was briefly unavailable. "no single API model id spells its name" (the lab's id is not Epoch's name) or "it has no registry row, and another version of it already holds a seat": give it a hand row (`dashboards/airo/docs/model-set.md`), merge and deploy. |
 | `dashboard-probe` fails with "the gate rejected the command" | The server's installed gate predates `probe`. See "Check that a newly ranked model can be called". |
@@ -436,6 +451,158 @@ The workflows use the official `tailscale/github-action`, pinned to a commit.
 Its nodes are ephemeral: the action logs out when the job ends and the
 tailnet removes the node; one whose job was killed is removed automatically
 after it has been offline for a while (currently 30 to 60 minutes).
+
+### 0e. The other route: GCP IAP (only if forecast-prod is a Compute Engine VM)
+
+Skip this unless the server is a GCE instance. It replaces 0a, 0b and 0d
+(Tailscale); the warnings at the top of step 0 and steps 1 to 5 apply
+unchanged. The job runs `gcloud compute start-iap-tunnel`, which listens on
+`127.0.0.1:2222` on the runner and forwards to the server's `sshd`; the gate
+commands then go through that local port.
+
+Two ports are involved and they are separate settings. `DASHBOARD_DEPLOY_PORT`
+is the port `sshd` listens on **on the server** (22 unless you changed it),
+on both routes. The runner's local port is fixed at 2222 by
+`gate_iap_tunnel.sh` and is not configured anywhere in GitHub.
+
+**`sshd` must listen on the VM's internal address.** IAP delivers the
+connection to the VM's primary internal IP, from `35.235.240.0/20`. An `sshd`
+bound only to a tailnet address (0c as written) never sees it. In
+`/etc/ssh/sshd_config.d/00-dashboard-gate.conf`, use the internal address in
+place of, or as a second line beside, the tailnet one; everything else in 0c
+(keys only, `AllowUsers`, the unit override, disabling the socket unit) stays:
+
+```sh
+INTERNAL=$(curl -s -H 'Metadata-Flavor: Google' \
+  http://metadata.google.internal/computeMetadata/v1/instance/network-interfaces/0/ip)
+# In 00-dashboard-gate.conf:   ListenAddress <that address>
+# The After=/Wants=tailscaled lines of the unit override are only needed if a tailnet ListenAddress remains.
+sudo sshd -t && sudo systemctl restart ssh && sudo ss -ltnp | grep sshd
+```
+
+Never use `ListenAddress 0.0.0.0`. The firewall below is then the only thing
+between this `sshd` and the internet, so check it from outside.
+
+**Firewall.** Allow the IAP range to reach that one port on this one
+instance, and make sure nothing allows the internet in. A new project's
+`default` network has a `default-allow-ssh` rule open to `0.0.0.0/0`: delete
+it, or confirm it does not apply to this instance.
+
+```sh
+P=<project>; Z=<zone>; I=forecast-prod; PORT=22
+gcloud compute instances add-tags "$I" --project "$P" --zone "$Z" --tags dashboard-gate
+gcloud compute firewall-rules create allow-iap-to-dashboard-gate --project "$P" --network <network> \
+  --direction=INGRESS --action=allow --rules=tcp:$PORT \
+  --source-ranges=35.235.240.0/20 --target-tags=dashboard-gate
+gcloud compute firewall-rules list --project "$P" --format='table(name,sourceRanges.list(),allowed[].map().firewall_rule().list(),targetTags.list())'
+```
+
+From a machine outside Google, `nc -vz <the VM's external address> 22` must
+time out.
+
+**Who may open a tunnel: the workload identity provider's condition.** This is
+the security boundary of the route. Anyone on GitHub can obtain an OIDC token
+from GitHub's issuer; the attribute condition is what admits this
+repository's `main`-branch jobs in the two environments and nobody else. A
+pool or provider without a condition, or with one that only checks the
+organisation, lets other repositories' workflows act as the service account.
+
+```sh
+NUM=$(gcloud projects describe "$P" --format='value(projectNumber)')
+REPO=forecastingresearch/automated-forecasting-monorepo
+gcloud iam workload-identity-pools create github-actions --project "$P" --location global
+gcloud iam workload-identity-pools providers create-oidc github --project "$P" --location global \
+  --workload-identity-pool github-actions \
+  --issuer-uri https://token.actions.githubusercontent.com \
+  --attribute-mapping 'google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref,attribute.environment=assertion.environment' \
+  --attribute-condition "assertion.repository == '$REPO' && assertion.ref == 'refs/heads/main' && assertion.environment in ['production', 'production-status']"
+
+# The service account the jobs act as. It gets no project-level role.
+gcloud iam service-accounts create github-dashboard-gate --project "$P"
+SA=github-dashboard-gate@$P.iam.gserviceaccount.com
+gcloud iam service-accounts add-iam-policy-binding "$SA" --project "$P" \
+  --role roles/iam.workloadIdentityUser \
+  --member "principalSet://iam.googleapis.com/projects/$NUM/locations/global/workloadIdentityPools/github-actions/attribute.repository/$REPO"
+```
+
+Read the condition back and keep it in the leave checklist:
+`gcloud iam workload-identity-pools providers describe github --project "$P" --location global --workload-identity-pool github-actions --format='value(attributeCondition)'`.
+All three parts must be there. `assertion.repository_id == '<numeric id>'`
+(from `gh api repos/$REPO --jq .id`) may be used in place of the name; it
+survives a rename and cannot be claimed by a repository created later under
+the same name. The environments' own `main`-only rule (step 6a) still applies
+on GitHub's side; the condition repeats it on Google's.
+
+**What the service account may do: one tunnel, to one instance.**
+
+- `roles/iap.tunnelResourceAccessor` **on the instance, not on the project.**
+  In the console: **Security → Identity-Aware Proxy → SSH and TCP resources**,
+  select the instance only, **Add principal**, the service account, role
+  **IAP-secured Tunnel User**. (The API equivalent is `setIamPolicy` on
+  `projects/<number>/iap_tunnel/zones/<zone>/instances/<instance>`.) Granted
+  on the project, the same role would open a tunnel to every VM in it. Adding
+  the condition `destination.port == 22` (your `sshd` port) limits it to that
+  port.
+- Permission to look the instance up, which `gcloud compute start-iap-tunnel`
+  does before connecting: `compute.instances.get` and
+  `compute.instances.list`. Put the two in a custom role and grant that; the
+  ready-made `roles/compute.viewer` also works but lets the account read the
+  whole project's Compute configuration.
+- Nothing else. In particular not `roles/compute.osLogin`,
+  `roles/compute.instanceAdmin` or `roles/iam.serviceAccountUser`: those are
+  for `gcloud compute ssh`, which would add its own key to the VM and bypass
+  the forced command. The workflows never run `gcloud compute ssh`.
+
+Check with `gcloud projects get-iam-policy "$P" --flatten='bindings[].members' --filter="bindings.members:$SA" --format='table(bindings.role)'`:
+it must show no `iap.` role and nothing broader than the lookup role.
+
+**Host key under IAP.** Through the tunnel the job connects to `127.0.0.1`,
+so the key cannot be pinned by address. `gate_ssh.sh` looks it up under the
+fixed name `forecast-prod` instead. On the server, from your admin session
+(which is how you know the key is the server's), print the line and add it to
+`known_hosts.pin` in step 5; the second name covers OpenSSH versions that
+include the port in the lookup:
+
+```sh
+printf 'forecast-prod,[forecast-prod]:2222 %s\n' "$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"
+```
+
+`known_hosts.pin` may hold both this line and the tailnet line from step 5.
+Under IAP only the account name of `DASHBOARD_DEPLOY_HOST` is used; its host
+part is ignored. So an existing `<service account>@<100.x.y.z>` value works
+on both routes, and an installation that only ever uses IAP sets
+`<service account>@forecast-prod`.
+
+Steps 4 and 5 (prove the gate, pin the key) are done over the route you will
+use. For IAP, from a trusted machine signed in to gcloud as a project admin:
+`gcloud compute start-iap-tunnel forecast-prod 22 --local-host-port=127.0.0.1:2222 --project "$P" --zone "$Z"`,
+then run step 4's commands with `HOST=<service account>@127.0.0.1` and
+`-p 2222 -o HostKeyAlias=forecast-prod -o UserKnownHostsFile=known_hosts.pin`.
+
+**Cutover from Tailscale to IAP, in this order.** The route is chosen by
+which secrets exist, in all four workflows at once, so each step below leaves
+the current route working until the last one:
+
+1. Server and GCP: `sshd` also listens on the internal address (keep the
+   tailnet `ListenAddress` for now), firewall rule, provider with its
+   condition, service account and its two grants.
+2. Append the `forecast-prod` host key line to `DASHBOARD_DEPLOY_KNOWN_HOSTS`
+   in **both** environments, keeping the tailnet line. Leave
+   `DASHBOARD_DEPLOY_HOST` and `DASHBOARD_DEPLOY_PORT` as they are. Run
+   `dashboard-status`: still green over Tailscale.
+3. Set the five `GCP_*` secrets in `production-status` only (6b). Run
+   `dashboard-status` by hand: it now uses IAP (the steps `authenticate to
+   GCP` and `open IAP tunnel` run, `join the tailnet` is skipped). If it
+   fails, delete `GCP_WIF_PROVIDER` from that environment and it is back on
+   Tailscale.
+4. Set the same five in `production`, then run `dashboard-probe` with
+   `dry_run` (or a `keep-publication` deploy of the current commit).
+5. Only after both have been green for a few days: delete `TS_OAUTH_*` from
+   both environments, revoke the Tailscale credential, remove the tailnet
+   `ListenAddress` and the tailnet line from the pinned hosts.
+
+To go back at any point before step 5, delete `GCP_WIF_PROVIDER` from the
+environment: with any of the five missing, the Tailscale route is used.
 
 ### 1. Create the two keys
 
@@ -627,6 +794,10 @@ on any branch that someone with write access pushes.
 | `production` | `dashboard-deploy`, `dashboard-rollback` | `main` only | owner and one coworker, self-approval allowed | `DASHBOARD_DEPLOY_SSH_KEY`, `DASHBOARD_DEPLOY_HOST`, `DASHBOARD_DEPLOY_KNOWN_HOSTS`, `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET` |
 | `production-status` | `dashboard-status` | `main` only | none, so the four-hourly run is unattended | `DASHBOARD_STATUS_SSH_KEY`, `DASHBOARD_DEPLOY_HOST`, `DASHBOARD_DEPLOY_KNOWN_HOSTS`, `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`, `DASHBOARD_OPS_SLACK_WEBHOOK` (optional) |
 
+On the IAP route (0e) each environment holds `GCP_WIF_PROVIDER`,
+`GCP_SERVICE_ACCOUNT`, `GCP_PROJECT`, `GCP_ZONE` and `GCP_INSTANCE` in place
+of the two `TS_OAUTH_*` secrets.
+
 Do the three parts in this order. **An environment must have its `main`-only
 branch rule before it holds a secret**: an environment without the rule hands
 its secrets to a job on any branch. **`main` must have its ruleset before
@@ -778,35 +949,56 @@ Each command names its environment with `--env`. Never run `gh secret set` for
 these names without it.
 
 ```sh
-# production: deploy and rollback.
+# production: deploy, rollback and probe.
 gh secret set DASHBOARD_DEPLOY_SSH_KEY     --repo "$R" --env production < dashboard-deploy
-gh secret set DASHBOARD_DEPLOY_HOST        --repo "$R" --env production --body '<service account>@<100.x.y.z>'
+gh secret set DASHBOARD_DEPLOY_HOST        --repo "$R" --env production --body '<service account>@<100.x.y.z>'   # IAP only: '<service account>@forecast-prod' (0e)
 gh secret set DASHBOARD_DEPLOY_KNOWN_HOSTS --repo "$R" --env production < known_hosts.pin
+# Route option A (GCP IAP + GitHub OIDC, step 0e). Setting all five switches every workflow that
+# uses this environment to IAP; read "Cutover" in 0e before setting them on a working installation.
+gh secret set GCP_WIF_PROVIDER             --repo "$R" --env production --body 'projects/<num>/locations/global/workloadIdentityPools/github-actions/providers/github'
+gh secret set GCP_SERVICE_ACCOUNT          --repo "$R" --env production --body 'github-dashboard-gate@<project>.iam.gserviceaccount.com'
+gh secret set GCP_PROJECT                  --repo "$R" --env production --body '<project>'
+gh secret set GCP_ZONE                     --repo "$R" --env production --body '<zone>'
+gh secret set GCP_INSTANCE                 --repo "$R" --env production --body 'forecast-prod'
+# Route option B (Tailscale, steps 0a to 0d):
 gh secret set TS_OAUTH_CLIENT_ID           --repo "$R" --env production          # paste the OAuth client ID from 0d when prompted
 gh secret set TS_OAUTH_SECRET              --repo "$R" --env production          # paste the OAuth client secret when prompted
 
-# production-status: the read-only check. Same host, host key and tailnet credential; its own SSH key.
+# production-status: the read-only check. Same host, host key and route credential; its own SSH key.
 gh secret set DASHBOARD_STATUS_SSH_KEY     --repo "$R" --env production-status < dashboard-status
-gh secret set DASHBOARD_DEPLOY_HOST        --repo "$R" --env production-status --body '<service account>@<100.x.y.z>'
+gh secret set DASHBOARD_DEPLOY_HOST        --repo "$R" --env production-status --body '<service account>@<100.x.y.z>'   # IAP only: '<service account>@forecast-prod'
 gh secret set DASHBOARD_DEPLOY_KNOWN_HOSTS --repo "$R" --env production-status < known_hosts.pin
+# Route option A (GCP IAP + GitHub OIDC, step 0e):
+gh secret set GCP_WIF_PROVIDER             --repo "$R" --env production-status --body 'projects/<num>/locations/global/workloadIdentityPools/github-actions/providers/github'
+gh secret set GCP_SERVICE_ACCOUNT          --repo "$R" --env production-status --body 'github-dashboard-gate@<project>.iam.gserviceaccount.com'
+gh secret set GCP_PROJECT                  --repo "$R" --env production-status --body '<project>'
+gh secret set GCP_ZONE                     --repo "$R" --env production-status --body '<zone>'
+gh secret set GCP_INSTANCE                 --repo "$R" --env production-status --body 'forecast-prod'
+# Route option B (Tailscale):
 gh secret set TS_OAUTH_CLIENT_ID           --repo "$R" --env production-status   # same client ID
 gh secret set TS_OAUTH_SECRET              --repo "$R" --env production-status   # same client secret
 gh secret set DASHBOARD_OPS_SLACK_WEBHOOK  --repo "$R" --env production-status   # optional; paste the webhook URL when prompted
 
-# Check: five names, then five or six, then none of them at repository level.
+# Check: no DASHBOARD_*, GCP_*, or TS_OAUTH_* secrets at repository level.
 gh secret list --repo "$R" --env production
 gh secret list --repo "$R" --env production-status
 gh secret list --repo "$R"
 ```
 
-If the last list shows any `DASHBOARD_*` or `TS_OAUTH_*` name (left from an
+If the last list shows any `DASHBOARD_*`, `GCP_*` or `TS_OAUTH_*` name (left from an
 earlier setup), delete it with `gh secret delete NAME --repo "$R"`. An
 environment secret takes precedence over a repository secret of the same
 name, so a leftover copy changes nothing on `main` but is readable from any
 branch.
 
-Use the server's tailnet IP in `DASHBOARD_DEPLOY_HOST` rather than its
-tailnet name, so the route does not depend on DNS settings on the runner. The
+On the Tailscale route, use the server's tailnet IP in
+`DASHBOARD_DEPLOY_HOST` rather than its tailnet name, so the route does not
+depend on DNS settings on the runner. On the IAP route only the account name
+before the `@` is used: the job always connects to the tunnel's local end, and
+the host key is matched under the name `forecast-prod` (0e). The `GCP_*`
+values are identifiers, not credentials, but they are kept as environment
+secrets so the logs mask them and no other branch can read which project and
+instance production is. The
 Slack webhook is in `production-status` only, because only `dashboard-status`
 posts alerts.
 
@@ -822,8 +1014,12 @@ gh variable set DASHBOARD_PUBLIC_URL_RSI  --repo "$R" --body 'https://…'
 gh variable set DASHBOARD_DEPLOY_PORT     --repo "$R" --body '22'   # only if not 22
 ```
 
-The public URL check accepts HTTP 200 for a public site and 401 or a sign-in
-redirect for a protected one.
+`DASHBOARD_DEPLOY_PORT` is the port `sshd` listens on on the server, on both
+routes. It is never the local port of the IAP tunnel.
+
+The public URL check (`public_url_check.sh`) accepts HTTP 200 or a redirect
+for AIRO and RSI, and additionally 401 and 403 for EEAI, which is
+access-protected. A public dashboard answering 401 or 403 fails the run.
 
 #### Before this setup is done
 
@@ -944,12 +1140,74 @@ once from the Actions page.
   repeat 0d and the `gh secret set TS_OAUTH_*` commands in 6b for **both**
   environments; with only one updated, either status or deploy fails at
   `join the tailnet`.
+- **GCP IAP route:** there is no stored credential to rotate. To revoke,
+  remove the service account's **IAP-secured Tunnel User** grant on the
+  instance (access ends at once), or delete the workload identity provider.
+  If the instance is renamed, moved to another zone or recreated, set
+  `GCP_ZONE` / `GCP_INSTANCE` again in both environments and repeat the
+  per-instance grant in 0e; a recreated VM also has a new host key.
 - **Host address or host key changed:** set `DASHBOARD_DEPLOY_HOST` and
-  `DASHBOARD_DEPLOY_KNOWN_HOSTS` again in both environments.
+  `DASHBOARD_DEPLOY_KNOWN_HOSTS` again in both environments (for IAP, the
+  `forecast-prod` line from 0e).
 - **Cut all workflow access at once:** delete the `tag:ci-dashboard` rule
-  from the tailnet policy, or stop `sshd` on forecast-prod
+  from the tailnet policy and the IAP firewall rule
+  (`allow-iap-to-dashboard-gate`), or stop `sshd` on forecast-prod
   (`sudo systemctl disable --now ssh`). Operators still have the provider
   gateway.
+
+## Cloudflare R2 copy of the sites (not yet part of deployment)
+
+`publish_r2.py` and the Workers in `cloudflare/` can serve the three sites
+from Cloudflare R2. **Nothing calls them yet.** `airo deploy`,
+`airo rollback`, the workflows above and the scheduled publications do not
+run `publish_r2.py`, so the R2 copy is whatever was last published by hand
+and drifts from production until someone publishes again. That is intended
+for now: the R2 sites are a preview until a later change wires the publisher
+into deployment. Do not point a production hostname at a Worker before then.
+
+- **One Worker per dashboard**, bound to it by `DASHBOARD` in
+  `cloudflare/wrangler.toml`. A Worker refuses any other dashboard's hostname,
+  so a custom domain attached to the wrong Worker serves an error, not another
+  dashboard.
+- **EEAI is private in code**, in the Worker and in the publisher. It always
+  requires a Cloudflare Access login (or the preview token), whatever
+  `REQUIRE_ACCESS` says, and is never served with a public cache header. It
+  lives in its own bucket, `fri-sites-private`, which the public Workers are
+  not bound to; the publisher refuses to write it to `fri-sites`. Create the
+  bucket once (`npx wrangler r2 bucket create fri-sites-private`). An earlier
+  test publication of EEAI under `eeai/` in `fri-sites` should be deleted.
+- **EEAI's Access settings are Worker secrets**, set once with
+  `npx wrangler secret put ACCESS_TEAM_DOMAIN --env eeai` and
+  `... ACCESS_AUD --env eeai`. `wrangler deploy` replaces plain-text variables
+  with those in `wrangler.toml` but leaves secrets alone. Until both are set
+  the EEAI Worker answers 403 to everyone.
+- **Publishing EEAI needs a way to read it back.** After switching, the
+  publisher checks that an anonymous request is refused (401, 403, or a
+  redirect to the Access login, which it does not follow) and then reads the
+  site with credentials and compares digests. Create an Access service token,
+  allow it in the application with a **Service Auth** policy, and put it in
+  the publisher's env file as `R2_VERIFY_ACCESS_CLIENT_ID` and
+  `R2_VERIFY_ACCESS_CLIENT_SECRET`. Without credentials an EEAI publish or
+  rollback with `--verify-url` stops before changing anything.
+- **Rollback** (`publish_r2.py rollback --dashboard D`) goes to the
+  publication that was live before the current one, as recorded in the
+  manifest. Only publications that passed verification are recorded, so a
+  failed publish can never be rolled back to. `publish_r2.py list` shows
+  them; `--to <publication>` selects one.
+- **Storage.** Publishing never deletes files. `publish_r2.py gc --dashboard D`
+  reports the files no remaining manifest refers to in that dashboard's
+  bucket, and deletes them with `--delete`. Run it only while no publish is
+  in progress.
+- **Backups.** `backup_r2.sh` (restic to the `fri-backups` bucket) is not
+  scheduled; run it by hand or from a timer on the server. Create the
+  repository once with `--init`. It does not back up the service accounts'
+  home directories, which hold provider logins.
+
+`dashboardctl deploy` reads the commit's checks with `gh` when `gh` is logged
+in on the server, and otherwise from GitHub's public API without a login.
+The second way only works while this repository is public, and is limited to
+60 requests an hour per address; a deploy that cannot read the checks stops
+with "Required checks could not be read" and changes nothing.
 
 ## Before the operator goes on leave
 
@@ -985,8 +1243,13 @@ once from the Actions page.
       `pull_request` and `required_status_checks`, and a direct push to
       `main` has been seen to be rejected.
 - [ ] Both environments allow `main` only (the check in 6a), and
-      `gh secret list --repo "$R"` shows no `DASHBOARD_*` or `TS_OAUTH_*`
-      name at repository level.
+      `gh secret list --repo "$R"` shows no `DASHBOARD_*`, `GCP_*` or
+      `TS_OAUTH_*` name at repository level.
+- [ ] If the IAP route is used (0e): the provider's attribute condition names
+      this repository, `refs/heads/main` and the two environments; the
+      service account has the tunnel role on the one instance and no
+      project-level `iap.` role; no firewall rule opens the `sshd` port to
+      `0.0.0.0/0`; and a second GCP project admin is not on leave.
 - [ ] Escalation contacts above are filled in, and someone other than the
       operator has shell access to forecast-prod for the cases the workflows
       cannot handle.
