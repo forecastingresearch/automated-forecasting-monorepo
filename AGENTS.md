@@ -24,8 +24,9 @@ When the user asks to ship or deploy a change:
      after a data check fails).
    - `mode=keep-publication` retains the existing website (code/schedules only).
 3. The `production` environment requires reviewer approval on the Actions run
-   (**Review deployments** in GitHub). Prompt the user to approve if you cannot
-   or should not self-approve on their behalf.
+   (**Review deployments** in GitHub). Ask the user to approve the `production`
+   deployment; do not approve it yourself unless explicitly told to for this
+   specific deploy.
 4. Watch the run to completion and verify the run Summary (expected commit SHA,
    public URL check, and `gh workflow run dashboard-status.yml` green) before
    reporting success.
