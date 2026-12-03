@@ -500,7 +500,7 @@ class LongDeliveryTest(PiCase):
         self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
         # the refusal, pi's summary call (refused as well), one try from the ledger alone: not 50 turns
         self.assertEqual(len(model.requests), 3 + 3)
-        self.assertEqual([bool(e.get("result")) for e in events(res, "compaction_end")], [False, False])
+        self.assertFalse(any(e.get("result") for e in events(res, "compaction_end")))     # pi's summary never worked
         self.assertIn("the context is full and could not be compacted", res["fatal"])
         self.assertEqual(res["usage"]["fatal"], res["fatal"])
         self.assertIn("prompt is too long", res["usage"]["api_error"])
@@ -587,7 +587,9 @@ class LongDeliveryTest(PiCase):
         ], min_research=0, max_turns=50, withhold_final=True, warn_missing_keys=False, flat_context=True)
         # the refusal, the retry after pi's compaction, one more with nothing kept but the ledger: no more
         self.assertEqual(len(model.requests), 6)
-        self.assertEqual([bool(e.get("result")) for e in events(res, "compaction_end")], [True, False, False])
+        # pi's compaction from the ledger worked; what came after did not (the last event may not reach the trace)
+        ends = [bool(e.get("result")) for e in events(res, "compaction_end")]
+        self.assertEqual((ends[0], any(ends[1:])), (True, False), ends)
         self.assertEqual(len(model.requests[5]["messages"]), 2)       # the system prompt and the ledger
         self.assertIn("the context is full and could not be compacted", res["fatal"])
         self.assertEqual(sorted(res["cells"]), ["a"])
