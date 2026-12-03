@@ -30,8 +30,12 @@ from datetime import date, timedelta
 from fri_forecaster.tools import (BLOCK_TITLES, PAGE_CHARS, blocked_domains, blocked_patterns, domain_blocked,
                                   is_blocked)
 
-EXA_SEARCH_URL = "https://api.exa.ai/search"
-EXA_CONTENTS_URL = "https://api.exa.ai/contents"
+# Where the requests go. EXA_BASE_URL sends them elsewhere instead, e.g. to a proxy
+# that adds the real key on the way out, so the machine running the tools never
+# holds it (exe.dev's integrations: https://exa.int.exe.xyz). EXA_API_KEY must
+# still be set, to anything: the proxy replaces it.
+EXA_BASE_URL = "https://api.exa.ai"
+BASE_ENV = "EXA_BASE_URL"
 SNIPPET_CHARS = 1500       # one result's `content`, as tools.py caps Tavily's
 # Exa's search of more than one step: $0.012 and 6 to 7 seconds for each search (2 live searches, 2026-11-19).
 # "auto", the search of one step, costs $0.007.
@@ -41,11 +45,16 @@ ANSWER = "A short answer to the query, in two or three sentences."
 PAGE_FETCH_CHARS = 200000  # the most of one page read_page asks Exa for
 
 
-def _post(url, body, timeout):
+def base_url():
+    """Exa's address, or the one EXA_BASE_URL gives instead."""
+    return (os.environ.get(BASE_ENV) or "").strip().rstrip("/") or EXA_BASE_URL
+
+
+def _post(path, body, timeout):
     key = os.environ.get("EXA_API_KEY")
     if not key:
         raise LookupError("no EXA_API_KEY set")
-    req = urllib.request.Request(url, data=json.dumps(body).encode(),
+    req = urllib.request.Request(base_url() + path, data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json", "x-api-key": key})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.load(resp)
@@ -90,7 +99,7 @@ def web_search(query, max_results=5, recent_days=None, cause=None):
     exclude = blocked_domains()
     spec = search_body(query, max_results, recent_days, exclude=exclude)
     try:
-        data = _post(EXA_SEARCH_URL, spec, timeout=45)
+        data = _post("/search", spec, timeout=45)
     except LookupError:
         return {"query": query, **tag, "results": [], "error": "web search unavailable (no EXA_API_KEY set)"}
     except (urllib.error.URLError, ValueError, TimeoutError) as e:
@@ -121,7 +130,7 @@ def read_page(url, offset=0):
     if domain_blocked(url, blocked_domains()) or is_blocked(url, blocked_patterns()):
         return {"url": url, "text": "", "error": "page read failed: page unavailable"}
     try:
-        data = _post(EXA_CONTENTS_URL, {"urls": [url], "text": {"maxCharacters": PAGE_FETCH_CHARS}}, timeout=60)
+        data = _post("/contents", {"urls": [url], "text": {"maxCharacters": PAGE_FETCH_CHARS}}, timeout=60)
     except LookupError:
         return {"url": url, "text": "", "error": "page reading unavailable (no EXA_API_KEY set)"}
     except (urllib.error.URLError, ValueError, TimeoutError) as e:
