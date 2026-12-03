@@ -43,6 +43,7 @@ with the tools it is given, and the answers land in the same folder, which is th
  │ final.json     the answer (submit_forecast)                    │
  │ pieces.jsonl   answers sent along the way (submit_cells)       │
  │ events.jsonl   pi's event stream: every tool call, tokens, $   │
+ │ fatal.json     only when the call was stopped: why             │
  └───────────────────────────────┬────────────────────────────────┘
                                  │
                                  ▼
@@ -62,7 +63,16 @@ runner turns them on to match its own instrument. `harness.run(..., **options)`:
 | `warn_missing_keys=False` | the final answer is accepted as sent, with no warning about missing cells |
 | `max_turns=N` | from turn N only `submit_forecast` is offered and asked for, for up to two more turns; a reply in prose gets a nudge |
 | `debrief={...}` | after the answer, one more turn for a structured debrief, validated, with retries, saved to `debrief.json` |
-| `tool_parameters={...}` | replace a tool's parameter schema, e.g. to require a `cause` on `web_search` |
+| `flat_context=True` or `{carry, compact_at}` | for a call that delivers more than a context holds: once a turn is over, its `submit_cells` arguments are replaced in the conversation by a note (the cells are on disk), and compaction is the harness's own, with no model call: the prompt again, a ledger of what is received and missing, and the `carry` fields of the received cells |
+| `tool_parameters={...}` | replace a tool's parameter schema, e.g. to require a `cause` on `web_search`, or to bound a `submit_cells` call with `maxItems` (a refused call is answered with the reasons, without pi's echo of its arguments) |
+
+Whatever the options, a call that cannot go on is stopped at once rather than
+nudged to the turn limit: the context is full and compaction did not mend it,
+or three replies in a row failed or were cut off at the output limit. The
+result's `fatal` (and `usage["fatal"]`, and `fatal.json`) says why; the cells
+delivered before it are kept. A reply that ends in a provider error does not
+count toward `max_turns`.
+
 pi runs isolated: no built-in tools, no discovered extensions or skills, no
 AGENTS.md/CLAUDE.md, so the inbox is the whole prompt.
 

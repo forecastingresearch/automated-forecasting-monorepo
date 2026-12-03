@@ -73,7 +73,8 @@ def key_of(cell, key_fields):
 
 # The loop's optional settings (pi_tools.ts's header says what each does).
 # Unset, a call runs the default loop: the ForecastBench driver's.
-LOOP_OPTIONS = ("floor_counts", "coverage", "withhold_final", "warn_missing_keys", "max_turns", "debrief")
+LOOP_OPTIONS = ("floor_counts", "coverage", "withhold_final", "warn_missing_keys", "max_turns", "debrief",
+                "flat_context")
 
 
 def write_spec(workdir, *, cell_schema, key_fields, allowed_keys, tool_descriptions,
@@ -234,7 +235,10 @@ def run(*, model, system, prompt, workdir, cell_schema, key_fields, allowed_keys
         retries=0, **loop):
     """One pi call, in a fresh workdir/attempt-N (returned as "workdir").
     Writes spec.json, prompt.txt, system.txt, events.jsonl, stderr.txt there
-    (and pi_tools.ts writes pieces.jsonl, final.json, debrief.json). pi's
+    (and pi_tools.ts writes pieces.jsonl, final.json, debrief.json, and
+    fatal.json when it stops a call that cannot go on: a full context that
+    compaction did not mend, or reply after reply failing; "fatal" is its
+    error, also in usage, and the cells delivered before it are kept). pi's
     environment is pi_env's: billed to API keys only. A call that ends in a
     provider error with no cells (usage["api_error"]) is made again, up to
     `retries` times, each in its own attempt folder, RETRY_BACKOFF seconds
@@ -278,8 +282,10 @@ def _call(*, model, system, prompt, workdir, cell_schema, key_fields, allowed_ke
     usage["seconds"] = round(secs)
     cells, answer, delivery = collect(workdir, key_fields, allowed_keys)
     final = read_json(os.path.join(workdir, "final.json")) or {}
+    fatal = (read_json(os.path.join(workdir, "fatal.json")) or {}).get("error")
+    usage["fatal"] = fatal
     return {"rc": rc, "seconds": secs, "evidence": evidence, "usage": usage, "cells": cells,
-            "answer": answer, "delivery": delivery, "forced": bool(final.get("forced")),
+            "answer": answer, "delivery": delivery, "forced": bool(final.get("forced")), "fatal": fatal,
             "debrief": read_json(os.path.join(workdir, "debrief.json")),
             "trace": events_path, "workdir": workdir}
 

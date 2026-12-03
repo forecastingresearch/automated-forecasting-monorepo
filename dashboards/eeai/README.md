@@ -184,9 +184,15 @@ the US economy, and every top-line outcome is computed from them:
 - **Definition.** `eeai/data/model/components.json` is written by hand and
   compact (one template per kind of component); `eeai/model/spec.py` expands
   it. The scenarios are copied from the survey, verbatim.
-- **One call per model.** The agent delivers in pieces with submit_cells; pi
-  compacts the conversation as it fills, and each piece is kept on disk, so the
-  answer is not limited by the context. The call gets 500 turns and 12 hours
+- **One call per model.** The agent delivers in small pieces with submit_cells
+  (at most 24 cells a call, `instrument.MAX_CELLS_PER_CALL`: a reply cut off
+  at the model's output limit is lost whole). Each piece is kept on disk and
+  then leaves the conversation, and when the conversation still fills, the
+  harness compacts it itself to the prompt, a ledger of what is received and
+  missing, and the rationales so far (`fri_forecaster`'s `flat_context`), so
+  the answer is not limited by the context. A call that cannot go on (a full
+  context, reply after reply failing) stops at once and is retried for what is
+  missing. The call gets 500 turns and 12 hours
   (`config.MODEL_MAX_TURNS`, `MODEL_TIMEOUT`); everything else is the Baseline
   condition. A retry asks only for the missing components. `--split scenario`
   or `--split block` asks in a few calls instead.
@@ -245,11 +251,15 @@ use a made-up placeholder economy.
   industry ranges match the NAICS codes of the 2022 industry list, and the
   occupation ranges match the SOC major groups of the 2018 occupation list.
   "Not specified manufacturing" (3990) goes to durable goods.
-- How much compaction costs in coherence within one call is for the first run
-  to show. If it hurts, `--split`, or a lookup tool for the definitions (an
-  engine change).
-- One call is roughly 980,000 output tokens per model (`model prompt`
-  estimates it); what that costs is for a smoke run to measure.
+- The first run (Sonnet 5.5, 2026-12-03) never got as far as a compaction:
+  pi's own failed, and the context filled at half the answer. With the
+  harness's ledger in its place, how much a compaction costs in coherence
+  within one call (the reasoning before it is gone; the rationales are kept)
+  is still for a run to show. If it hurts, `--split`, or a lookup tool for the
+  definitions (an engine change).
+- One call is roughly 2.6 million output tokens per model, half of it
+  reasoning (`model prompt` estimates it from the first run's measure: 57
+  tokens a quantile set, and 63 of reasoning).
 - No scoring yet.
 
 ## Economic data and resolution

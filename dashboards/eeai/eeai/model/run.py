@@ -13,6 +13,10 @@ probabilities, the rationales, the prompts, the research evidence, the cost.
 
 A call that delivers less than COMPLETE of what it asked is asked again for
 the missing components only, so a call that stops partway does not pay twice.
+The call runs with the harness's flat_context (FLAT_CONTEXT): delivered cells
+leave the conversation once saved, and compaction is the harness's own ledger,
+which carries the rationales. A call the harness stops because it cannot go on
+(a full context, reply after reply failing) says so: `fatal` in its usage.
 The call gets the model's own turn and time limits (config.MODEL_MAX_TURNS,
 MODEL_TIMEOUT); everything else is the Baseline condition, as in the survey.
 """
@@ -32,6 +36,10 @@ from . import instrument as I
 from . import spec as M
 
 COMPLETE = 0.9
+# One call delivers more than a context holds (pi_tools.ts, flat_context); the
+# rationales are what the model has written down of its reasoning, so they are
+# what a compaction keeps.
+FLAT_CONTEXT = {"carry": ["rationale"]}
 
 
 def _blocked(env):
@@ -66,8 +74,11 @@ def ask(member, spec, record, today, run_id, *, split=None, panel=None, retries=
                                workdir=os.path.join(base, f"{member['key']}-{call['id']}-{time.time_ns()}"),
                                cell_schema=I.cell_schema(spec), key_fields=["question_id"], allowed_keys=keys,
                                submit_cells=submit_cells, submit_forecast=submit_forecast, env=env,
-                               harness_run=harness_run, max_turns=config.MODEL_MAX_TURNS, timeout=config.MODEL_TIMEOUT)
+                               harness_run=harness_run, max_turns=config.MODEL_MAX_TURNS, timeout=config.MODEL_TIMEOUT,
+                               flat_context=FLAT_CONTEXT)
             usage.append(res.get("usage") or {})
+            if res.get("fatal"):
+                print(f"  stopped {member['label']:16} {call['id']} attempt {attempts}: {res['fatal'][:300]}", flush=True)
             evidence += [{k: e.get(k) for k in ("tool", "args", "result")} for e in res.get("evidence") or []]
             cells = res.get("cells") or {}
             for cid in keys:
