@@ -2,6 +2,9 @@
 import json
 import math
 import os
+import sys
+import time
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from datetime import date, datetime, timedelta, timezone
@@ -10,6 +13,11 @@ from urllib.request import urlopen
 
 from . import config, survey
 from dashboard import resolutions
+
+
+# Seconds before the second to fourth attempt at one FRED request.
+RETRY_DELAYS = (2, 6, 18)
+TRANSIENT_HTTP = {429, 500, 502, 503, 504}
 
 
 def dates(method, year):
@@ -32,16 +40,32 @@ def fetch(series, periods, as_of, *, latest=False, since=None):
     query = urlencode(dict(series_id=series, api_key=key, file_type="json",
                            observation_start=periods[0], observation_end=periods[-1],
                            realtime_start=as_of if latest else (since or periods[0]), realtime_end=as_of))
-    try:
-        with urlopen("https://api.stlouisfed.org/fred/series/observations?" + query, timeout=30) as response:
-            data = json.load(response)
-    except HTTPError as exc:
-        raise RuntimeError(f"FRED rejected {series} (HTTP {exc.code})") from None
-    except URLError:
-        raise RuntimeError(f"Cannot reach the FRED API for {series}") from None
-    if len(data["observations"]) != int(data["count"]):
-        raise ValueError(f"Incomplete FRED response for {series}")
-    return data["observations"]
+    url = "https://api.stlouisfed.org/fred/series/observations?" + query
+    # A refresh reads every series in turn and fails as a whole, so a brief FRED
+    # fault gets a few spaced attempts. Messages never carry the URL: it holds the key.
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            with urlopen(url, timeout=30) as response:
+                data = json.load(response)
+            if len(data["observations"]) != int(data["count"]):
+                raise ValueError("observation count mismatch")
+            return data["observations"]
+        except HTTPError as exc:
+            exc.close()
+            error = RuntimeError(f"FRED rejected {series} (HTTP {exc.code})")
+            if exc.code not in TRANSIENT_HTTP:
+                raise error from None
+        except (OSError, HTTPException) as exc:
+            # Includes timeouts and resets while reading, which are not URLErrors.
+            reason = getattr(exc, "reason", None)
+            reason = reason if isinstance(reason, BaseException) else exc
+            error = RuntimeError(f"Cannot reach the FRED API for {series} ({type(reason).__name__})")
+        except (ValueError, KeyError, TypeError) as exc:
+            error = ValueError(f"Incomplete FRED response for {series} ({type(exc).__name__})")
+        if delay is None:
+            raise error from None
+        print(f"{error}; retrying in {delay}s", file=sys.stderr, flush=True)
+        time.sleep(delay)
 
 
 def source_ids(rule):

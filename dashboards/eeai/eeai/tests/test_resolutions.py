@@ -46,6 +46,54 @@ class ResolutionTest(unittest.TestCase):
                 self.assertEqual(args["observation_start"], periods)
                 self.assertEqual(args["observation_end"], periods)
 
+    def fetch_through(self, *responses):
+        """Fetch UNRATE with urlopen yielding each response (or raising it) in turn."""
+        replies = [io.BytesIO(r) if isinstance(r, bytes) else r for r in responses]
+        with patch("fri_forecaster.keys.value", return_value="fixture-key"), \
+                patch.object(resolve, "urlopen", side_effect=replies) as request, \
+                patch.object(resolve.time, "sleep") as sleep, \
+                patch("sys.stderr", new_callable=io.StringIO) as log:
+            try:
+                return resolve.fetch("UNRATE", ["2024-01-01"], "2024-02-02"), request, sleep, log
+            except Exception as exc:
+                return exc, request, sleep, log
+
+    def test_fred_fetch_retries_transient_faults_with_backoff(self):
+        ok = b'{"count": 1, "observations": [{"date": "2024-01-01"}]}'
+        http = lambda code: resolve.HTTPError("https://example.invalid", code, "fault", {}, io.BytesIO())
+        faults = (http(503), http(429), resolve.URLError(OSError("reset")), TimeoutError("read timed out"),
+                  ConnectionResetError(), resolve.HTTPException("incomplete read"), b'{"count": 1, "observ',
+                  b'{"count": 2, "observations": [{}]}')
+        for fault in faults:
+            got, request, sleep, log = self.fetch_through(fault, ok)
+            self.assertEqual(got, [{"date": "2024-01-01"}], fault)
+            self.assertEqual(request.call_count, 2)
+            sleep.assert_called_once_with(resolve.RETRY_DELAYS[0])
+            self.assertIn("retrying", log.getvalue())
+            self.assertNotIn("fixture-key", log.getvalue())
+        got, request, sleep, _ = self.fetch_through(http(500), http(502), http(504), ok)
+        self.assertEqual(got, [{"date": "2024-01-01"}])
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], list(resolve.RETRY_DELAYS))
+
+    def test_fred_fetch_gives_up_after_bounded_attempts_and_never_retries_a_rejection(self):
+        http = lambda code: resolve.HTTPError("https://example.invalid", code, "fault", {}, io.BytesIO())
+        attempts = len(resolve.RETRY_DELAYS) + 1
+        got, request, sleep, log = self.fetch_through(*[http(503)] * attempts)
+        self.assertIsInstance(got, RuntimeError)
+        self.assertEqual(str(got), "FRED rejected UNRATE (HTTP 503)")
+        self.assertEqual((request.call_count, sleep.call_count), (attempts, attempts - 1))
+        got, request, _, log = self.fetch_through(*[TimeoutError("read timed out")] * attempts)
+        self.assertEqual(str(got), "Cannot reach the FRED API for UNRATE (TimeoutError)")
+        self.assertNotIn("fixture-key", str(got) + log.getvalue())
+        got, request, _, _ = self.fetch_through(*[b"<html>busy</html>"] * attempts)
+        self.assertIsInstance(got, ValueError)
+        self.assertIn("Incomplete FRED response for UNRATE", str(got))
+        for code in (400, 401, 403, 404):
+            got, request, sleep, _ = self.fetch_through(http(code))
+            self.assertEqual(str(got), f"FRED rejected UNRATE (HTTP {code})")
+            self.assertEqual(request.call_count, 1)
+            sleep.assert_not_called()
+
     def test_published_releases_through_page_and_download(self):
         # BLS 2024-02-02 Employment Situation; BEA September 2024 annual update
         # and 2025-01-30 GDP advance release. Annual rates are in percent.
