@@ -44,7 +44,9 @@ def ask(member, spec, record, today, run_id, *, split=None, panel=None, retries=
         synthetic=False):
     """Every call for one model. -> rows, one per component, the first carrying `call`."""
     from fri_forecaster import baseline
-    env, blocked = _blocked(env)
+    from fri_forecaster.tool_cli import SEARCH_ENV, search_name
+    search = (env or {}).get(SEARCH_ENV) or search_name()
+    env, blocked = _blocked(dict(env or {}, **{SEARCH_ENV: search}))
     base = os.environ.get("EEAI_PI_DIR") or os.path.join(tempfile.gettempdir(), "eeai-pi")
     every = M.by_id(spec)
     forecasts, problems, why = {}, {}, {}
@@ -100,7 +102,7 @@ def ask(member, spec, record, today, run_id, *, split=None, panel=None, retries=
         raise RuntimeError(f"no forecasts after {sum(attempts_by.values())} attempt(s)")
     hits = sum(len((e.get("result") or {}).get("results") or []) for e in evidence if e["tool"] == "web_search")
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    call = {"scenario_probabilities": probabilities, "probability_problems": prob_problems, "rationales": why,
+    call = {"search": search, "scenario_probabilities": probabilities, "probability_problems": prob_problems, "rationales": why,
             "answers": answers, "evidence": evidence, "search_hits": hits, "grounded": hits > 0, "usage": usage,
             "cost_usd": round(sum(u.get("cost_usd") or 0 for u in usage), 6), "attempts": attempts_by,
             "values": values, "values_asked": M.n_sets(spec), "split": split, "prompts": prompts,
@@ -135,17 +137,14 @@ def main(args):
         sys.exit(f"{config.MODEL_BASELINES} is missing: the prompt would offer no 2025 data. "
                  "Build it first (python3 -m eeai model baselines).")
     members, provenance = select_members(args)
+    from fri_forecaster.tool_cli import SEARCH_ENV, SEARCH_KEYS, search_name
+    search = search_name()
     harness_run = None
     if args.synthetic:
         if not args.out:
             sys.exit("--synthetic rows are made up: give them a directory with --out (never results/)")
         from . import synthetic
         harness_run = synthetic.harness_run(spec, record, today)
-    else:
-        from fri_forecaster import keys
-        if "TAVILY_API_KEY" not in keys.load_keys() and not args.allow_ungrounded:
-            sys.exit("TAVILY_API_KEY is not set: the models would answer from memory with no search. "
-                     "Set it (fri_forecaster.keys says where) or pass --allow-ungrounded.")
     runs = args.out or config.MODEL_RUNS
     os.makedirs(runs, exist_ok=True)
     run_id = f"{today.isoformat()}T0000Z" if args.synthetic else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%MZ")
@@ -157,10 +156,18 @@ def main(args):
         with open(path, encoding="utf-8") as f:
             have = [json.loads(line) for line in f if line.strip()]
         today = date.fromisoformat(have[0]["run_date"])
+        # The models still to answer search where the first ones did.
+        search = next(r["call"] for r in have if r.get("call")).get("search", "tavily")
         done = {r["key"] for r in have}
         members = [m for m in members if m["key"] not in done]
         if not members:
             sys.exit(f"--resume {args.resume}: every selected model has already answered")
+    if not args.synthetic:
+        from fri_forecaster import keys
+        key = SEARCH_KEYS.get(search)
+        if key and key not in keys.load_keys() and not args.allow_ungrounded:
+            sys.exit(f"{key} is not set: the models would answer from memory with no search ({search}). "
+                     "Set it (fri_forecaster.keys says where) or pass --allow-ungrounded.")
     n_calls = len(I.calls(spec, args.split))
     print(f"{config.MODEL_EXPERIMENT} / {config.CONDITION} [{spec['instrument']}]: {M.n_sets(spec)} quantile sets, "
           f"{n_calls} call(s) per model, {len(members)} model(s): {', '.join(m['label'] for m in members)}"
@@ -169,7 +176,7 @@ def main(args):
 
     def one(member):
         rows = ask(member, spec, record, today, run_id, split=args.split, panel=provenance, retries=args.retries,
-                   harness_run=harness_run, synthetic=args.synthetic)
+                   harness_run=harness_run, env={SEARCH_ENV: search}, synthetic=args.synthetic)
         with lock, open(path, "a", encoding="utf-8") as f:
             for r in rows:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")

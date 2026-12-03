@@ -137,6 +137,19 @@ class TestRun(unittest.TestCase):
         self.assertEqual(seen["system"], " ")
         self.assertEqual(seen["min_research"], 0)
 
+    def test_the_call_searches_with_the_backend_given_and_records_it(self):
+        from fri_forecaster.tool_cli import SEARCH_ENV
+        seen = {}
+        full = synthetic.harness_run(self.spec, self.record, TODAY)
+
+        def spy(**kw):
+            seen.update(kw)
+            return full(**kw)
+        rows = run.ask(MEMBERS[0], self.spec, self.record, TODAY, "2026-11-18T0000Z", harness_run=spy,
+                       env={SEARCH_ENV: "keenable"}, synthetic=True)
+        self.assertEqual(seen["env"][SEARCH_ENV], "keenable")
+        self.assertEqual(rows[0]["call"]["search"], "keenable")
+
     def test_a_thin_answer_is_asked_again_for_the_missing_only(self):
         full = synthetic.harness_run(self.spec, self.record, TODAY)
         asked = []
