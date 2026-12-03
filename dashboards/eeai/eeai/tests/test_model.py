@@ -389,7 +389,7 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         self.assertIn("model/runs/2026-11-18T0000Z.jsonl", names)
 
     def test_the_download_leaves_out_the_2025_record(self):
-        # baselines.csv holds IPUMS CPS tabulations, which IPUMS does not let us redistribute.
+        # baselines.csv holds IPUMS CPS totals, which may need IPUMS's permission to publish.
         from unittest.mock import patch
         from eeai.model import export as mexport
         s = self.summary()

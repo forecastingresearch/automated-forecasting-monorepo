@@ -224,13 +224,14 @@ AGE, EMPSTAT, CLASSWKR, IND, OCC and AHRSWORKT, to
 real run refuses to start without `data/model/baselines.csv`; synthetic runs
 use a made-up placeholder economy.
 
-> **Handle `baselines.csv` with care.** 552 of its values are tabulated from
-> IPUMS CPS data. IPUMS's terms of use forbid redistributing its data without
-> permission, and every use must cite IPUMS CPS
-> (https://cps.ipums.org/cps/citation.shtml). So the file is not tracked in
-> git and is left out of the public download `eeai-data.zip`. Each installation
-> builds its own copy. The prompts still quote its values, and the download
-> includes the prompts in each run file.
+> **Handle `baselines.csv` with care.** 552 of its values are totals
+> tabulated from IPUMS CPS. IPUMS's terms ban redistributing its data without
+> permission but do not say whether totals count; IPUMS forum answers say they
+> may be published if cited. Until IPUMS (ipums@umn.edu) confirms it, the file
+> is not tracked in git and is left out of the public download
+> `eeai-data.zip`; each installation builds its own copy. The prompts still
+> quote its values, and the download includes them in each run file. Any
+> publication must cite IPUMS CPS (https://cps.ipums.org/cps/citation.shtml).
 
 **Still open for the model.**
 

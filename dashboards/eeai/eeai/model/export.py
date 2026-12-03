@@ -8,8 +8,9 @@
     components.json    the definition (industries, occupations, components)
     runs/<run>.jsonl   the run file: every row, with each call's prompt, searches and page reads
 
-The 2025 record (data/model/baselines.csv) is left out: it holds values
-tabulated from IPUMS CPS, which IPUMS does not let us redistribute.
+The 2025 record (data/model/baselines.csv) is left out: it holds totals
+tabulated from IPUMS CPS, which may need IPUMS's permission to publish
+(see the README).
 """
 import json
 from pathlib import Path
