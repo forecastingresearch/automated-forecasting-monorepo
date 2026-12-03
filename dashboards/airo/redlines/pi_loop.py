@@ -109,7 +109,8 @@ def call_tools(model, prompt, tools, final_tool, *, max_iters=6, system=None,
         debrief.update({k: res["debrief"].get(k) for k in ("result", "complete", "attempts", "problems", "error")})
     if not res["answer"]:
         limit = f"within {max_iters + 2} turns" if max_iters else "before the run ended (no forced-turn cap)"
+        why = f"; the harness stopped the call: {res['fatal']}" if res.get("fatal") else ""
         raise RuntimeError(f"{final_tool['name']} not called {limit} (pi exit "
-                           f"{res['rc']}); recorded usage={usage}; trace={res.get('trace')}")
+                           f"{res['rc']}){why}; recorded usage={usage}; trace={res.get('trace')}")
     evidence = [{k: e.get(k) for k in ("tool", "args", "result")} for e in res["evidence"]]
     return res["answer"], evidence
