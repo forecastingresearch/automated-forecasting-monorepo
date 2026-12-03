@@ -218,7 +218,7 @@ def build_prompt(spec, call, record, today, only=None):
             "Each component comes with every year and scenario it asks for; a later cell for a component replaces "
             "the earlier one. submit_cells replies with how many have been received and what is still missing. "
             "Once a call is accepted its cells are saved, and they are removed from this conversation to make "
-            "room, leaving a note in their place: you do not need to send them again. "
+            "room (the call's result says so): you do not need to send them again. "
             "Deliver block by block in the order above. "
             "When nothing is missing, call submit_forecast ONCE"
             + (", with the scenario probabilities" if call["probabilities"] else "")

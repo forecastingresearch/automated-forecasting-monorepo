@@ -36,6 +36,8 @@ VALIDATOR = "def check(value, need):\n    return [f'{k}: missing' for k in need 
 
 REFUSAL = object()
 OVERFLOW = object()   # the provider refuses the request: the prompt no longer fits
+BUSY = object()       # the provider is overloaded (a 529): pi retries it by itself
+LIMITED = object()    # ...or rate-limits the key (a 429)
 
 
 def turn(step, *, prompt_tokens=10, completion_tokens=5, finish=None):
@@ -48,7 +50,8 @@ def turn(step, *, prompt_tokens=10, completion_tokens=5, finish=None):
 class ScriptedModel:
     """An OpenAI chat-completions endpoint that plays a script: one tool call per
     turn, then a closing text; REFUSAL ends a turn the way a provider's refusal
-    does (pi reads it as an error), OVERFLOW the way a full context does (a 400);
+    does (pi reads it as an error), OVERFLOW the way a full context does (a 400),
+    BUSY and LIMITED the way an overloaded provider does (a 529, a 429);
     turn(...) gives a step its own token counts or finish reason. It keeps every
     request, so a test can read the tool result pi_tools.ts returned for each call."""
 
@@ -64,10 +67,15 @@ class ScriptedModel:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 model.requests.append(body)
                 turn = model.script[len(model.requests) - 1] if len(model.requests) <= len(model.script) else "done"
-                if turn is OVERFLOW:
-                    out = json.dumps({"error": {"type": "invalid_request_error", "code": "context_length_exceeded",
-                                                "message": "prompt is too long: 1000010 tokens > 1000000 maximum"}}).encode()
-                    self.send_response(400)
+                if turn is OVERFLOW or turn is BUSY or turn is LIMITED:
+                    status, error = {
+                        OVERFLOW: (400, {"type": "invalid_request_error", "code": "context_length_exceeded",
+                                         "message": "prompt is too long: 1000010 tokens > 1000000 maximum"}),
+                        BUSY: (529, {"type": "overloaded_error", "message": "Overloaded"}),
+                        LIMITED: (429, {"type": "rate_limit_error", "message": "Rate limit exceeded, please retry"}),
+                    }[turn]
+                    out = json.dumps({"error": error}).encode()
+                    self.send_response(status)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(out)))
                     self.end_headers()
@@ -151,8 +159,9 @@ class PiCase(unittest.TestCase):
         harness.TOOL_CLI = self.real_cli
         self.tmp.cleanup()
 
-    def run_pi(self, script, limits=None, **kw):
-        """`limits`: the model's contextWindow and maxTokens, as models.json gives them."""
+    def run_pi(self, script, limits=None, settings=None, **kw):
+        """`limits`: the model's contextWindow and maxTokens, as models.json gives them.
+        `settings`: pi's settings.json (its retry delays, say)."""
         model = ScriptedModel(script)
         self.addCleanup(model.close)
         agent = os.path.join(self.tmp.name, "agent")
@@ -160,6 +169,8 @@ class PiCase(unittest.TestCase):
         json.dump({"providers": {"fake": {"baseUrl": model.url, "api": "openai-completions", "apiKey": "x",
                                           "models": [dict({"id": "scripted"}, **(limits or {}))]}}},
                   open(os.path.join(agent, "models.json"), "w"))
+        if settings:
+            json.dump(settings, open(os.path.join(agent, "settings.json"), "w"))
         args = dict(model="fake/scripted", system="S", prompt="P", workdir=os.path.join(self.tmp.name, "w"),
                     cell_schema=SCHEMA, key_fields=["k"], allowed_keys=["a", "b"], tool_descriptions=DESC,
                     min_research=2, thinking="off", timeout=120,
@@ -378,14 +389,16 @@ class LongDeliveryTest(PiCase):
         ], min_research=0, flat_context=True)
         self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
         # the model still reads what came of the call ...
-        self.assertEqual(json.loads(model.tool_result(2))["received"], 1)
+        self.assertEqual(json.loads(model.tool_result(2).split(" The harness")[0])["received"], 1)
         # ... but from the next request on, a note stands where the cells were
         for n in (2, 3, 4):
             self.assertNotIn("0.123456789", model.sent(n))
-            self.assertIn("1 of the 2 cell(s) sent were accepted and saved (a)", model.sent(n))
+            self.assertIn("The harness now empties this call's `forecasts`", model.sent(n))
         self.assertNotIn('\\"probability\\": 0.5', model.sent(3))
         calls = [c for m in model.requests[3]["messages"] for c in m.get("tool_calls") or []]
-        self.assertEqual([json.loads(c["function"]["arguments"])["forecasts"] for c in calls[:2]], [[], []])
+        # what stands in their place is within the tool's schema: a provider may check earlier calls against it
+        self.assertEqual([json.loads(c["function"]["arguments"]) for c in calls[:2]], [{"forecasts": []}] * 2)
+        self.assertEqual(json.loads(model.tool_result(2).split(" The harness")[0])["accepted"], 1)
         self.assertEqual(json.loads(calls[2]["function"]["arguments"])["rationale"], "r")   # other calls are left alone
         # nothing is lost: the pieces on disk are whole
         self.assertEqual(json.loads(open(os.path.join(res["workdir"], "pieces.jsonl")).readline())["forecasts"], BIG)
@@ -419,7 +432,9 @@ class LongDeliveryTest(PiCase):
         self.assertNotIn("Received arguments", refused)      # pi's echo of the whole call
         self.assertNotIn("0.333", refused)
         self.assertNotIn("0.333", model.sent(3))             # and the refused call's cells are gone too
-        self.assertIn("This call was not accepted", model.sent(3))
+        self.assertIn("The harness now empties this call's `forecasts`", refused)
+        calls = [c for m in model.requests[2]["messages"] for c in m.get("tool_calls") or []]
+        self.assertEqual(json.loads(calls[0]["function"]["arguments"]), {"forecasts": []})
         self.assertEqual([json.loads(l)["accepted"] for l in open(os.path.join(res["workdir"], "pieces.jsonl"))], [2])
         self.assertEqual(sorted(res["cells"]), ["a", "b"])
 
@@ -446,8 +461,8 @@ class LongDeliveryTest(PiCase):
                      "Still missing (1): b.", "a: because A", "Research so far: 1 tool call(s)"):
             self.assertIn(part, ledger)
         # the turn that was under way is kept: its call (now a note) and its result
-        self.assertIn("1 of the 1 cell(s) sent were accepted and saved (a)", ledger)
-        self.assertEqual(json.loads(model.tool_result(3))["missing_first"], ["b"])
+        self.assertIn("The harness now empties this call's `forecasts`", ledger)
+        self.assertEqual(json.loads(model.tool_result(3).split(" The harness")[0])["missing_first"], ["b"])
         made = [e["entry"] for e in events(res, "entry_appended") if e["entry"]["type"] == "compaction"]
         self.assertEqual(len(made), 1)
         self.assertEqual((made[0]["details"]["tokens"], made[0]["fromHook"]), (11500, True))
@@ -538,6 +553,64 @@ class LongDeliveryTest(PiCase):
         self.assertIn("3 replies in a row failed or were cut off", res["fatal"])
         self.assertEqual(res["cells"], {})
         self.assertNotIn("0.2", model.sent(3))            # the cut-off calls' cells do not pile up either
+
+    # pi shows every failed attempt to turn_end, then retries by itself: three times, 2s, 4s and 8s apart
+    # (20, 40 and 80 ms here). A strike per failure ended a call on the third 529 in a row, before pi's last retry.
+    FAST = {"retry": {"baseDelayMs": 20}}
+    ANSWER = [("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}]}),
+              ("submit_forecast", {"forecasts": [{"k": "b", "probability": 0.3}], "rationale": "r"}),
+              "done"]
+
+    def test_an_overloaded_provider_is_ridden_out_by_pis_own_retries(self):
+        for busy in (BUSY, LIMITED):
+            for loop in ({"max_turns": 50, "withhold_final": True, "warn_missing_keys": False},   # AIRO, EEAI, RSI
+                         {}):                                                                       # ForecastBench
+                with self.subTest(status=529 if busy is BUSY else 429, loop=sorted(loop)):
+                    res, model = self.run_pi([busy] * 3 + self.ANSWER, settings=self.FAST, min_research=0, **loop)
+                    self.assertEqual(len(model.requests), 3 + len(self.ANSWER))
+                    self.assertIsNone(res["fatal"])
+                    self.assertFalse(os.path.exists(os.path.join(res["workdir"], "fatal.json")))
+                    self.assertEqual(sorted(res["cells"]), ["a", "b"])
+                    self.assertNotIn("Now call submit_forecast", model.sent(4))      # pi's retry, not a nudge of ours
+
+    def test_overloaded_mid_call_and_in_a_row_between_turns(self):
+        # three 529s, an answer, three more: the strikes do not add up across a reply that worked
+        script = [BUSY] * 3 + self.ANSWER[:1] + [BUSY] * 3 + self.ANSWER[1:]
+        res, model = self.run_pi(script, settings=self.FAST, min_research=0, max_turns=50, withhold_final=True,
+                                 warn_missing_keys=False)
+        self.assertEqual(len(model.requests), len(script))
+        self.assertIsNone(res["fatal"])
+        self.assertEqual(sorted(res["cells"]), ["a", "b"])
+
+    def test_six_overloaded_replies_in_a_row_are_one_strike(self):
+        # pi gives up after its fourth attempt; that is one strike, and the nudge starts pi's retries afresh
+        res, model = self.run_pi([BUSY] * 6 + self.ANSWER, settings=self.FAST, min_research=0, max_turns=50,
+                                 withhold_final=True, warn_missing_keys=False)
+        self.assertEqual(len(model.requests), 6 + len(self.ANSWER))
+        self.assertIsNone(res["fatal"])
+        self.assertEqual(sorted(res["cells"]), ["a", "b"])
+
+    def test_a_provider_that_stays_overloaded_stops_the_call(self):
+        res, model = self.run_pi(self.ANSWER[:1] + [BUSY] * 40, settings=self.FAST, min_research=0, max_turns=50,
+                                 withhold_final=True, warn_missing_keys=False)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        self.assertEqual(len(model.requests), 1 + 3 * 4)      # three runs of pi's four attempts: no more
+        self.assertIn("3 replies in a row failed or were cut off", res["fatal"])
+        self.assertIn("529", res["fatal"])
+        self.assertEqual(sorted(res["cells"]), ["a"])         # what was delivered before is kept
+
+    def test_failed_replies_after_the_answer_are_not_a_failed_call(self):
+        debrief = {"tool": {"name": "submit_debrief", "description": "d",
+                            "parameters": {"type": "object", "properties": {"a": {"type": "string"}}}},
+                   "prompt": "Debrief now.", "retries": 1}
+        res, model = self.run_pi([
+            ("submit_forecast", {"forecasts": [{"k": "a", "probability": 0.1}, {"k": "b", "probability": 0.2}],
+                                 "rationale": "r"}),
+        ] + [REFUSAL] * 10, min_research=0, max_turns=50, debrief=debrief)
+        self.assertIsNone(res["fatal"])
+        self.assertFalse(os.path.exists(os.path.join(res["workdir"], "fatal.json")))
+        self.assertEqual(sorted(res["cells"]), ["a", "b"])
+        self.assertLessEqual(len(model.requests), 1 + 3)      # the debrief's own bound: two tries
 
     def test_a_failed_reply_is_not_a_turn(self):
         # max_turns=3 forces the final answer on turn 2: two refusals on the way do not bring it forward.

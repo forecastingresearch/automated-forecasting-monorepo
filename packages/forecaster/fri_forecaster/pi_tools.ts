@@ -31,9 +31,9 @@
 //   flat_context       true or {carry?: [cell fields], compact_at?: tokens}: for a
 //                      call that delivers more than a context holds (EEAI's
 //                      economy model, 2026-12-03). Once a turn is over, the
-//                      arguments of its submit_cells calls are replaced in the
-//                      conversation by a note of what was received (the cells
-//                      are on disk); and compaction is ours, without a model
+//                      arguments of its submit_cells calls become {forecasts:
+//                      []} in the conversation (each result says so, and what
+//                      was received; the cells are on disk); and compaction is ours, without a model
 //                      call: the prompt again (prompt.txt) and a ledger of what
 //                      is received and missing, plus the `carry` fields of the
 //                      received cells (a rationale, say). It runs when the
@@ -49,8 +49,9 @@
 //
 // Whatever the options, a call that cannot go on stops at once and says why in
 // fatal.json ({error, ...}; harness.run returns it as "fatal"): the context is
-// full and compaction did not mend it, or DEAD_LIMIT replies in a row failed or
-// were cut off. A reply that ends in a provider error is not counted as a turn.
+// full and compaction did not mend it, or DEAD_LIMIT replies in a row failed
+// (each after pi's own retries of it) or were cut off, while the answer is still
+// owed. A reply that ends in a provider error is not counted as a turn.
 //
 // Imports match the pi the harness is pinned to (harness.py
 // PINNED_PI_VERSION; package.json: @earendil-works/pi-coding-agent 0.99.2).
@@ -79,8 +80,8 @@ const maxTurns: number = spec.max_turns || 0;
 const debrief = spec.debrief || null;
 const flat: { carry?: string[]; compact_at?: number } | null =
   spec.flat_context ? (typeof spec.flat_context === "object" ? spec.flat_context : {}) : null;
-// Replies in a row that may fail (a provider error) or be cut off at the output
-// limit before the call is given up: each is answered with a nudge, and without
+// Replies in a row that may fail (a provider error pi's own retries did not
+// outlast) or be cut off at the output limit before the call is given up: each is answered with a nudge, and without
 // a bound a full context is nudged to the turn limit (441 times, 2026-12-03).
 const DEAD_LIMIT = 3;
 // Room kept under the context window, beyond one whole reply, for the tool
@@ -136,9 +137,11 @@ function say(text: string) {
   return { type: "custom_message" as const, customType: "forecaster", content: text, display: true };
 }
 
-// What became of each submit_cells call, by tool call id, for the note that
-// replaces its arguments (flat_context).
-const delivered = new Map<string, { accepted: number; sent: number; first?: string; last?: string }>();
+// flat_context: said in the result of every submit_cells call, whose arguments
+// become {forecasts: []} once its turn is over. The note is in the result, not
+// in the arguments: those stay within the tool's schema, which a provider may
+// hold the conversation's earlier calls to (Gemini).
+const EMPTIED = "The harness now empties this call's `forecasts` in the conversation to save room; what was accepted is saved on disk and need not be sent again.";
 
 // flat_context: the whole of a compaction. pi puts it where the conversation
 // was, so it carries the prompt (the first user message goes with the rest).
@@ -222,22 +225,19 @@ export default function (pi: ExtensionAPI) {
     name: "submit_cells", label: "submit_cells",
     description: spec.tools.submit_cells.description,
     parameters: paramsOf("submit_cells", Type.Object({ forecasts: cells })),
-    async execute(id, params: any) {
+    async execute(_id, params: any) {
       if (!unlocked()) return notYet("submit_cells");
       let n = 0;
-      const keys: string[] = [];
       for (const f of params.forecasts || []) {
         if (f && typeof f === "object" && allowed.has(keyOf(f))) {
           received.set(keyOf(f), f);
-          keys.push(keyOf(f));
           n += 1;
         }
       }
-      delivered.set(id, { accepted: n, sent: (params.forecasts || []).length, first: keys[0], last: keys[keys.length - 1] });
       appendFileSync(`${OUT}/pieces.jsonl`, JSON.stringify({ t: Date.now(), accepted: n, forecasts: params.forecasts }) + "\n");
       const miss = missing();
       const r = { accepted: n, received: received.size, of: allowed.size, missing: miss.length, missing_first: miss.slice(0, 20) };
-      return { content: [{ type: "text", text: JSON.stringify(r) }], details: r };
+      return { content: [{ type: "text", text: JSON.stringify(r) + (flat ? ` ${EMPTIED}` : "") }], details: r };
     },
   });
   const finalProps: Record<string, any> = {
@@ -328,28 +328,26 @@ export default function (pi: ExtensionAPI) {
 
   // A refused answer call carries the whole call back ("Received arguments:"
   // and the arguments, re-indented): for cells that doubles a payload the model
-  // has to send again anyway. The reasons stay; the echo goes.
+  // has to send again anyway. The reasons stay; the echo goes. Under
+  // flat_context a submit_cells call that was not run (refused, or cut off) is
+  // emptied like the others, and its result says so.
   pi.on("message_end", async (event: any) => {
     const m = event.message;
     if (m?.role !== "toolResult" || !m.isError || !submitTools.includes(m.toolName)) return;
     const text = (m.content || []).map((c: any) => (c.type === "text" ? c.text : "")).join("");
     const at = text.indexOf("\n\nReceived arguments:\n");
-    if (!text.startsWith("Validation failed") || at < 0) return;
-    return { message: { ...m, content: [{ type: "text" as const, text: `${cap(text.slice(0, at), 4000)}\n\nNothing in this call was saved. Call ${m.toolName} again with this fixed` +
-      (m.toolName === "submit_cells" ? ", in smaller pieces if it was too large." : ".") }] } };
+    const echoed = text.startsWith("Validation failed") && at >= 0;
+    const emptied = !!flat && m.toolName === "submit_cells" && !text.includes(EMPTIED);
+    if (!echoed && !emptied) return;
+    const said = echoed
+      ? `${cap(text.slice(0, at), 4000)}\n\nNothing in this call was saved. Call ${m.toolName} again with this fixed` +
+        (m.toolName === "submit_cells" ? ", in smaller pieces if it was too large." : ".")
+      : text;
+    return { message: { ...m, content: [{ type: "text" as const, text: said + (emptied ? ` ${EMPTIED}` : "") }] } };
   });
 
-  // flat_context: the note that stands for a submit_cells call's arguments.
-  function note(id: string) {
-    const d = delivered.get(id);
-    const what = !d ? "This call was not accepted (its result says why); nothing in it was saved."
-      : `${d.accepted} of the ${d.sent} cell(s) sent were accepted and saved` +
-        (d.accepted ? ` (${d.first === d.last ? d.first : `${d.first} to ${d.last}`}).` : ".");
-    return { forecasts: [], removed: `${what} The harness removed the cells from this conversation to save room.` };
-  }
-
-  // flat_context, at the end of a turn: its submit_cells arguments give way to
-  // notes, and if the conversation is near the window, it is compacted to the
+  // flat_context, at the end of a turn: its submit_cells calls are emptied (each
+  // result has said so: EMPTIED), and if the conversation is near the window, it is compacted to the
   // ledger. The provider's token counts are the measure: once a context is
   // edited pi estimates its size from characters, which reads a table of
   // numbers at a third of its tokens and reasoning at less.
@@ -360,7 +358,7 @@ export default function (pi: ExtensionAPI) {
     const content = Array.isArray(m.content) ? m.content : [];
     if (event.messageEntryId && content.some((b: any) => b.type === "toolCall" && b.name === "submit_cells")) {
       out.push({ type: "context_edit", targetId: event.messageEntryId, replacement: { content: content.map((b: any) =>
-        b.type === "toolCall" && b.name === "submit_cells" ? { ...b, arguments: note(b.id) } : b) } });
+        b.type === "toolCall" && b.name === "submit_cells" ? { ...b, arguments: { forecasts: [] } } : b) } });
     }
     const u = m.usage || {};
     const used = u.totalTokens || (u.input || 0) + (u.output || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0);
@@ -399,8 +397,12 @@ export default function (pi: ExtensionAPI) {
     // A reply the provider refused is not a turn the model took: it is bounded
     // by DEAD_LIMIT, not by max_turns.
     if (!errored) turns += 1;
-    if (errored || m.stopReason === "length") dead += 1;
-    else { dead = 0; overflow = null; }
+    // A failed reply is not struck here: pi shows every failed attempt to
+    // turn_end and only then makes its own retries (three, 2s, 4s and 8s
+    // apart), so a strike a failure would end a call on a 429 or 529 that pi
+    // was about to ride out. agent_before_settle strikes it, once pi has given up.
+    if (m.stopReason === "length") dead += 1;
+    else if (!errored) { dead = 0; overflow = null; }
     const pre = fatal ? [] : flatten(event, ctx);
     const reply = (r?: { entries?: any[]; continue?: boolean }) =>
       pre.length || r ? { entries: [...pre, ...(r?.entries || [])], ...(r?.continue ? { continue: true } : {}) } : undefined;
@@ -428,7 +430,7 @@ export default function (pi: ExtensionAPI) {
       if (!called) return reply();
       return reply({ entries: [say(`Call ${debrief.tool.name} again with what is still missing or wrong (entries you already sent are kept), fixing: ${d.problems.join("; ").slice(0, 4000)}`)], continue: true });
     }
-    if (phase === "forecast" && dead >= DEAD_LIMIT) {
+    if (phase === "forecast" && !finalDone && dead >= DEAD_LIMIT) {
       // Cut off again and again with tool calls in the reply, pi goes on by
       // itself and agent_before_settle is never asked: stop the run here.
       fail(`${dead} replies in a row failed or were cut off at the output limit` + (last.error ? `; the last error: ${cap(last.error, 300)}` : ""));
@@ -452,13 +454,19 @@ export default function (pi: ExtensionAPI) {
   // replies all failed. Then the call stops and fatal.json says why.
   pi.on("agent_before_settle", async () => {
     if (fatal || phase === "done") return;
-    if (overflow || (last.stop === "error" && OVERFLOW.test(last.error || ""))) {
-      fail(`the context is full and could not be compacted: ${overflow || cap(last.error || "", 300)}`);
-      return;
-    }
-    if (dead >= DEAD_LIMIT) {
-      fail(`${dead} replies in a row failed or were cut off at the output limit` + (last.error ? `; the last error: ${cap(last.error, 300)}` : ""));
-      return;
+    // pi's own retries are spent by now: a run that ended in an error is a strike.
+    if (last.stop === "error" || last.stop === "aborted") dead += 1;
+    // Only while the answer is still owed: after it, the debrief has its own
+    // bound (its attempts), and a call that delivered is not a failed one.
+    if (phase === "forecast" && !finalDone) {
+      if (overflow || (last.stop === "error" && OVERFLOW.test(last.error || ""))) {
+        fail(`the context is full and could not be compacted: ${overflow || cap(last.error || "", 300)}`);
+        return;
+      }
+      if (dead >= DEAD_LIMIT) {
+        fail(`${dead} replies in a row failed or were cut off at the output limit` + (last.error ? `; the last error: ${cap(last.error, 300)}` : ""));
+        return;
+      }
     }
     if (phase === "debrief") return { entries: [say(`Now call ${debrief.tool.name} with the debrief.`)], continue: true };
     if (phase !== "forecast" || finalDone || !maxTurns || turns >= limit || forcing) return;
