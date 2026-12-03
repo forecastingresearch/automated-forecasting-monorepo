@@ -299,7 +299,7 @@ def test_public_url_unreachable_unset_or_unknown_dashboard(tmp_path):
     with socket.socket() as closed:
         closed.bind(('127.0.0.1', 0))
         done, written = public_check('eeai', f'http://127.0.0.1:{closed.getsockname()[1]}/', tmp_path)
-    assert done.returncode == 1 and written == 'Public URL answered HTTP none\n'
+    assert done.returncode == 1 and written == 'Public URL answered HTTP none (curl exit 7: could not connect)\n'
     done, written = public_check('airo', '', tmp_path)
     assert done.returncode == 0 and '::warning::DASHBOARD_PUBLIC_URL_airo is not set' in done.stdout
     assert written == 'Public URL: not configured (check skipped)\n'
