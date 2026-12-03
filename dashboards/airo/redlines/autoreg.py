@@ -169,7 +169,10 @@ def list_models(provider):
     with urllib.request.urlopen(req, timeout=30) as resp:
         data = json.load(resp)
     items = data.get("data") or data.get("models") or []
-    return [(m.get("id") or m.get("name") or "").removeprefix("models/") for m in items]
+    # The id after any prefix: Google's "models/gemini-...", and a proxy's
+    # "anthropic/claude-..." (exe.dev's gateway, 2026-12-03). No provider's own
+    # ids contain a slash.
+    return [(m.get("id") or m.get("name") or "").rsplit("/", 1)[-1] for m in items]
 
 
 # ── color: OKLab distance, normal and simulated protan/deutan vision ───────

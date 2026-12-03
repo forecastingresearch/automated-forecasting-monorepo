@@ -34,6 +34,17 @@ def test_the_model_lists_can_go_through_a_proxy(monkeypatch):
     assert autoreg.models_url(providers["google"]).startswith("https://generativelanguage.googleapis.com/")
 
 
+def test_a_listed_id_loses_its_prefix(monkeypatch):
+    import io
+    reply = {"data": [{"id": "anthropic/claude-fable-5-2"}, {"id": "claude-opus-5-5"}, {"name": "models/gemini-4-neon"}]}
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "implicit")
+    monkeypatch.setattr(autoreg.urllib.request, "urlopen",
+                        lambda req, timeout: io.BytesIO(json.dumps(reply).encode()))
+    ids = autoreg.list_models(dict(autoreg.PROVIDERS)["anthropic"])
+    assert ids == ["claude-fable-5-2", "claude-opus-5-5", "gemini-4-neon"]
+    assert autoreg.match_id("Claude Fable 5.2", ids) == "claude-fable-5-2"
+
+
 def test_family_matches_the_hand_rows():
     # The one-seat rule must hold across hand and automatic rows.
     by_epoch = {m["epoch_name"]: m["family"] for m in registry.MODELS if not m.get("auto")}
