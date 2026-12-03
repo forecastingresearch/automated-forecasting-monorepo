@@ -29,11 +29,13 @@ Four stages, in order. Each one only reads what the stage before it wrote.
    network calls, no file writes, no randomness. `redlines/hydrate.py`
    and `redlines/pages.py` turn those dicts into HTML.
 
-4. **Render.** The browser. Each tracked page ships a Babel `<script
-   type="text/babel">` block that transpiles JSX in-browser — no npm build
-   step, no bundler. `window.__NAME__` globals injected at build time are
-   what the JSX reads; a name that was never injected renders as the dimmed
-   mock panel (see `redlines/hydrate.py`'s docstring).
+4. **Render.** The browser. The tracked page carries the frontend already
+   compiled (`web/demo/index.html`, built by `npm run build` from the React +
+   TypeScript source under `web/src/` and tracked, so nothing here runs Node
+   and nothing is compiled or fetched from a CDN in the browser). The
+   `window.__NAME__` globals injected at build time are what it reads, once,
+   through `web/src/data.ts`; a panel whose blob was never injected says it
+   is waiting or is not drawn.
 
 ```mermaid
 flowchart LR
@@ -54,7 +56,7 @@ flowchart LR
         H["redlines/hydrate.py\nredlines/pages.py"]
     end
     subgraph render["RENDER (browser)"]
-        P["index.html\n(in-browser Babel/JSX)"]
+        P["index.html\n(prebuilt React page)"]
     end
     A1 --> R1 --> V
     A2 --> R2 --> V
