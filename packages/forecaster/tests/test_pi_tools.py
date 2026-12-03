@@ -35,13 +35,25 @@ VALIDATOR = "def check(value, need):\n    return [f'{k}: missing' for k in need 
 
 
 REFUSAL = object()
+OVERFLOW = object()   # the provider refuses the request: the prompt no longer fits
+BUSY = object()       # the provider is overloaded (a 529): pi retries it by itself
+LIMITED = object()    # ...or rate-limits the key (a 429)
+
+
+def turn(step, *, prompt_tokens=10, completion_tokens=5, finish=None):
+    """A script step with its own token counts or finish reason ("length": cut
+    off at the output limit)."""
+    return {"step": step, "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+                                    "total_tokens": prompt_tokens + completion_tokens}, "finish": finish}
 
 
 class ScriptedModel:
     """An OpenAI chat-completions endpoint that plays a script: one tool call per
     turn, then a closing text; REFUSAL ends a turn the way a provider's refusal
-    does (pi reads it as an error). It keeps every request, so a test can read the
-    tool result pi_tools.ts returned for each call."""
+    does (pi reads it as an error), OVERFLOW the way a full context does (a 400),
+    BUSY and LIMITED the way an overloaded provider does (a 529, a 429);
+    turn(...) gives a step its own token counts or finish reason. It keeps every
+    request, so a test can read the tool result pi_tools.ts returned for each call."""
 
     def __init__(self, script):
         self.script, self.requests = list(script), []
@@ -55,6 +67,20 @@ class ScriptedModel:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 model.requests.append(body)
                 turn = model.script[len(model.requests) - 1] if len(model.requests) <= len(model.script) else "done"
+                if turn is OVERFLOW or turn is BUSY or turn is LIMITED:
+                    status, error = {
+                        OVERFLOW: (400, {"type": "invalid_request_error", "code": "context_length_exceeded",
+                                         "message": "prompt is too long: 1000010 tokens > 1000000 maximum"}),
+                        BUSY: (529, {"type": "overloaded_error", "message": "Overloaded"}),
+                        LIMITED: (429, {"type": "rate_limit_error", "message": "Rate limit exceeded, please retry"}),
+                    }[turn]
+                    out = json.dumps({"error": error}).encode()
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(out)))
+                    self.end_headers()
+                    self.wfile.write(out)
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
@@ -69,6 +95,9 @@ class ScriptedModel:
     @staticmethod
     def chunks(turn, n):
         base = {"id": f"c{n}", "object": "chat.completion.chunk", "created": 0, "model": "scripted"}
+        usage, cut = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}, None
+        if isinstance(turn, dict):
+            usage, cut, turn = turn["usage"], turn["finish"], turn["step"]
         if turn is REFUSAL:
             delta, finish = {"role": "assistant", "content": ""}, "content_filter"
         elif isinstance(turn, str):
@@ -79,8 +108,8 @@ class ScriptedModel:
                                                            "function": {"name": name, "arguments": json.dumps(args)}}]}
             finish = "tool_calls"
         yield dict(base, choices=[{"index": 0, "delta": delta, "finish_reason": None}])
-        yield dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": finish}])
-        yield dict(base, choices=[], usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15})
+        yield dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": cut or finish}])
+        yield dict(base, choices=[], usage=usage)
 
     def tools(self, n):
         """The tools declared in request n (1-based)."""
@@ -100,6 +129,11 @@ class ScriptedModel:
         """The tool result the model saw at the start of request n (1-based):
         the answer to the call it made in turn n-1."""
         return self.text(n, "tool")
+
+    def sent(self, n):
+        """Request n (1-based) as the provider got it, as one string: what the
+        conversation still holds."""
+        return json.dumps(self.requests[n - 1]["messages"])
 
     def close(self):
         self.server.shutdown()
@@ -125,14 +159,18 @@ class PiCase(unittest.TestCase):
         harness.TOOL_CLI = self.real_cli
         self.tmp.cleanup()
 
-    def run_pi(self, script, **kw):
+    def run_pi(self, script, limits=None, settings=None, **kw):
+        """`limits`: the model's contextWindow and maxTokens, as models.json gives them.
+        `settings`: pi's settings.json (its retry delays, say)."""
         model = ScriptedModel(script)
         self.addCleanup(model.close)
         agent = os.path.join(self.tmp.name, "agent")
         os.makedirs(agent, exist_ok=True)
         json.dump({"providers": {"fake": {"baseUrl": model.url, "api": "openai-completions", "apiKey": "x",
-                                          "models": [{"id": "scripted"}]}}},
+                                          "models": [dict({"id": "scripted"}, **(limits or {}))]}}},
                   open(os.path.join(agent, "models.json"), "w"))
+        if settings:
+            json.dump(settings, open(os.path.join(agent, "settings.json"), "w"))
         args = dict(model="fake/scripted", system="S", prompt="P", workdir=os.path.join(self.tmp.name, "w"),
                     cell_schema=SCHEMA, key_fields=["k"], allowed_keys=["a", "b"], tool_descriptions=DESC,
                     min_research=2, thinking="off", timeout=120,
@@ -322,6 +360,344 @@ class LoopOptionsTest(PiCase):
         self.assertEqual(model.tools(5), {"submit_debrief"})
         self.assertEqual(res["debrief"], {"result": {"a": "why a"}, "complete": True,
                                           "attempts": 2, "problems": [], "error": None})
+
+
+def events(res, kind):
+    return [e for e in map(json.loads, filter(str.strip, open(res["trace"]))) if e.get("type") == kind]
+
+
+BIG = [{"k": "a", "probability": 0.123456789}, {"k": "zzz", "probability": 0.987654321}]
+# pi compacts only a conversation longer than what it keeps (20k tokens, by its
+# estimate of four characters each): two searches this long make one.
+LONG = [("web_search", {"query": f"FINDME-{i} " + "x" * 90000}) for i in (1, 2)]
+
+
+@NEEDS_PI
+class LongDeliveryTest(PiCase):
+    """A call that delivers more than a context holds, and one that cannot go
+    on: the EEAI economy model's run of 2026-12-03 (Sonnet 5.5, 1M window).
+    Every submit_cells call stayed in the conversation, pi's compaction failed
+    (its summary call ran into its own output cap), and the nudge restarted the
+    full context 441 times, to the 500-turn limit."""
+
+    def test_delivered_cells_leave_the_conversation(self):
+        res, model = self.run_pi([
+            ("submit_cells", {"forecasts": BIG}),                                   # 1
+            ("submit_cells", {"forecasts": [{"k": "b", "probability": 0.5}]}),      # 2
+            ("submit_forecast", {"forecasts": [], "rationale": "r"}),               # 3
+            "done",
+        ], min_research=0, flat_context=True)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        # the model still reads what came of the call ...
+        self.assertEqual(json.loads(model.tool_result(2).split(" The harness")[0])["received"], 1)
+        # ... but from the next request on, a note stands where the cells were
+        for n in (2, 3, 4):
+            self.assertNotIn("0.123456789", model.sent(n))
+            self.assertIn("The harness now empties this call's `forecasts`", model.sent(n))
+        self.assertNotIn('\\"probability\\": 0.5', model.sent(3))
+        calls = [c for m in model.requests[3]["messages"] for c in m.get("tool_calls") or []]
+        # what stands in their place is within the tool's schema: a provider may check earlier calls against it
+        self.assertEqual([json.loads(c["function"]["arguments"]) for c in calls[:2]], [{"forecasts": []}] * 2)
+        self.assertEqual(json.loads(model.tool_result(2).split(" The harness")[0])["accepted"], 1)
+        self.assertEqual(json.loads(calls[2]["function"]["arguments"])["rationale"], "r")   # other calls are left alone
+        # nothing is lost: the pieces on disk are whole
+        self.assertEqual(json.loads(open(os.path.join(res["workdir"], "pieces.jsonl")).readline())["forecasts"], BIG)
+        self.assertEqual({k: c["probability"] for k, c in res["cells"].items()}, {"a": 0.123456789, "b": 0.5})
+        self.assertIsNone(res["fatal"])
+
+    def test_without_the_option_the_conversation_is_left_alone(self):
+        res, model = self.run_pi([
+            ("submit_cells", {"forecasts": BIG}),
+            ("submit_forecast", {"forecasts": [{"k": "b", "probability": 0.5}], "rationale": "r"}),
+            "done",
+        ], min_research=0)
+        self.assertIn("0.123456789", model.sent(3))
+        self.assertEqual(events(res, "entry_appended"), [])
+
+    def test_a_call_past_the_schemas_bound_is_refused_briefly(self):
+        cells = {"type": "object", "required": ["forecasts"],
+                 "properties": {"forecasts": {"type": "array", "maxItems": 2, "items": SCHEMA}}}
+        three = [{"k": "a", "probability": 0.111}, {"k": "b", "probability": 0.222}, {"k": "c", "probability": 0.333}]
+        res, model = self.run_pi([
+            ("submit_cells", {"forecasts": three}),                                 # 1: refused whole
+            ("submit_cells", {"forecasts": three[:2]}),                             # 2
+            ("submit_forecast", {"forecasts": [], "rationale": "r"}),
+            "done",
+        ], min_research=0, flat_context=True, tool_parameters={"submit_cells": cells})
+        refused = model.tool_result(2)
+        self.assertIn('Validation failed for tool "submit_cells"', refused)
+        self.assertIn("forecasts", refused)
+        self.assertIn("Nothing in this call was saved", refused)
+        self.assertIn("smaller pieces", refused)
+        self.assertNotIn("Received arguments", refused)      # pi's echo of the whole call
+        self.assertNotIn("0.333", refused)
+        self.assertNotIn("0.333", model.sent(3))             # and the refused call's cells are gone too
+        self.assertIn("The harness now empties this call's `forecasts`", refused)
+        calls = [c for m in model.requests[2]["messages"] for c in m.get("tool_calls") or []]
+        self.assertEqual(json.loads(calls[0]["function"]["arguments"]), {"forecasts": []})
+        self.assertEqual([json.loads(l)["accepted"] for l in open(os.path.join(res["workdir"], "pieces.jsonl"))], [2])
+        self.assertEqual(sorted(res["cells"]), ["a", "b"])
+
+    def test_near_the_window_the_conversation_becomes_the_ledger(self):
+        """Ours, from the provider's token counts, with no model call: the
+        prompt again, what is received and missing, and the carried fields."""
+        script = [
+            ("web_search", {"query": "FINDME-1"}),                                                    # 1
+            turn(("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2, "why": "because A"}]}),
+                 prompt_tokens=11000, completion_tokens=500),                                         # 2: past half the window
+            ("submit_cells", {"forecasts": [{"k": "b", "probability": 0.3}]}),                        # 3
+            ("submit_forecast", {"forecasts": [], "rationale": "r"}),                                 # 4
+            "done",
+        ]
+        schema = dict(SCHEMA, properties=dict(SCHEMA["properties"], why={"type": "string"}))
+        res, model = self.run_pi(script, limits={"contextWindow": 20000, "maxTokens": 2000}, min_research=0,
+                                 prompt="THE TASK", cell_schema=schema, flat_context={"carry": ["why"]})
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        self.assertEqual(len(model.requests), len(script))            # no summary call was made
+        self.assertIn("FINDME-1", model.sent(2))
+        ledger = model.sent(3)
+        self.assertNotIn("FINDME-1", ledger)                          # the conversation before is gone
+        for part in ("THE TASK", "PROGRESS (written by the harness", "Received so far: 1 of 2.",
+                     "Still missing (1): b.", "a: because A", "Research so far: 1 tool call(s)"):
+            self.assertIn(part, ledger)
+        # the turn that was under way is kept: its call (now a note) and its result
+        self.assertIn("The harness now empties this call's `forecasts`", ledger)
+        self.assertEqual(json.loads(model.tool_result(3).split(" The harness")[0])["missing_first"], ["b"])
+        made = [e["entry"] for e in events(res, "entry_appended") if e["entry"]["type"] == "compaction"]
+        self.assertEqual(len(made), 1)
+        self.assertEqual((made[0]["details"]["tokens"], made[0]["fromHook"]), (11500, True))
+        self.assertEqual(events(res, "compaction_start"), [])         # pi's own compaction never ran
+        self.assertEqual({k: c["probability"] for k, c in res["cells"].items()}, {"a": 0.2, "b": 0.3})
+
+    def test_pis_own_compaction_gets_the_ledger_not_a_summary_call(self):
+        # 16,384 tokens under the window pi compacts by itself: a research turn here, so no edit of ours.
+        script = [
+            LONG[0],                                                                                  # 1
+            turn(LONG[1], prompt_tokens=190000),                                                      # 2
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}]}),                        # 3
+            ("submit_forecast", {"forecasts": [{"k": "b", "probability": 0.3}], "rationale": "r"}),   # 4
+            "done",
+        ]
+        res, model = self.run_pi(script, limits={"contextWindow": 200000, "maxTokens": 2000}, min_research=0,
+                                 prompt="THE TASK", flat_context={"compact_at": 10 ** 9})
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        self.assertEqual(len(model.requests), len(script))            # no summary call
+        ends = events(res, "compaction_end")
+        self.assertEqual([(e["reason"], e.get("errorMessage"), bool(e.get("result"))) for e in ends],
+                         [("threshold", None, True)])
+        self.assertIn("FINDME-1", model.sent(2))
+        self.assertNotIn("FINDME-1", model.sent(3))
+        self.assertIn("PROGRESS (written by the harness", model.sent(3))
+        self.assertIn("THE TASK", model.sent(3))
+        self.assertIn("Research so far: 2 tool call(s)", model.sent(3))
+        self.assertEqual(sorted(res["cells"]), ["a", "b"])
+
+    def test_a_full_context_stops_the_call_at_once(self):
+        """2026-12-03: 203 "prompt is too long" refusals in a row, each nudged."""
+        res, model = self.run_pi(LONG + [
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}]}),
+        ] + [OVERFLOW] * 12, min_research=0, max_turns=50, withhold_final=True, warn_missing_keys=False)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        # the refusal, pi's summary call (refused as well), one try from the ledger alone: not 50 turns
+        self.assertEqual(len(model.requests), 3 + 3)
+        self.assertEqual([bool(e.get("result")) for e in events(res, "compaction_end")], [False, False])
+        self.assertIn("the context is full and could not be compacted", res["fatal"])
+        self.assertEqual(res["usage"]["fatal"], res["fatal"])
+        self.assertIn("prompt is too long", res["usage"]["api_error"])
+        fatal = json.load(open(os.path.join(res["workdir"], "fatal.json")))
+        self.assertEqual((fatal["received"], fatal["of"], fatal["last_stop"]), (1, 2, "error"))
+        self.assertEqual(sorted(res["cells"]), ["a"])     # what was delivered before is kept
+        self.assertNotIn("Now call submit_forecast", model.sent(len(model.requests)))
+
+    def test_any_call_whose_context_pi_cannot_compact_goes_on_from_the_ledger(self):
+        """Without flat_context too (AIRO, RSI, LEAP, ForecastBench): pi's summary call is tried, and when it
+        fails the harness compacts to the ledger, once, in place of stopping."""
+        script = LONG + [
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}]}),                        # 3
+            OVERFLOW,                                                                                 # 4: the reply
+            OVERFLOW,                                                                                 # 5: pi's summary call
+            ("submit_forecast", {"forecasts": [{"k": "b", "probability": 0.3}], "rationale": "r"}),   # 6: from the ledger
+            "done",
+        ]
+        for loop in ({"max_turns": 50, "withhold_final": True, "warn_missing_keys": False}, {}):
+            with self.subTest(loop=sorted(loop)):
+                res, model = self.run_pi(script, min_research=0, prompt="THE TASK", **loop)
+                self.assertEqual(len(model.requests), len(script))
+                self.assertIsNone(res["fatal"])
+                self.assertEqual(len(model.requests[5]["messages"]), 2)
+                for part in ("THE TASK", "PROGRESS (written by the harness", "Received so far: 1 of 2.", "Still missing (1): b."):
+                    self.assertIn(part, model.sent(6))
+                self.assertNotIn("FINDME-1", model.sent(6))
+                self.assertIn("0.2", model.sent(4))              # nothing was pruned before: flat_context is off
+                self.assertEqual(sorted(res["cells"]), ["a", "b"])
+
+    def test_pis_failed_threshold_compaction_is_made_good_at_the_next_turn(self):
+        """2026-12-03, turn 57: pi's summary hit its own output cap, and nothing compacted until the context was full."""
+        script = [
+            LONG[0],                                                                                  # 1
+            turn(LONG[1], prompt_tokens=190000),                                                      # 2: past pi's threshold
+            OVERFLOW,                                                                                 # 3: pi's summary call fails
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}]}),                        # 4
+            ("submit_forecast", {"forecasts": [{"k": "b", "probability": 0.3}], "rationale": "r"}),   # 5: from the ledger
+            "done",
+        ]
+        res, model = self.run_pi(script, limits={"contextWindow": 200000, "maxTokens": 2000}, min_research=0,
+                                 max_turns=50, withhold_final=True, warn_missing_keys=False, prompt="THE TASK")
+        self.assertEqual(len(model.requests), len(script))
+        self.assertIsNone(res["fatal"])
+        self.assertIn("FINDME-1", model.sent(4))
+        self.assertNotIn("FINDME-1", model.sent(5))
+        self.assertIn("Received so far: 1 of 2.", model.sent(5))
+        self.assertEqual([(e["reason"], bool(e.get("result"))) for e in events(res, "compaction_end")], [("threshold", False)])
+        self.assertEqual(sorted(res["cells"]), ["a", "b"])
+
+    def test_the_result_says_what_limits_pi_gave_the_model(self):
+        """A model that a models.json defines without contextWindow and maxTokens runs at 128,000 and 16,384."""
+        answer = [("submit_forecast", {"forecasts": [{"k": "a", "probability": 0.2}], "rationale": "r"}), "done"]
+        res, _ = self.run_pi(answer, min_research=0)                  # the test's own entry gives no limits
+        self.assertEqual((res["usage"]["model_limits"]["context_window"], res["usage"]["model_limits"]["max_tokens"]),
+                         harness.PI_FALLBACK_LIMITS)
+        self.assertTrue(res["usage"]["limits_fallback"])
+        res, _ = self.run_pi(answer, limits={"contextWindow": 1000000, "maxTokens": 128000, "reasoning": True}, min_research=0)
+        self.assertEqual(res["usage"]["model_limits"], {"provider": "fake", "id": "scripted", "api": "openai-completions",
+                                                        "context_window": 1000000, "max_tokens": 128000, "reasoning": True})
+        self.assertFalse(res["usage"]["limits_fallback"])
+
+    def test_a_full_context_is_mended_once_by_the_ledger(self):
+        script = LONG + [
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}]}),                        # 3
+            OVERFLOW,                                                                                 # 4: pi compacts (the ledger), retries
+            ("submit_forecast", {"forecasts": [{"k": "b", "probability": 0.3}], "rationale": "r"}),   # 5
+            "done",
+        ]
+        res, model = self.run_pi(script, min_research=0, max_turns=50, withhold_final=True, warn_missing_keys=False,
+                                 prompt="THE TASK", flat_context=True)
+        self.assertEqual(len(model.requests), len(script))
+        self.assertIsNone(res["fatal"])
+        self.assertIn("FINDME-1", model.sent(4))
+        self.assertNotIn("FINDME-1", model.sent(5))
+        self.assertIn("Received so far: 1 of 2.", model.sent(5))
+        self.assertEqual([(e["reason"], bool(e.get("result"))) for e in events(res, "compaction_end")], [("overflow", True)])
+        self.assertEqual(sorted(res["cells"]), ["a", "b"])
+
+    def test_a_context_the_ledger_cannot_mend_stops_the_call(self):
+        res, model = self.run_pi(LONG + [
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}]}),
+            OVERFLOW, OVERFLOW, OVERFLOW, OVERFLOW, OVERFLOW, OVERFLOW,
+        ], min_research=0, max_turns=50, withhold_final=True, warn_missing_keys=False, flat_context=True)
+        # the refusal, the retry after pi's compaction, one more with nothing kept but the ledger: no more
+        self.assertEqual(len(model.requests), 6)
+        self.assertEqual([bool(e.get("result")) for e in events(res, "compaction_end")], [True, False, False])
+        self.assertEqual(len(model.requests[5]["messages"]), 2)       # the system prompt and the ledger
+        self.assertIn("the context is full and could not be compacted", res["fatal"])
+        self.assertEqual(sorted(res["cells"]), ["a"])
+
+    def test_replies_failing_in_a_row_stop_the_call(self):
+        res, model = self.run_pi([("web_search", {"query": "q"})] + [REFUSAL] * 10,
+                                 min_research=0, max_turns=50, withhold_final=True, warn_missing_keys=False)
+        self.assertEqual(len(model.requests), 4)          # three refusals, two nudges between them
+        self.assertIn("3 replies in a row failed or were cut off", res["fatal"])
+        self.assertEqual(json.load(open(os.path.join(res["workdir"], "fatal.json")))["turns"], 1)
+
+    def test_calls_cut_off_in_a_row_stop_the_call(self):
+        # Cut off inside a tool call, pi answers the call itself ("was not executed") and goes on: no nudge is asked for.
+        cut = turn(("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}]}), completion_tokens=2000, finish="length")
+        res, model = self.run_pi([cut] * 10, limits={"contextWindow": 200000, "maxTokens": 2000}, min_research=0,
+                                 max_turns=50, withhold_final=True, warn_missing_keys=False, flat_context=True)
+        self.assertIn("was not executed: the response hit the output token limit", model.tool_result(2))
+        self.assertLessEqual(len(model.requests), 4)      # three cut off, and at most the reply to the last
+        self.assertIn("3 replies in a row failed or were cut off", res["fatal"])
+        self.assertEqual(res["cells"], {})
+        self.assertNotIn("0.2", model.sent(3))            # the cut-off calls' cells do not pile up either
+
+    # pi shows every failed attempt to turn_end, then retries by itself: three times, 2s, 4s and 8s apart
+    # (20, 40 and 80 ms here). A strike per failure ended a call on the third 529 in a row, before pi's last retry.
+    FAST = {"retry": {"baseDelayMs": 20}}
+    ANSWER = [("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}]}),
+              ("submit_forecast", {"forecasts": [{"k": "b", "probability": 0.3}], "rationale": "r"}),
+              "done"]
+
+    def test_an_overloaded_provider_is_ridden_out_by_pis_own_retries(self):
+        for busy in (BUSY, LIMITED):
+            for loop in ({"max_turns": 50, "withhold_final": True, "warn_missing_keys": False},   # AIRO, EEAI, RSI
+                         {}):                                                                       # ForecastBench
+                with self.subTest(status=529 if busy is BUSY else 429, loop=sorted(loop)):
+                    res, model = self.run_pi([busy] * 3 + self.ANSWER, settings=self.FAST, min_research=0, **loop)
+                    self.assertEqual(len(model.requests), 3 + len(self.ANSWER))
+                    self.assertIsNone(res["fatal"])
+                    self.assertFalse(os.path.exists(os.path.join(res["workdir"], "fatal.json")))
+                    self.assertEqual(sorted(res["cells"]), ["a", "b"])
+                    self.assertNotIn("Now call submit_forecast", model.sent(4))      # pi's retry, not a nudge of ours
+
+    def test_overloaded_mid_call_and_in_a_row_between_turns(self):
+        # three 529s, an answer, three more: the strikes do not add up across a reply that worked
+        script = [BUSY] * 3 + self.ANSWER[:1] + [BUSY] * 3 + self.ANSWER[1:]
+        res, model = self.run_pi(script, settings=self.FAST, min_research=0, max_turns=50, withhold_final=True,
+                                 warn_missing_keys=False)
+        self.assertEqual(len(model.requests), len(script))
+        self.assertIsNone(res["fatal"])
+        self.assertEqual(sorted(res["cells"]), ["a", "b"])
+
+    def test_six_overloaded_replies_in_a_row_are_one_strike(self):
+        # pi gives up after its fourth attempt; that is one strike, and the nudge starts pi's retries afresh
+        res, model = self.run_pi([BUSY] * 6 + self.ANSWER, settings=self.FAST, min_research=0, max_turns=50,
+                                 withhold_final=True, warn_missing_keys=False)
+        self.assertEqual(len(model.requests), 6 + len(self.ANSWER))
+        self.assertIsNone(res["fatal"])
+        self.assertEqual(sorted(res["cells"]), ["a", "b"])
+
+    def test_a_provider_that_stays_overloaded_stops_the_call(self):
+        res, model = self.run_pi(self.ANSWER[:1] + [BUSY] * 40, settings=self.FAST, min_research=0, max_turns=50,
+                                 withhold_final=True, warn_missing_keys=False)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        self.assertEqual(len(model.requests), 1 + 3 * 4)      # three runs of pi's four attempts: no more
+        self.assertIn("3 replies in a row failed or were cut off", res["fatal"])
+        self.assertIn("529", res["fatal"])
+        self.assertEqual(sorted(res["cells"]), ["a"])         # what was delivered before is kept
+
+    def test_failed_replies_after_the_answer_are_not_a_failed_call(self):
+        debrief = {"tool": {"name": "submit_debrief", "description": "d",
+                            "parameters": {"type": "object", "properties": {"a": {"type": "string"}}}},
+                   "prompt": "Debrief now.", "retries": 1}
+        res, model = self.run_pi([
+            ("submit_forecast", {"forecasts": [{"k": "a", "probability": 0.1}, {"k": "b", "probability": 0.2}],
+                                 "rationale": "r"}),
+        ] + [REFUSAL] * 10, min_research=0, max_turns=50, debrief=debrief)
+        self.assertIsNone(res["fatal"])
+        self.assertFalse(os.path.exists(os.path.join(res["workdir"], "fatal.json")))
+        self.assertEqual(sorted(res["cells"]), ["a", "b"])
+        self.assertLessEqual(len(model.requests), 1 + 3)      # the debrief's own bound: two tries
+
+    def test_a_failed_reply_is_not_a_turn(self):
+        # max_turns=3 forces the final answer on turn 2: two refusals on the way do not bring it forward.
+        res, model = self.run_pi([
+            REFUSAL,                                                                                  # 1
+            ("web_search", {"query": "q"}),                                                           # 2: turn 1
+            REFUSAL,                                                                                  # 3
+            ("submit_forecast", {"forecasts": [{"k": "a", "probability": 0.2}], "rationale": "r"}),   # 4: turn 2
+            "done",
+        ], min_research=0, max_turns=3, withhold_final=True, warn_missing_keys=False)
+        self.assertIsNone(res["fatal"])
+        self.assertIn("web_search", model.tools(4))       # not yet down to submit_forecast alone
+        self.assertEqual(sorted(res["cells"]), ["a"])
+
+    def test_a_reply_cut_at_the_output_limit_is_asked_for_smaller_pieces(self):
+        """2026-12-03, the retry: one reply of 128,000 tokens, all reasoning.
+        Asked for the final answer, the model gave up 609 components."""
+        res, model = self.run_pi([
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}]}),                        # 1
+            turn("so far so", completion_tokens=2000, finish="length"),                               # 2: the cap itself
+            ("submit_cells", {"forecasts": [{"k": "b", "probability": 0.3}]}),                        # 3
+            ("submit_forecast", {"forecasts": [], "rationale": "r"}),
+            "done",
+        ], limits={"contextWindow": 200000, "maxTokens": 2000}, min_research=0, max_turns=50, withhold_final=True,
+            warn_missing_keys=False)
+        nudge = model.last_user(3)
+        self.assertTrue(nudge.startswith("Your last reply was cut off at the output limit"), nudge)
+        self.assertIn("call submit_cells with fewer cells per call (1 still missing)", nudge)
+        self.assertNotIn("Now call submit_forecast", nudge)
+        self.assertIsNone(res["fatal"])
+        self.assertEqual(sorted(res["cells"]), ["a", "b"])
 
 
 @NEEDS_PI
