@@ -10,7 +10,7 @@ Grouping is by DATE, not run_id — a day's forecasts were appended in several
 batches (the starter set, then the ladder), but they are one "as of" reading.
 
 Feeds the Timeline panel, the lead of index.html's Forecasts tab
-(web/demo/19-live-timeline.jsx; a standalone timeline.html until
+(web/src/Timeline.tsx; a standalone timeline.html until
 2026-09-08): risk-category rail, horizon toggle, a dot per model per date
 and the ensemble median over time.
 

@@ -16,28 +16,6 @@
     "RATIONALES"
   ],
   "chunks": [
-    "00-head.html",
-    "01-shell-open.html",
-    "../shared/tooltips.jsx",
-    "10-mock-graph1.jsx",
-    "15-graph3-graph4-mock.jsx",
-    "19-live-timeline.jsx",
-    "20-live-graph1.jsx",
-    "30-live-graph2.jsx",
-    "40-graph3-graph4-charts.jsx",
-    "44-observational-extension.js",
-    "45-conditional-benches.jsx",
-    "50-live-databank.jsx",
-    "60-atoms.jsx",
-    "65-rationales.jsx",
-    "../shared/responsive.jsx",
-    "../shared/question-rail.jsx",
-    "70-modal.jsx",
-    "75-conditional.jsx",
-    "77-capability.jsx",
-    "78-axes.jsx",
-    "79-faq.jsx",
-    "80-app.jsx",
-    "90-shell-close.html"
+    "index.html"
   ]
 }

@@ -25,7 +25,7 @@ re-run without the original repositories.
 | Headline | ρ = +0.78 vs ECI over 32 models; the frontier sits at +0.84–0.88 against a noise ceiling of 0.94 | ρ = +0.68 vs ECI (p = 0.0003, n = 23); no gradient without the intervention (ρ = +0.27) |
 | Where | `code/observational/`, `data/observational/`, `results/observational/` | `archive/causal/`, `data/causal/` |
 | View | `redlines/views/observational.py` → `results/observational_data.json` | `redlines/views/causal.py` → `results/causal_data.json` |
-| Page | `web/demo/45-conditional-benches.jsx` (`ObservationalPanel`, `CausalPanel`) | same |
+| Page | `web/src/Benches.tsx` (`ObservationalPanel`, `CausalPanel`) | same |
 
 ## One roster, one ECI vintage
 

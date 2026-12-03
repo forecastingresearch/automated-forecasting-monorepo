@@ -5,7 +5,9 @@
  "properties": {
   "runs": {
    "type": "array",
-   "items": {}
+   "items": {
+    "type": "string"
+   }
   },
   "instrumentInfo": {
    "type": "object",
@@ -18,7 +20,9 @@
     },
     "runDate": {
      "anyOf": [
-      {},
+      {
+       "type": "string"
+      },
       {
        "type": "null"
       }
@@ -26,7 +30,32 @@
     },
     "countingWindows": {
      "type": "object",
-     "additionalProperties": {}
+     "additionalProperties": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "start": {
+         "type": "string"
+        },
+        "end": {
+         "type": "string"
+        },
+        "timezone": {
+         "type": "string"
+        },
+        "harm_years": {
+         "type": "number"
+        }
+       },
+       "required": [
+        "start",
+        "end",
+        "timezone",
+        "harm_years"
+       ]
+      }
+     }
     }
    },
    "required": [
@@ -38,7 +67,9 @@
   },
   "latest": {
    "anyOf": [
-    {},
+    {
+     "type": "string"
+    },
     {
      "type": "null"
     }
@@ -49,7 +80,21 @@
   },
   "models": {
    "type": "array",
-   "items": {}
+   "items": {
+    "type": "object",
+    "properties": {
+     "label": {
+      "type": "string"
+     },
+     "color": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "label",
+     "color"
+    ]
+   }
   },
   "categories": {
    "type": "array",
@@ -82,7 +127,9 @@
    "properties": {
     "with": {
      "type": "array",
-     "items": {}
+     "items": {
+      "type": "string"
+     }
     },
     "without": {
      "type": "array",
@@ -168,11 +215,20 @@
       "type": "string"
      },
      "color": {
-      "type": "string"
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "severity": {
       "anyOf": [
-       {},
+       {
+        "type": "string"
+       },
        {
         "type": "null"
        }
@@ -180,7 +236,9 @@
      },
      "severityShort": {
       "anyOf": [
-       {},
+       {
+        "type": "string"
+       },
        {
         "type": "null"
        }
@@ -197,7 +255,12 @@
      },
      "details": {
       "anyOf": [
-       {},
+       {
+        "type": "object",
+        "additionalProperties": {
+         "type": "string"
+        }
+       },
        {
         "type": "null"
        }
@@ -205,38 +268,154 @@
      },
      "horizons": {
       "type": "array",
-      "items": {}
+      "items": {
+       "type": "string"
+      }
      },
      "horizonLabels": {
       "type": "object",
-      "additionalProperties": {}
+      "additionalProperties": {
+       "type": "string"
+      }
      },
      "resolvesOn": {
       "type": "object",
-      "additionalProperties": {}
+      "additionalProperties": {
+       "type": "string"
+      }
      },
      "series": {
       "type": "array",
-      "items": {}
+      "items": {
+       "type": "object",
+       "properties": {
+        "label": {
+         "type": "string"
+        },
+        "color": {
+         "type": "string"
+        },
+        "ps": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "number"
+         }
+        },
+        "draws": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "array",
+          "items": {
+           "type": "number"
+          }
+         }
+        },
+        "ci": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "array",
+          "items": {
+           "type": "number"
+          }
+         }
+        },
+        "ciOr": {
+         "type": "object",
+         "additionalProperties": {
+          "anyOf": [
+           {
+            "type": "array",
+            "items": {
+             "type": "number"
+            }
+           },
+           {
+            "type": "null"
+           }
+          ]
+         }
+        },
+        "ciRatio": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "array",
+          "items": {
+           "type": "number"
+          }
+         }
+        },
+        "topShare": {
+         "type": "number"
+        },
+        "repaired": {
+         "type": "number"
+        }
+       },
+       "required": [
+        "label",
+        "color",
+        "ps",
+        "draws",
+        "ci"
+       ]
+      }
      },
      "declined": {
       "type": "array",
-      "items": {}
+      "items": {
+       "type": "string"
+      }
      },
      "median": {
       "type": "object",
-      "additionalProperties": {}
+      "additionalProperties": {
+       "type": "number"
+      }
      },
      "ci": {
       "type": "object",
-      "additionalProperties": {}
+      "additionalProperties": {
+       "type": "array",
+       "items": {
+        "type": "number"
+       }
+      }
      },
      "replicates": {
       "type": "number"
      },
      "human": {
       "type": "array",
-      "items": {}
+      "items": {
+       "type": "object",
+       "properties": {
+        "panel": {
+         "type": "string"
+        },
+        "group": {
+         "type": "string"
+        },
+        "date": {
+         "type": "string"
+        },
+        "color": {
+         "type": "string"
+        },
+        "ps": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "number"
+         }
+        }
+       },
+       "required": [
+        "panel",
+        "group",
+        "date",
+        "color",
+        "ps"
+       ]
+      }
      }
     },
     "required": [

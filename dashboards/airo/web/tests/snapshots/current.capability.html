@@ -1,0 +1,452 @@
+<header style="margin-bottom: 20px; display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; flex-wrap: wrap;">
+<div style="min-width: 0px; flex: 1 1 520px;">
+<a href="https://forecastingresearch.org" title="Forecasting Research Institute">
+<img class="brand-logo" src="web/img/fri-logo.svg" alt="Forecasting Research Institute" width="231" height="37">
+</a>
+<h1 style="margin-top: 8px; margin-bottom: 6px;">AIRO (Automated AI Risk Outlook)</h1>
+<p style="color: var(--ink-soft); max-width: 760px; margin: 0px 0px 10px;">Tracking the probability of catastrophic events at multiple horizons, as forecast by an ensemble of frontier LLMs. (Human panels are shown alongside when available.)</p>
+<div style="font-size: 13.5px; color: var(--ink-soft);">
+<button class="linkbtn">Definitions &amp; methodology →</button>
+</div>
+</div>
+<div style="flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 6px;">
+<a href="redlines-data.zip" download="airo-data.zip" title="everything: forecasts.csv, rationales.csv, the raw logs with every search and page read, the questions and conditions, a README" style="display: inline-flex; align-items: center; background: var(--ink); color: white; text-decoration: none; border-radius: 12px; padding: 11px 18px; margin-top: 6px; box-shadow: var(--shadow); font-size: 15.5px; font-weight: 700; letter-spacing: 0.01em;">⤓ Download forecasts</a>
+</div>
+</header>
+<div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; font-size: 13px; color: var(--ink-soft);">
+<span style="background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: 999px; color: var(--warn-ink); font-weight: 700; letter-spacing: 0.04em; padding: 3px 8px;">BETA!</span>
+<span>This dashboard is under active development.</span>
+</div>
+<div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 20px;">
+<div class="ui-toggle">
+<button type="button" aria-pressed="false">Forecasts</button>
+<button type="button" aria-pressed="true">Capability</button>
+<button type="button" aria-pressed="false">Policy levers</button>
+<button type="button" aria-pressed="false">FAQ</button>
+</div>
+<a href="https://forecastingresearch.org/pdf/airo-working-paper.pdf" target="_blank" rel="noopener" style="display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0px 16px; border: 1px solid var(--line); border-radius: 12px; color: var(--ink); text-decoration: none; font-weight: 600;">Whitepaper</a>
+</div>
+<div class="ui-panel" style="padding: 16px 22px; margin-bottom: 18px;">
+<h2 style="font-size: 22px; margin-top: 0px; margin-bottom: 6px;">How does the forecast depend on the pace of AI progress?</h2>
+<p style="color: var(--ink-soft); font-size: 13.5px; max-width: 820px; margin: 0px;">Models' forecasts of frontier <a href="https://epoch.ai/benchmarks/eci" target="_blank" rel="noopener" style="color: var(--link);">Epoch Capabilities Index</a>, along with risks conditional on those ECI scores.</p>
+</div>
+<div class="ui-panel" style="padding: 18px 22px; margin-bottom: 18px;">
+<div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap;">
+<div style="min-width: 0px;">
+<h2 style="font-size: 22px; margin-top: 0px;">How models forecast frontier capability</h2>
+</div>
+</div>
+<div style="margin-top: 14px;">
+<div style="position: relative; min-width: 0px;">
+<svg viewBox="0 0 900 360" style="width: 100%; height: auto; display: block;">
+<g>
+<line x1="60" x2="876" y1="328" y2="328" stroke="var(--line-soft)">
+</line>
+<text x="52" y="332" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">120</text>
+</g>
+<g>
+<line x1="60" x2="876" y1="289.25" y2="289.25" stroke="var(--line-soft)">
+</line>
+<text x="52" y="293.25" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">130</text>
+</g>
+<g>
+<line x1="60" x2="876" y1="250.5" y2="250.5" stroke="var(--line-soft)">
+</line>
+<text x="52" y="254.5" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">140</text>
+</g>
+<g>
+<line x1="60" x2="876" y1="211.75" y2="211.75" stroke="var(--line-soft)">
+</line>
+<text x="52" y="215.75" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">150</text>
+</g>
+<g>
+<line x1="60" x2="876" y1="173" y2="173" stroke="var(--line-soft)">
+</line>
+<text x="52" y="177" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">160</text>
+</g>
+<g>
+<line x1="60" x2="876" y1="134.25" y2="134.25" stroke="var(--line-soft)">
+</line>
+<text x="52" y="138.25" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">170</text>
+</g>
+<g>
+<line x1="60" x2="876" y1="95.5" y2="95.5" stroke="var(--line-soft)">
+</line>
+<text x="52" y="99.5" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">180</text>
+</g>
+<g>
+<line x1="60" x2="876" y1="56.75" y2="56.75" stroke="var(--line-soft)">
+</line>
+<text x="52" y="60.75" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">190</text>
+</g>
+<g>
+<line x1="60" x2="876" y1="18" y2="18" stroke="var(--line-soft)">
+</line>
+<text x="52" y="22" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">200</text>
+</g>
+<text transform="translate(12, 173) rotate(-90)" text-anchor="middle" font-size="11" fill="var(--ink-soft)">Epoch Capabilities Index</text>
+<text x="60" y="344" text-anchor="middle" font-size="11" fill="var(--ink-faint)" class="mono">2023</text>
+<text x="228.3663086489542" y="344" text-anchor="middle" font-size="11" fill="var(--ink-faint)" class="mono">2024</text>
+<text x="397.1938948558508" y="344" text-anchor="middle" font-size="11" fill="var(--ink-faint)" class="mono">2025</text>
+<text x="565.5602035048049" y="344" text-anchor="middle" font-size="11" fill="var(--ink-faint)" class="mono">2026</text>
+<text x="733.9265121537592" y="344" text-anchor="middle" font-size="11" fill="var(--ink-faint)" class="mono">2027</text>
+<g>
+<line x1="681.8021481062748" x2="681.8021481062748" y1="18" y2="328" stroke="var(--ink-faint)" stroke-dasharray="2 3" opacity="0.6">
+</line>
+<text x="685.8021481062748" y="28" font-size="10.5" fill="var(--ink-faint)">forecast date</text>
+</g>
+<path d="M678.5732052006783,142.77499999999995L691.4889768230639,136.575L705.7885811192764,129.21249999999998L719.6269078575466,121.85000000000005L733.9265121537592,114.48750000000001L748.2261164499718,106.73750000000004L761.1418880723572,99.76249999999997L775.4414923685698,92.01249999999997L789.27981910684,84.64999999999995L803.5794234030526,76.89999999999995L817.4177501413228,69.53750000000004L831.7173544375353,61.78750000000003L846.0169587337479,54.03750000000006L859.8552854720181,46.28750000000005L874.1548897682306,38.92500000000004L874.1548897682306,93.17500000000001L859.8552854720181,97.05000000000004L846.0169587337479,100.92500000000003L831.7173544375353,104.41250000000005L817.4177501413228,108.28750000000004L803.5794234030526,111.77499999999996L789.27981910684,115.64999999999995L775.4414923685698,119.13749999999997L761.1418880723572,123.01249999999996L748.2261164499718,126.5L733.9265121537592,130.375L719.6269078575466,134.25L705.7885811192764,137.7375L691.4889768230639,142L678.5732052006783,146.64999999999995Z" fill="var(--ink-faint)" opacity="0.12">
+</path>
+<path d="M678.5732052006783,144.71249999999995L691.4889768230639,139.28750000000002L705.7885811192764,134.25L719.6269078575466,128.825L733.9265121537592,123.78750000000005L748.2261164499718,118.36250000000003L761.1418880723572,113.32499999999996L775.4414923685698,107.89999999999995L789.27981910684,102.86250000000001L803.5794234030526,97.4375L817.4177501413228,92.39999999999996L831.7173544375353,86.97500000000005L846.0169587337479,81.55000000000003L859.8552854720181,76.51249999999999L874.1548897682306,71.08749999999998" fill="none" stroke="var(--ink-faint)" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.8">
+</path>
+<text x="870.1548897682306" y="65.08749999999998" text-anchor="end" font-size="10.5" fill="var(--ink-faint)">ECI trend, median</text>
+<path d="M93.21198417184851,305.1375L239.43697003957038,305.1375L239.43697003957038,302.8125L255.5816845675523,302.8125L255.5816845675523,301.2625L274.0327868852459,301.2625L274.0327868852459,300.09999999999997L289.7162238552855,300.09999999999997L289.7162238552855,293.125L307.24477105709445,293.125L307.24477105709445,289.25L345.992085924251,289.25L345.992085924251,270.65L345.992085924251,270.65L345.992085924251,266.775L390.27473148671567,266.775L390.27473148671567,243.1375L438.2475975127191,243.1375L438.2475975127191,234.22500000000005L445.6280384397965,234.22500000000005L445.6280384397965,228.8L445.6280384397965,228.8L445.6280384397965,223.7625L470.9983041266252,223.7625L470.9983041266252,221.825L497.75240248728096,221.825L497.75240248728096,211.75L525.8903335217638,211.75L525.8903335217638,210.58749999999995L545.263990955342,210.58749999999995L545.263990955342,200.51249999999996L555.8733747880158,200.51249999999996L555.8733747880158,198.1875L555.8733747880158,198.1875L555.8733747880158,190.82499999999996L581.704918032787,190.82499999999996L581.704918032787,185.39999999999995L594.6206896551724,185.39999999999995L594.6206896551724,185.0125L594.6206896551724,185.0125L594.6206896551724,176.48750000000004L617.223289994347,176.48750000000004L617.223289994347,176.10000000000005L617.223289994347,176.10000000000005L617.223289994347,163.7L659.6608253250423,163.7L659.6608253250423,161.76249999999996L677.6506500847937,161.76249999999996L677.6506500847937,154.39999999999995L678.5732052006783,154.39999999999995L678.5732052006783,147.8125L687.3374788015828,147.8125L687.3374788015828,144.71249999999995L691.4889768230639,144.71249999999995" fill="none" stroke="var(--ink)" stroke-width="2" stroke-linejoin="round">
+</path>
+<circle cx="93.21198417184851" cy="305.1375" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="239.43697003957038" cy="302.8125" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="255.5816845675523" cy="301.2625" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="274.0327868852459" cy="300.09999999999997" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="289.7162238552855" cy="293.125" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="307.24477105709445" cy="289.25" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="345.992085924251" cy="270.65" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="345.992085924251" cy="266.775" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="390.27473148671567" cy="243.1375" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="438.2475975127191" cy="234.22500000000005" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="445.6280384397965" cy="228.8" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="445.6280384397965" cy="223.7625" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="470.9983041266252" cy="221.825" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="497.75240248728096" cy="211.75" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="525.8903335217638" cy="210.58749999999995" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="545.263990955342" cy="200.51249999999996" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="555.8733747880158" cy="198.1875" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="555.8733747880158" cy="190.82499999999996" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="581.704918032787" cy="185.39999999999995" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="594.6206896551724" cy="185.0125" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="594.6206896551724" cy="176.48750000000004" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="617.223289994347" cy="176.10000000000005" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="617.223289994347" cy="163.7" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="659.6608253250423" cy="161.76249999999996" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="677.6506500847937" cy="154.39999999999995" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="678.5732052006783" cy="147.8125" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<circle cx="687.3374788015828" cy="144.71249999999995" r="3.5" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.5" style="cursor: default;">
+</circle>
+<g data-eci-forecast="airo" opacity="1" tabindex="0" role="button" aria-label="AIRO ensemble, forecast made Sep 10, 2026" style="cursor: pointer;">
+<rect x="752.2933860938383" y="67.25000000000001" width="26" height="83.62499999999999" fill="transparent">
+</rect>
+<g stroke="var(--ink)" stroke-opacity="0.75" stroke-width="1.5">
+<line x1="765.2933860938383" x2="765.2933860938383" y1="72.25000000000001" y2="97.4375">
+</line>
+<line x1="765.2933860938383" x2="765.2933860938383" y1="134.25" y2="145.875">
+</line>
+<line x1="760.4933860938384" x2="770.0933860938383" y1="72.25000000000001" y2="72.25000000000001">
+</line>
+<line x1="760.4933860938384" x2="770.0933860938383" y1="145.875" y2="145.875">
+</line>
+</g>
+<rect x="757.2933860938383" y="97.4375" width="16" height="36.8125" rx="2" fill="var(--ink)" fill-opacity="0.14" stroke="var(--ink)" stroke-opacity="0.75" stroke-width="1.5">
+</rect>
+<line x1="757.2933860938383" x2="773.2933860938383" y1="114.875" y2="114.875" stroke="var(--ink)" stroke-width="2.5">
+</line>
+</g>
+<g data-eci-forecast="leap" tabindex="0" role="img" aria-label="LEAP superforecasters, forecasts made Jan 12, 2026 – Feb 3, 2026">
+<rect x="720.4652345958168" y="106.00000000000001" width="26" height="68.12499999999999" fill="transparent">
+</rect>
+<rect x="725.4652345958168" y="111.00000000000001" width="16" height="58.124999999999986" rx="2" fill="var(--panel)" stroke="var(--ink)" stroke-opacity="0.75" stroke-width="1.5" stroke-dasharray="3 2">
+</rect>
+<path d="M733.4652345958168,132.125L739.4652345958168,138.125L733.4652345958168,144.125L727.4652345958168,138.125Z" fill="var(--ink)">
+</path>
+</g>
+</svg>
+</div>
+</div>
+<div style="display: flex; gap: 16px; flex-wrap: wrap; margin-top: 8px; align-items: center;">
+<span style="font-size: 12.5px; color: var(--ink-soft); display: inline-flex; align-items: center; gap: 7px;">
+<span style="width: 18px; height: 2px; background: var(--ink);">
+</span>Frontier ECI (Epoch 2026-10-01)</span>
+<span style="font-size: 12.5px; color: var(--ink-soft); display: inline-flex; align-items: center; gap: 7px;">
+<svg width="14" height="18" viewBox="0 0 14 18">
+<rect x="1.5" y="2" width="11" height="14" rx="2" fill="var(--ink)" fill-opacity="0.14" stroke="var(--ink)" stroke-opacity="0.75" stroke-width="1.5">
+</rect>
+<line x1="1.5" x2="12.5" y1="9" y2="9" stroke="var(--ink)" stroke-width="2.5">
+</line>
+</svg>Ensemble's ECI percentiles</span>
+<span style="font-size: 12.5px; color: var(--ink-soft); display: inline-flex; align-items: center; gap: 7px;">
+<svg width="14" height="18" viewBox="0 0 14 18">
+<rect x="1.5" y="2" width="11" height="14" rx="2" fill="var(--panel)" stroke="var(--ink)" stroke-opacity="0.75" stroke-width="1.5" stroke-dasharray="3 2">
+</rect>
+<path d="M7,5L11,9L7,13L3,9Z" fill="var(--ink)">
+</path>
+</svg>
+<span>LEAP supers (<a href="https://leap.forecastingresearch.org/reports/wave5">Wave 5</a>)</span>
+</span>
+<span style="font-size: 12.5px; color: var(--ink-soft); display: inline-flex; align-items: center; gap: 7px;">
+<span style="width: 18px; height: 10px; background: var(--ink-faint); opacity: 0.25;">
+</span>
+<span>ECI trend (<a href="https://metrgraph.streamlit.app/?tab=eci">Peter Wildeford</a>, 2026-09-10)<strong title="Projection data is more than seven days old"> · Stale / awaiting refresh</strong>
+</span>
+</span>
+</div>
+</div>
+<div class="rail-grid" style="gap: 18px;">
+<div class="ui-panel" style="padding: 14px;">
+<div style="display: flex; flex-direction: column; gap: 2px;">
+<div style="font-size: 11.5px; color: var(--ink-faint); margin-bottom: 4px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase;">Question</div>
+<div style="max-height: 620px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding-right: 4px;">
+<div style="margin-bottom: 8px;">
+<div style="font-size: 11px; color: var(--ink-faint); font-weight: 600; margin: 6px 10px 4px;">Cross-cutting</div>
+<button style="display: flex; align-items: center; gap: 8px; text-align: left; width: 100%; border: 1px solid var(--line); background: var(--bg); cursor: pointer; padding: 7px 10px; border-radius: 9px; margin-bottom: 2px;">
+<span style="width: 10px; height: 10px; border-radius: 3px; background: rgb(58, 65, 80); flex-shrink: 0;">
+</span>
+<span style="font-size: 13px; color: var(--ink); font-weight: 600; line-height: 1.25;">AI catastrophe</span>
+</button>
+<button style="display: flex; align-items: center; gap: 8px; text-align: left; width: 100%; border: 1px solid transparent; background: transparent; cursor: pointer; padding: 7px 10px; border-radius: 9px; margin-bottom: 2px;">
+<span style="width: 10px; height: 10px; border-radius: 3px; background: rgb(58, 65, 80); flex-shrink: 0;">
+</span>
+<span style="font-size: 13px; color: var(--ink); font-weight: 500; line-height: 1.25;">General catastrophe</span>
+</button>
+<button style="display: flex; align-items: center; gap: 8px; text-align: left; width: 100%; border: 1px solid transparent; background: transparent; cursor: pointer; padding: 7px 10px; border-radius: 9px; margin-bottom: 2px;">
+<span style="width: 10px; height: 10px; border-radius: 3px; background: rgb(58, 65, 80); flex-shrink: 0;">
+</span>
+<span style="font-size: 13px; color: var(--ink); font-weight: 500; line-height: 1.25;">Human disempowerment</span>
+</button>
+</div>
+<div style="margin-bottom: 8px;">
+<div style="font-size: 11px; color: var(--ink-faint); font-weight: 600; margin: 6px 10px 4px;">Domain-specific</div>
+<button style="display: flex; align-items: center; gap: 8px; text-align: left; width: 100%; border: 1px solid transparent; background: transparent; cursor: pointer; padding: 7px 10px; border-radius: 9px; margin-bottom: 2px;">
+<span style="width: 10px; height: 10px; border-radius: 3px; background: rgb(58, 65, 80); flex-shrink: 0;">
+</span>
+<span style="font-size: 13px; color: var(--ink); font-weight: 500; line-height: 1.25;">Any AI-related incident</span>
+</button>
+<button style="display: flex; align-items: center; gap: 8px; text-align: left; width: 100%; border: 1px solid transparent; background: transparent; cursor: pointer; padding: 7px 10px; border-radius: 9px; margin-bottom: 2px;">
+<span style="width: 10px; height: 10px; border-radius: 3px; background: rgb(166, 61, 118); flex-shrink: 0;">
+</span>
+<span style="font-size: 13px; color: var(--ink); font-weight: 500; line-height: 1.25;">Biorisk</span>
+</button>
+<button style="display: flex; align-items: center; gap: 8px; text-align: left; width: 100%; border: 1px solid transparent; background: transparent; cursor: pointer; padding: 7px 10px; border-radius: 9px; margin-bottom: 2px;">
+<span style="width: 10px; height: 10px; border-radius: 3px; background: rgb(161, 128, 26); flex-shrink: 0;">
+</span>
+<span style="font-size: 13px; color: var(--ink); font-weight: 500; line-height: 1.25;">Cyber</span>
+</button>
+<button style="display: flex; align-items: center; gap: 8px; text-align: left; width: 100%; border: 1px solid transparent; background: transparent; cursor: pointer; padding: 7px 10px; border-radius: 9px; margin-bottom: 2px;">
+<span style="width: 10px; height: 10px; border-radius: 3px; background: rgb(51, 168, 189); flex-shrink: 0;">
+</span>
+<span style="font-size: 13px; color: var(--ink); font-weight: 500; line-height: 1.25;">Misalignment</span>
+</button>
+</div>
+</div>
+</div>
+</div>
+<div style="min-width: 0px;">
+<div class="ui-panel" style="padding: 18px 22px;">
+<div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap;">
+<div style="min-width: 0px;">
+<h2 style="font-size: 22px; margin-top: 0px; margin-bottom: 4px;">AI catastrophe — by end of 2030</h2>
+<div style="font-size: 12.5px; color: var(--ink-soft);">Risk conditional on each model's own estimates for frontier ECI on Mar 10, 2027.</div>
+</div>
+<div style="flex-shrink: 0;">
+<div class="ui-toggle">
+<button type="button" aria-pressed="true">by end of 2030</button>
+<button type="button" aria-pressed="false">by end of 2050</button>
+</div>
+</div>
+</div>
+<div style="margin-top: 14px;">
+<div style="position: relative; min-width: 0px;">
+<svg viewBox="0 0 900 280" style="width: 100%; height: auto; display: block;">
+<g>
+<line x1="250" x2="250" y1="22" y2="246" stroke="var(--line-soft)">
+</line>
+<text x="250" y="262" text-anchor="middle" font-size="11" fill="var(--ink-faint)" class="mono">1/4</text>
+</g>
+<g>
+<line x1="375" x2="375" y1="22" y2="246" stroke="var(--line-soft)">
+</line>
+<text x="375" y="262" text-anchor="middle" font-size="11" fill="var(--ink-faint)" class="mono">1/2</text>
+</g>
+<g>
+<line x1="500" x2="500" y1="22" y2="246" stroke="var(--line-soft)">
+</line>
+<text x="500" y="262" text-anchor="middle" font-size="11" fill="var(--ink-faint)" class="mono">1×</text>
+</g>
+<g>
+<line x1="625" x2="625" y1="22" y2="246" stroke="var(--line-soft)">
+</line>
+<text x="625" y="262" text-anchor="middle" font-size="11" fill="var(--ink-faint)" class="mono">2×</text>
+</g>
+<g>
+<line x1="750" x2="750" y1="22" y2="246" stroke="var(--line-soft)">
+</line>
+<text x="750" y="262" text-anchor="middle" font-size="11" fill="var(--ink-faint)" class="mono">4×</text>
+</g>
+<line x1="500" x2="500" y1="16" y2="246" stroke="var(--ink)" stroke-width="1.5">
+</line>
+<text x="500" y="12" text-anchor="middle" font-size="11" fill="var(--ink-soft)" font-weight="600">unconditional</text>
+<text x="242" y="276" text-anchor="end" font-size="11" fill="var(--ink-faint)">◀ lower</text>
+<text x="758" y="276" text-anchor="start" font-size="11" fill="var(--ink-faint)">higher ▶</text>
+<g style="cursor: pointer;">
+<rect x="0" y="26" width="900" height="44" fill="transparent" opacity="0.6">
+</rect>
+<text x="236" y="52" text-anchor="end" font-size="12.5" fill="var(--ink)" font-weight="500">Own 10th percentile</text>
+<text x="236" y="65" text-anchor="end" font-size="10.5" fill="var(--ink-faint)" class="mono">ECI ≈ 167</text>
+<text x="762" y="52" font-size="12" fill="var(--ink)" class="mono" font-weight="600">0.55×</text>
+<rect x="393.1036901048511" y="39" width="106.89630989514887" height="18" fill="var(--ink-soft)" opacity="0.38" rx="3">
+</rect>
+<line x1="393.1036901048511" x2="393.1036901048511" y1="37" y2="59" stroke="var(--ink)" stroke-width="2.5">
+</line>
+<circle cx="422.3139529067162" cy="48" r="4.5" fill="#8e2a63" stroke="var(--panel)" stroke-width="2">
+</circle>
+<circle cx="394.0148130539929" cy="48" r="4.5" fill="#c25a2e" stroke="var(--panel)" stroke-width="2">
+</circle>
+<circle cx="392.1879404687419" cy="48" r="4.5" fill="#0e7c7b" stroke="var(--panel)" stroke-width="2">
+</circle>
+<circle cx="365.1795413507872" cy="48" r="4.5" fill="#7a4fa3" stroke="var(--panel)" stroke-width="2">
+</circle>
+</g>
+<g style="cursor: pointer;">
+<rect x="0" y="70" width="900" height="44" fill="transparent" opacity="0.6">
+</rect>
+<text x="236" y="96" text-anchor="end" font-size="12.5" fill="var(--ink)" font-weight="500">Own 25th percentile</text>
+<text x="236" y="109" text-anchor="end" font-size="10.5" fill="var(--ink-faint)" class="mono">ECI ≈ 170</text>
+<text x="762" y="96" font-size="12" fill="var(--ink)" class="mono" font-weight="600">0.75×</text>
+<rect x="448.792316647386" y="83" width="51.207683352614026" height="18" fill="var(--ink-soft)" opacity="0.38" rx="3">
+</rect>
+<line x1="448.792316647386" x2="448.792316647386" y1="81" y2="103" stroke="var(--ink)" stroke-width="2.5">
+</line>
+<circle cx="470.6918432953721" cy="92" r="4.5" fill="#8e2a63" stroke="var(--panel)" stroke-width="2">
+</circle>
+<circle cx="449.4618258548651" cy="92" r="4.5" fill="#c25a2e" stroke="var(--panel)" stroke-width="2">
+</circle>
+<circle cx="448.1203125901445" cy="92" r="4.5" fill="#0e7c7b" stroke="var(--panel)" stroke-width="2">
+</circle>
+<circle cx="446.356435427865" cy="92" r="4.5" fill="#7a4fa3" stroke="var(--panel)" stroke-width="2">
+</circle>
+</g>
+<g style="cursor: pointer;">
+<rect x="0" y="114" width="900" height="44" fill="transparent" opacity="0.6">
+</rect>
+<text x="236" y="140" text-anchor="end" font-size="12.5" fill="var(--ink)" font-weight="500">Own median (50th)</text>
+<text x="236" y="153" text-anchor="end" font-size="10.5" fill="var(--ink-faint)" class="mono">ECI ≈ 175</text>
+<text x="762" y="140" font-size="12" fill="var(--ink)" class="mono" font-weight="600">0.97×</text>
+<rect x="494.02305536205165" y="127" width="5.97694463794835" height="18" fill="var(--ink-soft)" opacity="0.38" rx="3">
+</rect>
+<line x1="494.02305536205165" x2="494.02305536205165" y1="125" y2="147" stroke="var(--ink)" stroke-width="2.5">
+</line>
+<circle cx="494.5070815515504" cy="136" r="4.5" fill="#8e2a63" stroke="var(--panel)" stroke-width="2">
+</circle>
+<circle cx="500" cy="136" r="4.5" fill="#c25a2e" stroke="var(--panel)" stroke-width="2">
+</circle>
+<circle cx="480.99961331936873" cy="136" r="4.5" fill="#0e7c7b" stroke="var(--panel)" stroke-width="2">
+</circle>
+<circle cx="493.5377265438294" cy="136" r="4.5" fill="#7a4fa3" stroke="var(--panel)" stroke-width="2">
+</circle>
+</g>
+<g style="cursor: pointer;">
+<rect x="0" y="158" width="900" height="44" fill="transparent" opacity="0.6">
+</rect>
+<text x="236" y="184" text-anchor="end" font-size="12.5" fill="var(--ink)" font-weight="500">Own 75th percentile</text>
+<text x="236" y="197" text-anchor="end" font-size="10.5" fill="var(--ink-faint)" class="mono">ECI ≈ 180</text>
+<text x="762" y="184" font-size="12" fill="var(--ink)" class="mono" font-weight="600">1.33×</text>
+<rect x="500" y="171" width="51.07539741792141" height="18" fill="var(--ink-soft)" opacity="0.38" rx="3">
+</rect>
+<line x1="551.0753974179214" x2="551.0753974179214" y1="169" y2="191" stroke="var(--ink)" stroke-width="2.5">
+</line>
+<circle cx="540.2410118609203" cy="180" r="4.5" fill="#8e2a63" stroke="var(--panel)" stroke-width="2">
+</circle>
+<circle cx="592.1243059723112" cy="180" r="4.5" fill="#c25a2e" stroke="var(--panel)" stroke-width="2">
+</circle>
+<circle cx="532.8793007292243" cy="180" r="4.5" fill="#0e7c7b" stroke="var(--panel)" stroke-width="2">
+</circle>
+<circle cx="561.8979347385418" cy="180" r="4.5" fill="#7a4fa3" stroke="var(--panel)" stroke-width="2">
+</circle>
+</g>
+<g style="cursor: pointer;">
+<rect x="0" y="202" width="900" height="44" fill="transparent" opacity="0.6">
+</rect>
+<text x="236" y="228" text-anchor="end" font-size="12.5" fill="var(--ink)" font-weight="500">Own 90th percentile</text>
+<text x="236" y="241" text-anchor="end" font-size="10.5" fill="var(--ink-faint)" class="mono">ECI ≈ 186</text>
+<text x="762" y="228" font-size="12" fill="var(--ink)" class="mono" font-weight="600">1.84×</text>
+<rect x="500" y="215" width="109.76709582836838" height="18" fill="var(--ink-soft)" opacity="0.38" rx="3">
+</rect>
+<line x1="609.7670958283684" x2="609.7670958283684" y1="213" y2="235" stroke="var(--ink)" stroke-width="2.5">
+</line>
+<circle cx="584.7589881390797" cy="224" r="4.5" fill="#8e2a63" stroke="var(--panel)" stroke-width="2">
+</circle>
+<circle cx="717.1188958929578" cy="224" r="4.5" fill="#c25a2e" stroke="var(--panel)" stroke-width="2">
+</circle>
+<circle cx="579.0335269374391" cy="224" r="4.5" fill="#0e7c7b" stroke="var(--panel)" stroke-width="2">
+</circle>
+<circle cx="634.7835308924018" cy="224" r="4.5" fill="#7a4fa3" stroke="var(--panel)" stroke-width="2">
+</circle>
+</g>
+</svg>
+</div>
+</div>
+<div style="border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-top: 14px; background: var(--bg);">
+<div style="font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-faint); font-weight: 600; margin-bottom: 5px;">The question</div>
+<div style="font-size: 13.5px; line-height: 1.5; color: var(--ink);">What is the probability that a global AI-related catastrophe (AI being the proximate cause, per the but-for standard, of attributable deaths reaching at least 10% of the population alive at the start of the measurement window) will occur within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?</div>
+</div>
+<div style="display: flex; gap: 16px; flex-wrap: wrap; margin-top: 8px; align-items: center;">
+<span style="display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-soft); opacity: 1; transition: opacity .12s;">
+<span style="width: 11px; height: 11px; border-radius: 3px; background: rgb(14, 124, 123); border: medium;">
+</span>GPT-6 Astra</span>
+<span style="display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-soft); opacity: 1; transition: opacity .12s;">
+<span style="width: 11px; height: 11px; border-radius: 3px; background: rgb(142, 42, 99); border: medium;">
+</span>Fable 5.1</span>
+<span style="display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-soft); opacity: 1; transition: opacity .12s;">
+<span style="width: 11px; height: 11px; border-radius: 3px; background: rgb(122, 79, 163); border: medium;">
+</span>Opus 5</span>
+<span style="display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-soft); opacity: 1; transition: opacity .12s;">
+<span style="width: 11px; height: 11px; border-radius: 3px; background: rgb(194, 90, 46); border: medium;">
+</span>GPT-5.5 Pro</span>
+<span style="font-size: 12.5px; color: var(--ink-soft); display: inline-flex; align-items: center; gap: 7px;">
+<svg width="22" height="14" viewBox="0 0 22 14">
+<rect x="1" y="2" width="16" height="10" rx="2" fill="var(--ink-soft)" opacity="0.38">
+</rect>
+<line x1="17" x2="17" y1="0" y2="14" stroke="var(--ink)" stroke-width="2.5">
+</line>
+</svg>median conditional change</span>
+<span style="font-size: 12.5px; color: var(--ink-soft); display: inline-flex; align-items: center; gap: 7px;">
+<span style="width: 10px; height: 10px; border-radius: 5px; border: 2px solid var(--ink-soft); background: var(--panel);">
+</span>no search evidence</span>
+<button class="linkbtn" style="margin-left: auto;">show table</button>
+</div>
+<button class="linkbtn" style="font-size: 12px; margin-top: 10px;">Definitions →</button>
+</div>
+</div>
+</div>
+<footer style="margin-top: 40px; padding-top: 14px; border-top: 1px solid var(--line-soft); font-size: 12.5px; color: var(--ink-faint); display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap;">
+<a href="https://github.com/forecastingresearch/automated-forecasting-monorepo/tree/main/dashboards/airo" target="_blank" rel="noopener noreferrer" aria-label="AIRO on GitHub" title="AIRO on GitHub" style="display: inline-flex; color: var(--ink-soft); transform: translateY(4px);">
+<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+<path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-1.05-.01-1.91-2.78.62-3.37-1.21-3.37-1.21-.45-1.19-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1.01.07 1.54 1.07 1.54 1.07.9 1.57 2.35 1.12 2.92.86.09-.67.35-1.12.64-1.38-2.22-.26-4.56-1.15-4.56-5.1 0-1.13.39-2.05 1.03-2.77-.1-.26-.45-1.32.1-2.75 0 0 .84-.28 2.75 1.06A9.33 9.33 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.34 2.75-1.06 2.75-1.06.55 1.43.2 2.49.1 2.75.64.72 1.03 1.64 1.03 2.77 0 3.96-2.35 4.84-4.58 5.09.36.32.68.93.68 1.88 0 1.36-.01 2.45-.01 2.79 0 .27.18.59.69.49A10.24 10.24 0 0 0 22 12.23C22 6.58 17.52 2 12 2Z">
+</path>
+</svg>
+</a>
+<a href="mailto:airo@forecastingresearch.org">airo@forecastingresearch.org</a>
+<span>This dashboard was developed in a <a href="https://forecastingresearch.org/pdf/airo-working-paper.pdf" target="_blank" rel="noopener noreferrer">joint collaboration</a> between FRI and external researchers. Funding was provided by a grant from <a href="https://coefficientgiving.org/" target="_blank" rel="noopener noreferrer">Coefficient Giving</a>.</span>
+</footer>

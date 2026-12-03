@@ -25,7 +25,9 @@
        },
        "runDate": {
         "anyOf": [
-         {},
+         {
+          "type": "string"
+         },
          {
           "type": "null"
          }
@@ -33,7 +35,32 @@
        },
        "countingWindows": {
         "type": "object",
-        "additionalProperties": {}
+        "additionalProperties": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "start": {
+            "type": "string"
+           },
+           "end": {
+            "type": "string"
+           },
+           "timezone": {
+            "type": "string"
+           },
+           "harm_years": {
+            "type": "number"
+           }
+          },
+          "required": [
+           "start",
+           "end",
+           "timezone",
+           "harm_years"
+          ]
+         }
+        }
        }
       },
       "required": [
@@ -99,7 +126,9 @@
     },
     "runDate": {
      "anyOf": [
-      {},
+      {
+       "type": "string"
+      },
       {
        "type": "null"
       }
@@ -107,7 +136,32 @@
     },
     "countingWindows": {
      "type": "object",
-     "additionalProperties": {}
+     "additionalProperties": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "start": {
+         "type": "string"
+        },
+        "end": {
+         "type": "string"
+        },
+        "timezone": {
+         "type": "string"
+        },
+        "harm_years": {
+         "type": "number"
+        }
+       },
+       "required": [
+        "start",
+        "end",
+        "timezone",
+        "harm_years"
+       ]
+      }
+     }
     }
    },
    "required": [
@@ -176,7 +230,41 @@
   },
   "noise": {
    "anyOf": [
-    {},
+    {
+     "type": "object",
+     "properties": {
+      "date": {
+       "type": "string"
+      },
+      "label": {
+       "type": "string"
+      },
+      "draws": {
+       "type": "number"
+      },
+      "cells": {
+       "type": "number"
+      },
+      "median": {
+       "type": "number"
+      },
+      "p90": {
+       "type": "number"
+      },
+      "max": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "date",
+      "label",
+      "draws",
+      "cells",
+      "median",
+      "p90",
+      "max"
+     ]
+    },
     {
      "type": "null"
     }
@@ -252,7 +340,12 @@
      },
      "details": {
       "anyOf": [
-       {},
+       {
+        "type": "object",
+        "additionalProperties": {
+         "type": "string"
+        }
+       },
        {
         "type": "null"
        }
@@ -392,7 +485,12 @@
      },
      "declined": {
       "type": "object",
-      "additionalProperties": {}
+      "additionalProperties": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
      },
      "color": {
       "type": "string"
@@ -407,6 +505,47 @@
      },
      "valueKind": {
       "type": "string"
+     },
+     "variants": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "array",
+        "items": {
+         "anyOf": [
+          {
+           "type": "number"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       }
+      }
+     },
+     "variantModels": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "array",
+        "items": {
+         "anyOf": [
+          {
+           "type": "object",
+           "additionalProperties": {
+            "type": "number"
+           }
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       }
+      }
      }
     },
     "required": [
@@ -479,6 +618,31 @@
     "required": [
      "label",
      "v"
+    ]
+   }
+  },
+  "variants": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "text": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "id",
+     "text"
     ]
    }
   }

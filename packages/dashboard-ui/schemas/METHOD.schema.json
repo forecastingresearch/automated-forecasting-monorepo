@@ -11,7 +11,9 @@
   },
   "promptSha256": {
    "anyOf": [
-    {},
+    {
+     "type": "string"
+    },
     {
      "type": "null"
     }

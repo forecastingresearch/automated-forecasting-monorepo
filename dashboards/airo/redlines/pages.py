@@ -1,13 +1,16 @@
 """Manifest-driven page assembly for dashboard pages under web/<name>/.
 
-Mirrors an on-disk dashboard page (index.html today; timeline.html
-later) as ordered source chunks plus a manifest, so the page becomes a build
-ARTIFACT instead of a hand-edited source. See web/demo/manifest.json for the
-layout this module reads:
+Assembles an on-disk dashboard page (index.html) from ordered chunks plus a
+manifest, so the page is a build ARTIFACT instead of a hand-edited source. See
+web/demo/manifest.json for the layout this module reads:
 
     {"target": "index.html",
-     "blobs": ["GRAPH4", "GRAPH1", "GRAPH2", "DATABANK", "GRAPH3"],
-     "chunks": ["00-head.html", "01-shell-open.html", ...]}
+     "blobs": ["GRAPH4", "TIMELINE", "GRAPH1", ...],
+     "chunks": ["index.html"]}
+
+Since December 2026 the one chunk is the built frontend, web/demo/index.html
+(`npm run build` compiles it from web/src/, and it is tracked), so nothing
+here runs Node.
 
 The assembly itself is the dashboard kit's (packages/dashboard, dashboard.page),
 shared with the other dashboards; this module binds it to AIRO's paths.

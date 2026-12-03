@@ -47,8 +47,9 @@ npm ci --prefix packages/forecaster     # pi, pinned; the engine's tests skip wi
 
 The dashboards' frontends are an npm workspace: `npm ci`, then `npm run check`
 (typecheck, unit tests, build). Start with the
-[frontend guide](packages/dashboard-ui/README.md). Production never runs that
-build; it reads the built page tracked in each dashboard's Python package.
+[frontend guide](packages/dashboard-ui/README.md). RSI's and AIRO's pages are
+built this way. Production never runs that build; it reads the built page
+tracked beside each dashboard's Python code.
 
 Building a dashboard needs nothing installed. Forecasting costs money and needs
 API keys. They live outside the repository, in one file every project reads:
