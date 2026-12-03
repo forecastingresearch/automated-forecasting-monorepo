@@ -261,10 +261,13 @@ it to whichever value they saw first.
 `index.html` (and `timeline.html`, until it was folded into `index.html`
 on 2026-09-08) used to be **both** source (hand-edited JSX) and artifact
 (the file `code/hydrate.py`'s `inject()` spliced data into). That dual role
-is gone. Each page now has a `web/<page>/` directory: an ordered list of chunk files (`.html` for the head/shell,
-`.jsx` for each React component group) plus a `manifest.json` naming the
-target page, the chunk order, and the `window.__NAME__` blob names the page
-needs.
+is gone. The page's source is `web/` (React + TypeScript on
+`packages/dashboard-ui`, since December 2026; before that, 23 hand-written
+`.html`/`.jsx` chunks compiled in the browser). `npm run build` compiles it to
+one self-contained file, `web/demo/index.html`, which is tracked. Beside it,
+`web/demo/manifest.json` names the target page, the chunk list (that one
+file), and the `window.__NAME__` blob names the page needs. The Python side
+below never runs Node: it reads the tracked built file.
 
 `redlines/pages.py` has two entry points:
 
@@ -287,9 +290,11 @@ what `tests/test_assemble_golden.py` checks, and it's what makes `web/`
 genuinely the source rather than a second copy that might drift from the
 first.
 
-`web/demo/60-atoms.jsx` holds the page's shared atoms (`Panel`, `Eyebrow`,
-`Stat`, `Toggle`, `LegendDot`, ...); every panel chunk, the Timeline's
-included, draws on it.
+`web/src/atoms.tsx` holds the page's own atoms (`LegendDot`, `QuestionBox`,
+`ScaleToggle`, ...) and re-exports the shared package's (`Panel`, `Eyebrow`,
+`Stat`, `Toggle`); every panel, the Timeline included, draws on it. The
+frontend's layout, build and tests are described in the README ("The page's
+frontend") and in `packages/dashboard-ui/README.md`.
 
 ## External boundaries
 
@@ -446,7 +451,7 @@ here so they don't have to be rediscovered.
   churn until after that date. Revisit after Sep 1.
 - **JS-helper duplication between `web/demo` and `web/timeline`** —
   resolved 2026-09-08 by folding the timeline page into `index.html`
-  (`web/demo/19-live-timeline.jsx`); there is one atoms chunk now.
+  (now `web/src/Timeline.tsx`); there is one atoms module now.
 - **Repo home: `elsehow/` vs. the `forecastingresearch` org.** This repo
   currently lives under a personal namespace. The plan puts FRI
   advisor review before public release; moving the repo to the

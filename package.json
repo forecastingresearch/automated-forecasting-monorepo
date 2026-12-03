@@ -4,13 +4,15 @@
   "description": "The dashboards' frontend workspace. The Python projects are installed from their own directories (see pyproject.toml); packages/forecaster keeps its own package.json and lockfile.",
   "workspaces": [
     "packages/dashboard-ui",
-    "dashboards/rsi/web"
+    "dashboards/rsi/web",
+    "dashboards/airo/web"
   ],
   "engines": {
     "node": ">=22.18"
   },
   "scripts": {
     "dev": "npm run dev --workspace @fri/rsi-web",
+    "dev:airo": "npm run dev --workspace @fri/airo-web",
     "typecheck": "npm run typecheck --workspaces",
     "test": "npm run test --workspaces",
     "build": "npm run build --workspaces",

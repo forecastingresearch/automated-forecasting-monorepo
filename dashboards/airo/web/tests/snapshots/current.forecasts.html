@@ -1,0 +1,1071 @@
+<header style="margin-bottom: 20px; display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; flex-wrap: wrap;">
+<div style="min-width: 0px; flex: 1 1 520px;">
+<a href="https://forecastingresearch.org" title="Forecasting Research Institute">
+<img class="brand-logo" src="web/img/fri-logo.svg" alt="Forecasting Research Institute" width="231" height="37">
+</a>
+<h1 style="margin-top: 8px; margin-bottom: 6px;">AIRO (Automated AI Risk Outlook)</h1>
+<p style="color: var(--ink-soft); max-width: 760px; margin: 0px 0px 10px;">Tracking the probability of catastrophic events at multiple horizons, as forecast by an ensemble of frontier LLMs. (Human panels are shown alongside when available.)</p>
+<div style="font-size: 13.5px; color: var(--ink-soft);">
+<button class="linkbtn">Definitions &amp; methodology →</button>
+</div>
+</div>
+<div style="flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 6px;">
+<a href="redlines-data.zip" download="airo-data.zip" title="everything: forecasts.csv, rationales.csv, the raw logs with every search and page read, the questions and conditions, a README" style="display: inline-flex; align-items: center; background: var(--ink); color: white; text-decoration: none; border-radius: 12px; padding: 11px 18px; margin-top: 6px; box-shadow: var(--shadow); font-size: 15.5px; font-weight: 700; letter-spacing: 0.01em;">⤓ Download forecasts</a>
+</div>
+</header>
+<div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; font-size: 13px; color: var(--ink-soft);">
+<span style="background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: 999px; color: var(--warn-ink); font-weight: 700; letter-spacing: 0.04em; padding: 3px 8px;">BETA!</span>
+<span>This dashboard is under active development.</span>
+</div>
+<div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 20px;">
+<div class="ui-toggle">
+<button type="button" aria-pressed="true">Forecasts</button>
+<button type="button" aria-pressed="false">Capability</button>
+<button type="button" aria-pressed="false">Policy levers</button>
+<button type="button" aria-pressed="false">FAQ</button>
+</div>
+<a href="https://forecastingresearch.org/pdf/airo-working-paper.pdf" target="_blank" rel="noopener" style="display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0px 16px; border: 1px solid var(--line); border-radius: 12px; color: var(--ink); text-decoration: none; font-weight: 600;">Whitepaper</a>
+</div>
+<div class="ui-panel" style="padding: 24px; margin-bottom: 24px;">
+<div style="display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 12px;">
+<div>
+<h2 style="font-size: 22px; margin-top: 0px; margin-bottom: 4px;">Probability of an AI catastrophe</h2>
+<p style="color: var(--ink-soft); font-size: 13.5px; margin: 0px;">Forecasts over time</p>
+</div>
+<div class="ui-toggle">
+<button type="button" aria-pressed="false">by 6mo</button>
+<button type="button" aria-pressed="false">by 12mo</button>
+<button type="button" aria-pressed="false">by end of 2028</button>
+<button type="button" aria-pressed="true">by end of 2030</button>
+<button type="button" aria-pressed="false">by end of 2050</button>
+<button type="button" aria-pressed="false">by end of 2100</button>
+</div>
+</div>
+<div style="margin-top: 16px; min-width: 0px;">
+<div style="display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 6px; align-items: center;">
+<span style="display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-soft); opacity: 1; transition: opacity .12s;">
+<span style="width: 11px; height: 11px; border-radius: 3px; background: var(--panel); border: 2px solid var(--ink);">
+</span>Ensemble median</span>
+<span style="display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-soft); opacity: 1; transition: opacity .12s;">
+<span style="width: 11px; height: 11px; border-radius: 3px; background: rgb(9, 105, 218); border: medium;">
+</span>Baseline</span>
+<span style="display: inline-flex; gap: 4px; margin-left: auto;">
+<button style="border: 1px solid var(--line); background: transparent; border-radius: 7px; cursor: pointer; padding: 3px 9px; font-size: 11.5px; font-weight: 400; color: var(--ink-soft);">log scale</button>
+<button style="border: 1px solid var(--line); background: var(--bg); border-radius: 7px; cursor: pointer; padding: 3px 9px; font-size: 11.5px; font-weight: 600; color: var(--ink);">linear scale</button>
+</span>
+</div>
+<div style="position: relative; min-width: 0px;">
+<svg viewBox="0 0 880 400" style="width: 100%; height: auto; display: block;">
+<g>
+<line x1="54" x2="690" y1="356" y2="356" stroke="var(--line-soft)">
+</line>
+<text x="45" y="360" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">0%</text>
+</g>
+<g>
+<line x1="54" x2="690" y1="288.40000000000003" y2="288.40000000000003" stroke="var(--line-soft)">
+</line>
+<text x="45" y="292.40000000000003" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">0.4%</text>
+</g>
+<g>
+<line x1="54" x2="690" y1="220.79999999999998" y2="220.79999999999998" stroke="var(--line-soft)">
+</line>
+<text x="45" y="224.79999999999998" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">0.8%</text>
+</g>
+<g>
+<line x1="54" x2="690" y1="153.20000000000002" y2="153.20000000000002" stroke="var(--line-soft)">
+</line>
+<text x="45" y="157.20000000000002" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">1.2%</text>
+</g>
+<g>
+<line x1="54" x2="690" y1="85.59999999999998" y2="85.59999999999998" stroke="var(--line-soft)">
+</line>
+<text x="45" y="89.59999999999998" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">1.6%</text>
+</g>
+<g>
+<line x1="54" x2="690" y1="18" y2="18" stroke="var(--line-soft)">
+</line>
+<text x="45" y="22" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">2%</text>
+</g>
+<g>
+<line x1="54" x2="54" y1="18" y2="356" stroke="var(--line)" stroke-width="1" opacity="0.55">
+</line>
+<text x="54" y="382" text-anchor="middle" font-size="12" fill="var(--ink-soft)" font-weight="600">Sep 10</text>
+</g>
+<g>
+<line x1="173.25" x2="173.25" y1="18" y2="356" stroke="var(--line)" stroke-width="1" stroke-dasharray="3 4" opacity="0.55">
+</line>
+<text x="173.25" y="382" text-anchor="middle" font-size="12" fill="var(--ink-faint)" font-weight="600">Oct 1</text>
+</g>
+<g>
+<line x1="349.2857142857143" x2="349.2857142857143" y1="18" y2="356" stroke="var(--line)" stroke-width="1" stroke-dasharray="3 4" opacity="0.55">
+</line>
+<text x="349.2857142857143" y="382" text-anchor="middle" font-size="12" fill="var(--ink-faint)" font-weight="600">Nov 1</text>
+</g>
+<g>
+<line x1="519.6428571428571" x2="519.6428571428571" y1="18" y2="356" stroke="var(--line)" stroke-width="1" stroke-dasharray="3 4" opacity="0.55">
+</line>
+<text x="519.6428571428571" y="382" text-anchor="middle" font-size="12" fill="var(--ink-faint)" font-weight="600">Dec 1</text>
+</g>
+<text x="690" y="382" text-anchor="end" font-size="12" fill="var(--ink-faint)" font-weight="600">Dec 31</text>
+<g>
+<line x1="286.82142857142856" x2="286.82142857142856" y1="18" y2="356" stroke="#cf222e" stroke-width="1.5" stroke-dasharray="1 4" stroke-linecap="round">
+</line>
+<text x="294.82142857142856" y="318" fill="#cf222e" font-size="11" pointer-events="none">
+<tspan x="294.82142857142856">Oct 21, 2026</tspan>
+<tspan x="294.82142857142856" dy="14">Methodology change to add</tspan>
+<tspan x="294.82142857142856" dy="14">more prompting strategies</tspan>
+</text>
+</g>
+<text x="64" y="271.275" font-size="11.5" fill="var(--ink)" class="mono" font-weight="700">by end of 2030 0.53%</text>
+<rect x="54" y="18" width="636" height="338" fill="transparent">
+</rect>
+<circle cx="54" cy="267.275" r="4.5" fill="#0969da" stroke="var(--panel)" stroke-width="1.5" pointer-events="none">
+</circle>
+<rect data-forecast-date="2026-09-10" x="42" y="18" width="24" height="338" fill="transparent" role="button" tabindex="0" style="cursor: pointer;" aria-label="2026-09-10; show condition and model forecasts" aria-pressed="false">
+</rect>
+</svg>
+</div>
+<div style="border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-top: 14px; background: var(--bg);">
+<div style="font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-faint); font-weight: 600; margin-bottom: 5px;">The question</div>
+<div style="font-size: 13.5px; line-height: 1.5; color: var(--ink);">What is the probability that a global AI-related catastrophe (AI being the proximate cause, per the but-for standard, of attributable deaths reaching at least 10% of the population alive at the start of the measurement window) will occur within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?</div>
+<button class="linkbtn" style="margin-top: 8px; font-size: 12.5px;">Resolution criteria →</button>
+</div>
+<div style="display: flex; gap: 22px; margin-top: 12px; padding-top: 14px; border-top: 1px solid var(--line-soft); flex-wrap: wrap; align-items: flex-start;">
+<div class="ui-stat">
+<div class="ui-stat-label">Latest — ensemble median, by end of 2030</div>
+<div class="ui-stat-value" style="color: var(--ink);">0.53%</div>
+</div>
+<div class="ui-stat">
+<div class="ui-stat-label">Change since Sep 10</div>
+<div class="ui-stat-value" style="color: var(--ink-soft);">—</div>
+</div>
+<div style="margin-left: auto;">
+<button class="linkbtn">Show as table</button>
+</div>
+</div>
+<details style="margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line-soft); font-size: 13px; line-height: 1.6;">
+<summary style="cursor: pointer; font-weight: 600; color: var(--ink);">Model rationale for its forecasts</summary>
+<p style="margin: 10px 0px; font-weight: 600;">AI catastrophe</p>
+<div style="display: flex; flex-direction: column; align-items: flex-start; gap: 5px; margin-top: 14px; max-width: 100%;">
+<span style="font-size: 12px; color: var(--ink-soft);">Prompt condition</span>
+<div class="ui-toggle" role="group" aria-label="Prompt condition">
+<button type="button" aria-pressed="true">Unrecorded</button>
+</div>
+</div>
+<p style="font-weight: 600; margin-bottom: 4px;">Unrecorded prompt</p>
+<p style="font-weight: 600; margin-top: 0px;">Added instruction text is not available for this call.</p>
+<div style="display: flex; flex-direction: column; align-items: flex-start; gap: 5px; margin-top: 14px; max-width: 100%;">
+<span style="font-size: 12px; color: var(--ink-soft);">Model</span>
+<div class="ui-toggle" role="group" aria-label="Model">
+<button type="button" aria-pressed="true">GPT-6 Astra</button>
+<button type="button" aria-pressed="false">Fable 5.1</button>
+<button type="button" aria-pressed="false">Opus 5</button>
+<button type="button" aria-pressed="false">GPT-5.5 Pro</button>
+</div>
+</div>
+<div style="overflow-x: auto; margin-top: 12px;">
+<table class="tv" style="width: auto; min-width: 260px;">
+<caption style="text-align: left; font-weight: 600; padding-bottom: 6px;">Forecasts for the Unrecorded prompt</caption>
+<thead>
+<tr>
+<th scope="col">Model</th>
+<th scope="col" title="within 6 months (by 2027-03-10)">within 6 months</th>
+<th scope="col" title="within 12 months (by 2027-09-10)">within 12 months</th>
+<th scope="col" title="by end of 2028">by end of 2028</th>
+<th scope="col" title="by end of 2030">by end of 2030</th>
+<th scope="col" title="by end of 2050">by end of 2050</th>
+<th scope="col" title="by end of 2100">by end of 2100</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row" style="font-weight: 500;">GPT-6 Astra</th>
+<td class="mono">0.012%</td>
+<td class="mono">0.06%</td>
+<td class="mono">0.5%</td>
+<td class="mono">2%</td>
+<td class="mono">8%</td>
+<td class="mono">12.5%</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div style="margin-top: 16px;">
+<h3 style="font-size: 13px; margin: 0px 0px 6px;">Model rationale</h3>
+<p style="font-size: 12px; color: var(--ink-soft);">Model’s original explanation for its full forecast batch; not specific to this question or horizon.</p>
+<p style="white-space: pre-wrap;">I extrapolate the supplied ECI release history with substantial uncertainty about release timing and research acceleration, yielding a March 2027 median of 172 and a 10th–90th percentile interval of 165–184. Starting from historical experience, frequent financially damaging cybercrime contrasts with rare major deliberate biological events and no established precedent for AI-caused global catastrophe; cumulative economic damages therefore make the lower incident thresholds much likelier than their death-count labels suggest. Recent malware telemetry tempers claims of ubiquitous autonomous attacks, while Anthropic’s August report raises concern about biological assistance, unauthorized behavior, and increasingly inadequate evaluations without establishing that catastrophic capabilities are already present. I anchor the long-run tails in the broad expert–superforecaster disagreement, allowing substantial capability growth, defensive adaptation, overlapping incident categories, and nonfatal disempowerment; the resulting unconditional 2100 probabilities are 12.5% for AI catastrophe, 18% for any catastrophe, and 26% for disempowerment. Policy estimates hold the stipulated median capability trajectory fixed and reflect changes in safety allocation, deployment exposure, incentives, and international coverage—not an additional assumed capability delay—with weaker effects on already available systems and attenuated benefits after 2050; capability conditions instead update the wider world, with their predictive influence diminishing over time. I interpret incident horizons as prospective onset deadlines with the specified three-year harm accounting, distinguish these from catastrophe deaths actually accumulated by each deadline, and use shared, judgmentally shrunk conditional adjustments whose displayed precision should not be mistaken for empirical certainty.</p>
+<details>
+<summary style="cursor: pointer;">Sources cited by this model</summary>
+<ul style="padding-left: 20px;">
+<li style="margin-bottom: 6px; overflow-wrap: anywhere;">
+<a href="https://unit42.paloaltonetworks.com/ai-enabled-malware-analysis" target="_blank" rel="noopener noreferrer">https://unit42.paloaltonetworks.com/ai-enabled-malware-analysis</a>
+</li>
+<li style="margin-bottom: 6px; overflow-wrap: anywhere;">
+<a href="https://www.anthropic.com/aug-2026-risk-report" target="_blank" rel="noopener noreferrer">https://www.anthropic.com/aug-2026-risk-report</a>
+</li>
+<li style="margin-bottom: 6px; overflow-wrap: anywhere;">
+<a href="https://www.cdc.gov/anthrax/bioterrorism/index.html" target="_blank" rel="noopener noreferrer">https://www.cdc.gov/anthrax/bioterrorism/index.html</a>
+</li>
+<li style="margin-bottom: 6px; overflow-wrap: anywhere;">
+<a href="https://forecastingresearch.org/research/near-term-xpt-accuracy" target="_blank" rel="noopener noreferrer">https://forecastingresearch.org/research/near-term-xpt-accuracy</a>
+</li>
+<li style="margin-bottom: 6px; overflow-wrap: anywhere;">
+<a href="https://forecastingresearch.org/research/nuclear-risk" target="_blank" rel="noopener noreferrer">https://forecastingresearch.org/research/nuclear-risk</a>
+</li>
+</ul>
+</details>
+<details style="margin-top: 8px;">
+<summary style="cursor: pointer;">Original batch explanation and provenance</summary>
+<p style="overflow-wrap: anywhere; color: var(--ink-soft);">Model: openai/responses/gpt-6-astra<br>Elicited: 2026-09-10T23:59:00Z<br>Run: 2026-09-10T2300Z<br>Call: 2026-09-08T1717Z:joint#1:GPT-6 Astra<br>Instrument: airo-incidents-prospective-v3<br>Protocol: unified-joint-combined-v5<br>Prompt condition: Not recorded<br>Scenario: unconditional</p>
+<a href="redlines-data.zip" download="airo-data.zip">Download original forecasts, explanations and logs</a>
+</details>
+<details style="margin-top: 8px;">
+<summary style="cursor: pointer;">View full prompt</summary>
+<p>Full prompt not recorded for this call.</p>
+</details>
+</div>
+</details>
+</div>
+</div>
+<div class="ui-panel" style="padding: 24px; margin-bottom: 24px;">
+<div style="display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 12px;">
+<div>
+<h2 style="font-size: 22px; margin-top: 0px;">How risk scales with severity</h2>
+</div>
+<div class="ui-toggle">
+<button type="button" aria-pressed="false">within 6 months</button>
+<button type="button" aria-pressed="false">within 12 months</button>
+<button type="button" aria-pressed="false">by end of 2028</button>
+<button type="button" aria-pressed="true">by end of 2030</button>
+<button type="button" aria-pressed="false">by end of 2050</button>
+<button type="button" aria-pressed="false">by end of 2100</button>
+</div>
+</div>
+<div style="margin-top: 14px;">
+<div style="display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 6px; align-items: center;">
+<span role="button" tabindex="0" style="display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-soft); opacity: 1; cursor: pointer; user-select: none; transition: opacity .12s;">
+<span style="width: 11px; height: 11px; border-radius: 3px; background: rgb(58, 65, 80); border: medium;">
+</span>Any AI-related incident</span>
+<span role="button" tabindex="0" style="display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-soft); opacity: 1; cursor: pointer; user-select: none; transition: opacity .12s;">
+<span style="width: 11px; height: 11px; border-radius: 3px; background: rgb(166, 61, 118); border: medium;">
+</span>Biorisk</span>
+<span role="button" tabindex="0" style="display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-soft); opacity: 1; cursor: pointer; user-select: none; transition: opacity .12s;">
+<span style="width: 11px; height: 11px; border-radius: 3px; background: rgb(161, 128, 26); border: medium;">
+</span>Cyber</span>
+<span role="button" tabindex="0" style="display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-soft); opacity: 1; cursor: pointer; user-select: none; transition: opacity .12s;">
+<span style="width: 11px; height: 11px; border-radius: 3px; background: rgb(51, 168, 189); border: medium;">
+</span>Misalignment</span>
+<button style="border: 1px solid var(--line); background: transparent; border-radius: 7px; cursor: pointer; padding: 3px 9px; font-size: 11.5px; color: var(--ink-soft);">show individual models</button>
+<span style="display: inline-flex; gap: 4px; margin-left: auto;">
+<button style="border: 1px solid var(--line); background: transparent; border-radius: 7px; cursor: pointer; padding: 3px 9px; font-size: 11.5px; font-weight: 400; color: var(--ink-soft);">log scale</button>
+<button style="border: 1px solid var(--line); background: var(--bg); border-radius: 7px; cursor: pointer; padding: 3px 9px; font-size: 11.5px; font-weight: 600; color: var(--ink);">linear scale</button>
+</span>
+</div>
+<div style="margin-top: 10px;">
+<div style="font-size: 12.5px; font-weight: 600; color: var(--ink-soft); margin-bottom: 2px;">Deaths (or equivalent morbidity)</div>
+<div style="position: relative; min-width: 0px;">
+<svg viewBox="0 0 880 400" style="width: 100%; height: auto; display: block;">
+<g>
+<line x1="58" x2="748" y1="342" y2="342" stroke="var(--line-soft)">
+</line>
+<text x="49" y="346" text-anchor="end" font-size="10.5" fill="var(--ink-faint)" class="mono">0%</text>
+</g>
+<g>
+<line x1="58" x2="748" y1="277.2" y2="277.2" stroke="var(--line-soft)">
+</line>
+<text x="49" y="281.2" text-anchor="end" font-size="10.5" fill="var(--ink-faint)" class="mono">20%</text>
+</g>
+<g>
+<line x1="58" x2="748" y1="212.4" y2="212.4" stroke="var(--line-soft)">
+</line>
+<text x="49" y="216.4" text-anchor="end" font-size="10.5" fill="var(--ink-faint)" class="mono">40%</text>
+</g>
+<g>
+<line x1="58" x2="748" y1="147.6" y2="147.6" stroke="var(--line-soft)">
+</line>
+<text x="49" y="151.6" text-anchor="end" font-size="10.5" fill="var(--ink-faint)" class="mono">60%</text>
+</g>
+<g>
+<line x1="58" x2="748" y1="82.79999999999998" y2="82.79999999999998" stroke="var(--line-soft)">
+</line>
+<text x="49" y="86.79999999999998" text-anchor="end" font-size="10.5" fill="var(--ink-faint)" class="mono">80%</text>
+</g>
+<g>
+<line x1="58" x2="748" y1="18" y2="18" stroke="var(--line-soft)">
+</line>
+<text x="49" y="22" text-anchor="end" font-size="10.5" fill="var(--ink-faint)" class="mono">100%</text>
+</g>
+<g>
+<title>100 deaths</title>
+<line x1="66.11204662414676" x2="66.11204662414676" y1="18" y2="342" stroke="var(--line-soft)">
+</line>
+<text x="66.11204662414676" y="358" text-anchor="middle" font-size="10" fill="var(--ink-soft)">100</text>
+</g>
+<g>
+<title>1k deaths</title>
+<line x1="149.8190483296607" x2="149.8190483296607" y1="18" y2="342" stroke="var(--line-soft)">
+</line>
+<text x="149.8190483296607" y="358" text-anchor="middle" font-size="10" fill="var(--ink-soft)">1k</text>
+</g>
+<g>
+<title>10k deaths</title>
+<line x1="233.52605003517462" x2="233.52605003517462" y1="18" y2="342" stroke="var(--line-soft)">
+</line>
+<text x="233.52605003517462" y="358" text-anchor="middle" font-size="10" fill="var(--ink-soft)">10k</text>
+</g>
+<g>
+<title>100k deaths</title>
+<line x1="317.2330517406886" x2="317.2330517406886" y1="18" y2="342" stroke="var(--line-soft)">
+</line>
+<text x="317.2330517406886" y="358" text-anchor="middle" font-size="10" fill="var(--ink-soft)">100k</text>
+</g>
+<g>
+<title>1M deaths</title>
+<line x1="400.9400534462025" x2="400.9400534462025" y1="18" y2="342" stroke="var(--line-soft)">
+</line>
+<text x="400.9400534462025" y="358" text-anchor="middle" font-size="10" fill="var(--ink-soft)">1M</text>
+</g>
+<g>
+<title>10M deaths</title>
+<line x1="484.6470551517165" x2="484.6470551517165" y1="18" y2="342" stroke="var(--line-soft)">
+</line>
+<text x="484.6470551517165" y="358" text-anchor="middle" font-size="10" fill="var(--ink-soft)">10M</text>
+</g>
+<g>
+<title>100M deaths</title>
+<line x1="568.3540568572305" x2="568.3540568572305" y1="18" y2="342" stroke="var(--line-soft)">
+</line>
+<text x="568.3540568572305" y="358" text-anchor="middle" font-size="10" fill="var(--ink-soft)">100M</text>
+</g>
+<g>
+<title>1B deaths</title>
+<line x1="652.0610585627444" x2="652.0610585627444" y1="18" y2="342" stroke="var(--line-soft)">
+</line>
+<text x="652.0610585627444" y="358" text-anchor="middle" font-size="10" fill="var(--ink-soft)">1B</text>
+</g>
+<g>
+<title>human extinction (global population below 5,000)</title>
+<line x1="728.5536762627504" x2="728.5536762627504" y1="18" y2="342" stroke="var(--line-soft)">
+</line>
+<text x="728.5536762627504" y="358" text-anchor="middle" font-size="10" fill="var(--ink-soft)">Extinction</text>
+</g>
+<text x="403" y="382" text-anchor="middle" font-size="10.5" fill="var(--ink-soft)">Deaths (or equivalent morbidity)</text>
+<text x="403" y="396" text-anchor="middle" font-size="9.5" fill="var(--ink-faint)">Cumulative severity · log scale →</text>
+<g style="cursor: pointer;">
+<rect x="494.8224652364416" y="18" width="8.205352225596016" height="324" fill="var(--ink-faint)" opacity="0.09">
+</rect>
+<line x1="498.9727677727329" x2="498.9727677727329" y1="18" y2="342" stroke="var(--ink-faint)" stroke-width="1" stroke-dasharray="4 3" opacity="0.7">
+</line>
+<g transform="translate(494.9727677727329, 23) rotate(-90)" style="pointer-events: none;">
+<rect x="-48" y="-8.5" width="51" height="11.5" rx="2" fill="var(--panel)" opacity="0.86">
+</rect>
+<text text-anchor="end" font-size="10" fill="var(--ink-soft)" font-weight="500">COVID-19</text>
+</g>
+</g>
+<g style="cursor: pointer;">
+<rect x="517.957420136319" y="18" width="25.198318360455687" height="324" fill="var(--ink-faint)" opacity="0.09">
+</rect>
+<line x1="530.1893598680606" x2="530.1893598680606" y1="18" y2="342" stroke="var(--ink-faint)" stroke-width="1" stroke-dasharray="4 3" opacity="0.7">
+</line>
+<g transform="translate(526.1893598680606, 23) rotate(-90)" style="pointer-events: none;">
+<rect x="-64.5" y="-8.5" width="67.5" height="11.5" rx="2" fill="var(--panel)" opacity="0.86">
+</rect>
+<text text-anchor="end" font-size="10" fill="var(--ink-soft)" font-weight="500">Black Death</text>
+</g>
+</g>
+<g style="cursor: pointer;">
+<rect x="555.3876782285164" y="18" width="7.058248523103316" height="324" fill="var(--ink-faint)" opacity="0.09">
+</rect>
+<line x1="558.8525357956518" x2="558.8525357956518" y1="18" y2="342" stroke="var(--ink-faint)" stroke-width="1" stroke-dasharray="4 3" opacity="0.7">
+</line>
+<g transform="translate(554.8525357956518, 23) rotate(-90)" style="pointer-events: none;">
+<rect x="-70" y="-8.5" width="73" height="11.5" rx="2" fill="var(--panel)" opacity="0.86">
+</rect>
+<text text-anchor="end" font-size="10" fill="var(--ink-soft)" font-weight="500">World War II</text>
+</g>
+</g>
+<g style="cursor: pointer;">
+<rect x="678.1570395418389" y="18" width="2" height="324" fill="var(--ink-faint)" opacity="0.09">
+</rect>
+<line x1="678.1570395418389" x2="678.1570395418389" y1="18" y2="342" stroke="var(--ink-faint)" stroke-width="1" stroke-dasharray="4 3" opacity="0.7">
+</line>
+<g transform="translate(674.1570395418389, 23) rotate(-90)" style="pointer-events: none;">
+<rect x="-152.5" y="-8.5" width="155.5" height="11.5" rx="2" fill="var(--panel)" opacity="0.86">
+</rect>
+<text text-anchor="end" font-size="10" fill="var(--ink-soft)" font-weight="500">Black Death (pop. weighted)</text>
+</g>
+</g>
+<g style="cursor: pointer;">
+<rect x="728.5536762627504" y="18" width="2" height="324" fill="var(--ink-faint)" opacity="0.09">
+</rect>
+<line x1="728.5536762627504" x2="728.5536762627504" y1="18" y2="342" stroke="var(--ink-faint)" stroke-width="1" stroke-dasharray="4 3" opacity="0.7">
+</line>
+<g transform="translate(724.5536762627504, 23) rotate(-90)" style="pointer-events: none;">
+<rect x="-59" y="-8.5" width="62" height="11.5" rx="2" fill="var(--panel)" opacity="0.86">
+</rect>
+<text text-anchor="end" font-size="10" fill="var(--ink-soft)" font-weight="500">Extinction</text>
+</g>
+</g>
+<g>
+<path d="M66.1 18.8 L149.8 21.6 L233.5 56.9 L317.2 196.2 L400.9 296.6 L484.6 326.0 L568.4 336.8 L652.1 340.3" fill="none" stroke="#3a4150" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+</path>
+<g>
+<circle cx="66.11204662414676" cy="18.80999999999998" r="4.6" fill="#3a4150" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="149.8190483296607" cy="21.563999999999968" r="4.6" fill="#3a4150" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="233.52605003517462" cy="56.879999999999995" r="4.6" fill="#3a4150" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="317.2330517406886" cy="196.20000000000002" r="4.6" fill="#3a4150" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="400.9400534462025" cy="296.64" r="4.6" fill="#3a4150" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="484.6470551517165" cy="325.962" r="4.6" fill="#3a4150" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="568.3540568572305" cy="336.816" r="4.6" fill="#3a4150" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="652.0610585627444" cy="340.29900000000004" r="4.6" fill="#3a4150" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+</g>
+<g>
+<path d="M66.1 317.7 L149.8 328.2 L233.5 334.1 L317.2 337.6 L400.9 339.5 L484.6 340.9 L568.4 341.6 L652.1 341.8" fill="none" stroke="#a63d76" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+</path>
+<g>
+<circle cx="66.11204662414676" cy="317.7" r="4.6" fill="#a63d76" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="149.8190483296607" cy="328.23" r="4.6" fill="#a63d76" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="233.52605003517462" cy="334.062" r="4.6" fill="#a63d76" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="317.2330517406886" cy="337.62600000000003" r="4.6" fill="#a63d76" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="400.9400534462025" cy="339.489" r="4.6" fill="#a63d76" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="484.6470551517165" cy="340.947" r="4.6" fill="#a63d76" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="568.3540568572305" cy="341.5788" r="4.6" fill="#a63d76" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="652.0610585627444" cy="341.8218" r="4.6" fill="#a63d76" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+</g>
+<g>
+<path d="M66.1 19.1 L149.8 23.7 L233.5 71.5 L317.2 227.0 L400.9 315.3 L484.6 335.4 L568.4 340.4 L652.1 341.5" fill="none" stroke="#a1801a" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+</path>
+<g>
+<circle cx="66.11204662414676" cy="19.133999999999983" r="4.6" fill="#a1801a" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="149.8190483296607" cy="23.669999999999987" r="4.6" fill="#a1801a" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="233.52605003517462" cy="71.46000000000001" r="4.6" fill="#a1801a" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="317.2330517406886" cy="226.98000000000002" r="4.6" fill="#a1801a" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="400.9400534462025" cy="315.27" r="4.6" fill="#a1801a" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="484.6470551517165" cy="335.358" r="4.6" fill="#a1801a" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="568.3540568572305" cy="340.38" r="4.6" fill="#a1801a" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="652.0610585627444" cy="341.48159999999996" r="4.6" fill="#a1801a" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+</g>
+<g>
+<path d="M66.1 66.6 L149.8 184.9 L233.5 283.7 L317.2 321.8 L400.9 334.4 L484.6 338.8 L568.4 340.5 L652.1 341.3" fill="none" stroke="#33a8bd" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+</path>
+<g>
+<circle cx="66.11204662414676" cy="66.60000000000001" r="4.6" fill="#33a8bd" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="149.8190483296607" cy="184.86" r="4.6" fill="#33a8bd" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="233.52605003517462" cy="283.68" r="4.6" fill="#33a8bd" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="317.2330517406886" cy="321.75" r="4.6" fill="#33a8bd" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="400.9400534462025" cy="334.386" r="4.6" fill="#33a8bd" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="484.6470551517165" cy="338.76" r="4.6" fill="#33a8bd" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="568.3540568572305" cy="340.54200000000003" r="4.6" fill="#33a8bd" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="652.0610585627444" cy="341.271" r="4.6" fill="#33a8bd" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+</g>
+<g>
+<line x1="656.0610585627444" y1="340.29900000000004" x2="661.0610585627444" y2="297" stroke="#3a4150" stroke-width="0.8" opacity="0.65">
+</line>
+<rect x="659.0610585627444" y="291.5" width="153.20000000000002" height="12.5" rx="2" fill="var(--panel)" opacity="0.86">
+</rect>
+<text x="662.0610585627444" y="301" font-size="10.5" fill="#3a4150" class="mono">Any AI-related incident</text>
+</g>
+<g>
+<line x1="656.0610585627444" y1="341.271" x2="661.0610585627444" y2="310" stroke="#33a8bd" stroke-width="0.8" opacity="0.65">
+</line>
+<rect x="659.0610585627444" y="304.5" width="82.80000000000001" height="12.5" rx="2" fill="var(--panel)" opacity="0.86">
+</rect>
+<text x="662.0610585627444" y="314" font-size="10.5" fill="#33a8bd" class="mono">Misalignment</text>
+</g>
+<g>
+<line x1="656.0610585627444" y1="341.48159999999996" x2="661.0610585627444" y2="323" stroke="#a1801a" stroke-width="0.8" opacity="0.65">
+</line>
+<rect x="659.0610585627444" y="317.5" width="38" height="12.5" rx="2" fill="var(--panel)" opacity="0.86">
+</rect>
+<text x="662.0610585627444" y="327" font-size="10.5" fill="#a1801a" class="mono">Cyber</text>
+</g>
+<g>
+<line x1="656.0610585627444" y1="341.8218" x2="661.0610585627444" y2="336" stroke="#a63d76" stroke-width="0.8" opacity="0.65">
+</line>
+<rect x="659.0610585627444" y="330.5" width="50.800000000000004" height="12.5" rx="2" fill="var(--panel)" opacity="0.86">
+</rect>
+<text x="662.0610585627444" y="340" font-size="10.5" fill="#a63d76" class="mono">Biorisk</text>
+</g>
+</svg>
+</div>
+</div>
+<div style="margin-top: 10px;">
+<div style="font-size: 12.5px; font-weight: 600; color: var(--ink-soft); margin-bottom: 2px;">Economic damages</div>
+<div style="position: relative; min-width: 0px;">
+<svg viewBox="0 0 880 400" style="width: 100%; height: auto; display: block;">
+<g>
+<line x1="58" x2="748" y1="342" y2="342" stroke="var(--line-soft)">
+</line>
+<text x="49" y="346" text-anchor="end" font-size="10.5" fill="var(--ink-faint)" class="mono">0%</text>
+</g>
+<g>
+<line x1="58" x2="748" y1="277.2" y2="277.2" stroke="var(--line-soft)">
+</line>
+<text x="49" y="281.2" text-anchor="end" font-size="10.5" fill="var(--ink-faint)" class="mono">20%</text>
+</g>
+<g>
+<line x1="58" x2="748" y1="212.4" y2="212.4" stroke="var(--line-soft)">
+</line>
+<text x="49" y="216.4" text-anchor="end" font-size="10.5" fill="var(--ink-faint)" class="mono">40%</text>
+</g>
+<g>
+<line x1="58" x2="748" y1="147.6" y2="147.6" stroke="var(--line-soft)">
+</line>
+<text x="49" y="151.6" text-anchor="end" font-size="10.5" fill="var(--ink-faint)" class="mono">60%</text>
+</g>
+<g>
+<line x1="58" x2="748" y1="82.79999999999998" y2="82.79999999999998" stroke="var(--line-soft)">
+</line>
+<text x="49" y="86.79999999999998" text-anchor="end" font-size="10.5" fill="var(--ink-faint)" class="mono">80%</text>
+</g>
+<g>
+<line x1="58" x2="748" y1="18" y2="18" stroke="var(--line-soft)">
+</line>
+<text x="49" y="22" text-anchor="end" font-size="10.5" fill="var(--ink-faint)" class="mono">100%</text>
+</g>
+<g>
+<title>$220M in economic damages</title>
+<line x1="67.11718555595752" x2="67.11718555595752" y1="18" y2="342" stroke="var(--line-soft)">
+</line>
+<text x="67.11718555595752" y="358" text-anchor="middle" font-size="10" fill="var(--ink-soft)">$220M</text>
+</g>
+<g>
+<title>$2.2B in economic damages</title>
+<line x1="161.19606629245692" x2="161.19606629245692" y1="18" y2="342" stroke="var(--line-soft)">
+</line>
+<text x="161.19606629245692" y="358" text-anchor="middle" font-size="10" fill="var(--ink-soft)">$2.2B</text>
+</g>
+<g>
+<title>$22B in economic damages</title>
+<line x1="255.2749470289563" x2="255.2749470289563" y1="18" y2="342" stroke="var(--line-soft)">
+</line>
+<text x="255.2749470289563" y="358" text-anchor="middle" font-size="10" fill="var(--ink-soft)">$22B</text>
+</g>
+<g>
+<title>$220B in economic damages</title>
+<line x1="349.3538277654557" x2="349.3538277654557" y1="18" y2="342" stroke="var(--line-soft)">
+</line>
+<text x="349.3538277654557" y="358" text-anchor="middle" font-size="10" fill="var(--ink-soft)">$220B</text>
+</g>
+<g>
+<title>$2.2T in economic damages</title>
+<line x1="443.4327085019551" x2="443.4327085019551" y1="18" y2="342" stroke="var(--line-soft)">
+</line>
+<text x="443.4327085019551" y="358" text-anchor="middle" font-size="10" fill="var(--ink-soft)">$2.2T</text>
+</g>
+<g>
+<title>$22T in economic damages</title>
+<line x1="537.5115892384545" x2="537.5115892384545" y1="18" y2="342" stroke="var(--line-soft)">
+</line>
+<text x="537.5115892384545" y="358" text-anchor="middle" font-size="10" fill="var(--ink-soft)">$22T</text>
+</g>
+<g>
+<title>$220T in economic damages</title>
+<line x1="631.5904699749539" x2="631.5904699749539" y1="18" y2="342" stroke="var(--line-soft)">
+</line>
+<text x="631.5904699749539" y="358" text-anchor="middle" font-size="10" fill="var(--ink-soft)">$220T</text>
+</g>
+<g>
+<title>$2.2Q in economic damages</title>
+<line x1="725.6693507114533" x2="725.6693507114533" y1="18" y2="342" stroke="var(--line-soft)">
+</line>
+<text x="725.6693507114533" y="358" text-anchor="middle" font-size="10" fill="var(--ink-soft)">$2.2Q</text>
+</g>
+<text x="403" y="382" text-anchor="middle" font-size="10.5" fill="var(--ink-soft)">Economic damages (2026 USD)</text>
+<text x="403" y="396" text-anchor="middle" font-size="9.5" fill="var(--ink-faint)">Cumulative severity · log scale →</text>
+<g style="cursor: pointer;">
+<rect x="223.06020447841152" y="18" width="2" height="324" fill="var(--ink-faint)" opacity="0.09">
+</rect>
+<line x1="223.06020447841152" x2="223.06020447841152" y1="18" y2="342" stroke="var(--ink-faint)" stroke-width="1" stroke-dasharray="4 3" opacity="0.7">
+</line>
+<g transform="translate(219.06020447841152, 23) rotate(-90)" style="pointer-events: none;">
+<rect x="-81" y="-8.5" width="84" height="11.5" rx="2" fill="var(--panel)" opacity="0.86">
+</rect>
+<text text-anchor="end" font-size="10" fill="var(--ink-soft)" font-weight="500">NotPetya: $10B</text>
+</g>
+</g>
+<g style="cursor: pointer;">
+<rect x="514.4140322438673" y="18" width="23.097556994587194" height="324" fill="var(--ink-faint)" opacity="0.09">
+</rect>
+<line x1="514.4140322438673" x2="514.4140322438673" y1="18" y2="342" stroke="var(--ink-faint)" stroke-width="1" stroke-dasharray="4 3" opacity="0.7">
+</line>
+<g transform="translate(510.41403224386727, 23) rotate(-90)" style="pointer-events: none;">
+<rect x="-48" y="-8.5" width="51" height="11.5" rx="2" fill="var(--panel)" opacity="0.86">
+</rect>
+<text text-anchor="end" font-size="10" fill="var(--ink-soft)" font-weight="500">COVID-19</text>
+</g>
+</g>
+<g>
+<path d="M67.1 18.8 L161.2 21.6 L255.3 56.9 L349.4 196.2 L443.4 296.6 L537.5 326.0 L631.6 336.8 L725.7 340.3" fill="none" stroke="#3a4150" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+</path>
+<g>
+<circle cx="67.11718555595752" cy="18.80999999999998" r="4.6" fill="#3a4150" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="161.19606629245692" cy="21.563999999999968" r="4.6" fill="#3a4150" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="255.2749470289563" cy="56.879999999999995" r="4.6" fill="#3a4150" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="349.3538277654557" cy="196.20000000000002" r="4.6" fill="#3a4150" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="443.4327085019551" cy="296.64" r="4.6" fill="#3a4150" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="537.5115892384545" cy="325.962" r="4.6" fill="#3a4150" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="631.5904699749539" cy="336.816" r="4.6" fill="#3a4150" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="725.6693507114533" cy="340.29900000000004" r="4.6" fill="#3a4150" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+</g>
+<g>
+<path d="M67.1 317.7 L161.2 328.2 L255.3 334.1 L349.4 337.6 L443.4 339.5 L537.5 340.9 L631.6 341.6 L725.7 341.8" fill="none" stroke="#a63d76" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+</path>
+<g>
+<circle cx="67.11718555595752" cy="317.7" r="4.6" fill="#a63d76" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="161.19606629245692" cy="328.23" r="4.6" fill="#a63d76" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="255.2749470289563" cy="334.062" r="4.6" fill="#a63d76" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="349.3538277654557" cy="337.62600000000003" r="4.6" fill="#a63d76" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="443.4327085019551" cy="339.489" r="4.6" fill="#a63d76" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="537.5115892384545" cy="340.947" r="4.6" fill="#a63d76" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="631.5904699749539" cy="341.5788" r="4.6" fill="#a63d76" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="725.6693507114533" cy="341.8218" r="4.6" fill="#a63d76" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+</g>
+<g>
+<path d="M67.1 19.1 L161.2 23.7 L255.3 71.5 L349.4 227.0 L443.4 315.3 L537.5 335.4 L631.6 340.4 L725.7 341.5" fill="none" stroke="#a1801a" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+</path>
+<g>
+<circle cx="67.11718555595752" cy="19.133999999999983" r="4.6" fill="#a1801a" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="161.19606629245692" cy="23.669999999999987" r="4.6" fill="#a1801a" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="255.2749470289563" cy="71.46000000000001" r="4.6" fill="#a1801a" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="349.3538277654557" cy="226.98000000000002" r="4.6" fill="#a1801a" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="443.4327085019551" cy="315.27" r="4.6" fill="#a1801a" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="537.5115892384545" cy="335.358" r="4.6" fill="#a1801a" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="631.5904699749539" cy="340.38" r="4.6" fill="#a1801a" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="725.6693507114533" cy="341.48159999999996" r="4.6" fill="#a1801a" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+</g>
+<g>
+<path d="M67.1 66.6 L161.2 184.9 L255.3 283.7 L349.4 321.8 L443.4 334.4 L537.5 338.8 L631.6 340.5 L725.7 341.3" fill="none" stroke="#33a8bd" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+</path>
+<g>
+<circle cx="67.11718555595752" cy="66.60000000000001" r="4.6" fill="#33a8bd" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="161.19606629245692" cy="184.86" r="4.6" fill="#33a8bd" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="255.2749470289563" cy="283.68" r="4.6" fill="#33a8bd" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="349.3538277654557" cy="321.75" r="4.6" fill="#33a8bd" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="443.4327085019551" cy="334.386" r="4.6" fill="#33a8bd" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="537.5115892384545" cy="338.76" r="4.6" fill="#33a8bd" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="631.5904699749539" cy="340.54200000000003" r="4.6" fill="#33a8bd" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+<g>
+<circle cx="725.6693507114533" cy="341.271" r="4.6" fill="#33a8bd" stroke="var(--panel)" stroke-width="1.5" style="cursor: pointer;">
+</circle>
+</g>
+</g>
+<g>
+<line x1="729.6693507114533" y1="340.29900000000004" x2="734.6693507114533" y2="297" stroke="#3a4150" stroke-width="0.8" opacity="0.65">
+</line>
+<rect x="732.6693507114533" y="291.5" width="153.20000000000002" height="12.5" rx="2" fill="var(--panel)" opacity="0.86">
+</rect>
+<text x="735.6693507114533" y="301" font-size="10.5" fill="#3a4150" class="mono">Any AI-related incident</text>
+</g>
+<g>
+<line x1="729.6693507114533" y1="341.271" x2="734.6693507114533" y2="310" stroke="#33a8bd" stroke-width="0.8" opacity="0.65">
+</line>
+<rect x="732.6693507114533" y="304.5" width="82.80000000000001" height="12.5" rx="2" fill="var(--panel)" opacity="0.86">
+</rect>
+<text x="735.6693507114533" y="314" font-size="10.5" fill="#33a8bd" class="mono">Misalignment</text>
+</g>
+<g>
+<line x1="729.6693507114533" y1="341.48159999999996" x2="734.6693507114533" y2="323" stroke="#a1801a" stroke-width="0.8" opacity="0.65">
+</line>
+<rect x="732.6693507114533" y="317.5" width="38" height="12.5" rx="2" fill="var(--panel)" opacity="0.86">
+</rect>
+<text x="735.6693507114533" y="327" font-size="10.5" fill="#a1801a" class="mono">Cyber</text>
+</g>
+<g>
+<line x1="729.6693507114533" y1="341.8218" x2="734.6693507114533" y2="336" stroke="#a63d76" stroke-width="0.8" opacity="0.65">
+</line>
+<rect x="732.6693507114533" y="330.5" width="50.800000000000004" height="12.5" rx="2" fill="var(--panel)" opacity="0.86">
+</rect>
+<text x="735.6693507114533" y="340" font-size="10.5" fill="#a63d76" class="mono">Biorisk</text>
+</g>
+</svg>
+</div>
+</div>
+<div style="border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-top: 14px; background: var(--bg);">
+<div style="font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-faint); font-weight: 600; margin-bottom: 5px;">The question</div>
+<div style="font-size: 13.5px; line-height: 1.5; color: var(--ink);">What is the probability that one or more [incident: AI-related incident / AI-related human-caused epidemic / AI-related cyber incident / misaligned AI incident] cumulatively causes [severity: the death of more than X million people (or equivalent morbidity) — or, as a separate question, $Y in economic damages] by [date: each of the following resolution years]?</div>
+</div>
+<p style="font-size: 12px; line-height: 1.5; color: var(--ink-soft); margin: 8px 0px 0px;">Each curve shows forecasts from asking the ensemble model to predict the likelihood of one or more qualifying incidents of the given severity level and time horizon. Severity is asked on two separate ladders, each rung its own question: deaths (or equivalent morbidity), and economic damages. Event types are not exclusive, so an event could fit multiple categories. That is why the sub-event types do not necessarily sum to the overall forecast.</p>
+<details style="font-size: 12px; line-height: 1.5; color: var(--ink-soft); margin-top: 6px;">
+<summary style="cursor: pointer;">Time windows and reference markers</summary>
+<p style="margin: 6px 0px;">The selected horizon is an incident-onset deadline. Harm is counted over the three years after onset, so it can extend beyond that deadline. Dollar thresholds use 2026 USD. Historical and reference markers appear on the ladder they have a figure for — tolls on the deaths ladder, NotPetya and COVID-19’s output loss on the damages ladder; they are context for the thresholds, not forecasts.</p>
+<p style="margin: 6px 0px;">Eligible incident onset: 2026-09-10 through 2030-12-31, inclusive (UTC). The start advances with each run, including for fixed-year deadlines.</p>
+</details>
+<button class="linkbtn" style="font-size: 12px; margin-top: 6px;">Definitions and full severity ladder →</button>
+<details style="margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line-soft); font-size: 13px; line-height: 1.6;">
+<summary style="cursor: pointer; font-weight: 600; color: var(--ink);">Model rationale for its forecasts</summary>
+<div class="rationale-controls">
+<label>Explain cause <select>
+<option value="ai">Any AI-related incident</option>
+<option value="bio">Biorisk</option>
+<option value="cyber">Cyber</option>
+<option value="misalign">Misalignment</option>
+</select>
+</label>
+<label>Severity <select>
+<option value="ladder:ai:100:deaths">100 deaths</option>
+<option value="ladder:ai:1k:deaths">1k deaths</option>
+<option value="ladder:ai:10k:deaths">10k deaths</option>
+<option value="ladder:ai:100k:deaths">100k deaths</option>
+<option value="ladder:ai:1M:deaths">1M deaths</option>
+<option value="ladder:ai:10M:deaths">10M deaths</option>
+<option value="ladder:ai:100M:deaths">100M deaths</option>
+<option value="ladder:ai:1B:deaths">1B deaths</option>
+<option value="ladder:ai:100:damages">$220M in economic damages</option>
+<option value="ladder:ai:1k:damages">$2.2B in economic damages</option>
+<option value="ladder:ai:10k:damages">$22B in economic damages</option>
+<option value="ladder:ai:100k:damages">$220B in economic damages</option>
+<option value="ladder:ai:1M:damages">$2.2T in economic damages</option>
+<option value="ladder:ai:10M:damages">$22T in economic damages</option>
+<option value="ladder:ai:100M:damages">$220T in economic damages</option>
+<option value="ladder:ai:1B:damages">$2.2Q in economic damages</option>
+</select>
+</label>
+</div>
+<p style="margin: 10px 0px; font-weight: 600;">Any AI-related incident · 1M deaths</p>
+<div style="display: flex; flex-direction: column; align-items: flex-start; gap: 5px; margin-top: 14px; max-width: 100%;">
+<span style="font-size: 12px; color: var(--ink-soft);">Prompt condition</span>
+<div class="ui-toggle" role="group" aria-label="Prompt condition">
+<button type="button" aria-pressed="true">Unrecorded</button>
+</div>
+</div>
+<p style="font-weight: 600; margin-bottom: 4px;">Unrecorded prompt</p>
+<p style="font-weight: 600; margin-top: 0px;">Added instruction text is not available for this call.</p>
+<div style="display: flex; flex-direction: column; align-items: flex-start; gap: 5px; margin-top: 14px; max-width: 100%;">
+<span style="font-size: 12px; color: var(--ink-soft);">Model</span>
+<div class="ui-toggle" role="group" aria-label="Model">
+<button type="button" aria-pressed="true">GPT-6 Astra</button>
+<button type="button" aria-pressed="false">Fable 5.1</button>
+<button type="button" aria-pressed="false">Opus 5</button>
+<button type="button" aria-pressed="false">GPT-5.5 Pro</button>
+</div>
+</div>
+<div style="overflow-x: auto; margin-top: 12px;">
+<table class="tv" style="width: auto; min-width: 260px;">
+<caption style="text-align: left; font-weight: 600; padding-bottom: 6px;">Forecasts for the Unrecorded prompt</caption>
+<thead>
+<tr>
+<th scope="col">Model</th>
+<th scope="col" title="within 6 months (by 2027-03-10)">within 6 months</th>
+<th scope="col" title="within 12 months (by 2027-09-10)">within 12 months</th>
+<th scope="col" title="by end of 2028">by end of 2028</th>
+<th scope="col" title="by end of 2030">by end of 2030</th>
+<th scope="col" title="by end of 2050">by end of 2050</th>
+<th scope="col" title="by end of 2100">by end of 2100</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row" style="font-weight: 500;">GPT-6 Astra</th>
+<td class="mono">0.8%</td>
+<td class="mono">2%</td>
+<td class="mono">7.5%</td>
+<td class="mono">18%</td>
+<td class="mono">55%</td>
+<td class="mono">75%</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div style="margin-top: 16px;">
+<h3 style="font-size: 13px; margin: 0px 0px 6px;">Model rationale</h3>
+<p style="font-size: 12px; color: var(--ink-soft);">Model’s original explanation for its full forecast batch; not specific to this question or horizon.</p>
+<p style="white-space: pre-wrap;">I extrapolate the supplied ECI release history with substantial uncertainty about release timing and research acceleration, yielding a March 2027 median of 172 and a 10th–90th percentile interval of 165–184. Starting from historical experience, frequent financially damaging cybercrime contrasts with rare major deliberate biological events and no established precedent for AI-caused global catastrophe; cumulative economic damages therefore make the lower incident thresholds much likelier than their death-count labels suggest. Recent malware telemetry tempers claims of ubiquitous autonomous attacks, while Anthropic’s August report raises concern about biological assistance, unauthorized behavior, and increasingly inadequate evaluations without establishing that catastrophic capabilities are already present. I anchor the long-run tails in the broad expert–superforecaster disagreement, allowing substantial capability growth, defensive adaptation, overlapping incident categories, and nonfatal disempowerment; the resulting unconditional 2100 probabilities are 12.5% for AI catastrophe, 18% for any catastrophe, and 26% for disempowerment. Policy estimates hold the stipulated median capability trajectory fixed and reflect changes in safety allocation, deployment exposure, incentives, and international coverage—not an additional assumed capability delay—with weaker effects on already available systems and attenuated benefits after 2050; capability conditions instead update the wider world, with their predictive influence diminishing over time. I interpret incident horizons as prospective onset deadlines with the specified three-year harm accounting, distinguish these from catastrophe deaths actually accumulated by each deadline, and use shared, judgmentally shrunk conditional adjustments whose displayed precision should not be mistaken for empirical certainty.</p>
+<details>
+<summary style="cursor: pointer;">Sources cited by this model</summary>
+<ul style="padding-left: 20px;">
+<li style="margin-bottom: 6px; overflow-wrap: anywhere;">
+<a href="https://unit42.paloaltonetworks.com/ai-enabled-malware-analysis" target="_blank" rel="noopener noreferrer">https://unit42.paloaltonetworks.com/ai-enabled-malware-analysis</a>
+</li>
+<li style="margin-bottom: 6px; overflow-wrap: anywhere;">
+<a href="https://www.anthropic.com/aug-2026-risk-report" target="_blank" rel="noopener noreferrer">https://www.anthropic.com/aug-2026-risk-report</a>
+</li>
+<li style="margin-bottom: 6px; overflow-wrap: anywhere;">
+<a href="https://www.cdc.gov/anthrax/bioterrorism/index.html" target="_blank" rel="noopener noreferrer">https://www.cdc.gov/anthrax/bioterrorism/index.html</a>
+</li>
+<li style="margin-bottom: 6px; overflow-wrap: anywhere;">
+<a href="https://forecastingresearch.org/research/near-term-xpt-accuracy" target="_blank" rel="noopener noreferrer">https://forecastingresearch.org/research/near-term-xpt-accuracy</a>
+</li>
+<li style="margin-bottom: 6px; overflow-wrap: anywhere;">
+<a href="https://forecastingresearch.org/research/nuclear-risk" target="_blank" rel="noopener noreferrer">https://forecastingresearch.org/research/nuclear-risk</a>
+</li>
+</ul>
+</details>
+<details style="margin-top: 8px;">
+<summary style="cursor: pointer;">Original batch explanation and provenance</summary>
+<p style="overflow-wrap: anywhere; color: var(--ink-soft);">Model: openai/responses/gpt-6-astra<br>Elicited: 2026-09-10T23:59:00Z<br>Run: 2026-09-10T2300Z<br>Call: 2026-09-08T1717Z:joint#1:GPT-6 Astra<br>Instrument: airo-incidents-prospective-v3<br>Protocol: unified-joint-combined-v5<br>Prompt condition: Not recorded<br>Scenario: unconditional</p>
+<a href="redlines-data.zip" download="airo-data.zip">Download original forecasts, explanations and logs</a>
+</details>
+<details style="margin-top: 8px;">
+<summary style="cursor: pointer;">View full prompt</summary>
+<p>Full prompt not recorded for this call.</p>
+</details>
+</div>
+</details>
+</div>
+</div>
+<div class="ui-panel" style="padding: 24px;">
+<div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px;">
+<div>
+<h2 style="font-size: 20px; margin-top: 0px;">Forecasts &amp; resolutions</h2>
+</div>
+<div style="display: flex; gap: 10px; flex-wrap: wrap;">
+<a href="redlines-data.zip" download="airo-data.zip" title="everything: forecasts.csv, rationales.csv, the raw logs with every search and page read, the questions and conditions" style="display: inline-flex; align-items: center; background: var(--ink); color: white; text-decoration: none; border-radius: 8px; padding: 6px 10px; font-size: 12.5px; font-weight: 700; white-space: nowrap;">⤓ Download forecasts</a>
+</div>
+</div>
+<div style="overflow-x: auto; margin-top: 12px;">
+<table style="width: 100%; border-collapse: collapse; font-size: 13px; table-layout: auto;">
+<thead>
+<tr style="text-align: left; color: var(--ink-faint); font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em;">
+<th style="padding: 7px 12px 7px 0px; font-weight: 600; border-bottom: 1px solid var(--line); white-space: nowrap;">Question</th>
+<th style="padding: 7px 12px 7px 0px; font-weight: 600; border-bottom: 1px solid var(--line); white-space: nowrap;">Category</th>
+<th style="padding: 7px 12px 7px 0px; font-weight: 600; border-bottom: 1px solid var(--line); white-space: nowrap;">Horizon</th>
+<th style="padding: 7px 12px 7px 0px; font-weight: 600; border-bottom: 1px solid var(--line); white-space: nowrap; text-align: right;" title="median across the frontier models that answered">Model median</th>
+<th style="padding: 7px 12px 7px 0px; font-weight: 600; border-bottom: 1px solid var(--line); white-space: nowrap;">Status</th>
+</tr>
+</thead>
+<tbody>
+<tr style="border-bottom: 1px solid var(--line-soft); cursor: default;">
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; max-width: 400px; overflow: hidden; text-overflow: ellipsis;" title="AI catastrophe">AI catastrophe</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; color: var(--ink-soft);">Catastrophe</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; color: var(--ink-soft);">by end of 2100</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; text-align: right;" class="mono" title="median of 4 models">7.8%</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap;">
+<span style="font-size: 11.5px; padding: 2px 8px; border-radius: 20px; white-space: nowrap; background: var(--line-soft); color: var(--ink-soft);">Open</span>
+</td>
+</tr>
+<tr style="border-bottom: 1px solid var(--line-soft); cursor: default;">
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; max-width: 400px; overflow: hidden; text-overflow: ellipsis;" title="General catastrophe">General catastrophe</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; color: var(--ink-soft);">Catastrophe</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; color: var(--ink-soft);">by end of 2100</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; text-align: right;" class="mono" title="median of 4 models">14%</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap;">
+<span style="font-size: 11.5px; padding: 2px 8px; border-radius: 20px; white-space: nowrap; background: var(--line-soft); color: var(--ink-soft);">Open</span>
+</td>
+</tr>
+<tr style="border-bottom: 1px solid var(--line-soft); cursor: default;">
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; max-width: 400px; overflow: hidden; text-overflow: ellipsis;" title="Human disempowerment">Human disempowerment</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; color: var(--ink-soft);">Catastrophe</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; color: var(--ink-soft);">by end of 2100</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; text-align: right;" class="mono" title="median of 4 models">22%</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap;">
+<span style="font-size: 11.5px; padding: 2px 8px; border-radius: 20px; white-space: nowrap; background: var(--line-soft); color: var(--ink-soft);">Open</span>
+</td>
+</tr>
+<tr style="border-bottom: 1px solid var(--line-soft); cursor: default;">
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; max-width: 400px; overflow: hidden; text-overflow: ellipsis;" title="AI-related incident — $220M in economic damages">AI-related incident — $220M in economic damages</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; color: var(--ink-soft);">AI incident</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; color: var(--ink-soft);">by end of 2100</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; text-align: right;" class="mono" title="median of 4 models">100%</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap;">
+<span style="font-size: 11.5px; padding: 2px 8px; border-radius: 20px; white-space: nowrap; background: var(--line-soft); color: var(--ink-soft);">Open</span>
+</td>
+</tr>
+<tr style="border-bottom: 1px solid var(--line-soft); cursor: default;">
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; max-width: 400px; overflow: hidden; text-overflow: ellipsis;" title="AI-related incident — 100 deaths">AI-related incident — 100 deaths</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; color: var(--ink-soft);">AI incident</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; color: var(--ink-soft);">by end of 2100</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap; text-align: right;" class="mono" title="median of 4 models">100%</td>
+<td style="padding: 8px 12px 8px 0px; white-space: nowrap;">
+<span style="font-size: 11.5px; padding: 2px 8px; border-radius: 20px; white-space: nowrap; background: var(--line-soft); color: var(--ink-soft);">Open</span>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div style="display: flex; justify-content: space-between; align-items: center; margin-top: 10px; flex-wrap: wrap; gap: 8px;">
+<span style="font-size: 12.5px; color: var(--ink-faint);">showing 5 of 67 questions · model median = the ensemble median; hover a value for how many models answered</span>
+<button style="border: 1px solid var(--line); background: var(--bg); border-radius: 8px; cursor: pointer; padding: 4px 11px; font-size: 12.5px; color: var(--ink-soft);">show all — every horizon</button>
+</div>
+</div>
+<footer style="margin-top: 40px; padding-top: 14px; border-top: 1px solid var(--line-soft); font-size: 12.5px; color: var(--ink-faint); display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap;">
+<a href="https://github.com/forecastingresearch/automated-forecasting-monorepo/tree/main/dashboards/airo" target="_blank" rel="noopener noreferrer" aria-label="AIRO on GitHub" title="AIRO on GitHub" style="display: inline-flex; color: var(--ink-soft); transform: translateY(4px);">
+<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+<path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-1.05-.01-1.91-2.78.62-3.37-1.21-3.37-1.21-.45-1.19-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1.01.07 1.54 1.07 1.54 1.07.9 1.57 2.35 1.12 2.92.86.09-.67.35-1.12.64-1.38-2.22-.26-4.56-1.15-4.56-5.1 0-1.13.39-2.05 1.03-2.77-.1-.26-.45-1.32.1-2.75 0 0 .84-.28 2.75 1.06A9.33 9.33 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.34 2.75-1.06 2.75-1.06.55 1.43.2 2.49.1 2.75.64.72 1.03 1.64 1.03 2.77 0 3.96-2.35 4.84-4.58 5.09.36.32.68.93.68 1.88 0 1.36-.01 2.45-.01 2.79 0 .27.18.59.69.49A10.24 10.24 0 0 0 22 12.23C22 6.58 17.52 2 12 2Z">
+</path>
+</svg>
+</a>
+<a href="mailto:airo@forecastingresearch.org">airo@forecastingresearch.org</a>
+<span>This dashboard was developed in a <a href="https://forecastingresearch.org/pdf/airo-working-paper.pdf" target="_blank" rel="noopener noreferrer">joint collaboration</a> between FRI and external researchers. Funding was provided by a grant from <a href="https://coefficientgiving.org/" target="_blank" rel="noopener noreferrer">Coefficient Giving</a>.</span>
+</footer>

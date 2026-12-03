@@ -178,7 +178,65 @@
   },
   "ensemble": {
    "anyOf": [
-    {},
+    {
+     "type": "object",
+     "properties": {
+      "label": {
+       "type": "string"
+      },
+      "eci": {
+       "type": "number"
+      },
+      "bss": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "bssCiv": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "bssStar": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "members": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "absent": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     },
+     "required": [
+      "label",
+      "eci",
+      "bss",
+      "members"
+     ]
+    },
     {
      "type": "null"
     }

@@ -186,13 +186,86 @@ def airo_blobs():
     return {name: page.payload(html, name) for name in names}
 
 
+# The blobs a live run changes, for one fictional run; the other five
+# (GRAPH3, GRAPH4, AXES, OBSERVATIONAL, CAUSAL) are frozen artifacts and read
+# from the tracked page as they are.
+AIRO_LIVE = ("TIMELINE", "GRAPH1", "GRAPH2", "DATABANK", "CONDITIONAL", "CAPABILITY", "METHOD", "RATIONALES")
+AIRO_DAY = "2026-09-10"     # before the questions added on 2026-10-19 were owed
+
+
+def _airo_stamp(rows, day=AIRO_DAY):
+    """Tracked rows from before the two-leg ladder, re-shaped and stamped as a
+    complete reading of the current instrument on `day`, as AIRO's own
+    tests/test_instrument_views.py does."""
+    import copy
+    from redlines.instrument import CURRENT_INSTRUMENT, counting_windows
+    from redlines.questions import all_questions, load_ladder
+    spec, questions = load_ladder(), all_questions()
+    out = []
+    for row in rows:
+        parts = row["question_id"].split(":")
+        legs = ((("deaths",) if parts[2] == "extinction" else ("deaths", "damages"))
+                if parts[0] == "ladder" and len(parts) == 3 else (None,))
+        for leg in legs:
+            r = copy.deepcopy(row)
+            if leg:
+                r["question_id"] = f"{row['question_id']}:{leg}"
+            r.update(instrument_version=CURRENT_INSTRUMENT, run_date=day, run_id=f"{day}T2300Z",
+                     elicited_at=f"{day}T23:59:00Z", protocol="unified-joint-combined-v5")
+            q = questions[r["question_id"]]
+            windows = counting_windows(q, q["horizons"], day, spec)
+            if windows:
+                r["counting_window"] = windows
+            if r.get("elicited"):
+                r["elicited"]["target_date"] = "2027-03-10"
+            out.append(r)
+    return out
+
+
+def airo_fixtures():
+    """What `redlines assemble` puts in the page after a complete run: the real
+    builders over tracked rows re-stamped as the current instrument."""
+    from datetime import date
+    from unittest.mock import patch
+    from redlines import __main__ as cli
+    from redlines.logs import iter_rows
+    from redlines.views import conditional, databank, graph1, graph2, method, rationales, timeline
+    airo = REPO / "dashboards/airo"
+    run = [json.loads(line) for line in (airo / "results/runs/2026-09-08T1717Z.jsonl").read_text(encoding="utf-8").splitlines()]
+    runlog = _airo_stamp(run)
+    paired = [r for r in iter_rows(airo / "results/conditional_runs_combined.jsonl")
+              if r["elicited_at"][:10] == "2026-09-08" and r.get("protocol") == "unified-joint-combined-v4"]
+    paired = _airo_stamp(paired)
+
+    class Day(date):
+        @classmethod
+        def today(cls):
+            return cls.fromisoformat(AIRO_DAY)
+
+    with contextlib.ExitStack() as stack:
+        for view in (graph1, graph2, timeline, databank, rationales, method, conditional):
+            stack.enter_context(patch.object(view, "load_runlog", side_effect=lambda *a, **k: copy_rows(runlog)))
+        stack.enter_context(patch("redlines.conditional.iter_conditional", side_effect=lambda *a, **k: copy_rows(paired)))
+        stack.enter_context(patch.object(method, "date", Day))
+        stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+        stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+        blobs = cli._blobs_for_demo()
+    # Through JSON, as the page receives them (a builder may hand back a defaultdict).
+    return {f"{name}.current": json.loads(json.dumps(blobs[name])) for name in AIRO_LIVE}
+
+
+def copy_rows(rows):
+    import copy
+    return copy.deepcopy(rows)
+
+
 def fixtures():
     """Every blob a builder makes here. The tracked ones (TRACKED) are what the
     TypeScript tests read; the rest are checked against the schemas in Python only."""
-    return {**survey_fixtures(), **eeai_fixtures()}
+    return {**survey_fixtures(), **eeai_fixtures(), **airo_fixtures()}
 
 
-TRACKED = ("SURVEY.empty", "SURVEY.synthetic", "SURVEY.history", "EEAI.synthetic")
+TRACKED = ("SURVEY.empty", "SURVEY.synthetic", "SURVEY.history", "EEAI.synthetic", *(f"{name}.current" for name in AIRO_LIVE))
 
 
 def text(blob):

@@ -22,8 +22,11 @@
   border-radius: 14px;
   box-shadow: var(--shadow);
 }
+/* Longhands, not `font`: the line height stays the page's. */
 .ui-eyebrow {
-  font: 500 11px/1.35 var(--font-mono);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
   letter-spacing: 0.09em;
   text-transform: uppercase;
   color: var(--ink-faint);
@@ -34,7 +37,9 @@
   margin-bottom: 2px;
 }
 .ui-stat-value {
-  font: 500 18px var(--font-mono);
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 500;
 }
 
 /* --- Toggle --- */
@@ -162,6 +167,99 @@
   color: var(--on-ink);
   font: 500 13px/1.4 var(--font-ui);
   box-shadow: var(--shadow-hint);
+}
+
+/* The floating surface (Tooltip.tsx). Popper positions .ui-tip and its arrow. */
+.ui-tip {
+  z-index: 9999;
+  max-width: calc(100vw - 10px);
+}
+.ui-tip-box {
+  position: relative;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: normal;
+  outline: 0;
+}
+.ui-tip-content {
+  position: relative;
+  padding: 8px 10px;
+  z-index: 1;
+}
+.ui-tip-arrow {
+  width: 16px;
+  height: 16px;
+  color: var(--panel);
+}
+.ui-tip-arrow::before {
+  content: "";
+  position: absolute;
+  border-color: transparent;
+  border-style: solid;
+}
+.ui-tip[data-popper-placement^="top"] .ui-tip-arrow {
+  bottom: 0;
+}
+.ui-tip[data-popper-placement^="top"] .ui-tip-arrow::before {
+  bottom: -7px;
+  left: 0;
+  border-width: 8px 8px 0;
+  border-top-color: initial;
+}
+.ui-tip[data-popper-placement^="bottom"] .ui-tip-arrow {
+  top: 0;
+}
+.ui-tip[data-popper-placement^="bottom"] .ui-tip-arrow::before {
+  top: -7px;
+  left: 0;
+  border-width: 0 8px 8px;
+  border-bottom-color: initial;
+}
+.ui-tip[data-popper-placement^="left"] .ui-tip-arrow {
+  right: 0;
+}
+.ui-tip[data-popper-placement^="left"] .ui-tip-arrow::before {
+  right: -7px;
+  border-width: 8px 0 8px 8px;
+  border-left-color: initial;
+}
+.ui-tip[data-popper-placement^="right"] .ui-tip-arrow {
+  left: 0;
+}
+.ui-tip[data-popper-placement^="right"] .ui-tip-arrow::before {
+  left: -7px;
+  border-width: 8px 8px 8px 0;
+  border-right-color: initial;
+}
+.ui-tip[data-motion] {
+  transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.ui-tip[data-motion] > .ui-tip-box {
+  animation: ui-tip-enter 140ms ease-out;
+}
+@keyframes ui-tip-enter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-tip[data-motion] {
+    transition: none;
+  }
+  .ui-tip[data-motion] > .ui-tip-box {
+    animation: none;
+  }
 }
 
 /* --- ModelTable --- */

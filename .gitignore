@@ -49,7 +49,7 @@ dashboards/airo/data/leap/
 
 # Season Sans (Displaay Type Foundry): licensed to FRI for web embedding on
 # its own sites, not for redistribution. The live site self-hosts the files;
-# a clone renders with the fallback stack in web/demo/00-head.html.
+# a clone renders with the fallback stack in web/src/page.css.
 dashboards/airo/web/fonts/
 
 
@@ -69,8 +69,9 @@ dashboards/eeai/eeai/web/fonts/
 /.fred
 
 # The frontend workspace (package.json): installed packages, and Vite's caches.
-# The built RSI page (dashboards/rsi/rsi_dashboard/web/index.html) IS tracked:
-# production reads it and never runs Node.
+# The built pages (dashboards/rsi/rsi_dashboard/web/index.html,
+# dashboards/airo/web/demo/index.html) ARE tracked: production reads them and
+# never runs Node.
 node_modules/
 .vite/
 *.tsbuildinfo

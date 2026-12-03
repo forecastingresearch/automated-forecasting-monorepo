@@ -1,6 +1,6 @@
 // The schemas against real builder output: the tracked fixtures (made by
-// tests/blob_fixtures.py from the RSI and EEAI builds) and the thirteen blobs
-// in AIRO's tracked page. The Python contract test checks the same schemas
+// tests/blob_fixtures.py from the RSI, EEAI and AIRO builds) and the thirteen
+// blobs in AIRO's tracked page. The Python contract test checks the same schemas
 // from the other side, against the builders as they run today.
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -30,8 +30,17 @@ describe("blob schemas", () => {
     expect(() => BLOBS[name]!.parse(read(file), name)).not.toThrow();
   });
 
-  it("has a fixture for RSI's page in each of its states and for EEAI's", () => {
-    expect(fixtures.sort()).toEqual(["EEAI.synthetic.json", "SURVEY.empty.json", "SURVEY.history.json", "SURVEY.synthetic.json"]);
+  it("has a fixture for RSI's page in each of its states, for EEAI's, and for each AIRO blob a run changes", () => {
+    const live = ["CAPABILITY", "CONDITIONAL", "DATABANK", "GRAPH1", "GRAPH2", "METHOD", "RATIONALES", "TIMELINE"];
+    expect(fixtures.sort()).toEqual(
+      [...live.map((name) => `${name}.current.json`), "EEAI.synthetic.json", "SURVEY.empty.json", "SURVEY.history.json", "SURVEY.synthetic.json"].sort(),
+    );
+    // A complete run: every model and question the empty tracked page lacks.
+    expect(read("TIMELINE.current.json").snapshots).toHaveLength(1);
+    expect(read("GRAPH1.current.json").models).toHaveLength(4);
+    expect(read("DATABANK.current.json").rows.length).toBeGreaterThan(50);
+    expect(read("CONDITIONAL.current.json").questions.length).toBeGreaterThan(0);
+    expect(Object.keys(read("RATIONALES.current.json").calls)).toHaveLength(4);
   });
 
   const airo = pageBlobs(readFileSync(here("../../../dashboards/airo/index.html"), "utf8"));
@@ -54,6 +63,12 @@ describe("blob schemas", () => {
     delete eeai.questions[0].id;
     expect(() => BLOBS.EEAI!.parse(eeai, "EEAI")).toThrow(SchemaError);
     expect(() => BLOBS.GRAPH3!.parse({ ...(airo.get("GRAPH3") as object), bare: null }, "GRAPH3")).toThrow("GRAPH3.bare: expected object, got null");
+    const timeline = read("TIMELINE.current.json");
+    timeline.questions[0].series[0].ps["2030"] = ["1.5"];
+    expect(() => BLOBS.TIMELINE!.parse(timeline, "TIMELINE")).toThrow('TIMELINE.questions[0].series[0].ps.2030[0]: expected number, got "1.5"');
+    const graph2 = read("GRAPH2.current.json");
+    delete graph2.byHorizon["2030"].legs.deaths.causes[0].rungs;
+    expect(() => BLOBS.GRAPH2!.parse(graph2, "GRAPH2")).toThrow("GRAPH2.byHorizon.2030.legs.deaths.causes[0].rungs: expected a value, got undefined");
   });
 
   it("accepts an RSI blob published before `conditions` and `web_access` existed", () => {

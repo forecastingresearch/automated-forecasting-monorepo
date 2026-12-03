@@ -13,7 +13,8 @@
 #   packages/ops                the production scheduler (a script, not installed)
 #
 # The dashboards' frontends are an npm workspace (package.json):
-# packages/dashboard-ui is the shared UI, dashboards/rsi/web the RSI page. Its
+# packages/dashboard-ui is the shared UI, dashboards/rsi/web the RSI page,
+# dashboards/airo/web the AIRO page. Its
 # Python tests (the builders against the frontends' blob schemas) run with the rest.
 
 [tool.pytest.ini_options]

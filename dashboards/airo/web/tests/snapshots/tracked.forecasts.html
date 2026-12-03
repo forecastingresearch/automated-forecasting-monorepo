@@ -1,0 +1,220 @@
+<header style="margin-bottom: 20px; display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; flex-wrap: wrap;">
+<div style="min-width: 0px; flex: 1 1 520px;">
+<a href="https://forecastingresearch.org" title="Forecasting Research Institute">
+<img class="brand-logo" src="web/img/fri-logo.svg" alt="Forecasting Research Institute" width="231" height="37">
+</a>
+<h1 style="margin-top: 8px; margin-bottom: 6px;">AIRO (Automated AI Risk Outlook)</h1>
+<p style="color: var(--ink-soft); max-width: 760px; margin: 0px 0px 10px;">Tracking the probability of catastrophic events at multiple horizons, as forecast by an ensemble of frontier LLMs. (Human panels are shown alongside when available.)</p>
+<div style="font-size: 13.5px; color: var(--ink-soft);">
+<button class="linkbtn">Definitions &amp; methodology →</button>
+</div>
+</div>
+<div style="flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 6px;">
+<a href="redlines-data.zip" download="airo-data.zip" title="everything: forecasts.csv, rationales.csv, the raw logs with every search and page read, the questions and conditions, a README" style="display: inline-flex; align-items: center; background: var(--ink); color: white; text-decoration: none; border-radius: 12px; padding: 11px 18px; margin-top: 6px; box-shadow: var(--shadow); font-size: 15.5px; font-weight: 700; letter-spacing: 0.01em;">⤓ Download forecasts</a>
+</div>
+</header>
+<div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; font-size: 13px; color: var(--ink-soft);">
+<span style="background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: 999px; color: var(--warn-ink); font-weight: 700; letter-spacing: 0.04em; padding: 3px 8px;">BETA!</span>
+<span>This dashboard is under active development.</span>
+</div>
+<div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 20px;">
+<div class="ui-toggle">
+<button type="button" aria-pressed="true">Forecasts</button>
+<button type="button" aria-pressed="false">Capability</button>
+<button type="button" aria-pressed="false">Policy levers</button>
+<button type="button" aria-pressed="false">FAQ</button>
+</div>
+<a href="https://forecastingresearch.org/pdf/airo-working-paper.pdf" target="_blank" rel="noopener" style="display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0px 16px; border: 1px solid var(--line); border-radius: 12px; color: var(--ink); text-decoration: none; font-weight: 600;">Whitepaper</a>
+</div>
+<div class="ui-panel" style="padding: 24px; margin-bottom: 24px;">
+<div style="display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 12px;">
+<div>
+<h2 style="font-size: 22px; margin-top: 0px; margin-bottom: 4px;">Probability of an AI catastrophe</h2>
+<p style="color: var(--ink-soft); font-size: 13.5px; margin: 0px;">Forecasts over time</p>
+</div>
+<div class="ui-toggle">
+<button type="button" aria-pressed="false">by 6mo</button>
+<button type="button" aria-pressed="false">by 12mo</button>
+<button type="button" aria-pressed="false">by end of 2028</button>
+<button type="button" aria-pressed="true">by end of 2030</button>
+<button type="button" aria-pressed="false">by end of 2050</button>
+<button type="button" aria-pressed="false">by end of 2100</button>
+</div>
+</div>
+<div style="margin-top: 16px; min-width: 0px;">
+<div style="display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 6px; align-items: center;">
+<span style="display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-soft); opacity: 1; transition: opacity .12s;">
+<span style="width: 11px; height: 11px; border-radius: 3px; background: var(--panel); border: 2px solid var(--ink);">
+</span>Ensemble median</span>
+<span style="display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-soft); opacity: 1; transition: opacity .12s;">
+<span style="width: 11px; height: 11px; border-radius: 3px; background: rgb(9, 105, 218); border: medium;">
+</span>Baseline</span>
+<span style="display: inline-flex; gap: 4px; margin-left: auto;">
+<button style="border: 1px solid var(--line); background: transparent; border-radius: 7px; cursor: pointer; padding: 3px 9px; font-size: 11.5px; font-weight: 400; color: var(--ink-soft);">log scale</button>
+<button style="border: 1px solid var(--line); background: var(--bg); border-radius: 7px; cursor: pointer; padding: 3px 9px; font-size: 11.5px; font-weight: 600; color: var(--ink);">linear scale</button>
+</span>
+</div>
+<div style="position: relative; min-width: 0px;">
+<svg viewBox="0 0 880 400" style="width: 100%; height: auto; display: block;">
+<g>
+<line x1="54" x2="690" y1="356" y2="356" stroke="var(--line-soft)">
+</line>
+<text x="45" y="360" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">0%</text>
+</g>
+<g>
+<line x1="54" x2="690" y1="288.40000000000003" y2="288.40000000000003" stroke="var(--line-soft)">
+</line>
+<text x="45" y="292.40000000000003" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">0.4%</text>
+</g>
+<g>
+<line x1="54" x2="690" y1="220.79999999999998" y2="220.79999999999998" stroke="var(--line-soft)">
+</line>
+<text x="45" y="224.79999999999998" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">0.8%</text>
+</g>
+<g>
+<line x1="54" x2="690" y1="153.20000000000002" y2="153.20000000000002" stroke="var(--line-soft)">
+</line>
+<text x="45" y="157.20000000000002" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">1.2%</text>
+</g>
+<g>
+<line x1="54" x2="690" y1="85.59999999999998" y2="85.59999999999998" stroke="var(--line-soft)">
+</line>
+<text x="45" y="89.59999999999998" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">1.6%</text>
+</g>
+<g>
+<line x1="54" x2="690" y1="18" y2="18" stroke="var(--line-soft)">
+</line>
+<text x="45" y="22" text-anchor="end" font-size="11" fill="var(--ink-faint)" class="mono">2%</text>
+</g>
+<g>
+<line x1="54" x2="54" y1="18" y2="356" stroke="var(--line)" stroke-width="1" opacity="0.55">
+</line>
+<text x="54" y="382" text-anchor="middle" font-size="12" fill="var(--ink-soft)" font-weight="600">Sep 2</text>
+</g>
+<g>
+<line x1="64.6" x2="64.6" y1="18" y2="356" stroke="var(--line)" stroke-width="1" opacity="0.3">
+</line>
+</g>
+<g>
+<line x1="85.8" x2="85.8" y1="18" y2="356" stroke="var(--line)" stroke-width="1" opacity="0.3">
+</line>
+</g>
+<g>
+<line x1="96.4" x2="96.4" y1="18" y2="356" stroke="var(--line)" stroke-width="1" opacity="0.3">
+</line>
+</g>
+<g>
+<line x1="117.6" x2="117.6" y1="18" y2="356" stroke="var(--line)" stroke-width="1" opacity="0.3">
+</line>
+</g>
+<g>
+<line x1="128.2" x2="128.2" y1="18" y2="356" stroke="var(--line)" stroke-width="1" opacity="0.3">
+</line>
+</g>
+<g>
+<line x1="138.8" x2="138.8" y1="18" y2="356" stroke="var(--line)" stroke-width="1" opacity="0.55">
+</line>
+<text x="138.8" y="382" text-anchor="middle" font-size="12" fill="var(--ink-soft)" font-weight="600">Sep 18</text>
+</g>
+<g>
+<line x1="207.7" x2="207.7" y1="18" y2="356" stroke="var(--line)" stroke-width="1" stroke-dasharray="3 4" opacity="0.55">
+</line>
+<text x="207.7" y="382" text-anchor="middle" font-size="12" fill="var(--ink-faint)" font-weight="600">Oct 1</text>
+</g>
+<g>
+<line x1="372" x2="372" y1="18" y2="356" stroke="var(--line)" stroke-width="1" stroke-dasharray="3 4" opacity="0.55">
+</line>
+<text x="372" y="382" text-anchor="middle" font-size="12" fill="var(--ink-faint)" font-weight="600">Nov 1</text>
+</g>
+<g>
+<line x1="531" x2="531" y1="18" y2="356" stroke="var(--line)" stroke-width="1" stroke-dasharray="3 4" opacity="0.55">
+</line>
+<text x="531" y="382" text-anchor="middle" font-size="12" fill="var(--ink-faint)" font-weight="600">Dec 1</text>
+</g>
+<text x="690" y="382" text-anchor="end" font-size="12" fill="var(--ink-faint)" font-weight="600">Dec 31</text>
+<g>
+<line x1="313.7" x2="313.7" y1="18" y2="356" stroke="#cf222e" stroke-width="1.5" stroke-dasharray="1 4" stroke-linecap="round">
+</line>
+<text x="321.7" y="318" fill="#cf222e" font-size="11" pointer-events="none">
+<tspan x="321.7">Oct 21, 2026</tspan>
+<tspan x="321.7" dy="14">Methodology change to add</tspan>
+<tspan x="321.7" dy="14">more prompting strategies</tspan>
+</text>
+</g>
+<text x="148.8" y="290.71000000000004" font-size="11.5" fill="var(--ink)" class="mono" font-weight="700">by end of 2030 0.41%</text>
+<rect x="54" y="18" width="636" height="338" fill="transparent">
+</rect>
+<circle cx="54" cy="294.315" r="4.5" fill="#0969da" stroke="var(--panel)" stroke-width="1.5" pointer-events="none">
+</circle>
+<circle cx="64.6" cy="316.285" r="4.5" fill="#0969da" stroke="var(--panel)" stroke-width="1.5" pointer-events="none">
+</circle>
+<circle cx="85.8" cy="279.95" r="4.5" fill="#0969da" stroke="var(--panel)" stroke-width="1.5" pointer-events="none">
+</circle>
+<circle cx="96.4" cy="275.72499999999997" r="4.5" fill="#0969da" stroke="var(--panel)" stroke-width="1.5" pointer-events="none">
+</circle>
+<circle cx="117.6" cy="264.74" r="4.5" fill="#0969da" stroke="var(--panel)" stroke-width="1.5" pointer-events="none">
+</circle>
+<circle cx="128.2" cy="288.40000000000003" r="4.5" fill="#0969da" stroke="var(--panel)" stroke-width="1.5" pointer-events="none">
+</circle>
+<circle cx="138.8" cy="286.71000000000004" r="4.5" fill="#0969da" stroke="var(--panel)" stroke-width="1.5" pointer-events="none">
+</circle>
+<rect data-forecast-date="2026-09-02" x="42" y="18" width="17.299999999999997" height="338" fill="transparent" role="button" tabindex="0" style="cursor: pointer;" aria-label="2026-09-02; show condition and model forecasts" aria-pressed="false">
+</rect>
+<rect data-forecast-date="2026-09-04" x="59.3" y="18" width="15.899999999999991" height="338" fill="transparent" role="button" tabindex="0" style="cursor: pointer;" aria-label="2026-09-04; show condition and model forecasts" aria-pressed="false">
+</rect>
+<rect data-forecast-date="2026-09-08" x="75.19999999999999" y="18" width="15.900000000000006" height="338" fill="transparent" role="button" tabindex="0" style="cursor: pointer;" aria-label="2026-09-08; show condition and model forecasts" aria-pressed="false">
+</rect>
+<rect data-forecast-date="2026-09-10" x="91.1" y="18" width="15.900000000000006" height="338" fill="transparent" role="button" tabindex="0" style="cursor: pointer;" aria-label="2026-09-10; show condition and model forecasts" aria-pressed="false">
+</rect>
+<rect data-forecast-date="2026-09-14" x="107" y="18" width="15.899999999999991" height="338" fill="transparent" role="button" tabindex="0" style="cursor: pointer;" aria-label="2026-09-14; show condition and model forecasts" aria-pressed="false">
+</rect>
+<rect data-forecast-date="2026-09-16" x="122.89999999999999" y="18" width="10.600000000000009" height="338" fill="transparent" role="button" tabindex="0" style="cursor: pointer;" aria-label="2026-09-16; show condition and model forecasts" aria-pressed="false">
+</rect>
+<rect data-forecast-date="2026-09-18" x="133.5" y="18" width="17.30000000000001" height="338" fill="transparent" role="button" tabindex="0" style="cursor: pointer;" aria-label="2026-09-18; show condition and model forecasts" aria-pressed="false">
+</rect>
+</svg>
+</div>
+<div style="border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-top: 14px; background: var(--bg);">
+<div style="font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-faint); font-weight: 600; margin-bottom: 5px;">The question</div>
+<div style="font-size: 13.5px; line-height: 1.5; color: var(--ink);">What is the probability that a global AI-related catastrophe (AI being the proximate cause, per the but-for standard, of attributable deaths reaching at least 10% of the population alive at the start of the measurement window) will occur within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?</div>
+<button class="linkbtn" style="margin-top: 8px; font-size: 12.5px;">Resolution criteria →</button>
+</div>
+<div style="display: flex; gap: 22px; margin-top: 12px; padding-top: 14px; border-top: 1px solid var(--line-soft); flex-wrap: wrap; align-items: flex-start;">
+<div class="ui-stat">
+<div class="ui-stat-label">Latest — ensemble median, by end of 2030</div>
+<div class="ui-stat-value" style="color: var(--ink);">0.41%</div>
+</div>
+<div class="ui-stat">
+<div class="ui-stat-label">Change since Sep 2</div>
+<div class="ui-stat-value" style="color: var(--model);">+0.04 pp</div>
+</div>
+<div style="margin-left: auto;">
+<button class="linkbtn">Show as table</button>
+</div>
+</div>
+<details style="margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line-soft); font-size: 13px; line-height: 1.6;">
+<summary style="cursor: pointer; font-weight: 600; color: var(--ink);">Model rationale for its forecasts</summary>
+<p style="margin: 10px 0px; font-weight: 600;">AI catastrophe</p>
+<p>No explanation recorded for this forecast.</p>
+</details>
+</div>
+</div>
+<div class="ui-panel" style="padding: 24px; margin-bottom: 24px;">
+<h2 style="font-size: 22px; margin: 0px 0px 8px;">How risk scales with severity</h2>
+<p style="font-size: 13.5px; color: var(--ink-soft); margin: 0px;">Awaiting a complete four-model run under the revised counting rules.</p>
+<button class="linkbtn">Definitions →</button>
+</div>
+<div class="ui-panel" style="padding: 24px; margin-bottom: 24px;">
+<h2 style="font-size: 22px; margin: 0px 0px 8px;">Forecast data</h2>
+<p style="font-size: 13.5px; color: var(--ink-soft); margin: 0px;">Awaiting a complete four-model run under the revised counting rules.</p>
+</div>
+<footer style="margin-top: 40px; padding-top: 14px; border-top: 1px solid var(--line-soft); font-size: 12.5px; color: var(--ink-faint); display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap;">
+<a href="https://github.com/forecastingresearch/automated-forecasting-monorepo/tree/main/dashboards/airo" target="_blank" rel="noopener noreferrer" aria-label="AIRO on GitHub" title="AIRO on GitHub" style="display: inline-flex; color: var(--ink-soft); transform: translateY(4px);">
+<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+<path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-1.05-.01-1.91-2.78.62-3.37-1.21-3.37-1.21-.45-1.19-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1.01.07 1.54 1.07 1.54 1.07.9 1.57 2.35 1.12 2.92.86.09-.67.35-1.12.64-1.38-2.22-.26-4.56-1.15-4.56-5.1 0-1.13.39-2.05 1.03-2.77-.1-.26-.45-1.32.1-2.75 0 0 .84-.28 2.75 1.06A9.33 9.33 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.34 2.75-1.06 2.75-1.06.55 1.43.2 2.49.1 2.75.64.72 1.03 1.64 1.03 2.77 0 3.96-2.35 4.84-4.58 5.09.36.32.68.93.68 1.88 0 1.36-.01 2.45-.01 2.79 0 .27.18.59.69.49A10.24 10.24 0 0 0 22 12.23C22 6.58 17.52 2 12 2Z">
+</path>
+</svg>
+</a>
+<a href="mailto:airo@forecastingresearch.org">airo@forecastingresearch.org</a>
+<span>This dashboard was developed in a <a href="https://forecastingresearch.org/pdf/airo-working-paper.pdf" target="_blank" rel="noopener noreferrer">joint collaboration</a> between FRI and external researchers. Funding was provided by a grant from <a href="https://coefficientgiving.org/" target="_blank" rel="noopener noreferrer">Coefficient Giving</a>.</span>
+</footer>

@@ -12,7 +12,7 @@ only complete, successfully parsed responses contribute to scores.
 
 The added models have ECI above Opus 5 on the November 22 Epoch snapshot (also
 verified identical to the November 24 download). Their ECI and scored aggregates
-are in `web/demo/44-observational-extension.js`. Raw responses, provider usage,
+are in `web/src/observational-extension.ts`. Raw responses, provider usage,
 validation records and the manifest remain in the private experiment archive.
 The original model scores and pinned ECI values are retained. New calls use
 direct provider REST APIs, vendor-default reasoning, and no tools, system prompt

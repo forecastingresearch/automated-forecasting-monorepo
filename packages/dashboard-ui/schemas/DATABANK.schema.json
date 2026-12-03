@@ -5,7 +5,168 @@
  "properties": {
   "rows": {
    "type": "array",
-   "items": {}
+   "items": {
+    "type": "object",
+    "properties": {
+     "kind": {
+      "type": "string"
+     },
+     "question": {
+      "type": "string"
+     },
+     "category": {
+      "type": "string"
+     },
+     "severity": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "horizon": {
+      "type": "string"
+     },
+     "median": {
+      "type": "number"
+     },
+     "n_models": {
+      "type": "number"
+     },
+     "byHorizon": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "object",
+       "properties": {
+        "median": {
+         "type": "number"
+        },
+        "n": {
+         "type": "number"
+        },
+        "models": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "number"
+         }
+        }
+       },
+       "required": [
+        "median",
+        "n",
+        "models"
+       ]
+      }
+     },
+     "declined": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "status": {
+      "type": "string"
+     },
+     "resolves": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "super": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "superSource": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "source": {
+      "type": "string"
+     },
+     "asOf": {
+      "type": "string"
+     },
+     "parent": {
+      "type": "string"
+     },
+     "criteria": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "res_source": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "coupling": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "coupling_to": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "kind",
+     "question",
+     "category",
+     "severity",
+     "horizon",
+     "median",
+     "n_models",
+     "byHorizon",
+     "declined",
+     "status",
+     "resolves",
+     "super",
+     "superSource",
+     "source"
+    ]
+   }
   },
   "instrumentInfo": {
    "type": "object",
@@ -18,7 +179,9 @@
     },
     "runDate": {
      "anyOf": [
-      {},
+      {
+       "type": "string"
+      },
       {
        "type": "null"
       }
@@ -26,7 +189,32 @@
     },
     "countingWindows": {
      "type": "object",
-     "additionalProperties": {}
+     "additionalProperties": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "start": {
+         "type": "string"
+        },
+        "end": {
+         "type": "string"
+        },
+        "timezone": {
+         "type": "string"
+        },
+        "harm_years": {
+         "type": "number"
+        }
+       },
+       "required": [
+        "start",
+        "end",
+        "timezone",
+        "harm_years"
+       ]
+      }
+     }
     }
    },
    "required": [
@@ -38,7 +226,21 @@
   },
   "horizons": {
    "type": "array",
-   "items": {}
+   "items": {
+    "type": "object",
+    "properties": {
+     "key": {
+      "type": "string"
+     },
+     "label": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "key",
+     "label"
+    ]
+   }
   },
   "counts": {
    "type": "object",

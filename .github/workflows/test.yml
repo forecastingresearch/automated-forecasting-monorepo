@@ -7,10 +7,11 @@
 # by commit.
 #
 # The dashboards' frontends (the npm workspace in the root package.json:
-# packages/dashboard-ui and dashboards/rsi/web) are typechecked, tested and
-# built on the py3.12 leg, after the Python tests. Production never runs that
-# build: it reads the built page tracked under dashboards/rsi/rsi_dashboard/web,
-# so the leg also fails if a rebuild does not reproduce the tracked bytes.
+# packages/dashboard-ui, dashboards/rsi/web and dashboards/airo/web) are
+# typechecked, tested and built on the py3.12 leg, after the Python tests.
+# Production never runs that build: it reads the built pages tracked under
+# dashboards/rsi/rsi_dashboard/web and dashboards/airo/web/demo, so the leg
+# also fails if a rebuild does not reproduce the tracked bytes.
 name: test
 
 on:
@@ -49,7 +50,6 @@ jobs:
         working-directory: packages/forecaster
       - run: pip install -e './packages/forecaster[dev]' -e ./packages/dashboard -e './dashboards/airo[test]' -e ./dashboards/eeai -e ./dashboards/rsi -e ./submissions/forecastbench -e ./submissions/leap
       - run: python -m pytest -q -rs
-      - run: node --test dashboards/airo/tests/test_tooltips.cjs
       - run: node --test packages/ops/cloudflare/worker.test.mjs
       # The frontend workspace, once (it does not depend on the Python version),
       # and last, so the Python tests above run as production does: with no
@@ -69,19 +69,22 @@ jobs:
       - name: built frontend files match the tracked bytes
         if: matrix.python-version == '3.12'
         run: |
-          built="dashboards/rsi/rsi_dashboard/web packages/dashboard-ui/schemas"
+          built="dashboards/rsi/rsi_dashboard/web dashboards/airo/web/demo packages/dashboard-ui/schemas"
           if [ -n "$(git status --porcelain -- $built)" ]; then
             echo "::error::npm run build did not reproduce the tracked files. Run it locally and commit the result."
             git status --porcelain -- $built
             git diff --stat -- $built
             exit 1
           fi
-          echo "npm run build reproduced the tracked page and schemas"
+          echo "npm run build reproduced the tracked pages and schemas"
 
   # AIRO's README promises that `build` and `assemble` round-trip to the tracked
   # bytes. Rebuild everything on a fresh checkout and fail if anything tracked
   # changed or anything untracked (and not gitignored) appeared. This checks
-  # reproduction only, never what the blobs contain.
+  # reproduction only, never what the blobs contain. `assemble` splices the
+  # blobs into the built page tracked at web/demo/index.html, so no Node runs
+  # here either: the job proves index.html is that page around the builders'
+  # data (the test job proves web/demo/index.html is what the source builds).
   #
   # Nothing is installed: the build stage is stdlib-only, so running it straight
   # from dashboards/airo also enforces that (redlines finds fri_forecaster and

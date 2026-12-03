@@ -63,3 +63,18 @@ export function spread(positions: number[], gap: number): number[] {
   }
   return placed;
 }
+
+/** The ticks that sit at least `minGap` px after the one kept before them (in axis order); 0 keeps all. */
+export function thinTicks<T>(values: readonly T[], x: (value: T) => number, minGap: number): T[] {
+  if (!minGap) return [...values];
+  const kept: T[] = [];
+  let last = -Infinity;
+  for (const value of values) {
+    const px = x(value);
+    if (px - last >= minGap) {
+      kept.push(value);
+      last = px;
+    }
+  }
+  return kept;
+}

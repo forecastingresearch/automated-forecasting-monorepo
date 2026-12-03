@@ -1056,7 +1056,7 @@ docs/methodology.md.) Tags:
 the lineage, so the 2026-09-02 rows stay visible until the first v3 run.
 
 **The scatter (C11/C12, built 2026-09-02 evening).** `redlines/views/axes.py`
-→ `web/demo/78-axes.jsx`, on the Capability tab under the ECI panels: per
+→ `web/src/Axes.tsx`, on the Capability tab under the ECI panels: per
 question and horizon, a dot per model at each level with a line through
 them, the panel median, each model's unconditional as a hollow dot placed at
 its own median forecast of the quantity, and under the axis the LEAP

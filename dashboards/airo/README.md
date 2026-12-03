@@ -15,7 +15,9 @@ still named `redlines` and some file and blob names carry the old names.
 
 ## What's here
 
-One page, `index.html`, assembled from the chunks under `web/demo/`. Its panels:
+One page, `index.html`: the built frontend (`web/demo/index.html`, compiled
+from the React + TypeScript source under `web/`; see
+[The page's frontend](#the-pages-frontend)) with the data spliced in. Its panels:
 
 - **Timeline** — the lead panel of the Forecasts tab: how the bottom-line
   forecasts move between elicitation dates. Before 2026-10-21 only the ensemble
@@ -76,14 +78,15 @@ python3 -m redlines build            # rebuild all 14 views and mirror them to r
 python3 -m redlines build --views g1 # any subset: g1,g2,g3,g4,observational,causal,databank,
                                      #   timeline,conditional,capability,axes,method,rationales,csv
 python3 -m redlines build --list     # list view names and exit
-python3 -m redlines assemble         # rebuild index.html from web/demo/ chunks + fresh blobs
+python3 -m redlines assemble         # rebuild index.html from web/demo/index.html + fresh blobs
 python3 -m redlines export-fb        # the provisional ForecastBench-2.0 ingest artifact
 python3 -m redlines paper            # paper/fig/*.pdf + paper/numbers.tex (needs matplotlib:
                                      #   pip install -e '.[paper]'; --backend agg needs no TeX)
 ```
 
 `build` and `assemble` round-trip to the same tracked bytes (see
-`docs/architecture.md`). Graph 3 and Graph 4 are derived from external inputs
+`docs/architecture.md`). Neither runs Node: the frontend they splice data into
+is a tracked, prebuilt file. Graph 3 and Graph 4 are derived from external inputs
 (the ForecastBench forecast sets and the `forecastbench-sim` corpus); when
 those are absent the build reads the tracked mirrors `results/graph3_data.json`
 and `results/graph4_combined.json`, so a fresh clone rebuilds and assembles the
@@ -291,13 +294,60 @@ pandemic side is `code/pandemic_build_corpus.py` in the same environment. The
 model evals that ran on these corpora (`run_eval.py`, `pandemic_smoke.py`; API
 keys + `FBSIM_ROOT`) called litellm and are archived in `archive/litellm-runners/`.
 
+## The page's frontend
+
+The page is React + TypeScript in [`web/`](web), built on the shared
+[dashboard-ui](../../packages/dashboard-ui/README.md) package (start with that
+guide). It replaced the 23 chunks that were compiled in the visitor's browser
+by Babel, with React, Popper and Tippy loaded from unpkg, in December 2026.
+
+```
+web/src/  ──  npm run build  ──▶  web/demo/index.html  ──  redlines assemble  ──▶  index.html
+(source)      (Node; CI checks     (built page, tracked;      (stdlib Python)       (tracked; what a
+               the bytes)           13 empty marker pairs)                           deploy publishes)
+```
+
+- `npm run build` (from the repository root) writes `web/demo/index.html`: one
+  self-contained file with the script, styles and DM Mono inlined. Nothing is
+  fetched from a CDN and nothing is compiled in the browser. The only request
+  to another host is the visitor analytics script.
+- `python3 -m redlines assemble` (from this directory) splices the thirteen
+  blobs into it. `web/demo/manifest.json` lists the blobs, as before, and one
+  chunk; `packages/ops` reads the same paths it always did.
+- Production never runs Node for the page. After changing anything under
+  `web/` or in `packages/dashboard-ui`, run `npm run build`, then `python3 -m
+  redlines assemble`, and commit both built files with the change. CI fails if
+  either differs from what the source builds.
+- `npm run dev:airo` (repository root) serves the page with live reload and
+  fixture data; see the guide for the data states and deep links.
+
+Each panel is one file under `web/src/`: `Timeline.tsx`, `Graph2.tsx` (the
+severity ladders), `DataBank.tsx`, `Capability.tsx`, `Conditional.tsx` (the
+Policy levers tab), `Faq.tsx` with `Graph4.tsx` and `Benches.tsx` (Graphs 4, 5
+and 6 inside its answers), `Definitions.tsx` (the dialog). `data.ts` is the one
+place the blobs are read; a panel gets them from `useData()` and never touches
+`window.__NAME__`. Three panels are built and tested but mounted nowhere, as
+before the port: `Graph1.tsx`, `Axes.tsx` and the expected-deaths row
+(`LossPanel` in `Timeline.tsx`); `App.tsx` carries the one line that restores
+each. The grayscale mock panels of the original prototype, which only ever
+drew when a blob was missing from the page, were not ported: a panel without
+its blob now says it is waiting, or stays away.
+
+The page's data contract is the blob schemas in
+`packages/dashboard-ui/src/schemas/airo/`. `pytest` checks the view builders
+against them (`packages/dashboard-ui/tests/test_blob_contracts.py`), so a
+builder change that would break the page fails here, in Python, and names the
+field.
+
 ## Layout
 
 ```
 index.html                  BUILD ARTIFACT: the one page; `redlines build`/`assemble` write it
-web/
-  demo/                     the page's source: numbered chunks + manifest.json (Timeline is 19-live-timeline.jsx)
-  shared/                   question-rail.jsx, responsive.jsx — helpers the chunks share
+web/                        the page's frontend, an npm workspace member (@fri/airo-web)
+  src/                      the source: React + TypeScript on packages/dashboard-ui (Timeline is Timeline.tsx)
+  tests/                    vitest: the verified markup per tab and data state, interactions, the pure helpers
+  index.html                the source shell: head, analytics, the thirteen marker pairs
+  demo/                     BUILD ARTIFACT: index.html, the built page (`npm run build`), + manifest.json
   img/                      the FRI logo and the ForecastBench parity figure (web/fonts/ is ignored:
                             Season Sans is licensed for the live site only; clones use the fallback stack)
 packages/forecaster/    the FRI Forecaster harness -- pi, the research tools, the ForecastBench
