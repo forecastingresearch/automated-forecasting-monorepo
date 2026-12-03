@@ -21,6 +21,19 @@ def test_match_id(name, ids, want):
     assert autoreg.match_id(name, ids) == want
 
 
+def test_the_model_lists_can_go_through_a_proxy(monkeypatch):
+    providers = dict(autoreg.PROVIDERS)
+    for name in ("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    assert autoreg.models_url(providers["anthropic"]) == "https://api.anthropic.com/v1/models?limit=1000"
+    assert autoreg.models_url(providers["openai"]) == "https://api.openai.com/v1/models"
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://fri-llm.int.exe.xyz/")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://fri-llm.int.exe.xyz/v1")
+    assert autoreg.models_url(providers["anthropic"]) == "https://fri-llm.int.exe.xyz/v1/models?limit=1000"
+    assert autoreg.models_url(providers["openai"]) == "https://fri-llm.int.exe.xyz/v1/models"
+    assert autoreg.models_url(providers["google"]).startswith("https://generativelanguage.googleapis.com/")
+
+
 def test_family_matches_the_hand_rows():
     # The one-seat rule must hold across hand and automatic rows.
     by_epoch = {m["epoch_name"]: m["family"] for m in registry.MODELS if not m.get("auto")}
