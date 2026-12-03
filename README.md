@@ -15,6 +15,8 @@ packages/
                     Baseline condition, research tools, keys, alerts
   dashboard/        the dashboard kit (dashboard): a page from its chunks and
                     data, the download, the site folder
+  dashboard-ui/     the shared frontend (React + TypeScript): theme, components,
+                    chart frame, and the schemas of the data each page reads
   ops/              production: releases, the scheduler, the schedule (jobs.json)
 dashboards/         forecasts published as a site
   airo/             AIRO, the Automated AI Risk Outlook (redlines)
@@ -42,6 +44,11 @@ python3 -m venv .venv
 npm ci --prefix packages/forecaster     # pi, pinned; the engine's tests skip without it
 .venv/bin/python -m pytest -q           # every project's tests; no API key needed
 ```
+
+The dashboards' frontends are an npm workspace: `npm ci`, then `npm run check`
+(typecheck, unit tests, build). Start with the
+[frontend guide](packages/dashboard-ui/README.md). Production never runs that
+build; it reads the built page tracked in each dashboard's Python package.
 
 Building a dashboard needs nothing installed. Forecasting costs money and needs
 API keys. They live outside the repository, in one file every project reads:

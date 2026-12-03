@@ -1,0 +1,73 @@
+/*
+ * The design tokens every dashboard is drawn with. Components and pages read
+ * these names and nothing else, so a theme is one block of values.
+ *
+ *   default                 FRI's sans look: AIRO and EEAI
+ *   [data-theme="serif"]    the report-companion look: RSI
+ *
+ * Set data-theme on <html>. A dashboard adds its own series colours beside
+ * these (AIRO's --model/--super, EEAI's --slow/--moderate/--rapid).
+ */
+:root {
+  /* Surfaces */
+  --bg: #f6f8f1; /* the page */
+  --panel: #ffffff; /* cards and panels on it */
+  --well: #f3f5ef; /* insets within a panel */
+  --hover: #eef2e8;
+  --scrim: rgb(16 43 35 / 58%); /* behind a dialog */
+
+  /* Text */
+  --ink: #1f2328;
+  --ink-soft: #57606a;
+  --ink-faint: #6e7781;
+  --on-ink: #ffffff; /* text on an --ink fill */
+  --link: #115633;
+  --focus: #115633;
+
+  /* Rules */
+  --line: #d0d7de;
+  --line-soft: #eaeef2;
+  --line-strong: #c8d3cb; /* a dialog's edge */
+  --rule: #cad4cc; /* under a row of tabs */
+
+  /* Accents */
+  --accent-green: #115633;
+  --accent-orange: #e96b26;
+  --warn-bg: #fdeee2;
+  --warn-ink: #c4561b;
+  --warn-line: #e96b26;
+
+  /* Type */
+  --font-body: "Season Sans", system-ui, sans-serif;
+  --font-heading: "Season Sans", system-ui, sans-serif;
+  --font-mono: "DM Mono", ui-monospace, monospace;
+  --font-ui: var(--font-body); /* tabs and hints */
+
+  /* Shape */
+  --radius: 10px;
+  --radius-small: 6px;
+  --shadow: 0 1px 2px rgba(16, 43, 35, 0.06), 0 6px 20px rgba(16, 43, 35, 0.05);
+  --shadow-float: 0 5px 20px #102b2326; /* tooltips */
+  --shadow-hint: 0 3px 10px #102b2326;
+}
+
+[data-theme="serif"] {
+  --bg: #ffffff;
+  --panel: #f6f8f1;
+  --well: #f6f8f1;
+  --hover: #e3ecdf;
+
+  --ink: #102b23;
+  --ink-soft: #4a5e57;
+  --ink-faint: #9aa5a1;
+  --link: #1f19cc;
+  --focus: #1f19cc;
+
+  --line: #d6ded9;
+  --line-soft: #d6ded9;
+
+  --font-body: "DM Sans", system-ui, sans-serif;
+  --font-heading: Lora, Georgia, serif;
+  --font-mono: "DM Mono", monospace;
+  --font-ui: "DM Sans", sans-serif;
+}

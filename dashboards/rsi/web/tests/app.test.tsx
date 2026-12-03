@@ -1,0 +1,224 @@
+// The page, rendered from the data the Python build makes. The snapshots are
+// the markup that was checked pixel for pixel against the plain-JS page this
+// replaced; a change to them is a change a visitor sees.
+import { loadBlob } from "@fri/dashboard-ui";
+import { survey } from "@fri/dashboard-ui/schemas";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { App } from "../src/App.tsx";
+import { SurveyBlocks } from "../src/SurveyText.tsx";
+import { fixture, type FixtureName } from "./fixtures.ts";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  delete (globalThis as Record<string, unknown>).__SURVEY__;
+});
+
+const show = (name: FixtureName) => render(<App survey={fixture(name)} />);
+const dialog = () => document.querySelector<HTMLDialogElement>("#question-dialog")!;
+const views = () => [...document.querySelectorAll("#question-views button")].map((button) => button.textContent);
+const content = () => document.querySelector<HTMLElement>("#question-content")!;
+const texts = (selector: string, root: ParentNode = document) => [...root.querySelectorAll(selector)].map((node) => node.textContent);
+
+describe.each(["SURVEY.empty", "SURVEY.synthetic", "SURVEY.history"] as const)("the page for %s", (name) => {
+  it("renders the markup that was verified against the page it replaced", async () => {
+    const { container } = show(name);
+    await expect(container.innerHTML.replaceAll("><", ">\n<")).toMatchFileSnapshot(`snapshots/${name}.html`);
+  });
+
+  it("lists every question of the instrument", () => {
+    show(name);
+    expect(texts("#questions h3")).toEqual(fixture(name).sections.map((section) => `${section.id}. ${section.title}`));
+    expect(document.querySelectorAll("#questions tbody tr")).toHaveLength(19);
+    expect(texts("#cards .label")).toEqual([
+      "Public fast year",
+      "AL5 share of AI R&D",
+      "Internal lead over public models (ECI points)",
+      "If a public fast year: caused by AI R&D automation",
+    ]);
+  });
+});
+
+describe("before the first run", () => {
+  it("says so everywhere and offers nothing to download", () => {
+    show("SURVEY.empty");
+    expect(document.getElementById("updated")!.textContent).toBe("Awaiting the first Baseline run");
+    expect(document.getElementById("example")!.hidden).toBe(true);
+    expect(texts("#history p")).toEqual(["Forecast history will appear after the first run."]);
+    expect(document.getElementById("implied")!.hidden).toBe(true);
+    expect((document.getElementById("download") as HTMLButtonElement).disabled).toBe(true);
+    expect(new Set(texts(".metric .number"))).toEqual(new Set(["—"]));
+    fireEvent.click(document.querySelector("button.metric")!);
+    expect(views()).toEqual(["Forecasts", "Definition"]);
+    expect(content().textContent).toBe("Awaiting the first forecast for this question.");
+  });
+});
+
+describe("the synthetic preview", () => {
+  it("is labelled as an example", () => {
+    show("SURVEY.synthetic");
+    expect(document.getElementById("example")!.hidden).toBe(false);
+    expect(document.getElementById("updated")!.textContent).toBe("Example values");
+    expect(texts(".history-chart .chart-axis")).toEqual(["Example"]);
+    expect(texts("#implied strong")).toEqual(["Expert AGI by 2050 · 50%", "AI catastrophe by 2050 · 50%"]);
+  });
+});
+
+describe("with a history of runs", () => {
+  it("shows the latest run in the header, cards and table", () => {
+    show("SURVEY.history");
+    expect(document.getElementById("updated")!.textContent).toBe("Updated: 2026-11-20");
+    const first = document.querySelector("button.metric")!;
+    expect(first.getAttribute("aria-label")).toMatch(/^2027 · [\d.]+% · Open Q3\.1 · /);
+    expect(first.getAttribute("aria-haspopup")).toBe("dialog");
+    const row = [...document.querySelectorAll("#questions tbody tr")].find((tr) => tr.firstChild!.textContent === "Q3.2")!;
+    expect(texts("td", row).slice(2)).toEqual(["33.5%", "20%–47%", "+2 pp"]);
+  });
+
+  it("draws one point per run and one hover target per date", () => {
+    show("SURVEY.history");
+    const chart = document.querySelector(".history-chart")!;
+    expect(chart.getAttribute("viewBox")).toBe("0 0 760 230");
+    expect(chart.querySelector("polyline")!.getAttribute("points")!.split(" ")).toHaveLength(4);
+    expect(texts(".chart-axis", chart)).toEqual(["2026-10-29", "2026-11-20"]);
+    expect([...chart.querySelectorAll(".cluster-target")].map((rect) => rect.getAttribute("aria-label"))).toEqual([
+      "2026-10-29 · Compare forecasts",
+      "2026-11-06 · Compare forecasts",
+      "2026-11-13 · Compare forecasts",
+      "2026-11-20 · Compare forecasts",
+    ]);
+    // Per run: a grey dot for each arm, a dark one for the median across them.
+    expect(chart.querySelectorAll("circle")).toHaveLength(1 + 1 + 1 + 1 + 2 + 1 + 2 + 1);
+    expect(texts(".chart-legend span")).toEqual(["Median across ensembles", "Condition ensemble medians"]);
+  });
+
+  it("compares the models of a run in the chart's tooltip", () => {
+    show("SURVEY.history");
+    const tooltip = document.getElementById("forecast-tooltip")!;
+    const targets = document.querySelectorAll(".cluster-target");
+    expect(tooltip.hidden).toBe(true);
+    fireEvent.pointerEnter(targets[3]!);
+    expect(tooltip.hidden).toBe(false);
+    expect(texts(".label, strong", tooltip)).toEqual(["2026-11-20", "Median across ensembles · 33.5%"]);
+    expect(texts("thead th", tooltip)).toEqual(["Model", "Full web access", "FRI domain excluded"]);
+    expect(texts("tbody th", tooltip)).toEqual(["Example Alpha", "example/beta", "Ensemble"]);
+    fireEvent.pointerEnter(targets[0]!);
+    expect(texts("strong, small", tooltip)).toEqual(["Historical ensemble · 20%", "AIRO five-prompt average per model, then median across models"]);
+    fireEvent.pointerEnter(targets[1]!);
+    expect(texts("thead th", tooltip)).toEqual(["Model", "Earlier run (access unrecorded)"]);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(tooltip.hidden).toBe(true);
+  });
+
+  it("opens a question from its card with forecasts, definition and rationales", () => {
+    show("SURVEY.history");
+    const card = document.querySelectorAll<HTMLElement>("button.metric")[1]!;
+    fireEvent.click(card);
+    expect(dialog().open).toBe(true);
+    expect(document.getElementById("question-id")!.textContent).toBe("Q3.2 · Fast years");
+    expect(views()).toEqual(["Forecasts", "Definition", "Rationales"]);
+    expect(texts(".question-median .label, .question-median strong", content())).toEqual(["Median across ensembles", "33.5%"]);
+    expect(texts("details summary", content())).toEqual(["2026-10-29 · Historical forecasts"]);
+
+    fireEvent.click(screen.getByText("Definition"));
+    expect(texts("h3", content())).toEqual(["Answer format", "Resolution", "Section definitions"]);
+
+    fireEvent.click(screen.getByText("Rationales"));
+    expect(texts(".model-choices button", content())).toEqual(["Example Alpha", "example/beta"]);
+    expect(texts(".rationale-columns h3", content())).toEqual(["Full web access", "FRI domain excluded"]);
+    const before = texts(".survey-text", content());
+    fireEvent.click(within(content()).getByText("example/beta"));
+    expect(texts(".survey-text", content())).not.toEqual(before);
+
+    fireEvent.click(screen.getByText("Close"));
+    expect(dialog().open).toBe(false);
+    expect(document.activeElement).toBe(card);
+  });
+
+  it("shows a quantile question's interval", () => {
+    show("SURVEY.history");
+    fireEvent.click(document.querySelectorAll("button.metric")[2]!);
+    expect(document.getElementById("question-id")!.textContent).toMatch(/^Q1\.1 · /);
+    expect(texts(".question-median small", content())[0]).toMatch(/^P10–P90 · [\d.]+%–[\d.]+%$/);
+  });
+
+  it("opens a question from anywhere in its table row, and from the button in it", () => {
+    show("SURVEY.history");
+    const row = [...document.querySelectorAll("#questions tbody tr")].find((tr) => tr.firstChild!.textContent === "Q5.3")!;
+    fireEvent.click(row.querySelectorAll("td")[2]!);
+    expect(document.getElementById("question-id")!.textContent).toMatch(/^Q5\.3 · /);
+    fireEvent.click(screen.getByText("Close"));
+    expect(document.activeElement).toBe(row.querySelector(".question-trigger"));
+    fireEvent.click(row.querySelector(".question-trigger")!);
+    expect(dialog().open).toBe(true);
+  });
+
+  it("renders the survey's links, emphasis and lists in a definition", () => {
+    const { container } = render(
+      <SurveyBlocks text={"See [the report](https://example.org/r) for **AL5** and *fast year*.\n\n- first item\n- second **item**\n\nLast paragraph, 2 * 3 * 4 and [not a link](mailto:x)."} />,
+    );
+    expect(container.innerHTML).toBe(
+      '<p>See <a href="https://example.org/r">the report</a> for <strong>AL5</strong> and <em>fast year</em>.</p>' +
+        "<ul><li>first item</li><li>second <strong>item</strong></li></ul>" +
+        "<p>Last paragraph, 2 <em> 3 </em> 4 and [not a link](mailto:x).</p>",
+    );
+    cleanup();
+    show("SURVEY.history");
+    fireEvent.click(document.querySelector("button.metric")!);
+    fireEvent.click(screen.getByText("Definition"));
+    expect(content().querySelectorAll("p").length).toBeGreaterThan(2);
+    expect(content().innerHTML).not.toMatch(/\*\*|\]\(http/);
+  });
+
+  it("hides the click hint when a dialog opens", () => {
+    show("SURVEY.history");
+    const hint = document.getElementById("forecast-detail-hint")!;
+    const card = document.querySelector("button.metric")!;
+    fireEvent.pointerMove(card, { pointerType: "mouse", clientX: 50, clientY: 50 });
+    expect(hint.hidden).toBe(false);
+    fireEvent.click(card);
+    expect(hint.hidden).toBe(true);
+  });
+
+  it("downloads the forecasts as CSV", async () => {
+    const blobs: Blob[] = [];
+    URL.createObjectURL = vi.fn((blob: Blob) => (blobs.push(blob), "blob:csv"));
+    URL.revokeObjectURL = vi.fn();
+    const names: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      names.push(this.download);
+    });
+    show("SURVEY.history");
+    fireEvent.click(document.getElementById("download")!);
+    expect(names).toEqual(["rsi-forecasts.csv"]);
+    const lines = (await blobs[0]!.text()).split("\r\n");
+    expect(lines[0]).toBe('"run","date","web_access","model","question","probability","p10","p50","p90","section_rationale","method","question_rationales_by_prompt"');
+    expect(lines.filter((line) => line.includes('"median-across-ensembles"')).length).toBe(18 + 19 + 19);
+    cleanup();
+    show("SURVEY.synthetic");
+    fireEvent.click(document.getElementById("download")!);
+    expect(names).toEqual(["rsi-forecasts.csv", "rsi-example.csv"]);
+  });
+});
+
+describe("data published by an earlier frontend", () => {
+  it("still renders without `conditions` or `web_access`", () => {
+    const old = fixture("SURVEY.history");
+    delete old.conditions;
+    for (const run of old.runs) delete run.web_access;
+    render(<App survey={old} />);
+    fireEvent.click(document.querySelectorAll("button.metric")[1]!);
+    expect(texts("thead th", content().querySelector("table")!)).toEqual(["Model", "Earlier run (access unrecorded)", "Earlier run (access unrecorded)"]);
+  });
+
+  it("is read through loadBlob, which reports a drifted field and still hands the page its data", async () => {
+    const drifted = fixture("SURVEY.synthetic") as unknown as { runs: { date: unknown }[] };
+    drifted.runs[0]!.date = 20261120;
+    (globalThis as Record<string, unknown>).__SURVEY__ = drifted;
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(loadBlob("SURVEY", survey.SURVEY)).rejects.toThrow("SURVEY.runs[0].date: expected string, got 20261120");
+    await expect(loadBlob("SURVEY", survey.SURVEY, { onInvalid: "warn" })).resolves.toBe(drifted);
+    expect(error).toHaveBeenCalledOnce();
+  });
+});

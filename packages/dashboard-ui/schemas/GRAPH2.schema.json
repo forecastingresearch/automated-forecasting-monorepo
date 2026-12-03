@@ -1,0 +1,553 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "window.__GRAPH2__",
+ "type": "object",
+ "properties": {
+  "history": {
+   "type": "array",
+   "items": {}
+  },
+  "horizons": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "instrumentInfo": {
+   "type": "object",
+   "properties": {
+    "version": {
+     "type": "string"
+    },
+    "available": {
+     "type": "boolean"
+    },
+    "runDate": {
+     "anyOf": [
+      {},
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "countingWindows": {
+     "type": "object",
+     "additionalProperties": {}
+    }
+   },
+   "required": [
+    "version",
+    "available",
+    "runDate",
+    "countingWindows"
+   ]
+  },
+  "causeDefs": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "key": {
+      "type": "string"
+     },
+     "label": {
+      "type": "string"
+     },
+     "color": {
+      "type": "string"
+     },
+     "definition": {
+      "type": "string"
+     },
+     "container": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "key",
+     "label",
+     "color",
+     "definition",
+     "container"
+    ]
+   }
+  },
+  "audit": {
+   "type": "object",
+   "properties": {
+    "byConstraint": {
+     "type": "object",
+     "additionalProperties": {}
+    },
+    "bad": {
+     "type": "number"
+    },
+    "n": {
+     "type": "number"
+    },
+    "rate": {
+     "anyOf": [
+      {},
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "rows": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "key": {
+        "type": "string"
+       },
+       "title": {
+        "type": "string"
+       },
+       "constraints": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "bad": {
+        "type": "number"
+       },
+       "n": {
+        "type": "number"
+       },
+       "rate": {
+        "anyOf": [
+         {},
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "examples": {
+        "type": "array",
+        "items": {}
+       }
+      },
+      "required": [
+       "key",
+       "title",
+       "constraints",
+       "bad",
+       "n",
+       "rate",
+       "examples"
+      ]
+     }
+    }
+   },
+   "required": [
+    "byConstraint",
+    "bad",
+    "n",
+    "rate",
+    "rows"
+   ]
+  },
+  "horizonLabels": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "string"
+   }
+  },
+  "models": {
+   "type": "array",
+   "items": {}
+  },
+  "legs": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "key": {
+      "type": "string"
+     },
+     "label": {
+      "type": "string"
+     },
+     "unit": {
+      "type": "string"
+     },
+     "axis": {
+      "type": "object",
+      "properties": {
+       "lo": {
+        "type": "number"
+       },
+       "hi": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "lo",
+       "hi"
+      ]
+     },
+     "rungs": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "rung": {
+         "type": "string"
+        },
+        "value": {
+         "type": "number"
+        },
+        "label": {
+         "type": "string"
+        },
+        "short": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "rung",
+        "value",
+        "label",
+        "short"
+       ]
+      }
+     }
+    },
+    "required": [
+     "key",
+     "label",
+     "unit",
+     "axis",
+     "rungs"
+    ]
+   }
+  },
+  "rungs": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "rung": {
+      "type": "string"
+     },
+     "deaths": {
+      "type": "number"
+     },
+     "damages": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "label": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "rung",
+     "deaths",
+     "damages",
+     "label"
+    ]
+   }
+  },
+  "byHorizon": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "object",
+    "properties": {
+     "legs": {
+      "type": "object",
+      "properties": {
+       "deaths": {
+        "type": "object",
+        "properties": {
+         "causes": {
+          "type": "array",
+          "items": {}
+         },
+         "violations": {
+          "type": "array",
+          "items": {}
+         },
+         "pairsChecked": {
+          "type": "number"
+         }
+        },
+        "required": [
+         "causes",
+         "violations",
+         "pairsChecked"
+        ]
+       },
+       "damages": {
+        "type": "object",
+        "properties": {
+         "causes": {
+          "type": "array",
+          "items": {}
+         },
+         "violations": {
+          "type": "array",
+          "items": {}
+         },
+         "pairsChecked": {
+          "type": "number"
+         }
+        },
+        "required": [
+         "causes",
+         "violations",
+         "pairsChecked"
+        ]
+       }
+      },
+      "required": [
+       "deaths",
+       "damages"
+      ]
+     },
+     "declines": {
+      "type": "object",
+      "additionalProperties": {}
+     }
+    },
+    "required": [
+     "legs",
+     "declines"
+    ]
+   }
+  },
+  "container": {
+   "type": "string"
+  },
+  "notes": {
+   "type": "object",
+   "properties": {
+    "severity_axis": {
+     "type": "string"
+    },
+    "legs": {
+     "type": "string"
+    },
+    "cyber": {
+     "type": "string"
+    },
+    "container": {
+     "type": "string"
+    },
+    "rolling": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "severity_axis",
+    "legs",
+    "cyber",
+    "container",
+    "rolling"
+   ]
+  },
+  "ladder": {
+   "type": "object",
+   "properties": {
+    "criteria": {
+     "type": "string"
+    },
+    "details": {
+     "type": "object",
+     "properties": {
+      "perfect_knowledge": {
+       "type": "string"
+      },
+      "severity": {
+       "type": "string"
+      },
+      "dates": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "perfect_knowledge",
+      "severity",
+      "dates"
+     ]
+    }
+   },
+   "required": [
+    "criteria",
+    "details"
+   ]
+  },
+  "severityAxis": {
+   "type": "object",
+   "properties": {
+    "lo": {
+     "type": "number"
+    },
+    "hi": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "lo",
+    "hi"
+   ]
+  },
+  "historical": {
+   "type": "object",
+   "properties": {
+    "caveat": {
+     "type": "string"
+    },
+    "events": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "kind": {
+        "type": "string"
+       },
+       "label": {
+        "type": "string"
+       },
+       "short": {
+        "type": "string"
+       },
+       "span": {
+        "type": "string"
+       },
+       "basis": {
+        "type": "string"
+       },
+       "deaths": {
+        "anyOf": [
+         {
+          "type": "object",
+          "properties": {
+           "low": {
+            "type": "number"
+           },
+           "central": {
+            "type": "number"
+           },
+           "high": {
+            "type": "number"
+           }
+          },
+          "required": [
+           "low",
+           "central",
+           "high"
+          ]
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "damagesUsd": {
+        "anyOf": [
+         {
+          "type": "object",
+          "properties": {
+           "low": {
+            "type": "number"
+           },
+           "central": {
+            "type": "number"
+           },
+           "high": {
+            "type": "number"
+           }
+          },
+          "required": [
+           "low",
+           "central",
+           "high"
+          ]
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "source": {
+        "type": "string"
+       },
+       "sourceTitle": {
+        "type": "string"
+       },
+       "url": {
+        "type": "string"
+       },
+       "note": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "id",
+       "kind",
+       "label",
+       "short",
+       "span",
+       "basis",
+       "deaths",
+       "damagesUsd",
+       "source",
+       "sourceTitle",
+       "url",
+       "note"
+      ]
+     }
+    }
+   },
+   "required": [
+    "caveat",
+    "events"
+   ]
+  },
+  "coherence": {
+   "type": "object",
+   "properties": {
+    "enforced": {
+     "type": "boolean"
+    },
+    "note": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "enforced",
+    "note"
+   ]
+  }
+ },
+ "required": [
+  "history",
+  "horizons",
+  "instrumentInfo",
+  "causeDefs",
+  "audit",
+  "horizonLabels",
+  "models",
+  "legs",
+  "rungs",
+  "byHorizon",
+  "container",
+  "notes",
+  "ladder",
+  "severityAxis",
+  "historical",
+  "coherence"
+ ]
+}

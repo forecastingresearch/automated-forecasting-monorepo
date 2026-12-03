@@ -1,0 +1,217 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "window.__GRAPH4__",
+ "type": "object",
+ "properties": {
+  "preliminary": {
+   "type": "boolean"
+  },
+  "world": {
+   "type": "string"
+  },
+  "rho": {
+   "type": "number"
+  },
+  "bandLabel": {
+   "type": "string"
+  },
+  "corpusLabel": {
+   "type": "string"
+  },
+  "base": {
+   "type": "number"
+  },
+  "domainMax": {
+   "type": "number"
+  },
+  "nModels": {
+   "type": "number"
+  },
+  "nQuestions": {
+   "type": "number"
+  },
+  "models": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "key": {
+      "type": "string"
+     },
+     "label": {
+      "type": "string"
+     },
+     "eci": {
+      "type": "number"
+     },
+     "color": {
+      "type": "string"
+     },
+     "n": {
+      "type": "number"
+     },
+     "brier": {
+      "type": "number"
+     },
+     "bss": {
+      "type": "number"
+     },
+     "meanPred": {
+      "type": "number"
+     },
+     "meanObs": {
+      "type": "number"
+     },
+     "sims": {
+      "type": "string"
+     },
+     "pts": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "pred": {
+         "type": "number"
+        },
+        "obs": {
+         "type": "number"
+        },
+        "n": {
+         "type": "number"
+        }
+       },
+       "required": [
+        "pred",
+        "obs",
+        "n"
+       ]
+      }
+     },
+     "architecture": {
+      "type": "string"
+     },
+     "excluded": {
+      "type": "boolean"
+     },
+     "inPanel": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "key",
+     "label",
+     "eci",
+     "color",
+     "n",
+     "brier",
+     "bss",
+     "meanPred",
+     "meanObs",
+     "sims",
+     "pts",
+     "architecture",
+     "excluded",
+     "inPanel"
+    ]
+   }
+  },
+  "scatter": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "eci": {
+      "type": "number"
+     },
+     "bss": {
+      "type": "number"
+     },
+     "label": {
+      "type": "string"
+     },
+     "color": {
+      "type": "string"
+     },
+     "meanPred": {
+      "type": "number"
+     },
+     "meanObs": {
+      "type": "number"
+     },
+     "bssCiv": {
+      "type": "number"
+     },
+     "bssStar": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "architecture": {
+      "type": "string"
+     },
+     "excluded": {
+      "type": "boolean"
+     },
+     "inPanel": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "eci",
+     "bss",
+     "label",
+     "color",
+     "meanPred",
+     "meanObs",
+     "bssCiv",
+     "bssStar",
+     "architecture",
+     "excluded",
+     "inPanel"
+    ]
+   }
+  },
+  "ensemble": {
+   "anyOf": [
+    {},
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "rhoClean": {
+   "type": "number"
+  },
+  "nModelsClean": {
+   "type": "number"
+  },
+  "excludedArchitectures": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  }
+ },
+ "required": [
+  "preliminary",
+  "world",
+  "rho",
+  "bandLabel",
+  "corpusLabel",
+  "base",
+  "domainMax",
+  "nModels",
+  "nQuestions",
+  "models",
+  "scatter",
+  "ensemble",
+  "rhoClean",
+  "nModelsClean",
+  "excludedArchitectures"
+ ]
+}

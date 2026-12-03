@@ -1,0 +1,186 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "window.__SURVEY__",
+ "type": "object",
+ "properties": {
+  "instructions": {
+   "type": "string"
+  },
+  "sections": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "intro": {
+      "type": "string"
+     },
+     "questions": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "id": {
+         "type": "string"
+        },
+        "label": {
+         "type": "string"
+        },
+        "prompt": {
+         "type": "string"
+        },
+        "answer": {
+         "type": "string"
+        },
+        "resolution": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "id",
+        "label",
+        "prompt",
+        "answer",
+        "resolution"
+       ]
+      }
+     }
+    },
+    "required": [
+     "id",
+     "title",
+     "intro",
+     "questions"
+    ]
+   }
+  },
+  "conditions": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "string"
+   }
+  },
+  "runs": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "web_access": {
+      "type": "string"
+     },
+     "date": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "answers": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "object",
+       "properties": {
+        "probability": {
+         "type": "number"
+        },
+        "p10": {
+         "type": "number"
+        },
+        "p50": {
+         "type": "number"
+        },
+        "p90": {
+         "type": "number"
+        }
+       },
+       "required": []
+      }
+     },
+     "models": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "id": {
+         "type": "string"
+        },
+        "label": {
+         "type": "string"
+        },
+        "answers": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "object",
+          "properties": {
+           "probability": {
+            "type": "number"
+           },
+           "p10": {
+            "type": "number"
+           },
+           "p50": {
+            "type": "number"
+           },
+           "p90": {
+            "type": "number"
+           }
+          },
+          "required": []
+         }
+        },
+        "rationales": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "string"
+         }
+        },
+        "question_rationales": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         }
+        }
+       },
+       "required": [
+        "id",
+        "label",
+        "answers"
+       ]
+      }
+     },
+     "method": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "date",
+     "answers",
+     "models"
+    ]
+   }
+  },
+  "synthetic": {
+   "type": "boolean"
+  }
+ },
+ "required": [
+  "sections",
+  "runs",
+  "synthetic"
+ ]
+}

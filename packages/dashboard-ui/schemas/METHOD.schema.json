@@ -1,0 +1,101 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "window.__METHOD__",
+ "type": "object",
+ "properties": {
+  "today": {
+   "type": "string"
+  },
+  "promptRecorded": {
+   "type": "boolean"
+  },
+  "promptSha256": {
+   "anyOf": [
+    {},
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "system": {
+   "type": "string"
+  },
+  "prompt": {
+   "type": "string"
+  },
+  "protocol": {
+   "type": "string"
+  },
+  "conditionSet": {
+   "type": "string"
+  },
+  "nQuestions": {
+   "type": "number"
+  },
+  "cells": {
+   "type": "number"
+  },
+  "k": {
+   "type": "number"
+  },
+  "chars": {
+   "type": "number"
+  },
+  "panel": {
+   "type": "object",
+   "properties": {
+    "set": {
+     "type": "string"
+    },
+    "k": {
+     "type": "number"
+    },
+    "snapshot": {
+     "type": "string"
+    },
+    "members": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "label": {
+        "type": "string"
+       },
+       "eci": {
+        "type": "number"
+       },
+       "rank": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "label",
+       "eci",
+       "rank"
+      ]
+     }
+    }
+   },
+   "required": [
+    "set",
+    "k",
+    "snapshot",
+    "members"
+   ]
+  }
+ },
+ "required": [
+  "today",
+  "promptRecorded",
+  "promptSha256",
+  "system",
+  "prompt",
+  "protocol",
+  "conditionSet",
+  "nQuestions",
+  "cells",
+  "k",
+  "chars",
+  "panel"
+ ]
+}

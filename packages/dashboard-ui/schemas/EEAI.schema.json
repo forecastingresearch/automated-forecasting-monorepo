@@ -1,0 +1,941 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "window.__EEAI__",
+ "type": "object",
+ "properties": {
+  "instrument": {
+   "type": "string"
+  },
+  "source": {
+   "type": "string"
+  },
+  "scenarios": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "label": {
+      "type": "string"
+     },
+     "summary": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "id",
+     "label",
+     "summary"
+    ]
+   }
+  },
+  "synthetic": {
+   "type": "boolean"
+  },
+  "download": {
+   "anyOf": [
+    {
+     "type": "string"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "runs": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "run_id": {
+      "type": "string"
+     },
+     "date": {
+      "type": "string"
+     },
+     "models": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    },
+    "required": [
+     "run_id",
+     "date",
+     "models"
+    ]
+   }
+  },
+  "latest": {
+   "anyOf": [
+    {
+     "type": "object",
+     "properties": {
+      "run_id": {
+       "type": "string"
+      },
+      "date": {
+       "type": "string"
+      },
+      "models": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "panel_snapshot": {
+       "anyOf": [
+        {},
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "grounded": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "run_id",
+      "date",
+      "models",
+      "panel_snapshot",
+      "grounded"
+     ]
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "part1": {
+   "anyOf": [
+    {
+     "type": "object",
+     "properties": {
+      "scenario_probabilities": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        },
+        "kind": {
+         "type": "string"
+        },
+        "ensemble": {
+         "type": "object",
+         "properties": {
+          "slow": {
+           "type": "number"
+          },
+          "moderate": {
+           "type": "number"
+          },
+          "rapid": {
+           "type": "number"
+          }
+         },
+         "required": [
+          "slow",
+          "moderate",
+          "rapid"
+         ]
+        },
+        "models": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "object",
+          "properties": {
+           "slow": {
+            "type": "number"
+           },
+           "moderate": {
+            "type": "number"
+           },
+           "rapid": {
+            "type": "number"
+           }
+          },
+          "required": [
+           "slow",
+           "moderate",
+           "rapid"
+          ]
+         }
+        }
+       },
+       "required": [
+        "title",
+        "kind",
+        "ensemble",
+        "models"
+       ]
+      },
+      "indicator_importance": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        },
+        "kind": {
+         "type": "string"
+        },
+        "ensemble": {
+         "type": "object",
+         "properties": {
+          "research": {
+           "type": "number"
+          },
+          "problem_solving": {
+           "type": "number"
+          },
+          "creativity": {
+           "type": "number"
+          },
+          "agency": {
+           "type": "number"
+          },
+          "robotics": {
+           "type": "number"
+          }
+         },
+         "required": [
+          "research",
+          "problem_solving",
+          "creativity",
+          "agency",
+          "robotics"
+         ]
+        },
+        "models": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "object",
+          "properties": {
+           "research": {
+            "type": "number"
+           },
+           "problem_solving": {
+            "type": "number"
+           },
+           "creativity": {
+            "type": "number"
+           },
+           "agency": {
+            "type": "number"
+           },
+           "robotics": {
+            "type": "number"
+           }
+          },
+          "required": [
+           "research",
+           "problem_solving",
+           "creativity",
+           "agency",
+           "robotics"
+          ]
+         }
+        }
+       },
+       "required": [
+        "title",
+        "kind",
+        "ensemble",
+        "models"
+       ]
+      },
+      "household_robot": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        },
+        "kind": {
+         "type": "string"
+        },
+        "ensemble": {
+         "type": "number"
+        },
+        "models": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "number"
+         }
+        }
+       },
+       "required": [
+        "title",
+        "kind",
+        "ensemble",
+        "models"
+       ]
+      },
+      "reliability": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        },
+        "kind": {
+         "type": "string"
+        },
+        "ensemble": {
+         "type": "number"
+        },
+        "models": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "number"
+         }
+        }
+       },
+       "required": [
+        "title",
+        "kind",
+        "ensemble",
+        "models"
+       ]
+      }
+     },
+     "required": [
+      "scenario_probabilities",
+      "indicator_importance",
+      "household_robot",
+      "reliability"
+     ]
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "questions": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "short": {
+      "type": "string"
+     },
+     "category": {
+      "type": "string"
+     },
+     "unit": {
+      "type": "string"
+     },
+     "decimals": {
+      "type": "number"
+     },
+     "uncertainty": {
+      "type": "boolean"
+     },
+     "stem": {
+      "type": "string"
+     },
+     "details": {
+      "type": "string"
+     },
+     "preamble": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "resolution_text": {
+      "type": "string"
+     },
+     "history": {
+      "type": "array",
+      "items": {
+       "type": "array",
+       "items": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "number"
+         }
+        ]
+       }
+      }
+     },
+     "ensemble": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "object",
+       "properties": {
+        "unconditional": {
+         "type": "object",
+         "properties": {
+          "p10": {
+           "type": "number"
+          },
+          "p50": {
+           "type": "number"
+          },
+          "p90": {
+           "type": "number"
+          }
+         },
+         "required": [
+          "p50"
+         ]
+        },
+        "slow": {
+         "type": "object",
+         "properties": {
+          "p50": {
+           "type": "number"
+          }
+         },
+         "required": [
+          "p50"
+         ]
+        },
+        "moderate": {
+         "type": "object",
+         "properties": {
+          "p50": {
+           "type": "number"
+          }
+         },
+         "required": [
+          "p50"
+         ]
+        },
+        "rapid": {
+         "type": "object",
+         "properties": {
+          "p10": {
+           "type": "number"
+          },
+          "p50": {
+           "type": "number"
+          },
+          "p90": {
+           "type": "number"
+          }
+         },
+         "required": [
+          "p50"
+         ]
+        }
+       },
+       "required": [
+        "unconditional",
+        "slow",
+        "moderate",
+        "rapid"
+       ]
+      }
+     },
+     "models": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "label": {
+         "type": "string"
+        },
+        "forecasts": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "object",
+          "properties": {
+           "unconditional": {
+            "type": "object",
+            "properties": {
+             "p10": {
+              "type": "number"
+             },
+             "p50": {
+              "type": "number"
+             },
+             "p90": {
+              "type": "number"
+             }
+            },
+            "required": [
+             "p50"
+            ]
+           },
+           "slow": {
+            "type": "object",
+            "properties": {
+             "p50": {
+              "type": "number"
+             }
+            },
+            "required": [
+             "p50"
+            ]
+           },
+           "moderate": {
+            "type": "object",
+            "properties": {
+             "p50": {
+              "type": "number"
+             }
+            },
+            "required": [
+             "p50"
+            ]
+           },
+           "rapid": {
+            "type": "object",
+            "properties": {
+             "p10": {
+              "type": "number"
+             },
+             "p50": {
+              "type": "number"
+             },
+             "p90": {
+              "type": "number"
+             }
+            },
+            "required": [
+             "p50"
+            ]
+           }
+          },
+          "required": [
+           "unconditional",
+           "slow",
+           "moderate",
+           "rapid"
+          ]
+         }
+        },
+        "rationale": {
+         "type": "string"
+        },
+        "problems": {
+         "type": "array",
+         "items": {}
+        }
+       },
+       "required": [
+        "label",
+        "forecasts",
+        "rationale",
+        "problems"
+       ]
+      }
+     },
+     "series": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "run_id": {
+         "type": "string"
+        },
+        "date": {
+         "type": "string"
+        },
+        "at": {
+         "type": "string"
+        },
+        "ensemble": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "object",
+          "properties": {
+           "unconditional": {
+            "type": "object",
+            "properties": {
+             "p10": {
+              "type": "number"
+             },
+             "p50": {
+              "type": "number"
+             },
+             "p90": {
+              "type": "number"
+             }
+            },
+            "required": [
+             "p50"
+            ]
+           },
+           "slow": {
+            "type": "object",
+            "properties": {
+             "p50": {
+              "type": "number"
+             }
+            },
+            "required": [
+             "p50"
+            ]
+           },
+           "moderate": {
+            "type": "object",
+            "properties": {
+             "p50": {
+              "type": "number"
+             }
+            },
+            "required": [
+             "p50"
+            ]
+           },
+           "rapid": {
+            "type": "object",
+            "properties": {
+             "p10": {
+              "type": "number"
+             },
+             "p50": {
+              "type": "number"
+             },
+             "p90": {
+              "type": "number"
+             }
+            },
+            "required": [
+             "p50"
+            ]
+           }
+          },
+          "required": [
+           "unconditional",
+           "slow",
+           "moderate",
+           "rapid"
+          ]
+         }
+        },
+        "models": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "object",
+          "additionalProperties": {
+           "type": "object",
+           "properties": {
+            "unconditional": {
+             "type": "object",
+             "properties": {
+              "p10": {
+               "type": "number"
+              },
+              "p50": {
+               "type": "number"
+              },
+              "p90": {
+               "type": "number"
+              }
+             },
+             "required": [
+              "p50"
+             ]
+            },
+            "slow": {
+             "type": "object",
+             "properties": {
+              "p50": {
+               "type": "number"
+              }
+             },
+             "required": [
+              "p50"
+             ]
+            },
+            "moderate": {
+             "type": "object",
+             "properties": {
+              "p50": {
+               "type": "number"
+              }
+             },
+             "required": [
+              "p50"
+             ]
+            },
+            "rapid": {
+             "type": "object",
+             "properties": {
+              "p10": {
+               "type": "number"
+              },
+              "p50": {
+               "type": "number"
+              },
+              "p90": {
+               "type": "number"
+              }
+             },
+             "required": [
+              "p50"
+             ]
+            }
+           },
+           "required": [
+            "unconditional",
+            "slow",
+            "moderate",
+            "rapid"
+           ]
+          }
+         }
+        },
+        "rule_versions": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "number"
+         }
+        }
+       },
+       "required": [
+        "run_id",
+        "date",
+        "at",
+        "ensemble",
+        "models",
+        "rule_versions"
+       ]
+      }
+     },
+     "horizons": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "id": {
+         "type": "string"
+        },
+        "text": {
+         "type": "string"
+        },
+        "added": {
+         "type": "boolean"
+        },
+        "date": {
+         "type": "string"
+        },
+        "asked": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "resolution_rule": {
+         "type": "object",
+         "properties": {
+          "version": {
+           "type": "number"
+          },
+          "method": {
+           "type": "string"
+          },
+          "series": {
+           "type": "string"
+          },
+          "vintage": {
+           "type": "string"
+          },
+          "numerators": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          },
+          "denominator": {
+           "type": "string"
+          },
+          "period": {
+           "type": "string"
+          },
+          "anchor_date": {
+           "type": "string"
+          },
+          "anchor_percent": {
+           "type": "number"
+          },
+          "nominal": {
+           "type": "string"
+          },
+          "base_date": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "version",
+          "method"
+         ]
+        },
+        "status": {
+         "type": "string"
+        },
+        "actual": {
+         "anyOf": [
+          {},
+          {
+           "type": "null"
+          }
+         ]
+        }
+       },
+       "required": [
+        "id",
+        "text",
+        "added",
+        "date",
+        "asked",
+        "resolution_rule",
+        "status",
+        "actual"
+       ]
+      }
+     }
+    },
+    "required": [
+     "id",
+     "title",
+     "short",
+     "category",
+     "unit",
+     "decimals",
+     "uncertainty",
+     "stem",
+     "details",
+     "preamble",
+     "resolution_text",
+     "history",
+     "ensemble",
+     "models",
+     "series",
+     "horizons"
+    ]
+   }
+  },
+  "realized_scenario": {
+   "anyOf": [
+    {},
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "latest_realized_scenario": {
+   "anyOf": [
+    {},
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "outcome_snapshot_id": {
+   "type": "number"
+  },
+  "human": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "question": {
+      "type": "string"
+     },
+     "horizon": {
+      "type": "string"
+     },
+     "condition": {
+      "type": "string"
+     },
+     "elicited_statistic": {
+      "type": "string"
+     },
+     "option": {
+      "type": "string"
+     },
+     "cohort": {
+      "type": "string"
+     },
+     "value": {
+      "type": "string"
+     },
+     "respondents": {
+      "type": "string"
+     },
+     "extracted_on": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "question",
+     "horizon",
+     "condition",
+     "elicited_statistic",
+     "option",
+     "cohort",
+     "value",
+     "respondents",
+     "extracted_on"
+    ]
+   }
+  },
+  "human_extracted_on": {
+   "type": "string"
+  },
+  "baseline": {
+   "type": "object",
+   "properties": {
+    "source": {
+     "type": "string"
+    },
+    "as_of": {
+     "anyOf": [
+      {},
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "source",
+    "as_of"
+   ]
+  }
+ },
+ "required": [
+  "instrument",
+  "source",
+  "scenarios",
+  "synthetic",
+  "download",
+  "runs",
+  "latest",
+  "part1",
+  "questions",
+  "realized_scenario",
+  "latest_realized_scenario"
+ ]
+}

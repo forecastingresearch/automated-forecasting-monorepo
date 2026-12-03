@@ -1,0 +1,66 @@
+// window.__SURVEY__: the RSI survey page's data, built by
+// dashboards/rsi/rsi_dashboard/__main__.py from the instrument and
+// results.load_runs. Published data outlives the frontend that first drew it,
+// so keys that older publications lack are optional here.
+import * as s from "../schema.ts";
+
+/** One answer: a probability (0-100), or a P10/P50/P90 triple. */
+export const Answer = s.object({
+  probability: s.optional(s.number),
+  p10: s.optional(s.number),
+  p50: s.optional(s.number),
+  p90: s.optional(s.number),
+});
+
+export const Question = s.object({
+  id: s.string,
+  label: s.string,
+  prompt: s.string,
+  answer: s.string,
+  resolution: s.string,
+});
+
+export const Section = s.object({
+  id: s.string,
+  title: s.string,
+  intro: s.string,
+  questions: s.array(Question),
+});
+
+export const Model = s.object({
+  id: s.string,
+  label: s.string,
+  answers: s.record(Answer),
+  /** Section id -> the model's rationale for that section. */
+  rationales: s.optional(s.record(s.string)),
+  /** The October 2026 delivery: question id -> one rationale per prompt. */
+  question_rationales: s.optional(s.record(s.array(s.string))),
+});
+
+/** One web-access condition of one run; arms sharing an id are one paired run. */
+export const Arm = s.object({
+  id: s.string,
+  /** A key of `conditions`. Absent on the earliest publications ("legacy"). */
+  web_access: s.optional(s.string),
+  /** ISO date; null only for the synthetic preview. */
+  date: s.nullable(s.string),
+  answers: s.record(Answer),
+  models: s.array(Model),
+  /** Set on a historical ensemble made another way; shown beside its numbers. */
+  method: s.optional(s.string),
+});
+
+export const SURVEY = s.object({
+  instructions: s.optional(s.string),
+  sections: s.array(Section),
+  conditions: s.optional(s.record(s.string)),
+  runs: s.array(Arm),
+  synthetic: s.boolean,
+});
+
+export type Answer = s.Infer<typeof Answer>;
+export type Question = s.Infer<typeof Question>;
+export type Section = s.Infer<typeof Section>;
+export type Model = s.Infer<typeof Model>;
+export type Arm = s.Infer<typeof Arm>;
+export type Survey = s.Infer<typeof SURVEY>;
