@@ -388,6 +388,18 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         self.assertIn("model/quantiles.csv", names)
         self.assertIn("model/runs/2026-11-18T0000Z.jsonl", names)
 
+    def test_the_download_leaves_out_the_2025_record(self):
+        # baselines.csv holds IPUMS CPS tabulations, which IPUMS does not let us redistribute.
+        from unittest.mock import patch
+        from eeai.model import export as mexport
+        s = self.summary()
+        record = self.dir / "baselines.csv"
+        record.write_text("id,value,source,vintage\n")
+        with patch.object(config, "MODEL_BASELINES", record):
+            names = [name for name, _ in mexport.files((s["run_id"], s), self.dir / "runs")]
+        self.assertIn("quantiles.csv", names)
+        self.assertNotIn("baselines.csv", names)
+
     def test_a_publication_refuses_synthetic_or_incomplete_model_summaries(self):
         s = self.summary()
         with self.assertRaisesRegex(ValueError, "synthetic"):

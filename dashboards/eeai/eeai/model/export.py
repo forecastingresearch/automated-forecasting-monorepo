@@ -6,8 +6,10 @@
     rationales.csv     each model's rationale per group
     summary.json       the simulation's summaries of every outcome, with the diagnostics
     components.json    the definition (industries, occupations, components)
-    baselines.csv      the 2025 record offered in the prompt, when there is one
     runs/<run>.jsonl   the run file: every row, with each call's prompt, searches and page reads
+
+The 2025 record (data/model/baselines.csv) is left out: it holds values
+tabulated from IPUMS CPS, which IPUMS does not let us redistribute.
 """
 import json
 from pathlib import Path
@@ -55,8 +57,6 @@ def files(sim, runs_dir=None):
              ("rationales.csv", download.csv_text(["run_id", "model", "model_id", "group", "rationale"], why)),
              ("summary.json", json.dumps(s, ensure_ascii=False, indent=1)),
              ("components.json", config.MODEL_COMPONENTS)]
-    if config.MODEL_BASELINES.exists():
-        out.append(("baselines.csv", config.MODEL_BASELINES))
     if path.exists():
         out.append((f"runs/{run_id}.jsonl", path))
     return out

@@ -2,7 +2,7 @@
 occupation groups, whose components the panel forecasts as quantiles.
 
     data/model/components.json   the definition (hand-written; spec.py expands it)
-    data/model/baselines.csv     the 2025 record offered in the prompt (make_baselines.py)
+    data/model/baselines.csv     the 2025 record offered in the prompt (make_baselines.py; not tracked)
     python3 -m eeai model prompt          the prompt; calls nothing
     python3 -m eeai model run             PAID: one call per panel member -> results/model/runs/
     python3 -m eeai model simulate FILE   the run file -> results/model/sims/ (needs numpy)

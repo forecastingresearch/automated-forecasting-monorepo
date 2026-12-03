@@ -5,8 +5,9 @@
 
 Two inputs, both downloaded by hand into data/model/source/ (not tracked):
 
-1. cps_2025.csv: an IPUMS CPS extract (cps.ipums.org), the twelve basic
-   monthly samples of 2025, as CSV, with YEAR, MONTH, WTFINL, AGE, EMPSTAT,
+1. cps_2025.csv: an IPUMS CPS extract (cps.ipums.org), the eleven basic
+   monthly samples of 2025 (no October survey, because of the federal
+   government shutdown), as CSV, with YEAR, MONTH, WTFINL, AGE, EMPSTAT,
    CLASSWKR, IND, OCC, AHRSWORKT. From it, with the design note's rules:
    employment, hours actually worked and the occupation mix by industry
    (every government employee in federal or state and local government, by
@@ -24,9 +25,10 @@ Two inputs, both downloaded by hand into data/model/source/ (not tracked):
 Only these aggregates are written; no microdata goes into git. The automation
 baselines (sA0, sM0, rA0, rM0) have no official source and are not offered.
 
-The industry and occupation code ranges below are the Census 2017 industry
-and 2018 occupation codes as IPUMS reports them in IND and OCC for 2025;
-check them against the Census code lists before relying on the result.
+The code ranges below are the Census 2022 industry codes, which IPUMS
+reports in IND from 2025 on, and the Census 2018 occupation codes in OCC.
+The 2022 list renumbers some retail and information codes (5790 became
+5791). Check the ranges against the code lists before relying on the result.
 """
 import csv
 import sys
@@ -35,12 +37,12 @@ from pathlib import Path
 from .. import config
 from . import spec as M
 
-# Census 2017 industry code (IPUMS IND) -> the model's industry. Government
+# Census 2022 industry code (IPUMS IND, 2025 on) -> the model's industry. Government
 # employees are assigned by CLASSWKR first, whatever their IND.
 IND_RANGES = [
     (170, 290, "agriculture"), (370, 490, "mining"), (570, 690, "utilities"), (770, 770, "construction"),
     (1070, 2390, "nondurable"), (2470, 3990, "durable"),            # 321 (wood) and 327 (nonmetallic minerals) fall in 2470-3990
-    (4070, 4590, "wholesale"), (4670, 5790, "retail"), (6070, 6390, "transportation"), (6470, 6780, "information"),
+    (4070, 4590, "wholesale"), (4670, 5791, "retail"), (6070, 6390, "transportation"), (6470, 6781, "information"),
     (6870, 6992, "finance"), (7071, 7190, "real_estate"), (7270, 7490, "professional"), (7570, 7570, "management"),
     (7580, 7790, "administrative"), (7860, 7890, "education"), (7970, 8470, "health"), (8561, 8590, "arts"),
     (8660, 8690, "accommodation"), (8770, 9290, "other_services"),

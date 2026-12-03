@@ -21,7 +21,7 @@ eeai/
   synthetic.py         made-up answers, for the page and the tests
   model/               the economy model (v0): definition, instrument, run, simulation, the detailed forecasts
   data/                questions.json, history.csv (tracked); source/ (FRI's documents, not tracked);
-                       model/ (components.json, baselines.csv; model/source/ not tracked)
+                       model/ (components.json; baselines.csv and model/source/ not tracked)
   web/                 the page's source: chunks, manifest, img/; fonts/ (licensed, not tracked)
   tests/               pytest eeai/tests
   results/             the run files (not tracked)
@@ -216,20 +216,34 @@ python3 -m eeai build                                  # the page, with GDP grow
 ```
 
 **The 2025 record, by hand.** Download an IPUMS CPS extract (cps.ipums.org)
-of the twelve 2025 basic monthly samples, as CSV, with YEAR, MONTH, WTFINL,
+of the eleven 2025 basic monthly samples (there is no October 2025 survey;
+the federal government shutdown stopped its collection), as CSV, with YEAR, MONTH, WTFINL,
 AGE, EMPSTAT, CLASSWKR, IND, OCC and AHRSWORKT, to
 `eeai/data/model/source/cps_2025.csv` (not tracked). Fill in
 `source/published_2025.csv` from BEA and BLS, then run `model baselines`. A
 real run refuses to start without `data/model/baselines.csv`; synthetic runs
 use a made-up placeholder economy.
 
+> **Handle `baselines.csv` with care.** 552 of its values are tabulated from
+> IPUMS CPS data. IPUMS's terms of use forbid redistributing its data without
+> permission, and every use must cite IPUMS CPS
+> (https://cps.ipums.org/cps/citation.shtml). So the file is not tracked in
+> git and is left out of the public download `eeai-data.zip`. Each installation
+> builds its own copy. The prompts still quote its values, and the download
+> includes the prompts in each run file.
+
 **Still open for the model.**
 
-- No real run yet, and no `baselines.csv` yet. The checks of the 2025
-  identities against official totals pass on the placeholder economy only.
-- The industry and occupation code ranges in `make_baselines.py` were written
-  without the Census code lists at hand; check them against the lists before
-  trusting the tabulation.
+- No real run yet. The checks of the 2025 identities against official totals
+  pass on the placeholder economy only.
+- The CPS extract gives more employment than BLS publishes: 164.4 million
+  against 163.5 million on average in 2025, and 0.5 to 1.3 million more in
+  every month. Participation comes out at 62.8% against 62.4%. The cause is
+  not yet known; the extract's weights are the first suspect.
+- The code ranges in `make_baselines.py` match the Census code lists: the
+  industry ranges match the NAICS codes of the 2022 industry list, and the
+  occupation ranges match the SOC major groups of the 2018 occupation list.
+  "Not specified manufacturing" (3990) goes to durable goods.
 - How much compaction costs in coherence within one call is for the first run
   to show. If it hurts, `--split`, or a lookup tool for the definitions (an
   engine change).
