@@ -5,25 +5,42 @@ This is automated-forecasting-monorepo: the engine and the scheduler under
 (ForecastBench) under `submissions/`. See `README.md` for the layout.
 For a new dashboard, follow [registration, publication and scheduling](dashboards/AGENTS.md).
 
-Develop and test in the checkout. Production runs from a separate release.
-When the user asks to deploy, merge through the repository's normal PR/check
-requirements, then run `airo deploy`. Inspect `airo status` and verify the public
-URL from the private runtime configuration before reporting success. A merge by
-itself does not deploy. Normal deployment publishes the new frontend with the
-existing published forecast snapshot and downloads; it does not require fresh
-forecasts. Verify that release metadata names the new frontend commit and retains
-the data snapshot hash. `airo deploy --publish-data` explicitly rebuilds forecast
-data and requires the instrument integrity checks; scheduled forecast jobs also
-validate before publishing. Never silently fall back after a data check fails.
-`airo deploy --keep-publication` retains the entire old site and is only for an
-explicit code-only deployment. Use `airo rollback` for an unhealthy release.
+Develop and test in the checkout. Production runs from a separate release and
+is operated through GitHub Actions — nobody needs direct SSH to the production
+server. See [packages/ops/HANDOFF.md](packages/ops/HANDOFF.md) for full runbooks
+and [packages/ops/DASHBOARDS.md](packages/ops/DASHBOARDS.md) for the runtime
+architecture.
+
+When the user asks to ship or deploy a change:
+1. Open a pull request against `main`, wait for all required CI checks to pass,
+   and merge to `main` (direct pushes to `main` are blocked, and merging alone
+   never changes production).
+2. Trigger deployment from `main`:
+   `gh workflow run dashboard-deploy.yml -f dashboard=<airo|eeai|rsi>`
+   - Default `mode=standard` publishes the new frontend and code while keeping
+     published forecast data and downloads byte-identical (no fresh forecasts).
+   - `mode=publish-data` explicitly rebuilds site data from results already on
+     the server (requires instrument integrity checks; never silently fall back
+     after a data check fails).
+   - `mode=keep-publication` retains the existing website (code/schedules only).
+3. The `production` environment requires reviewer approval on the Actions run
+   (**Review deployments** in GitHub). Ask the user to approve the `production`
+   deployment; do not approve it yourself unless explicitly told to for this
+   specific deploy.
+4. Watch the run to completion and verify the run Summary (expected commit SHA,
+   public URL check, and `gh workflow run dashboard-status.yml` green) before
+   reporting success.
+
+Use `gh workflow run dashboard-rollback.yml -f dashboard=<airo|eeai|rsi>` to
+roll back an unhealthy release, and `gh workflow run dashboard-probe.yml -f
+dashboard=airo` (`-f dry_run=true` for no paid calls) to check whether a newly
+ranked Epoch model can be called.
 
 See `packages/ops/README.md` for schedules, run receipts and recovery. Add or change
 scheduled work in `packages/ops/jobs.json`, then merge and deploy. Do not launch paid
-forecast jobs merely to test deployment; `airo smoke` exercises the runner without
-provider calls. ForecastBench rounds upload validated sets automatically; upload
-failures page and can be retried without rerunning forecasts. See
-`submissions/forecastbench/README.md` for the private authentication setup.
+forecast jobs merely to test deployment. ForecastBench rounds upload validated sets
+automatically; upload failures page and can be retried without rerunning forecasts.
+See `submissions/forecastbench/README.md` for the private authentication setup.
 
 Keep machine names, personal paths, production data, credentials and deployment
 receipts outside git. Read the cell's private runtime configuration for its

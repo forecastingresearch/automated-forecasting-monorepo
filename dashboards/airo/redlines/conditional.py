@@ -268,6 +268,11 @@ def latest_conditional(path, protocols, experiment=None, *, prefer_protocol=Fals
         proto = row.get("protocol")
         if row.get("instrument_version") != CURRENT_INSTRUMENT or proto not in protocols:
             continue
+        # A scoped call asked no scenario (the split schedule of 2026-12,
+        # redlines.runlog.is_partial): the conditional panels read the newest
+        # day the whole survey was asked, and only its whole-survey rows.
+        if row.get("scope"):
+            continue
         day, rank = elicitation_date(row), -protocols.index(proto)
         key = (rank, day) if prefer_protocol else (day, rank)
         if best is None or key > best:

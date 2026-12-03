@@ -30,10 +30,9 @@ def build_rows(rows, selected=None):
     """Isolate metadata from panel eligibility (covered by instrument tests)."""
     with ExitStack() as stack:
         stack.enter_context(patch.object(rationales, "load_runlog", return_value=rows))
-        stack.enter_context(patch.object(rationales, "latest_instrument_rows",
+        stack.enter_context(patch.object(rationales, "latest_readings",
                                         return_value=rows if selected is None else selected))
-        for name in ("complete_panel_rows", "current_rows"):
-            stack.enter_context(patch.object(rationales, name, side_effect=lambda value: value))
+        stack.enter_context(patch.object(rationales, "current_rows", side_effect=lambda value: value))
         return rationales.build()
 
 

@@ -2,6 +2,9 @@
 
 AIRO, EEAI and RSI use the production runtime. See [deploying and scheduling dashboards](DASHBOARDS.md) for per-site setup, protected HTTPS, shared panels and the host timer.
 
+To check status, deploy or roll back from GitHub Actions without a shell on the
+server, see the [operator handoff runbook](HANDOFF.md).
+
 On a configured cell, say **deploy** after merging the work. The agent runs
 `airo deploy`, then `airo status` and checks the configured public URL. Deployment
 is explicit; pushing or merging does not change production by itself.
@@ -14,6 +17,14 @@ instrument labels and methodology, and all forecast downloads stay byte-identica
 No forecast jobs run during deployment. A successful activation switches code,
 website and schedules together.
 The development checkout is never served or run by the production scheduler.
+
+Historical publication validation reconstructs the panel from its recorded Epoch
+snapshot and the capability prompt from the Epoch vintage named in the retained
+prompt. It recovers the search backend only when the complete saved condition
+hash matches exactly. The audit report records both snapshot hashes and recovered
+settings. Missing snapshots, unknown settings, altered prompts and incomplete
+forecast grids still block publication; today's refreshed inputs never replace
+the inputs of an old run during validation.
 
 The live release fetches, checks and checks out the commit; the candidate then
 builds itself with its own copy of `code/production.py` (`build-release`, which
@@ -44,6 +55,11 @@ Commands:
 - `airo rollback`: select the previous code and website; keep accrued data.
 - `airo smoke --run-id NAME`: exercise the job runner without calling providers.
   Repeating the same run ID does not execute twice.
+- `airo probe [--dry-run]`: can the next run's model panel be called? Fetches today's
+  Epoch index to a temporary directory and sends one short request to each model newly
+  ranked into the panel (`--dry-run`: match its API id only). Prints one JSON line; exits 1
+  when the run would fail on a model. Writes no row, snapshot, receipt or site, takes no
+  lock and never pages. From GitHub: the `dashboard-probe` workflow ([HANDOFF.md](HANDOFF.md)).
 
 The scheduler is `packages/ops/production.py`. The installation's `airo` wrapper
 is pinned to `code/production.py` in the live release, so that path stays as a
@@ -87,6 +103,28 @@ symlinks are left alone. `state/`, `home/`, run receipts and logs are never prun
 Run `airo prune` to apply the same retention policy explicitly. Keep backups of
 accrued data independently; release retention is not a backup policy.
 
+To copy data to a Cloud Storage bucket, set `results_bucket` in the private
+runtime JSON, for example `"results_bucket": "gs://your-bucket"`. The bucket
+keeps each file that the build cannot make again from the raw files. After each
+forecast job, the scheduler copies new and changed files to
+`gs://your-bucket/<dashboard>/`, with the same folders and file names:
+
+- `results/`: `state/results`, without the files that the build makes again
+  (`rebuilt` in `dashboard_projects.py`).
+- `data/`: `state/data`, if it exists: Epoch snapshots, model registrations and
+  generated conditions.
+- `questions/`: the question and scenario files of the current release
+  (`questions` in `dashboard_projects.py`).
+
+The copy does not delete bucket files. A failed copy pages `backup FAILED` and
+does not change the job status; the next forecast job repeats the copy. Run
+`airo backup` (or `dashboardctl NAME backup`) for the first full copy and for a
+manual retry. The copy uses `gcloud storage rsync`: keep `gcloud` on the
+configured PATH, and log it in for the runtime home with a service account that
+can write to the bucket. A running worker reads `results_bucket` when it
+starts: add the key before a deploy, or restart the forecast worker. Turn on
+Object Versioning in the bucket to keep the old copies of files that change.
+
 Before installing dependencies or starting paid jobs, the runtime checks free
 bytes and inodes. Deployment requires at least `min_free_bytes` (default 5 GiB),
 or estimated staging space plus a 2 GiB reserve, whichever is larger. This is a
@@ -123,6 +161,10 @@ left out of the ensemble; a key that is there and refused fails the run.
 
 ## Scheduling
 
+ForecastBench scheduling is paused: `jobs.json` contains no ForecastBench jobs.
+Keep future rounds unscheduled until an explicit decision to resume. The round
+runner, validation, upload, and recovery tooling remain available.
+
 Change `packages/ops/jobs.json` and merge/deploy it. The daily UTC wake-up delegates
 experiment selection to `experiments/*.toml`; days with nothing due make no paid
 calls. ForecastBench entries have explicit years and due dates. Creating a new
@@ -140,12 +182,21 @@ which of the team's names, is the private name registry's
 (`submissions/forecastbench/ROUND.md`): at most three sets, at
 most one of them public.
 
-A single lock excludes deployment, rollback and jobs from one another. The
-scheduler records a run **before** starting it. Failed/interrupted runs require
-inspection and an explicit recovery action; reboot never retries paid work or
-catches up missed dates automatically. A timer outage during a scheduled minute
-means a missed run, not an automatic later bill. Jobs run one at a time, so a
-long job (a ForecastBench round) also costs any job whose minute falls inside it.
+In queue mode the minute timer records each scheduled occurrence in the
+dashboard's private SQLite database under a unique job-and-time key. A
+host-wide forecast worker runs one paid job at a time. A separate refresh
+worker serves both news polls and economic-data refreshes. ForecastBench
+manages its own model concurrency within its forecast job. A long round can
+therefore overlap a news poll or an economic refresh.
+
+The default latest start for paid work is the end of its scheduled UTC minute.
+Refreshes have a two-hour start window. An occurrence that times out before
+starting is recorded as expired. An interrupted paid run requires operator
+inspection. A free news poll can retry up to twice, five minutes apart, while
+it remains fresh. EEAI publication retries use the existing verified-refresh
+command and its saved candidate. Each worker pins the release and private
+staging data it uses. A publishing job checks the active release and previous
+site before selecting a candidate. See [worker installation and migration](DASHBOARDS.md#schedule-and-recover-runs).
 
 **Alerts.** Every job alerts through one sender, `fri_forecaster.alert`: a caller
 says what happened (`page`: someone must act; `notice`: degraded, no deadline),
@@ -157,10 +208,13 @@ line down each channel).
 
 Pages, for every dashboard: **run FAILED** and **publish FAILED** (the run
 succeeded). The scheduler sends them for any job that failed without paging
-itself, was running when the scheduler stopped, or whose minute passed with no
-start; the receipt reads `failed`, `interrupted` or `missed`, and none is run
-late. A job sends its own when it knows more (a refused key, a set that is not
-ready). The ensemble is the top four by ECI of the models the installation
+itself, was interrupted, or expired before starting. `scheduled_runs` in
+`airo status` shows the scheduled time, latest start, lane, attempts, and
+outcome. Workers send expiry notices from the durable queue after dispatch. A failed
+notification remains pending for a later delivery attempt. The alert identifies
+a job that never started. Existing
+receipts retain their original status. A job can send a more specific alert
+for a refused key or an incomplete submission. The ensemble is the top four by ECI of the models the installation
 holds an API key for; a model whose lab's key is not held is left out until
 there is one. A run fails when any member of that ensemble cannot be reached:
 one that cannot be run, or one whose calls fail. No other model stands in.
@@ -168,6 +222,10 @@ ForecastBench pages **upload FAILED** on authentication, validation or upload
 failure, and sends a notice when submissions are confirmed uploaded. Fix an
 upload failure with the upload-only command in `submissions/forecastbench/README.md`;
 do not rerun paid forecasts.
+It pages at noon UTC if the first set is below the coverage needed to be on
+pace for an 18:00 UTC target. It pages **upload still pending** at 20:00 UTC if a running round has
+yet to confirm its upload. The scheduled round uploads before running
+conditions kept only for scoring.
 
 Notices: **condition failed** (outside the published number), **ECI fetch
 failed** (the forecast job stops), **news fetch failed**, **ensemble
@@ -181,6 +239,36 @@ published data blocks and downloads are unchanged; a data publication must pass
 the full instrument validation. Only then is the release switched. Failed builds leave the selected release alone. Failure to
 observe a new release through the serving socket automatically restores the
 previous release. Forecast jobs retain their raw data even if publication fails.
+
+### AIRO's split schedule
+
+Since 2026-12 an AIRO forecast day does not ask every prompt the whole survey
+(`dashboards/airo/experiments/airo.toml`; `dashboards/airo/README.md` has the
+table). Every Tuesday and Friday the five prompts ask the headline question
+and the baseline prompt also asks the severity ladders; every fourth week the
+baseline asks the whole survey. The prior-forecast shadows no longer run.
+Nothing in `jobs.json` changes with it: the daily 12:00 UTC job still asks
+`python -m redlines.experiments due`, and the runner decides from the date
+what each prompt asks. To see the days ahead, from `dashboards/airo`:
+
+```sh
+python3 -m redlines.experiments schedule --days 35
+```
+
+A full-survey day is the `anchor` in that file and every `every_days` days
+after it, whatever ran before. A full-survey day that fails or is missed is
+not made up on the next run: the panels that need the whole survey wait for
+the next full-survey day. To have it sooner, set `anchor` to the Tuesday or
+Friday it should run on, then merge and deploy; the days after it follow from
+the new anchor. Publication validates each date against what its calls
+asked, so a front-page day publishes without the questions it did not ask,
+and the panels that need the whole survey stay on the last full-survey date.
+It also holds each call to the schedule: a call must have asked at least what
+its date owes (`scheduled_scope` in `latest-integrity.json`). A full-survey
+day whose baseline asked only the front page fails validation, and the job
+pages **publish FAILED**, instead of leaving the lower panels four more weeks
+old. A call that asked more than its date owes passes: a run by hand with
+`--scope full`, and every run from before the split schedule.
 
 ## Friday recent-news shadow: production handoff
 
@@ -251,7 +339,7 @@ python3 code/run_unified.py --experiment airo \
 ```
 
 The Friday listing must contain both the ordinary six-condition published
-group and `airo aside recent-shadow-noairo`. The Wednesday listing must not
+group and `airo aside recent-shadow-noairo`. The Tuesday listing must not
 contain the news shadow. These commands do not verify live RSS/Jev access;
 review the first poll receipt and the Friday shadow's snapshot/evidence logs.
 
@@ -266,3 +354,37 @@ Due forecasts prune disposable releases and publications before checking space.
 Scheduled jobs reuse installed code and shared state; their preflight reserves
 twice the current site size for a publication plus 2 GiB headroom, subject to the
 configured free-space floor. Deployments still reserve their code and data copies.
+
+`airo forecastbench-status [--due YYYY-MM-DD] [--history]` reads per-set
+progress and verified delivery receipts while a round is running. The scheduler
+requires a matching receipt for every registered submission before recording a
+successful ForecastBench job.
+
+### ECI reference projection
+
+Every AIRO **data publication** calls `python -m redlines.eci_trend` after
+instrument validation and before building the site. This includes scheduled
+publications and `airo deploy --publish-data`, regardless of weekday or time.
+Changing the forecast schedule requires no change to this hook. Frontend-only
+deployments and republication of an existing snapshot preserve that snapshot.
+
+The calculation follows upstream commit
+`b436a09c09c951b36df1f74ce4db0bed4900523e` (two-segment piecewise-linear fit,
+lognormal pace with split 80% interval, normal position uncertainty), restricted
+to released US models to match AIRO's question. It uses the latest Epoch snapshot,
+one frontier point per release date, and deterministic Monte Carlo draws.
+`data/eci_trend_current.json` and `eci_trend_status.json` persist in runtime state.
+A failed refresh (Epoch's data could not be fetched, changed shape, or no longer
+supports the fit) retains the last good curve, sends one notice per failure
+episode, and marks the next publication stale. The browser also marks a
+projection more than seven days old stale, even if publication has stopped.
+Nothing else marks it stale. Instrument-integrity failures still block
+publication entirely.
+
+Upstream is not monitored. None of its code runs here, so its changes cannot
+break the projection, and it commits many times a day; a daily source-hash check
+(`eci-upstream`, retired) only produced notices nobody could act on. The
+dashboard cites the reviewed commit. To adopt a later upstream method, review
+its projection source (now under `tracker/` upstream) against the pinned commit,
+update the independent calculation and its tests, then update `COMMIT` and
+`SOURCE_SHA256` in `eci_trend.py` through normal PR/check/deploy.

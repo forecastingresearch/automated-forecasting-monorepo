@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import importlib.util
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -531,6 +532,44 @@ def test_a_run_that_succeeds_but_cannot_publish_is_a_publish_failure(runtime, mo
     assert [(j, t) for j, t, _ in sent] == [('airo', 'publish FAILED')]
 
 
+def test_a_failed_bucket_copy_pages_and_the_job_still_succeeds(runtime, monkeypatch):
+    p.link(release(runtime, 'old'), runtime.current)
+    runtime.config['results_bucket'] = 'gs://bucket/'
+    sent = alerts(runtime, monkeypatch)
+    copies = []
+    def run_then_fail_the_copy(argv, **kw):
+        if argv[0] == 'gcloud':
+            copies.append(argv[-2:])
+            raise subprocess.CalledProcessError(1, 'gcloud')
+    monkeypatch.setattr(p, 'run', run_then_fail_the_copy)
+    monkeypatch.setattr(p, 'output', lambda *a, **kw: 'airo')
+    assert runtime.execute_job('copy-fails', {'id': 'airo', 'kind': 'forecast', 'daily_utc': '12:00'})
+    assert copies == [[runtime.state / 'results', 'gs://bucket/airo/results']]
+    assert [(j, t) for j, t, _ in sent] == [('airo', 'backup FAILED')]
+    assert json.loads((runtime.root / 'runs/copy-fails.json').read_text())['status'] == 'succeeded'
+
+
+def test_the_bucket_copy_leaves_out_rebuilt_files_and_adds_data_and_questions(runtime, monkeypatch):
+    p.link(release(runtime, 'old'), runtime.current)
+    (runtime.state / 'data').mkdir(parents=True)
+    runtime.config['results_bucket'] = 'gs://bucket'
+    calls = []
+    monkeypatch.setattr(p, 'run', lambda argv, **kw: calls.append(argv[3:]))
+    runtime.backup()
+    rebuilt, questions = calls[0][2], calls[2][2]
+    assert [c[-2:] for c in calls] == [[runtime.state / 'results', 'gs://bucket/airo/results'],
+                                       [runtime.state / 'data', 'gs://bucket/airo/data'],
+                                       [runtime.current.resolve() / 'code' / p.AIRO / 'data', 'gs://bucket/airo/questions']]
+    assert calls[1] == ['--recursive', runtime.state / 'data', 'gs://bucket/airo/data']
+    excluded = lambda regex, path: bool(re.match(regex, path))
+    assert all(excluded(rebuilt, f) for f in ('graph1_data.json', 'forecasts.csv', 'redlines-data.zip'))
+    assert not any(excluded(rebuilt, f) for f in ('runs/2026-11-30T1200Z.jsonl', 'conditional_runs_combined.jsonl',
+                                                  'axes_runs/x.jsonl', 'graph3_data.json'))
+    assert not any(excluded(questions, f) for f in ('instruments/legacy-2026-08-31/autoarc_ladder.json',
+                                                    'autoarc_ladder.json', 'axes_conditions.json'))
+    assert all(excluded(questions, f) for f in ('causal/x.csv', 'human_baselines.json', 'instruments_old.json'))
+
+
 def test_a_failed_news_poll_is_a_notice_and_a_failed_run_a_page(runtime, monkeypatch):
     r = release(runtime, 'old')
     p.link(r, runtime.current)
@@ -764,6 +803,21 @@ def test_survey_frontend_retains_its_publication(tmp_path, name, block, download
         assert (new / download).read_bytes() == b"old download"
 
 
+def test_no_open_targets_skips_without_publishing(tmp_path, monkeypatch, runtime):
+    runtime = p.Runtime({"dashboard": "eeai", "root": str(tmp_path), "path": "/usr/bin", "socket": str(tmp_path / "site.sock")})
+    active = release(runtime, "active")
+    p.link(active, runtime.current)
+
+    def empty(argv, **kwargs):
+        assert kwargs["env"]["DASHBOARD_SCHEDULED_FORECAST"] == "1"
+        raise p.subprocess.CalledProcessError(p.resolutions.NO_OPEN_TARGETS, argv)
+    monkeypatch.setattr(p, "run", empty)
+    assert runtime.execute_job("all-settled", {"id": "eeai", "kind": "forecast"})
+    receipt = json.loads((runtime.root / "runs/all-settled.json").read_text())
+    assert receipt["status"] == "skipped"
+    assert not (runtime.state / "results").exists()
+
+
 def test_survey_job_failure_does_not_publish_partial_models(tmp_path, monkeypatch, runtime):
     runtime = p.Runtime({"dashboard": "eeai", "root": str(tmp_path), "path": "/usr/bin", "socket": str(tmp_path / "site.sock")})
     active = release(runtime, "active")
@@ -909,3 +963,234 @@ def test_wait_polls_pinned_commit_until_required_checks_pass(runtime, monkeypatc
     monkeypatch.setattr(p, 'run', lambda *a: None)
     monkeypatch.setattr(p.time, 'sleep', lambda seconds: None)
     assert runtime.merged_sha(sha, wait=True) == sha
+
+
+class _Reply:
+    def __init__(self, checks):
+        self.body = json.dumps({'check_runs': checks}).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        return self.body
+
+
+def _passing_checks():
+    return [{'id': i, 'name': name, 'status': 'completed', 'conclusion': 'success',
+             'app': {'slug': 'github-actions'}} for i, name in enumerate(sorted(p.REQUIRED_CHECKS))]
+
+
+def _gate_without_gh(runtime, monkeypatch, replies, gh_exit=4):
+    """merged_sha with gh failing as given and api.github.com answering from `replies`."""
+    runtime.config.update(repository='test', github_repository='example/project')
+    sha = 'c' * 40
+    requests, sleeps = [], []
+
+    def answer(argv, **kw):
+        if argv[0] == 'gh':
+            raise subprocess.CalledProcessError(gh_exit, argv)
+        return sha
+
+    def urlopen(req, timeout=None):
+        requests.append(req)
+        reply = replies.pop(0)
+        if isinstance(reply, BaseException):
+            raise reply
+        return _Reply(reply)
+
+    monkeypatch.setattr(p, 'output', answer)
+    monkeypatch.setattr(p, 'run', lambda *a, **kw: None)
+    monkeypatch.setattr(p.time, 'sleep', sleeps.append)
+    monkeypatch.setattr(p.urllib.request, 'urlopen', urlopen)
+    return sha, requests, sleeps
+
+
+def test_checks_are_read_anonymously_when_gh_is_not_logged_in(runtime, monkeypatch):
+    sha, requests, sleeps = _gate_without_gh(runtime, monkeypatch, [_passing_checks()])
+    assert runtime.merged_sha(sha) == sha
+    (req,) = requests
+    assert req.full_url == f'https://api.github.com/repos/example/project/commits/{sha}/check-runs?per_page=100'
+    assert not any(k.lower() == 'authorization' for k in req.headers)
+    assert sleeps == []
+
+
+@pytest.mark.parametrize('gh_exit', [1, 2, 127])
+def test_any_other_gh_failure_still_stops_the_deploy(runtime, monkeypatch, gh_exit):
+    sha, requests, _ = _gate_without_gh(runtime, monkeypatch, [_passing_checks()], gh_exit=gh_exit)
+    with pytest.raises(subprocess.CalledProcessError):
+        runtime.merged_sha(sha)
+    assert requests == []
+
+
+def test_the_anonymous_path_applies_the_same_rule_to_the_checks(runtime, monkeypatch):
+    failing = _passing_checks() + [{'id': 100, 'name': 'reproduce', 'status': 'completed', 'conclusion': 'failure',
+                                    'app': {'slug': 'github-actions'}}]
+    sha, _, _ = _gate_without_gh(runtime, monkeypatch, [failing])
+    with pytest.raises(RuntimeError, match='Required checks have not passed for this commit: reproduce'):
+        runtime.merged_sha(sha)
+
+    # A check of the right name from another app does not count.
+    foreign = [dict(c, app={'slug': 'someone-else'}) for c in _passing_checks()]
+    sha, _, _ = _gate_without_gh(runtime, monkeypatch, [foreign])
+    with pytest.raises(RuntimeError, match='Required checks have not passed'):
+        runtime.merged_sha(sha)
+
+    # Missing or pending checks are not a pass, and without --wait there is no second look.
+    for checks in ([], [dict(c, status='in_progress', conclusion=None) for c in _passing_checks()]):
+        sha, requests, sleeps = _gate_without_gh(runtime, monkeypatch, [checks, _passing_checks()])
+        with pytest.raises(RuntimeError, match='Required checks have not passed'):
+            runtime.merged_sha(sha)
+        assert len(requests) == 1 and sleeps == []
+
+
+def test_anonymous_waiting_stays_inside_the_hourly_limit(runtime, monkeypatch):
+    pending = [dict(c, status='in_progress', conclusion=None) for c in _passing_checks()]
+    sha, requests, sleeps = _gate_without_gh(runtime, monkeypatch, [pending, pending, _passing_checks()])
+    assert runtime.merged_sha(sha, wait=True) == sha
+    assert len(requests) == 3
+    assert sleeps == [p.ANONYMOUS_CHECK_POLL_SECONDS] * 2
+    # The whole 30-minute wait makes fewer requests than one address is allowed in an hour.
+    assert 1800 / p.ANONYMOUS_CHECK_POLL_SECONDS + 1 <= 30
+    assert p.CHECK_POLL_SECONDS == 15
+
+
+@pytest.mark.parametrize('code, text', [(403, 'hourly limit'), (429, 'hourly limit'), (404, 'not public'), (500, 'HTTP 500')])
+def test_an_unreadable_anonymous_reply_is_a_clear_refusal(runtime, monkeypatch, code, text):
+    error = p.urllib.error.HTTPError('https://api.github.com/x', code, 'no', {}, None)
+    sha, _, _ = _gate_without_gh(runtime, monkeypatch, [error])
+    with pytest.raises(RuntimeError, match='Required checks could not be read') as raised:
+        runtime.merged_sha(sha, wait=True)
+    assert text in str(raised.value) and 'Nothing was deployed' in str(raised.value)
+
+    # Hitting the limit part-way through a wait is the same refusal, not a traceback from urllib.
+    pending = [dict(c, status='in_progress', conclusion=None) for c in _passing_checks()]
+    error = p.urllib.error.HTTPError('https://api.github.com/x', code, 'no', {}, None)
+    sha, _, _ = _gate_without_gh(runtime, monkeypatch, [pending, error])
+    with pytest.raises(RuntimeError, match='Required checks could not be read'):
+        runtime.merged_sha(sha, wait=True)
+
+
+def test_an_unreachable_github_is_a_refusal_too(runtime, monkeypatch):
+    sha, _, _ = _gate_without_gh(runtime, monkeypatch, [p.urllib.error.URLError('timed out')])
+    with pytest.raises(RuntimeError, match='could not be read.*timed out'):
+        runtime.merged_sha(sha)
+
+
+def test_forecastbench_status_uses_round_env_without_operation_lock(runtime, capfd):
+    active = release(runtime, 'active')
+    p.link(active, runtime.current)
+    conf = runtime.home / '.config/fri-forecaster/round.env'
+    conf.parent.mkdir(parents=True)
+    conf.write_text('ROUNDS_DIR="$HOME/saved rounds"\nPY=/bin/echo\n')
+    rounds = runtime.home / 'saved rounds'
+    for name in ['2030-01-01', '2030-01-15', '2030-02-01-rehearsal']:
+        (rounds / name).mkdir(parents=True)
+    with runtime.lock():
+        runtime.forecastbench_status(history=True)
+    assert f'{rounds}/2030-01-15 --history' in capfd.readouterr().out
+    runtime.forecastbench_status('2030-01-01', require_uploaded=True)
+    assert f'{rounds}/2030-01-01 --require-uploaded' in capfd.readouterr().out
+
+
+def test_upstream_eci_check_is_retired_from_the_schedule():
+    shipped = json.loads((Path(__file__).parents[1] / 'jobs.json').read_text())
+    p.validate_jobs(shipped)
+    assert not [job for job in shipped if 'eci' in job['id'] or job['kind'] == 'eci-upstream']
+    with pytest.raises(ValueError, match='Unknown job kind'):
+        p.validate_jobs([{'id': 'eci-upstream', 'kind': 'eci-upstream', 'daily_utc': '11:30'}])
+
+
+def test_eci_refresh_cache_survives_data_deployment(runtime, monkeypatch):
+    published_release(runtime)
+    runtime.state.joinpath('data').mkdir(parents=True)
+    p.write_json(runtime.state / 'data/eci_trend_current.json', {'vintage': 'old'})
+    def publication(site):
+        (site / 'index.html').write_bytes(dashboard('new', 20))
+        for name in p.DATA_FILES:
+            (site / name).write_text('new')
+    fake_install(runtime, monkeypatch, publication)
+    original = runtime.build_data
+    def build(code, site, env, **kw):
+        original(code, site, env, **kw)
+        p.write_json(code / p.AIRO / 'data/eci_trend_current.json', {'vintage': 'new'})
+        p.write_json(code / p.AIRO / 'data/eci_trend_status.json', {'problems': []})
+    monkeypatch.setattr(runtime, 'build_data', build)
+    runtime.deploy(publish_data=True)
+    assert json.loads((runtime.state / 'data/eci_trend_current.json').read_text()) == {'vintage': 'new'}
+
+
+def tree(root):
+    return sorted((str(path.relative_to(root)), path.stat().st_mtime_ns) for path in root.rglob('*')
+                  if 'pins' not in path.parts)
+
+
+@pytest.mark.parametrize('dry_run', [False, True])
+def test_probe_runs_the_panel_check_in_the_live_release_without_locks_receipts_or_writes(runtime, monkeypatch, dry_run):
+    live = release(runtime, 'live')
+    runtime.current.symlink_to(live)
+    before, seen = tree(runtime.root), {}
+
+    def check(argv, **kw):
+        seen.update(argv=argv, **kw)
+        return subprocess.CompletedProcess(argv, 0)
+    monkeypatch.setattr(p.subprocess, 'run', check)
+    # Another process holds every lock a forecast or deploy takes; the probe must not wait for any.
+    script = ('import fcntl, sys, time\nfor name in sys.argv[1:]:\n    fcntl.flock(open(name, "a"), fcntl.LOCK_EX)\n'
+              'print("held", flush=True)\ntime.sleep(60)\n')
+    holder = subprocess.Popen([sys.executable, '-c', script, str(runtime.root / 'operation.lock'),
+                               str(runtime.queue_authority() / 'worker-forecast.lock'), str(runtime.root / 'deploy.lock')],
+                              stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline() == 'held\n'
+        before = tree(runtime.root)
+        assert runtime.probe_panel(dry_run) is True
+    finally:
+        holder.kill()
+        holder.wait()
+    code = live / 'code'
+    assert seen['argv'] == [str(code / '.venv/bin/python'), '-m', 'redlines.autoreg', '--check', *(['--dry-run'] if dry_run else [])]
+    assert seen['cwd'] == code / p.AIRO and seen['env']['FORECASTER_ENV_FILE'] == str(runtime.home / '.config/fri-forecaster/env')
+    assert len(seen['pass_fds']) == 1 and not runtime.pinned(live)   # pinned while it ran, released after
+    assert 'stdout' not in seen and 'check' not in seen              # the JSON line goes straight to the caller
+    assert tree(runtime.root) == before and not list((runtime.root / 'runs').iterdir())
+
+
+def test_probe_reports_an_unseatable_panel_by_exit_status_and_never_pages(runtime, monkeypatch):
+    runtime.current.symlink_to(release(runtime, 'live'))
+    monkeypatch.setattr(p.subprocess, 'run', lambda argv, **kw: subprocess.CompletedProcess(argv, 1))
+    monkeypatch.setattr(runtime, 'alert', lambda *a, **kw: pytest.fail('a probe must not page'))
+    assert runtime.probe_panel() is False
+
+
+def test_probe_from_another_dashboard_checks_the_primary_installations_panel(runtime, tmp_path, monkeypatch):
+    live = release(runtime, 'live')
+    runtime.current.symlink_to(live)
+    config = tmp_path / 'airo.json'
+    p.write_json(config, runtime.config)
+    rsi = p.Runtime({'root': str(tmp_path / 'rsi'), 'path': '/usr/bin:/bin', 'socket': str(tmp_path / 'rsi.sock'),
+                     'dashboard': 'rsi', 'panel_runtime_config': str(config)})
+    seen = {}
+    monkeypatch.setattr(p.subprocess, 'run', lambda argv, **kw: seen.update(argv=argv, **kw) or subprocess.CompletedProcess(argv, 0))
+    assert rsi.probe_panel() is True
+    assert seen['cwd'] == live / 'code' / p.AIRO and seen['env']['HOME'] == str(runtime.home)
+
+
+def test_probe_is_a_launcher_command_and_dry_run_belongs_to_it_alone(runtime, monkeypatch, tmp_path, capsys):
+    config = tmp_path / 'runtime.json'
+    p.write_json(config, runtime.config)
+    calls = []
+    monkeypatch.setattr(p.Runtime, 'probe_panel', lambda self, dry_run=False: calls.append(dry_run) or not dry_run)
+    for argv, code in ((['probe'], 0), (['probe', '--dry-run'], 1)):
+        monkeypatch.setattr(sys, 'argv', ['production.py', '--config', str(config), *argv])
+        with pytest.raises(SystemExit) as stop:
+            p.main()
+        assert stop.value.code == code
+    assert calls == [False, True]
+    monkeypatch.setattr(sys, 'argv', ['production.py', '--config', str(config), 'status', '--dry-run'])
+    with pytest.raises(SystemExit) as stop:
+        p.main()
+    assert stop.value.code == 2 and '--dry-run applies to probe' in capsys.readouterr().err

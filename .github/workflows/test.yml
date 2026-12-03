@@ -42,6 +42,7 @@ jobs:
       - run: pip install -e './packages/forecaster[dev]' -e ./packages/dashboard -e './dashboards/airo[test]' -e ./dashboards/eeai -e ./dashboards/rsi -e ./submissions/forecastbench -e ./submissions/leap
       - run: python -m pytest -q -rs
       - run: node --test dashboards/airo/tests/test_tooltips.cjs
+      - run: node --test packages/ops/cloudflare/worker.test.mjs
 
   # AIRO's README promises that `build` and `assemble` round-trip to the tracked
   # bytes. Rebuild everything on a fresh checkout and fail if anything tracked

@@ -367,10 +367,10 @@ function ConditionalPanel() {
                 beneath the title. */}
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16, flexWrap: "wrap" }}>
               <div style={{ minWidth: 0 }}>
-                <h2 style={{ fontSize: 22, marginTop: 0 }}>{q.heading || q.short} — by {hz}</h2>
+                <h2 style={{ fontSize: 22, marginTop: 0 }}>{q.heading || q.short} — {horizonLabel(hz)}</h2>
               </div>
               <div style={{ flexShrink: 0 }}>
-                <Toggle options={q.horizons.map(h => ({ key: h, label: "by " + h }))} value={hz} onChange={setHorizon} />
+                <Toggle options={q.horizons.map(h => ({ key: h, label: horizonLabel(h) }))} value={hz} onChange={setHorizon} />
               </div>
             </div>
 

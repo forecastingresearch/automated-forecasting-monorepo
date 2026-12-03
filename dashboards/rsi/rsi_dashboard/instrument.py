@@ -1,9 +1,14 @@
 """Read the survey and check one respondent's submission."""
+import hashlib
 import math
 import re
 from pathlib import Path
 
 SOURCE = Path(__file__).with_name("rsi_forecasting_survey.md")
+
+
+def original_survey(text):
+    return hashlib.sha256(text.encode()).hexdigest() == "4085cc762b21d4129ef4d1a8b5bf1d2fa241df09b8c1d9dca8866f55e7a26774"
 
 
 def parse(text):
@@ -18,7 +23,7 @@ def parse(text):
             questions.append(dict(id=qid, label=label, prompt=prompt.removeprefix("**").replace("**", ""),
                                   answer=answer, resolution=resolution.strip()))
         sections.append(dict(id=number, title=title, intro=chunks[0].strip(), questions=questions))
-    expected = [4, 3, 4, 3, 4]
+    expected = [4, 3, 4 if original_survey(text) else 5, 3, 4]
     if len(sections) != len(expected):
         raise ValueError("Expected five RSI sections")
     for i, (section, count) in enumerate(zip(sections, expected), 1):
@@ -27,6 +32,48 @@ def parse(text):
         ]:
             raise ValueError(f"Unexpected questions in section {i}")
     return sections
+
+
+def selected_sections(sections, excluded):
+    result = []
+    for section in sections:
+        questions = [q for q in section["questions"] if q["id"] not in excluded]
+        if questions:
+            result.append(dict(section, questions=questions))
+    return result
+
+
+def survey_prompt(source, excluded):
+    if not excluded:
+        return source.rstrip()
+    original = parse(source)
+    sections = selected_sections(original, excluded)
+    count = sum(len(section["questions"]) for section in sections)
+    intro = re.sub(r"\d+ forecasting questions in \d+ sections",
+                   f"{count} forecasting questions in {len(sections)} sections",
+                   source.split("\n## 1.", 1)[0])
+    blocks = [intro.rstrip()]
+    for s in sections:
+        blocks.extend([f"## {s['id']}. {s['title']}", s["intro"]])
+        for q in s["questions"]:
+            blocks.extend([f"### {q['id']} {q['label']}", q["prompt"], "Answer: " + q["answer"],
+                           "Resolution: " + q["resolution"]])
+    # Open questions can refer back to a closed question's criteria, which can refer
+    # to another closed question's in turn: keep every criteria text reachable from
+    # what is asked, and the definitions of each section that is no longer asked.
+    # None of it is a question: no heading, no answer format.
+    kept = {s["id"] for s in sections}
+    closed = {q["id"]: q for section in original for q in section["questions"] if q["id"] in excluded}
+    reference = [f"Reference definitions from section {s['id']} ({s['title']}): {s['intro']}"
+                 for s in original if s["id"] not in kept and s["intro"]]
+    needed, pending = set(), blocks + reference
+    while pending:
+        found = {qid for text in pending for qid in re.findall(r"Q\d+\.\d+", text)
+                 if qid in closed and qid not in needed}
+        needed |= found
+        pending = [closed[qid]["resolution"] for qid in found]
+    reference += [f"Reference criteria for {qid}: {q['resolution']}" for qid, q in closed.items() if qid in needed]
+    return "\n\n".join(blocks + reference)
 
 
 def fields(question):

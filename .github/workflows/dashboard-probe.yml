@@ -1,0 +1,138 @@
+# Ask whether the model panel of the next forecast run can be called: fetch
+# today's Epoch index on the server, and send one short request to any model
+# it has newly ranked into the panel. Nothing on the server is changed (no
+# registry row, snapshot, receipt or site), and it does not wait for or delay
+# a running forecast. Runbook: packages/ops/HANDOFF.md. Same forced-command
+# key and route (GCP IAP via OIDC, or legacy Tailscale) as dashboard-deploy;
+# every secret is a secret of the `production` environment (reviewers, main
+# only), because a probe makes a small paid call with the production provider
+# keys.
+#
+# This repository is public, and so are these logs and summaries. Output from
+# the server is captured to a file and never printed: the step prints a
+# one-line result (gate_result.py) made of model names, API ids and fixed
+# reason codes, each checked against a strict pattern.
+name: dashboard-probe
+run-name: "probe ${{ inputs.dashboard }}${{ inputs.dry_run && ' (dry run)' || '' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      dashboard:
+        description: Dashboard whose installation runs the probe (the panel is shared)
+        type: choice
+        required: true
+        default: airo
+        options: [airo, eeai, rsi]
+      dry_run:
+        description: Match new models to API ids only; call no model
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+# Its own group: a waiting probe must never replace a waiting deploy or rollback.
+concurrency:
+  group: dashboard-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    name: probe ${{ inputs.dashboard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: production
+    env:
+      DASHBOARD: ${{ inputs.dashboard }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      GATE_SSH_KEY: ${{ secrets.DASHBOARD_DEPLOY_SSH_KEY }}
+      GATE_HOST: ${{ secrets.DASHBOARD_DEPLOY_HOST }}
+      GATE_KNOWN_HOSTS: ${{ secrets.DASHBOARD_DEPLOY_KNOWN_HOSTS }}
+      GATE_PORT: ${{ vars.DASHBOARD_DEPLOY_PORT }}
+    steps:
+      - name: check the request
+        id: route
+        env:
+          GCP_WIF_PROVIDER: ${{ secrets.GCP_WIF_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          GCP_PROJECT: ${{ secrets.GCP_PROJECT }}
+          GCP_ZONE: ${{ secrets.GCP_ZONE }}
+          GCP_INSTANCE: ${{ secrets.GCP_INSTANCE }}
+          TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run this workflow from main (got $GITHUB_REF)."; exit 1
+          fi
+          case "$DASHBOARD" in airo|eeai|rsi) ;; *) echo "::error::unknown dashboard"; exit 1 ;; esac
+          case "$DRY_RUN" in true|false) ;; *) echo "::error::dry_run must be true or false"; exit 1 ;; esac
+          if [ -n "$GCP_WIF_PROVIDER" ] && [ -n "$GCP_SERVICE_ACCOUNT" ] \
+              && [ -n "$GCP_PROJECT" ] && [ -n "$GCP_ZONE" ] && [ -n "$GCP_INSTANCE" ]; then
+            echo "transport=iap" >> "$GITHUB_OUTPUT"
+          elif [ -n "$TS_OAUTH_CLIENT_ID" ] && [ -n "$TS_OAUTH_SECRET" ]; then
+            echo "transport=tailscale" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Configure either GCP IAP or Tailscale route secrets in the production environment."; exit 1
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: authenticate to GCP
+        if: steps.route.outputs.transport == 'iap'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - name: set up gcloud
+        if: steps.route.outputs.transport == 'iap'
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - name: open IAP tunnel
+        if: steps.route.outputs.transport == 'iap'
+        env:
+          GCP_PROJECT: ${{ secrets.GCP_PROJECT }}
+          GCP_ZONE: ${{ secrets.GCP_ZONE }}
+          GCP_INSTANCE: ${{ secrets.GCP_INSTANCE }}
+        run: packages/ops/gate_iap_tunnel.sh
+      - name: join the tailnet
+        if: steps.route.outputs.transport == 'tailscale'
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci-dashboard
+          log-mode: quiet
+      - name: wait for the server
+        run: |
+          packages/ops/gate_wait.sh || {
+            echo "::error::forecast-prod did not answer; nothing was called. See packages/ops/HANDOFF.md, \"When something fails\"."
+            exit 1
+          }
+      - name: probe
+        run: |
+          request=(probe "$DASHBOARD")
+          [ "$DRY_RUN" != true ] || request+=(--dry-run)
+          # Server and ssh output go to a file that is never printed.
+          code=0
+          packages/ops/gate_ssh.sh "${request[@]}" > "$RUNNER_TEMP/gate.out" 2>&1 || code=$?
+          python3 packages/ops/gate_result.py --verb probe --dashboard "$DASHBOARD" --exit "$code" \
+            < "$RUNNER_TEMP/gate.out" > result.md || true
+          cat result.md
+          if [ "$code" != 0 ]; then
+            echo "::error::probe failed (exit $code). The full output is on the server: journalctl -t dashboard-gate"
+            exit 1
+          fi
+      - name: close IAP tunnel
+        if: always() && steps.route.outputs.transport == 'iap'
+        run: packages/ops/gate_iap_tunnel.sh stop
+      - name: summary
+        if: always()
+        env:
+          OUTCOME: ${{ job.status }}
+        run: |
+          {
+            echo "## Probe $DASHBOARD: $OUTCOME"
+            echo
+            [ ! -f result.md ] || echo "- $(cat result.md)"
+          } >> "$GITHUB_STEP_SUMMARY"

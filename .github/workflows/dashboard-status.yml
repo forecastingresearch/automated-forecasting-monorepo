@@ -1,0 +1,152 @@
+# Read-only production status for every dashboard, on demand and every four
+# hours. Runbook: packages/ops/HANDOFF.md.
+#
+# Uses its own key, which the gate restricts to `status` (`--allow status` in
+# authorized_keys). The job reaches forecast-prod's sshd either through a GCP
+# IAP TCP tunnel authenticated via GitHub OIDC (preferred on GCP:
+# GCP_WIF_PROVIDER / GCP_SERVICE_ACCOUNT / GCP_PROJECT / GCP_ZONE /
+# GCP_INSTANCE) or over a tailnet as an ephemeral node tagged tag:ci-dashboard
+# (TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET).
+#
+# Every secret this job reads is a secret of the `production-status`
+# environment, which allows deployments from `main` only and has no required
+# reviewers, so the schedule runs unattended while a workflow on any other
+# branch can read none of them. There are no repository-level secrets. Until
+# an admin has configured the environment and its secrets, the scheduled run
+# skips itself and stays green.
+#
+# If a dashboard is unreadable (including the host being down), storage is
+# unhealthy, or a run failed, was missed, was interrupted or expired in the
+# window, the job fails and, when DASHBOARD_OPS_SLACK_WEBHOOK is set, posts a
+# short alert. The window is longer than the schedule so a delayed run cannot
+# skip a failure; a failure can therefore be reported twice.
+#
+# This repository is public, and so are this log and summary: they show the
+# status table only (release and commits, jobs enabled, free disk, names and
+# times of problem runs). The raw status JSON and ssh output are never printed.
+name: dashboard-status
+
+on:
+  workflow_dispatch:
+    inputs:
+      since_hours:
+        description: Report run problems from the last N hours
+        type: string
+        required: false
+        default: "6"
+  schedule:
+    - cron: "23 */4 * * *"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: dashboard-status
+  cancel-in-progress: false
+
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: github.repository == 'forecastingresearch/automated-forecasting-monorepo'
+    # Main only, no reviewers. Holds every secret below; see the header.
+    environment: production-status
+    env:
+      SINCE_HOURS: ${{ inputs.since_hours || '6' }}
+      GATE_SSH_KEY: ${{ secrets.DASHBOARD_STATUS_SSH_KEY }}
+      GATE_HOST: ${{ secrets.DASHBOARD_DEPLOY_HOST }}
+      GATE_KNOWN_HOSTS: ${{ secrets.DASHBOARD_DEPLOY_KNOWN_HOSTS }}
+      GATE_PORT: ${{ vars.DASHBOARD_DEPLOY_PORT }}
+      SLACK_WEBHOOK: ${{ secrets.DASHBOARD_OPS_SLACK_WEBHOOK }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: configured?
+        id: configured
+        env:
+          # Only this step and the route steps see transport credentials.
+          GCP_WIF_PROVIDER: ${{ secrets.GCP_WIF_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          GCP_PROJECT: ${{ secrets.GCP_PROJECT }}
+          GCP_ZONE: ${{ secrets.GCP_ZONE }}
+          GCP_INSTANCE: ${{ secrets.GCP_INSTANCE }}
+          TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+        run: |
+          transport=""
+          if [ -n "$GCP_WIF_PROVIDER" ] && [ -n "$GCP_SERVICE_ACCOUNT" ] \
+              && [ -n "$GCP_PROJECT" ] && [ -n "$GCP_ZONE" ] && [ -n "$GCP_INSTANCE" ]; then
+            transport="iap"
+          elif [ -n "$TS_OAUTH_CLIENT_ID" ] && [ -n "$TS_OAUTH_SECRET" ]; then
+            transport="tailscale"
+          fi
+          if [ -n "$GATE_SSH_KEY" ] && [ -n "$GATE_HOST" ] && [ -n "$GATE_KNOWN_HOSTS" ] && [ -n "$transport" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "transport=$transport" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            echo "::notice::The production-status environment has no status key or route credential yet (packages/ops/HANDOFF.md, one-time setup); skipping."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::DASHBOARD_STATUS_SSH_KEY, DASHBOARD_DEPLOY_HOST, DASHBOARD_DEPLOY_KNOWN_HOSTS and either GCP IAP (GCP_WIF_PROVIDER, GCP_SERVICE_ACCOUNT, GCP_PROJECT, GCP_ZONE, GCP_INSTANCE) or Tailscale (TS_OAUTH_CLIENT_ID, TS_OAUTH_SECRET) secrets must be set in the production-status environment."; exit 1
+          fi
+          printf '%s' "$SINCE_HOURS" | grep -Eqx '[0-9]{1,4}' || { echo "::error::since_hours must be a whole number"; exit 1; }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: steps.configured.outputs.ready == 'true'
+        with:
+          persist-credentials: false
+      # Route A (preferred on GCP): authenticate via GitHub OIDC and open a local IAP TCP tunnel.
+      - name: authenticate to GCP
+        if: steps.configured.outputs.ready == 'true' && steps.configured.outputs.transport == 'iap'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - name: set up gcloud
+        if: steps.configured.outputs.ready == 'true' && steps.configured.outputs.transport == 'iap'
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - name: open IAP tunnel
+        if: steps.configured.outputs.ready == 'true' && steps.configured.outputs.transport == 'iap'
+        env:
+          GCP_PROJECT: ${{ secrets.GCP_PROJECT }}
+          GCP_ZONE: ${{ secrets.GCP_ZONE }}
+          GCP_INSTANCE: ${{ secrets.GCP_INSTANCE }}
+        run: packages/ops/gate_iap_tunnel.sh
+      # Route B (legacy Tailscale): join the tailnet as an ephemeral node tagged tag:ci-dashboard.
+      - name: join the tailnet
+        if: steps.configured.outputs.ready == 'true' && steps.configured.outputs.transport == 'tailscale'
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci-dashboard
+          log-mode: quiet
+      - name: wait for the server
+        if: steps.configured.outputs.ready == 'true'
+        # Not fatal here: the status step reports an unreachable server and alerts.
+        run: packages/ops/gate_wait.sh || echo "::warning::forecast-prod did not answer"
+      - name: status
+        id: status
+        if: steps.configured.outputs.ready == 'true'
+        run: |
+          # A failed connection leaves status.json empty; the report flags that.
+          packages/ops/gate_ssh.sh status all > "$RUNNER_TEMP/status.json" 2> /dev/null \
+            || echo "::warning::status command exited $?"
+          set +e
+          python3 packages/ops/status_report.py --since-hours "$SINCE_HOURS" --alert alert.json --link "$RUN_URL" \
+            < "$RUNNER_TEMP/status.json" > status.md
+          code=$?
+          set -e
+          cat status.md >> "$GITHUB_STEP_SUMMARY"
+          cat status.md
+          exit "$code"
+      - name: close IAP tunnel
+        if: always() && steps.configured.outputs.ready == 'true' && steps.configured.outputs.transport == 'iap'
+        run: packages/ops/gate_iap_tunnel.sh stop
+      - name: alert
+        if: failure() && steps.status.outcome == 'failure'
+        run: |
+          if [ -z "$SLACK_WEBHOOK" ]; then
+            echo "::notice::DASHBOARD_OPS_SLACK_WEBHOOK is not set; no Slack alert sent."; exit 0
+          fi
+          [ -f alert.json ] || printf '{"text":":rotating_light: Dashboard status check failed. <%s|Workflow run>"}' "$RUN_URL" > alert.json
+          curl -sS --fail --max-time 20 -X POST -H 'Content-Type: application/json' --data @alert.json "$SLACK_WEBHOOK" > /dev/null

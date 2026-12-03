@@ -52,7 +52,7 @@
     "rows": [
       {
         "key": "HORIZON",
-        "title": "An event that has happened by 2030 has also happened by 2050.",
+        "title": "An event that has happened by end of 2030 has also happened by end of 2050.",
         "constraints": [
           "HORIZON"
         ],
@@ -90,10 +90,10 @@
   "horizonLabels": {
     "6mo": "within 6 months",
     "12mo": "within 12 months",
-    "2028": "by 2028",
-    "2030": "by 2030",
-    "2050": "by 2050",
-    "2100": "by 2100"
+    "2028": "by end of 2028",
+    "2030": "by end of 2030",
+    "2050": "by end of 2050",
+    "2100": "by end of 2100"
   },
   "models": [],
   "legs": [

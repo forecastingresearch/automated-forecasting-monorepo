@@ -190,8 +190,11 @@ def severity_deaths(q):
     return None
 
 
-def horizon_label(h, spec=None, run_date=None):
-    """'2030' -> 'by 2030'; '6mo' -> 'within 6 months (by 2027-02-18)'.
+def horizon_label(h, spec=None, run_date=None, *, calendar_year_end=True):
+    """'2030' -> 'by end of 2030'; '6mo' -> 'within 6 months (by 2027-02-18)'.
+
+    The elicitation runner opts out of the display wording to preserve its
+    pinned prompts; this change labels existing forecasts, not the instrument.
 
     A rolling horizon has no fixed year, so a label that only said "6mo" would
     leave a reader unable to tell what a plotted point actually claims. When a
@@ -201,6 +204,8 @@ def horizon_label(h, spec=None, run_date=None):
     """
     roll = _rolling(spec).get(h)
     if not roll:
+        if calendar_year_end and str(h).isascii() and str(h).isdigit() and len(str(h)) == 4:
+            return f"by end of {h}"
         return f"by {h}"
     if run_date is None:
         return roll["label"]

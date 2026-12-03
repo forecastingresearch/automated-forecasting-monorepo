@@ -181,15 +181,14 @@ left the repo.
 Keys go in the installation's one keys file, which every project in this
 repository reads (`fri_forecaster.keys`): `~/.config/fri-forecaster/env` (mode
 600), one `KEY=value` per line: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
-`GEMINI_API_KEY`, `XAI_API_KEY`, `TAVILY_API_KEY`. `FORECASTER_ENV_FILE=<path>`
+`GEMINI_API_KEY`, `XAI_API_KEY`, `EXA_API_KEY`. `FORECASTER_ENV_FILE=<path>`
 names another file. An already-set environment variable always beats the file.
 `code/cron_run.sh` sources the same file, and `tests/test_llm.py` pins the two
 parsers to agree.
 
-`TAVILY_API_KEY` is required rather than optional: without it every model still
-answers, from parametric memory with no current evidence, and the run looks
-identical from the outside, so the runner refuses instead;
-`--allow-ungrounded` makes that an explicit choice.
+All conditions use Exa by default. The runner checks the search credential for
+each selected condition before making model calls. `--allow-ungrounded` allows
+a run without the required search credentials.
 
 **The published protocol** (since 2026-08-27; rows are tagged with a protocol
 id, currently `unified-joint-combined-v12`, see `redlines/conditional.py`) is the
@@ -223,8 +222,29 @@ published series asks), `data/eci_conditions.json` (fixed ECI levels),
 (`code/pull.sh`, so what is merged is what runs) and runs
 `code/cron_run.sh` at 12:00 UTC, which refreshes the panel from Epoch's index
 (`code/refresh_panel.sh`), runs whatever is due (the published series on
-Wednesdays and Fridays) and publishes the rebuilt page with
+Tuesdays and Fridays; Wednesdays and Fridays until 2026-12) and publishes the rebuilt page with
 `code/publish_dashboard.sh`.
+
+**What each run asks (the split schedule, 2026-12).** `experiments/airo.toml`
+sets it, and `python3 -m redlines.experiments schedule` prints the days ahead:
+
+| Run | Baseline prompt | The other four prompts |
+| --- | --- | --- |
+| Every Tuesday and Friday | the headline question ("Probability of an AI catastrophe") and the severity ladders ("How risk scales with severity"), unconditionally | the headline question |
+| Every fourth week (28 days from `anchor`, first on Tuesday 2026-12-29) | the whole survey: every question, the policy and capability scenarios, the ECI forecast | the headline question |
+
+So the front page's two graphs always share a date, and the headline number is
+still the mean of five prompts. The severity ladders, the other questions and
+the conditional panels are the baseline prompt's alone from the first
+split-schedule run (before it, the mean of five). Between full-survey dates
+the Capability and Policy-levers tabs, Graph 1's blob and the FAQ's prompt
+stay on the last full-survey date and say so; the data bank and the
+rationales keep every question, each at the date of its latest run. A row
+written by a call that asked part of the survey carries `scope`
+(`headline` or `front-page`); a whole-survey row carries no such field, as
+before the split. To ask a different part on a run by hand, pass
+`--scope full` (or a scope's name) to `code/run_unified.py`; `--dry-run
+--date YYYY-MM-DD` prints what a date's calls would be sent.
 Each call ends with a debrief turn (since 2026-09-15): per question group, the
 sources that mattered most, the most compelling arguments, the most likely
 pathway to catastrophe and the base rate, in the model's own words, exported

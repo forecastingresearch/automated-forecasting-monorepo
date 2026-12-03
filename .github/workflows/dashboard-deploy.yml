@@ -1,0 +1,214 @@
+# Deploy one dashboard to production from the GitHub UI or `gh workflow run`.
+# Runbook: packages/ops/HANDOFF.md.
+#
+# The job holds a forced-command SSH key: on forecast-prod it can only run the
+# commands packages/ops/deploy_gate.py accepts. The job reaches forecast-prod's
+# sshd either through a GCP IAP TCP tunnel via GitHub OIDC (preferred on GCP) or
+# over a tailnet as an ephemeral node tagged tag:ci-dashboard. All credentials
+# are secrets of the `production` environment (reviewers, main only); there are
+# no repository-level secrets. Deployment itself is unchanged: the runtime
+# requires the commit to be on main with its checks green, builds a candidate,
+# and keeps the current release if anything fails.
+#
+# This repository is public, and so are these logs and summaries. Output from
+# the server is captured to a file and never printed: steps print a one-line
+# result (gate_result.py) and the status table (status_report.py) only.
+name: dashboard-deploy
+# A blank commit means main as of the dispatch (github.sha), fixed before approval.
+run-name: "deploy ${{ inputs.dashboard }} (${{ inputs.mode }} @ ${{ inputs.commit || github.sha }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      dashboard:
+        description: Dashboard to deploy
+        type: choice
+        required: true
+        options: [airo, eeai, rsi]
+      commit:
+        description: Full 40-character commit SHA on main (blank = main as of now)
+        type: string
+        required: false
+        default: ""
+      mode:
+        description: "standard = new frontend, published data unchanged; publish-data = rebuild from accrued results (no forecast calls); keep-publication = code and schedules only"
+        type: choice
+        required: true
+        default: standard
+        options: [standard, publish-data, keep-publication]
+
+permissions:
+  contents: read
+  id-token: write
+
+# One production change per dashboard at a time. GitHub keeps one pending run
+# per group: a third request cancels the one already waiting.
+concurrency:
+  group: dashboard-production-${{ inputs.dashboard }}
+  cancel-in-progress: false
+
+jobs:
+  # No environment and no secrets: checks the request and pins the commit, so
+  # the approver of the next job sees exactly what will be deployed.
+  resolve:
+    name: resolve commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.pin.outputs.commit }}
+    env:
+      DASHBOARD: ${{ inputs.dashboard }}
+      COMMIT: ${{ inputs.commit }}
+      MODE: ${{ inputs.mode }}
+    steps:
+      - name: check the request and pin the commit
+        id: pin
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run this workflow from main (got $GITHUB_REF)."; exit 1
+          fi
+          case "$DASHBOARD" in airo|eeai|rsi) ;; *) echo "::error::unknown dashboard"; exit 1 ;; esac
+          case "$MODE" in standard|publish-data|keep-publication) ;; *) echo "::error::unknown mode"; exit 1 ;; esac
+          if [ -n "$COMMIT" ]; then
+            source="as requested"
+          else
+            # The ref is main (checked above), so this is main's head when the run was requested.
+            COMMIT=$GITHUB_SHA; source="main when this run was requested"
+          fi
+          if ! printf '%s' "$COMMIT" | grep -Eqx '[0-9a-f]{40}'; then
+            echo "::error::commit must be a full 40-character lowercase SHA, or blank for current main."; exit 1
+          fi
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "Deploy $DASHBOARD ($MODE) at $COMMIT ($source)"
+          {
+            echo "## Deploy $DASHBOARD: requested"
+            echo
+            echo "- Mode: \`$MODE\`"
+            echo "- Commit: \`$COMMIT\` ($source)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: deploy ${{ inputs.dashboard }}
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: production
+    env:
+      DASHBOARD: ${{ inputs.dashboard }}
+      COMMIT: ${{ needs.resolve.outputs.commit }}
+      MODE: ${{ inputs.mode }}
+      GATE_SSH_KEY: ${{ secrets.DASHBOARD_DEPLOY_SSH_KEY }}
+      GATE_HOST: ${{ secrets.DASHBOARD_DEPLOY_HOST }}
+      GATE_KNOWN_HOSTS: ${{ secrets.DASHBOARD_DEPLOY_KNOWN_HOSTS }}
+      GATE_PORT: ${{ vars.DASHBOARD_DEPLOY_PORT }}
+      PUBLIC_URL: ${{ vars[format('DASHBOARD_PUBLIC_URL_{0}', inputs.dashboard)] }}
+    steps:
+      - name: check the pinned commit
+        id: route
+        env:
+          GCP_WIF_PROVIDER: ${{ secrets.GCP_WIF_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          GCP_PROJECT: ${{ secrets.GCP_PROJECT }}
+          GCP_ZONE: ${{ secrets.GCP_ZONE }}
+          GCP_INSTANCE: ${{ secrets.GCP_INSTANCE }}
+          TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run this workflow from main (got $GITHUB_REF)."; exit 1
+          fi
+          case "$DASHBOARD" in airo|eeai|rsi) ;; *) echo "::error::unknown dashboard"; exit 1 ;; esac
+          case "$MODE" in standard|publish-data|keep-publication) ;; *) echo "::error::unknown mode"; exit 1 ;; esac
+          printf '%s' "$COMMIT" | grep -Eqx '[0-9a-f]{40}' || { echo "::error::no pinned commit"; exit 1; }
+          if [ -n "$GCP_WIF_PROVIDER" ] && [ -n "$GCP_SERVICE_ACCOUNT" ] \
+              && [ -n "$GCP_PROJECT" ] && [ -n "$GCP_ZONE" ] && [ -n "$GCP_INSTANCE" ]; then
+            echo "transport=iap" >> "$GITHUB_OUTPUT"
+          elif [ -n "$TS_OAUTH_CLIENT_ID" ] && [ -n "$TS_OAUTH_SECRET" ]; then
+            echo "transport=tailscale" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Configure either GCP IAP or Tailscale route secrets in the production environment."; exit 1
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: authenticate to GCP
+        if: steps.route.outputs.transport == 'iap'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - name: set up gcloud
+        if: steps.route.outputs.transport == 'iap'
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - name: open IAP tunnel
+        if: steps.route.outputs.transport == 'iap'
+        env:
+          GCP_PROJECT: ${{ secrets.GCP_PROJECT }}
+          GCP_ZONE: ${{ secrets.GCP_ZONE }}
+          GCP_INSTANCE: ${{ secrets.GCP_INSTANCE }}
+        run: packages/ops/gate_iap_tunnel.sh
+      - name: join the tailnet
+        if: steps.route.outputs.transport == 'tailscale'
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci-dashboard
+          log-mode: quiet
+      - name: wait for the server
+        run: |
+          packages/ops/gate_wait.sh || {
+            echo "::error::forecast-prod did not answer; nothing was changed. See packages/ops/HANDOFF.md, \"When something fails\"."
+            exit 1
+          }
+      - name: deploy
+        run: |
+          set -- deploy "$DASHBOARD" --commit "$COMMIT"
+          [ "$MODE" = standard ] || set -- "$@" "--$MODE"
+          # EEAI: wait for the commit's checks and verify the served release.
+          [ "$DASHBOARD" != eeai ] || set -- "$@" --wait
+          echo "gate command: $*"
+          # Server and ssh output go to a file that is never printed.
+          code=0
+          packages/ops/gate_ssh.sh "$@" > "$RUNNER_TEMP/gate.out" 2>&1 || code=$?
+          python3 packages/ops/gate_result.py --verb deploy --dashboard "$DASHBOARD" --exit "$code" \
+            < "$RUNNER_TEMP/gate.out" > result.md || true
+          cat result.md
+          if [ "$code" != 0 ]; then
+            echo "::error::deploy failed (exit $code). The full output is on the server: journalctl -t dashboard-gate"
+            exit 1
+          fi
+      - name: status
+        run: |
+          packages/ops/gate_ssh.sh status "$DASHBOARD" > "$RUNNER_TEMP/status.json" 2> /dev/null \
+            || echo "::warning::status command exited $?"
+          python3 packages/ops/status_report.py --dashboard "$DASHBOARD" --verify-only --expect-commit "$COMMIT" \
+            < "$RUNNER_TEMP/status.json" > status.md || failed=1
+          cat status.md
+          [ -z "${failed:-}" ]
+      - name: public URL
+        # 200 for a public site. 401/403 pass for eeai only (access-protected);
+        # for airo and rsi they mean the public site is broken.
+        run: packages/ops/public_url_check.sh public.md
+      - name: close IAP tunnel
+        if: always() && steps.route.outputs.transport == 'iap'
+        run: packages/ops/gate_iap_tunnel.sh stop
+      - name: summary
+        if: always()
+        env:
+          OUTCOME: ${{ job.status }}
+        run: |
+          {
+            echo "## Deploy $DASHBOARD: $OUTCOME"
+            echo
+            echo "- Mode: \`$MODE\`"
+            echo "- Commit: \`$COMMIT\`"
+            [ ! -f result.md ] || echo "- $(cat result.md)"
+            [ ! -f public.md ] || echo "- $(cat public.md)"
+            echo
+            [ ! -f status.md ] || cat status.md
+            if [ "$OUTCOME" != success ]; then
+              echo
+              echo "See packages/ops/HANDOFF.md, \"When something fails\". Run dashboard-status before retrying."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

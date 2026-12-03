@@ -29,7 +29,7 @@ from pathlib import Path
 from ..config import REPO_ROOT
 from ..experiments import PUBLISHED, baseline, load as load_experiment
 from ..registry import panel_provenance
-from ..runlog import current_rows, load_runlog
+from ..runlog import current_rows, is_partial, load_runlog
 from ..instrument import instrument_rows
 from ..questions import load_ladder, questions_asked_on
 
@@ -56,7 +56,11 @@ def build(today=None):
     rows = instrument_rows(current_rows(load_runlog()))
     # Since combined-v10 a date carries five prompts (one per variant); the
     # FAQ shows the baseline's, the prompt with no added instruction.
-    recorded = max((r for r in rows if r.get("prompt") and (r.get("variant") or "none") == "none"),
+    # The whole survey's prompt: since the split schedule the baseline asks a
+    # part of it between full-survey dates (redlines.runlog.is_partial), and
+    # the FAQ describes the survey, not the latest call.
+    recorded = max((r for r in rows if r.get("prompt") and (r.get("variant") or "none") == "none"
+                    and not is_partial(r)),
                    key=lambda r: r["elicited_at"], default=None) if today is None else None
     today = today or (date.fromisoformat(recorded["run_date"]) if recorded else latest_run_date())
     policies = ru.load_policies(ru.COMBINED)

@@ -1,5 +1,11 @@
 # Prior-forecast shadows
 
+**Off the schedule since the split schedule of 2026-12** (`experiments/airo.toml`): both
+shadows now run by hand only (`cadence = "manual"`), and their earlier rows stay in
+`results/experiments/`. A run by hand needs a published page whose newest date asked the
+whole survey (a full-survey date): the frozen Baseline must hold every question.
+The text below describes the shadows as they ran until then.
+
 `prior-baseline-shadow` runs the minimal Baseline instrument on Wednesday and
 Friday. Its sole prompt addition identifies `file:///forecasts/prior-ensemble.json`.
 The existing `read_page` tool can read this pinned file in pages. Reading is

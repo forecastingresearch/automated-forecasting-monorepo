@@ -37,7 +37,7 @@ function HorizonChart({ q, models, scale }) {
   const pad = { l: loss ? 74 : 56, r: narrow ? 16 : 142, t: 18, b: 40 };
   const hs = q.horizons;
   // Horizons sit at log(time to resolution) from the run date, so "within 6
-  // months" and "by 2100" share one axis without the near ones piling up at
+  // months" and "by end of 2100" share one axis without the near ones piling up at
   // the left edge (linear time would put four of six in the first 6% of the
   // width). Falls back to one slot per horizon if a date is missing.
   const inner = W - pad.l - pad.r, mid = (pad.l + W - pad.r) / 2;
@@ -122,8 +122,13 @@ function HorizonChart({ q, models, scale }) {
                 the horizon on one line, its resolution date beneath, so six
                 horizons fit without the labels running into each other. */}
             {(() => {
-              const full = (q.horizonLabels || {})[h] || ("by " + h);
+              const full = (q.horizonLabels || {})[h] || horizonLabel(h);
               const m = full.match(/^(.*?)\s*\((.*)\)\s*$/);
+              // Stack calendar years on phones so the end-of-year wording
+              // fits the same tick width as the old four-digit year.
+              if (narrow && /^\d{4}$/.test(h)) return <text x={x(h)} textAnchor="middle" fontSize="10.5" fill="var(--ink-soft)" fontWeight="600">
+                <tspan x={x(h)} y={H - 22}>end of</tspan><tspan x={x(h)} y={H - 9}>{h}</tspan>
+              </text>;
               if (narrow) return <text x={x(h)} y={H - 14} textAnchor="middle" fontSize="10.5" fill="var(--ink-soft)" fontWeight="600">{shortHorizon(m ? m[1] : full)}</text>;
               // Six horizons in a column that also carries the right-margin
               // labels: under ~118px a slot, "within 6 months" and "within
@@ -133,7 +138,7 @@ function HorizonChart({ q, models, scale }) {
               return m
                 ? <><text x={x(h)} y={H - 22} textAnchor="middle" fontSize="11.5" fill="var(--ink-soft)" fontWeight="600">{top}</text>
                     <text x={x(h)} y={H - 9} textAnchor="middle" fontSize="10" fill="var(--ink-faint)" className="mono">{m[2]}</text></>
-                : <text x={x(h)} y={H - 14} textAnchor="middle" fontSize="11.5" fill="var(--ink-soft)" fontWeight="600">{full}</text>;
+                : <text x={x(h)} y={H - 14} textAnchor="middle" fontSize="11.5" fill="var(--ink-soft)" fontWeight="600">{top}</text>;
             })()}
           </g>
         ))}
@@ -307,7 +312,7 @@ function LiveGraph1Current() {
           )}
           <div style={{ display: "flex", gap: 22, marginTop: 12, paddingTop: 14, borderTop: "1px solid var(--line-soft)", flexWrap: "wrap" }}>
             {q.horizons.map(h => q.median[h] != null && (
-              <Stat key={h} label={`Median — by ${h}`}
+              <Stat key={h} label={"Median — " + horizonLabel(h)}
                 value={q.valueKind === "loss" ? cFmtLoss(q.median[h]) : (q.median[h] >= 1 ? q.median[h].toFixed(1) : q.median[h].toFixed(2)) + "%"} color="var(--ink)" />
             ))}
           </div>

@@ -8,6 +8,24 @@ on 2026-09-14. --experiments audits others, e.g. --experiments
 airo,axes,paperaxes for a date on which all three were run. Each experiment's
 published conditions are audited in its scenario set's log: the pooled ones
 make the grid, the rest are warnings when missing or defective.
+
+Since the split schedule of 2026-12 (redlines/experiments.py) a condition may
+ask a SCOPE -- some of the questions, with no scenario -- in place of the
+whole survey. Each condition is audited against what its rows say its calls
+asked (`scope`; no stamp is the whole survey, which is every earlier date):
+its own questions, its own prompt, its own hash. The date is complete when
+every pooled condition is complete for what it asked, so a front-page date
+passes without the questions it did not ask and a full-survey date without
+scenarios from the prompts that asked the headline alone.
+
+A call is also held to the schedule (`scheduled_scope`): it must have asked
+at least what redlines.experiments.scope_on says its date owes. The whole
+survey covers every scope, and a scope covers another when it asks all of its
+questions. So a full-survey day whose baseline asked only the front page
+fails, rather than passing as a complete front-page day while the panels
+below wait four more weeks; a call that asked more than its date owes (a run
+by hand with --scope full, and every run from before the split, which all
+asked the whole survey) passes.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -16,16 +34,132 @@ import hashlib
 import importlib.util
 import json
 import math
+import re
 from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from redlines import experiments
+from redlines import eci, experiments
 from redlines.instrument import CURRENT_INSTRUMENT, counting_windows
 from redlines.logs import iter_rows, log_files
-from redlines.registry import published_panel
+from redlines.registry import panel as select_panel
 from redlines.superseded import is_superseded
+
+
+def recorded_scopes(rows, exp, conditions, run_day):
+    """{condition id: the scope its rows that day say its calls asked}. A
+    condition with no row is taken at what the schedule asks of it that day
+    (its missing calls fail the grid either way). Mixed or unknown stamps
+    raise ValueError."""
+    out = {}
+    for cid, c in conditions.items():
+        scopes = {r.get('scope') or experiments.FULL for r in rows if (r.get('condition') or 'none') == cid}
+        if len(scopes) > 1:
+            raise ValueError(f'Mixed scopes for {cid}: {sorted(scopes)}')
+        scope = scopes.pop() if scopes else experiments.scope_on(exp, c, run_day)
+        if scope != experiments.FULL and scope not in exp['scopes']:
+            raise ValueError(f'Unknown scope {scope!r} for {cid}')
+        out[cid] = scope
+    return out
+
+
+def historical_inputs(rows, policies, conditions, run_day, exp=None, scopes=None):
+    """Reconstruct dated inputs; saved hashes remain checks, never substitutes.
+
+    The current instrument is still rendered and compared byte-for-byte with
+    retained prompts. Unsupported historical changes fail closed. Search is
+    the only condition setting recovered by enumeration, using its exact hash.
+    """
+    stamps = {(r.get('panel', {}) or {}).get('snapshot') for r in rows}
+    sizes = {(r.get('panel', {}) or {}).get('k') for r in rows}
+    sets = {(r.get('panel', {}) or {}).get('set') for r in rows}
+    if len(stamps) != 1 or None in stamps or len(sizes) != 1 or sets != {'eci_topk'}:
+        raise ValueError('Missing, mixed or unsupported recorded panel provenance')
+    day = date.fromisoformat(stamps.pop())
+    k = sizes.pop()
+    if type(k) is not int or not 1 <= k <= 100 or day > run_day:
+        raise ValueError('Invalid recorded panel size or snapshot date')
+    snapshot = eci.snapshot_path(day)
+    if not snapshot.is_file():
+        raise ValueError(f'Missing recorded Epoch snapshot: {snapshot.name}')
+    members = select_panel(k, (day, snapshot))
+    if len(members) != k:
+        raise ValueError('Recorded panel cannot be reconstructed completely')
+    labels = {m['label'] for m, _ in members}
+
+    # Regenerate the moving ECI input in memory, without overwriting today's
+    # scenario files or changing any recorded forecast/prompt.
+    if policies.get('slug') in ('combined', 'eciself', 'eciself6mo'):
+        import make_eci_self_conditions as ecs
+        months = None if policies['slug'] == 'eciself' else 6
+        # The panel index and prompt history can have different vintages in
+        # older runs. Read the explicitly dated Epoch source in each retained
+        # prompt, then independently rebuild it from the archived CSV.
+        prompt_days = set()
+        # A scoped call asked no scenario, so its prompt quotes no Epoch
+        # history; the whole-survey calls' prompts name the vintage.
+        whole = [r for r in rows if not r.get('scope')]
+        for row in whole:
+            if row.get('prompt'):
+                found = re.findall(r'All scores here are on the scale as published by Epoch on (\d{4}-\d{2}-\d{2})\.', row['prompt'])
+                if len(found) != 1:
+                    raise ValueError('Missing or ambiguous Epoch date in retained prompt')
+                prompt_days.add(found[0])
+        if whole and len(prompt_days) != 1:
+            raise ValueError('Missing or mixed Epoch prompt snapshots')
+        # A date on which no call asked the whole survey has no scenario to
+        # rebuild: the set stands as it is, and a whole-survey call the
+        # schedule owed that day still fails the grid.
+        prompt_snapshot = None
+        if whole:
+            prompt_day = date.fromisoformat(prompt_days.pop())
+            prompt_snapshot = eci.snapshot_path(prompt_day)
+            if prompt_day > run_day or not prompt_snapshot.is_file():
+                raise ValueError('Missing or future recorded Epoch prompt snapshot')
+            cap = ecs.build(months=months, snapshot=(prompt_day, prompt_snapshot))
+            if policies['slug'] == 'combined':
+                import make_combined_conditions as combined
+                historical = combined.build(capability=cap)
+            else:
+                historical = cap
+            if historical['protocol'] != policies['protocol']:
+                raise ValueError('Unsupported historical scenario protocol')
+            policies = historical
+
+    def asking(condition):
+        """The condition as its calls asked it that day (its scope in its hash)."""
+        scope = (scopes or {}).get(condition['id'], experiments.FULL)
+        return experiments.asking(exp, condition, scope) if exp else dict(condition, asks=scope)
+
+    recovered = {}
+    for cid, current in conditions.items():
+        recorded = [r for r in rows if (r.get('condition') or 'none') == cid]
+        if not recorded:  # Missing pooled calls still fail the grid check.
+            recovered[cid] = asking(current)
+            continue
+        hashes = {r.get('condition_sha256') for r in recorded}
+        if len(hashes) != 1 or None in hashes:
+            raise ValueError(f'Missing or mixed condition hashes for {cid}')
+        matches = []
+        for search in experiments.SEARCHES:
+            candidate = {**current, 'search': search}
+            candidate['sha256'] = experiments.condition_sha256(candidate)
+            candidate = asking(candidate)
+            if candidate['sha256'] in hashes:
+                matches.append(candidate)
+        if len(matches) != 1:
+            raise ValueError(f'Unknown historical condition settings for {cid}')
+        recovered[cid] = matches[0]
+    provenance = {'snapshot': snapshot.name,
+                  'snapshot_sha256': hashlib.sha256(snapshot.read_bytes()).hexdigest(),
+                  'models': sorted(labels),
+                  'search': {cid: c['search'] for cid, c in recovered.items()
+                             if any((r.get('condition') or 'none') == cid for r in rows)}}
+    if policies.get('slug') in ('combined', 'eciself', 'eciself6mo') and prompt_snapshot:
+        provenance['prompt_snapshot'] = prompt_snapshot.name
+        provenance['prompt_snapshot_sha256'] = hashlib.sha256(prompt_snapshot.read_bytes()).hexdigest()
+    return policies, recovered, labels, provenance
 
 
 def main():
@@ -43,9 +177,8 @@ def main():
     module = importlib.util.spec_from_file_location('launch_runner', ROOT / 'code/run_unified.py')
     ru = importlib.util.module_from_spec(module)
     module.loader.exec_module(ru)
-    labels = {m['label'] for m, _ in published_panel()}
     report = {'date': args.date.isoformat(), 'instrument_version': CURRENT_INSTRUMENT,
-              'models': sorted(labels), 'experiments': {}, 'errors': [], 'coherence_warnings': [],
+              'models': [], 'experiments': {}, 'errors': [], 'coherence_warnings': [],
               # The debrief (2026-09-15) is asked after the forecasts are accepted
               # and cannot move them, so a missing or incomplete one is a warning
               # for the brief's author, never a reason to withhold the page.
@@ -97,23 +230,79 @@ def main():
         rows = [r for r in iter_rows(path) if r.get('run_date') == args.date.isoformat()
                 and r.get('instrument_version') == CURRENT_INSTRUMENT
                 and not is_superseded(r)]
+        # A day with no open cell asks only the set's open quantities
+        # (run_unified.py PROMPT_SIDE); those rows have a log of their own.
+        side_rows = [r for r in iter_rows(args.results / f'side_runs_{slug}')
+                     if r.get('run_date') == args.date.isoformat()
+                     and r.get('instrument_version') == CURRENT_INSTRUMENT and not is_superseded(r)]
+        try:
+            scopes = recorded_scopes(rows + side_rows, exp, conds, args.date)
+            policies, conds, labels, provenance = historical_inputs(rows + side_rows, policies, conds, args.date,
+                                                                    exp, scopes)
+        except (ValueError, KeyError, FileNotFoundError) as exc:
+            check(False, 'historical_inputs', {'experiment': name, 'error': str(exc)})
+            continue
+        report['models'] = sorted(set(report['models']) | labels)
         policies = ru.resolve_set(policies, args.date)
         scenarios = list(policies['conditions'])
         groups, by_group, horizons, _, spec = ru.load_batch(ru.LADDER, ru.CROSS, ru.UNBATCHED)
         horizons = ru.set_horizons(policies, horizons)
+        snapshots = {r.get('resolution_snapshot', 0) for r in rows + side_rows}
+        if len(snapshots) > 1:
+            raise ValueError("Inconsistent resolution snapshot across forecast calls")
+        if any(snapshots):
+            from dashboard import resolutions
+            _, resolved = resolutions.forecast_snapshot(through=next(iter(snapshots)))
+            policies = ru.open_elicits(policies, args.date, resolved)
+            scenarios = list(policies['conditions'])
+            by_group = ru.open_batch(by_group, horizons, spec, args.date, resolved)
         qs = {q['id']: q for g in groups for q in by_group[g['key']]}
+        side_only = not qs
+        check(side_only or not side_rows, 'side_rows_beside_open_cells', {'experiment': name, 'rows': len(side_rows)})
+        if side_only:
+            scenarios = []
+            # A side-only day asks the whole survey's open quantities and nothing of a scope.
+            conds = {cid: c for cid, c in conds.items() if not any(c.get(k) for k in ru.SIDE_UNSUPPORTED)
+                     and c['asks'] == experiments.FULL}
         prompt, n, cells = ru.build_prompt_joint(groups, by_group, horizons, spec, scenarios, policies, args.date)
         prompt_sha = hashlib.sha256(prompt.encode()).hexdigest()
+        # WHAT EACH CONDITION ASKED: the whole survey, or its scope's
+        # questions with no scenario and nothing beside the grid
+        # (run_unified.py run(): `parts`).
+        all_qs = qs
+        whole = {'qs': qs, 'scenario_ids': {None} | {c['id'] for c in scenarios}, 'policies': policies,
+                 'prompt': prompt, 'cells': cells}
+        asked = {experiments.FULL: whole}
+        for scope in {c['asks'] for c in conds.values()} - {experiments.FULL}:
+            batch = ru.scope_batch(by_group, experiments.scope_questions(exp, scope, list(all_qs)))
+            its_set = ru.scope_set(policies)
+            scope_prompt, _, scope_cells = ru.build_prompt_joint(groups, batch, horizons, spec, [], its_set, args.date)
+            asked[scope] = {'qs': {q['id']: q for g in groups for q in batch[g['key']]}, 'scenario_ids': {None},
+                            'policies': its_set, 'prompt': scope_prompt, 'cells': scope_cells}
+            check(bool(asked[scope]['qs']), 'scope_has_questions', {'experiment': name, 'scope': scope})
+        part = {cid: asked[c['asks']] for cid, c in conds.items()}
+        # WHAT THE DATE OWED: each condition that ran asked at least its
+        # scheduled scope. Only the whole survey covers the whole survey.
+        for cid, c in conds.items():
+            owed = experiments.scope_on(exp, exp['conditions'][cid], args.date)
+            if side_only or owed == c['asks'] or c['asks'] == experiments.FULL \
+                    or not any((r.get('condition') or 'none') == cid for r in rows):
+                continue
+            covers = owed != experiments.FULL and set(
+                experiments.scope_questions(exp, owed, list(all_qs))) <= set(part[cid]['qs'])
+            check(covers, 'scheduled_scope', {'experiment': name, 'condition': cid,
+                                              'scheduled': owed, 'asked': c['asks']})
         # One call per model per published condition, each with its own
         # prompt. The pooled conditions make the grid; any other (the sixth)
         # is optional per model: absent, or complete.
         pooled = [cid for cid, c in conds.items() if c['pooled']]
         unpooled = {cid: c for cid, c in conds.items() if not c['pooled']}
         minimal = {cid: c['instrument'] == 'minimal' for cid, c in conds.items()}
-        prompts = {cid: ru.condition_prompt(prompt, c) for cid, c in conds.items()}
+        prompts = {cid: ru.condition_prompt(part[cid]['prompt'], c) for cid, c in conds.items()}
         shas = {cid: hashlib.sha256(p.encode()).hexdigest() for cid, p in prompts.items()}
-        scenario_ids = {None} | {c['id'] for c in scenarios}
-        expected = {(label, v, q, c) for label in labels for v in pooled for q in qs for c in scenario_ids}
+        scenario_ids = whole['scenario_ids']
+        expected = {(label, v, q, c) for label in labels for v in pooled
+                    for q in part[v]['qs'] for c in part[v]['scenario_ids']}
         keys = Counter((r['label'], r.get('condition') or 'none', r['question_id'], (r.get('scenario') or {}).get('id'))
                        for r in rows)
         pooled_keys = Counter({k: n for k, n in keys.items() if k[1] not in unpooled})
@@ -121,15 +310,36 @@ def main():
               {'experiment': name, 'expected_rows': len(expected), 'actual_rows': sum(pooled_keys.values()),
                'missing': len(expected-set(pooled_keys)), 'extra': len(set(pooled_keys)-expected),
                'duplicates': sum(v-1 for v in pooled_keys.values())})
-        unpooled_calls = 0
-        for v in unpooled:
+        unpooled_calls, unpooled_ok = 0, []
+        side_calls = Counter((r['label'], r.get('condition') or 'none') for r in side_rows) if side_only else {}
+        for key in ((label, v) for label in labels for v in pooled) if side_only else ():
+            check(side_calls.get(key) == 1, 'side_only_call', [name, *key, side_calls.get(key, 0)])
+        for r in side_rows if side_only else ():
+            v = r.get('condition') or 'none'
+            ident = [name, r['label'], v, 'side_only']
+            c = conds.get(v)
+            check(c is not None, 'known_condition', ident)
+            if c is None:
+                continue
+            check(r.get('protocol') == policies['protocol'], 'protocol', ident)
+            check(r.get('prompt') == prompts[v] and r.get('prompt_sha256') == shas[v]
+                  and r.get('system_prompt') == ru.MINIMAL_SYSTEM, 'exact_prompt_replay', ident)
+            check(r.get('condition_sha256') == c['sha256'] and r.get('experiment') in (None, name),
+                  'condition_stamp', ident)
+            check(r.get('pooled', True) == c['pooled']
+                  and r.get('url_block_patterns') == c['url_block_patterns'], 'pooled_stamp', ident)
+            check_call(bool(r.get('rationale')), 'rationale_present', ident, r, name)
+            for elicit in ru.set_elicits(policies):
+                check_call(bool(ru.clean_elicit((r.get('elicited') or {}).get(elicit['key']), elicit)),
+                           'elicited_metadata', ident + [elicit['key']], r, name)
+        for v in () if side_only else unpooled:
             # A condition its cadence did not run that day, and nobody ran by
             # hand, is simply absent (redlines/experiments.py is_due).
             if not experiments.is_due(unpooled[v], args.date) and not any(k[1] == v for k in keys):
                 continue
             for label in labels:
                 grid = {k: n for k, n in keys.items() if k[0] == label and k[1] == v}
-                want = {(label, v, q, c) for q in qs for c in scenario_ids}
+                want = {(label, v, q, c) for q in part[v]['qs'] for c in part[v]['scenario_ids']}
                 if not grid:
                     report['condition_warnings'].append({'experiment': name, 'condition': v, 'label': label,
                                                          'problem': 'no call'})
@@ -139,17 +349,20 @@ def main():
                         'extra': len(set(grid)-want), 'duplicates': sum(n-1 for n in grid.values())})
                 else:
                     unpooled_calls += 1
+                    unpooled_ok.append(v)
         calls, probabilities = defaultdict(list), {}
         for r in rows:
-            q = qs.get(r['question_id'])
-            if q is None:
-                continue
             v = r.get('condition') or 'none'
             ident = [name, r['label'], v, r['question_id'], (r.get('scenario') or {}).get('id')]
             c = conds.get(v)
+            # A question outside what the condition asked is an extra row of the grid above.
+            q = (part[v]['qs'] if c is not None else all_qs).get(r['question_id'])
+            if q is None:
+                continue
             check(c is not None, 'known_condition', ident)
             if c is None:
                 continue
+            check((r.get('scope') or experiments.FULL) == c['asks'], 'scope_stamp', ident)
             hs = {h for h in horizons if h in q['horizons']}
             fs = r.get('forecasts') or []
             check_call(len(fs) == len(hs) and {f['horizon'] for f in fs} == hs,
@@ -196,7 +409,7 @@ def main():
                         'experiment': name, 'call_id': call_id, 'label': first['label'],
                         'attempts': status.get('attempts'), 'error': status.get('error'),
                         'problems': status.get('problems') or (['no debrief recorded'] if not status else [])})
-                for elicit in ru.set_elicits(policies):
+                for elicit in ru.set_elicits(part[cid]['policies']) if cid in part else ():
                     value = (first.get('elicited') or {}).get(elicit['key'])
                     check_call(bool(ru.clean_elicit(value, elicit)), 'elicited_metadata',
                                [call_id, elicit['key']], first, name)
@@ -235,10 +448,19 @@ def main():
         # 4 x 6 = 24 calls under airo's six conditions; the unpooled ones
         # count where they answered, and are listed as missing where not.
         report['experiments'][name] = {'scenario_set': slug, 'file_sha256': digest.hexdigest(),
+            'replay_inputs': provenance,
             'prompt_sha256': prompt_sha, 'rows': len(rows), 'probabilities': len(probabilities),
-            'expected_probabilities': cells * len(scenario_ids) * (len(labels) * len(pooled) + unpooled_calls),
+            'expected_probabilities': (len(labels) * sum(part[v]['cells'] * len(part[v]['scenario_ids']) for v in pooled)
+                                       + sum(part[v]['cells'] * len(part[v]['scenario_ids']) for v in unpooled_ok)),
+            # What each condition's calls asked that day: the whole survey, or a scope.
+            'scopes': {cid: c['asks'] for cid, c in conds.items()},
             'expected_calls': len(labels) * len(conds), 'pooled_calls': len(labels) * len(pooled),
-            'unpooled_calls': unpooled_calls, 'calls': call_report}
+            'unpooled_calls': unpooled_calls, 'side_only': side_only,
+            'calls': call_report + [{'call_id': r['call_id'], 'label': r['label'],
+                                     'condition': r.get('condition') or 'none',
+                                     'pooled': bool(r.get('pooled', True)), 'rows': 1,
+                                     'evidence': len(r.get('evidence') or []), 'usage': r.get('usage'),
+                                     'submission': None} for r in side_rows]}
     report['passed_integrity_checks'] = not report['errors']
     report['recorded_cost_usd'] = round(sum((c.get('usage') or {}).get('cost_usd',0)
         for s in report['experiments'].values() for c in s['calls']),6)

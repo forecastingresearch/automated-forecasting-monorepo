@@ -44,7 +44,7 @@ from ..questions import (DAMAGES_AXIS, SEVERITY_AXIS, cause_category, horizon_la
 from ..registry import model_colors as _model_colors
 from ..conditional import apply_or, level_or
 from ..runlog import current_rows, latest_pooled, load_runlog, instrument_info
-from ..runlog import latest_instrument_rows, complete_panel_rows
+from ..runlog import latest_reading
 from ..runlog import elicitation_date, instrument_rows, rows_by_day
 
 
@@ -88,7 +88,7 @@ def point_ci(latest, model_colors, qid, horizon, median_pct):
 
 DISPLAY_ROWS = (
     ("HORIZON", ("HORIZON",),
-     "An event that has happened by 2030 has also happened by 2050."),
+     "An event that has happened by end of 2030 has also happened by end of 2050."),
     ("LADDER", ("LADDER",),
      "The probability of reaching a higher severity threshold is never higher than "
      "the probability of reaching a lower one."),
@@ -131,7 +131,11 @@ def _leg_rungs(spec, leg):
 def build(source_rows=None, include_history=True):
     model_colors = _model_colors()
     source_rows = load_runlog() if source_rows is None else source_rows
-    rows = complete_panel_rows(latest_instrument_rows(source_rows))
+    spec = load_ladder()
+    # The newest date that asked the ladders (redlines.runlog.latest_reading):
+    # every run since the split schedule, under the baseline prompt.
+    ladder = [q["id"] for q in spec["questions"]]
+    rows = latest_reading(source_rows, ladder)
     # Newest date per pair, that day's calls pooled to their mean
     # (redlines.runlog.pool) -- identical to latest_per() with one call a day.
     latest = latest_pooled(current_rows(rows))    # the current panel's latest reading
@@ -140,7 +144,6 @@ def build(source_rows=None, include_history=True):
     # the legend must all count the models that answered, not the roster.
     present = {label for _, label in latest}
     model_colors = [(l, c) for l, c in model_colors if l in present]
-    spec = load_ladder()
     as_of = max((elicitation_date(r) for r in rows), default=None)
 
     # From the spec, not from questions[0]: the set has questions on different
@@ -238,7 +241,7 @@ def build(source_rows=None, include_history=True):
     history = []
     if include_history and rows:
         for day, day_rows in sorted(rows_by_day(instrument_rows(source_rows)).items()):
-            if day >= as_of or not complete_panel_rows(day_rows, labels):
+            if day >= as_of or not latest_reading(day_rows, ladder, labels):
                 continue
             previous = build(day_rows, include_history=False)
             history.append({"date": day, "instrumentInfo": previous["instrumentInfo"],

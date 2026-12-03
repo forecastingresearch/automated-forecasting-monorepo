@@ -99,7 +99,65 @@ def validate(results):
     out = results / "report.json"
     r = subprocess.run([sys.executable, str(REPO / "code" / "validate_launch_run.py"), "--results", str(results),
                         "--date", TODAY.isoformat(), "--out", str(out)], capture_output=True, text=True, cwd=REPO)
+    assert out.exists(), r.stdout + r.stderr
     return r.returncode, json.loads(out.read_text()), r.stdout + r.stderr
+
+
+class TestSideOnlyLaunch(unittest.TestCase):
+    """A day whose every question x horizon cell has an accepted outcome while
+    the ECI forecast is open: one side-only call per model per condition, in
+    results/side_runs_combined/, and the validator audits that day as asked."""
+
+    def side_day(self, results, drop=()):
+        import os
+        from dashboard import resolutions
+        pol = ru.load_policies(ru.COMBINED)
+        g, b, h, _, spec = ru.load_batch(ru.LADDER, ru.CROSS, ru.UNBATCHED)
+        db = str(results / "resolutions.sqlite")
+        results.mkdir(parents=True)
+        for qs in b.values():
+            for q in qs:
+                for hz in q["horizons"]:
+                    resolutions.record(db, q["id"], ru.resolves_on(hz, TODAY, spec), {"version": 1},
+                                       {"vintage": "2026-10-01", "value": 0})
+        seq, resolved = resolutions.forecast_snapshot(db)
+        spec["resolution_snapshot"] = seq
+        b = ru.open_batch(b, h, spec, TODAY, resolved)
+        pol = dict(ru.open_elicits(pol, TODAY, resolved), conditions=[])
+        self.assertFalse(any(b.values()))
+        labels = [m["label"] for m, _ in published_panel()]
+        panel = {"set": "eci_topk", "k": len(labels), "snapshot": record_snapshot()[0].isoformat()}
+
+        def fake(model, prompt, tools, final_tool, **kw):
+            return {"rationale": "synthetic",
+                    "eci_forecast": {"p10": 168, "p25": 170, "p50": 172, "p75": 175, "p90": 178}}, []
+        rows = []
+        conds = [c for c in AIRO["conditions"].values()
+                 if c["publish"] and not any(c.get(k) for k in ru.SIDE_UNSUPPORTED)]
+        with patch.object(ru, "call_tools", fake), patch.dict(os.environ, {"DASHBOARD_RESOLUTIONS_DB": db}):
+            for c in conds:
+                for label in labels:
+                    if (label, c["id"]) not in drop:
+                        rows += ru.run_one_joint(label, "x/" + label, g, b, h, RUN_ID, 0, spec, [], pol,
+                                                 c, "airo", panel=panel, today=TODAY)
+        side = results / "side_runs_combined"
+        side.mkdir()
+        (side / f"{RUN_ID}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        with patch.dict(os.environ, {"DASHBOARD_RESOLUTIONS_DB": db}):
+            return validate(results), rows, labels, conds
+
+    def test_validator_accepts_a_side_only_day_and_misses_a_missing_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (rc, report, log), rows, labels, conds = self.side_day(Path(tmp) / "side")
+            self.assertEqual(len(rows), len(labels) * len(conds))
+            self.assertEqual(rc, 0, log + json.dumps(report["errors"])[:2000])
+            airo = report["experiments"]["airo"]
+            self.assertTrue(airo["side_only"])
+            self.assertEqual((airo["probabilities"], airo["expected_probabilities"], len(airo["calls"])),
+                             (0, 0, len(rows)))
+            (rc, report, _), *_ = self.side_day(Path(tmp) / "short", drop=[(labels[0], POOLED[0])])
+            self.assertEqual(rc, 1)
+            self.assertEqual([e["check"] for e in report["errors"]], ["side_only_call"])
 
 
 class TestSixthCallLaunch(unittest.TestCase):
@@ -114,6 +172,60 @@ class TestSixthCallLaunch(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
+
+    def replay(self, rows=None, conditions=None):
+        sys.path.insert(0, str(REPO / 'code'))
+        try:
+            import validate_launch_run as validator
+            return validator.historical_inputs(
+                rows if rows is not None else [r for r in self.rows if r.get('prompt')],
+                ru.load_policies(ru.COMBINED), conditions or AIRO['conditions'], TODAY)
+        finally:
+            sys.path.pop(0)
+
+    def test_replay_recovers_old_search_without_changing_current_config(self):
+        old = [{**r, 'condition_sha256': experiments.condition_sha256(
+            {**AIRO['conditions'][r['condition']], 'search': 'tavily'})}
+            for r in self.rows if r.get('prompt')]
+        current = {cid: {**c, 'search': 'exa'} for cid, c in AIRO['conditions'].items()}
+        policies, recovered, labels, provenance = self.replay(old, current)
+        self.assertEqual(set(provenance['search'].values()), {'tavily'})
+        self.assertEqual(set(c['search'] for c in current.values()), {'exa'})
+        # This fixture deliberately has a September panel and October prompt
+        # history: replay must not substitute one vintage for the other.
+        self.assertNotEqual(provenance['snapshot'], provenance['prompt_snapshot'])
+        self.assertEqual(policies['conditioning']['definitions'],
+                         ru.load_policies(ru.COMBINED)['conditioning']['definitions'])
+        self.assertEqual(labels, set(self.labels))
+
+    def test_unknown_condition_or_missing_snapshot_still_fail(self):
+        retained = [r for r in self.rows if r.get('prompt')]
+        bad = [{**r, 'condition_sha256': '0' * 64} for r in retained]
+        with self.assertRaisesRegex(ValueError, 'Unknown historical condition'):
+            self.replay(bad)
+        missing = [{**r, 'panel': {**r['panel'], 'snapshot': '2026-09-09'}} for r in retained]
+        with self.assertRaisesRegex(ValueError, 'Missing recorded Epoch snapshot'):
+            self.replay(missing)
+        mixed = [*retained[:-1], {**retained[-1], 'panel': None}]
+        with self.assertRaisesRegex(ValueError, 'panel provenance'):
+            self.replay(mixed)
+
+    def test_altered_prompt_is_rejected_even_with_a_matching_saved_hash(self):
+        import copy, hashlib
+        rows = copy.deepcopy(self.rows)
+        first = next(r for r in rows if r.get('prompt'))
+        first['prompt'] += '\nTampered instruction.'
+        digest = hashlib.sha256(first['prompt'].encode()).hexdigest()
+        for row in rows:
+            if row['call_id'] == first['call_id']:
+                row['prompt_sha256'] = digest
+        results = Path(self.tmp.name) / 'tampered-prompt'
+        write_run(results, rows)
+        rc, report, log = validate(results)
+        self.assertNotEqual(rc, 0, log)
+        kinds = {e['check'] for e in report['errors']}
+        self.assertIn('prompt_hash', kinds)
+        self.assertIn('exact_prompt_replay', kinds)
 
     def test_the_run_is_24_calls_with_the_sixth_stamped(self):
         calls = {r["call_id"] for r in self.rows}
@@ -154,7 +266,7 @@ class TestSixthCallLaunch(unittest.TestCase):
         self.assertEqual([e["check"] for e in report["errors"]][:1], ["complete_unique_grid"])
 
     def test_a_sixth_not_due_and_not_run_is_no_warning(self):
-        # 2026-10-19 is a Monday, a day airo's cadence (wed, fri) runs nothing:
+        # 2026-10-19 is a Monday, a day airo's cadence (tue, fri) runs nothing:
         # the five were run by hand, the sixth was not, and nothing is owed.
         results = Path(self.tmp.name) / "sixth-not-due"
         write_run(results, self.rows, drop=[(label, "ai-banned") for label in self.labels])

@@ -346,7 +346,7 @@ tarball — is the remaining gap in "reproduce it from this repo alone."
 The one thing that runs on a schedule, outside this machine: `code/cron_run.sh`
 on a Linux box (the host behind `airo.forecastingresearch.org`), cron-fired at 12:00 UTC. It asks
 `python -m redlines.experiments due` what each condition's cadence makes due that day (the published
-series: Wednesdays and Fridays, from 2026-09-16), sources `~/.config/redlines/env` for API keys, and
+series: Tuesdays and Fridays since 2026-12; Wednesdays and Fridays from 2026-09-16), sources `~/.config/redlines/env` for API keys, and
 runs each due group:
 
 ```bash
