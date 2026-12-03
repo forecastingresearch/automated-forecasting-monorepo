@@ -1020,6 +1020,14 @@ routes. It is never the local port of the IAP tunnel.
 The public URL check (`public_url_check.sh`) accepts HTTP 200 or a redirect
 for AIRO and RSI, and additionally 401 and 403 for EEAI, which is
 access-protected. A public dashboard answering 401 or 403 fails the run.
+An attempt that gets no answer at all, or a 408, 429 or 5xx, is tried again
+(three retries, five seconds apart), so a site that blinks right after a
+deploy does not fail the run. If the step still ends `HTTP none`, its log
+says why without naming the site: curl's exit code and what it means (DNS
+lookup, connect, TLS, timeout, dropped connection), and for each attempt the
+seconds until DNS, TCP and TLS were done, where 0 means that stage was never
+reached. The deploy itself is finished by then; check the site by hand and
+re-run `dashboard-status.yml` rather than deploying again.
 
 #### Before this setup is done
 

@@ -153,7 +153,7 @@ export function csvRows(model: Model): Cell[][] {
     ["run", "date", "web_access", "model", "question", "probability", "p10", "p50", "p90", "section_rationale", "method", "question_rationales_by_prompt"],
   ];
   for (const arm of model.arms) {
-    const members: { id: string; answers: Record<string, Answer>; rationales?: Record<string, string>; question_rationales?: Record<string, string[]> }[] = [
+    const members: { id: string; answers: Record<string, Answer>; rationales?: Record<string, string>; question_rationales?: Record<string, Record<string, string>> }[] = [
       ...arm.models,
       { id: "ensemble", answers: arm.answers },
     ];

@@ -89,7 +89,10 @@ describe("the model behind the page", () => {
     const where = (run: string, model: string, question: string) => rows.filter((row) => row[0] === run && row[3] === model && row[4] === question);
     // The October delivery: per-question rationales, its own method, no cross-arm median.
     const [october] = where("2026-10-29-airo", "anthropic/claude-opus-5-5", "Q3.2");
-    expect(october!.slice(9)).toEqual([undefined, "AIRO five-prompt average per model, then median across models", '["Fictional rationale, prompt 1.","Fictional rationale, prompt 2."]']);
+    expect(october!.slice(9)).toEqual([undefined, "AIRO five-prompt average per model, then median across models", JSON.stringify({
+      none: "Fictional rationale, none prompt.", independent: "Fictional rationale, independent prompt.", critical: "Fictional rationale, critical prompt.",
+      recent: "Fictional rationale, recent prompt.", "two-step": "Fictional rationale, two-step prompt.",
+    })]);
     expect(where("2026-10-29-airo", "median-across-ensembles", "Q3.2")).toEqual([]);
     expect(where("2026-10-29-airo", "ensemble", "Q3.5")).toEqual([]);
     // A paired run: each arm's models and ensemble, then one median row.

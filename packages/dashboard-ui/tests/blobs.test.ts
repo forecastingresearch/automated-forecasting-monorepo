@@ -64,6 +64,35 @@ describe("blob schemas", () => {
     expect(() => BLOBS.SURVEY!.parse(survey, "SURVEY")).not.toThrow();
   });
 
+  it("reads the October delivery's rationales as question -> prompt -> text, the shape RSI publishes", () => {
+    const survey = read("SURVEY.history.json");
+    const october = survey.runs[0];
+    expect(october.id).toBe("2026-10-29-airo");
+    for (const model of october.models) {
+      expect(model.rationales).toBeUndefined();
+      for (const byPrompt of Object.values<Record<string, string>>(model.question_rationales)) {
+        expect(Object.keys(byPrompt).sort()).toEqual(["critical", "independent", "none", "recent", "two-step"]);
+      }
+    }
+    expect(() => BLOBS.SURVEY!.parse(survey, "SURVEY")).not.toThrow();
+    // Later runs carry one rationale per section instead, and no per-question ones.
+    expect(survey.runs[2].models[0].question_rationales).toBeUndefined();
+    expect(typeof survey.runs[2].models[0].rationales["1"]).toBe("string");
+  });
+
+  it("rejects per-question rationales in any other shape", () => {
+    const drifted = (change: (rationales: Record<string, unknown>) => void) => {
+      const survey = read("SURVEY.history.json");
+      change(survey.runs[0].models[0].question_rationales);
+      return () => BLOBS.SURVEY!.parse(survey, "SURVEY");
+    };
+    const at = "SURVEY.runs[0].models[0].question_rationales";
+    expect(drifted((r) => (r["Q1.1"] = ["one", "two"]))).toThrow(`${at}.Q1.1: expected object, got array`);
+    expect(drifted((r) => (r["Q1.1"] = "one"))).toThrow(`${at}.Q1.1: expected object, got "one"`);
+    expect(drifted((r) => (r["Q1.1"] = { none: ["one"] }))).toThrow(`${at}.Q1.1.none: expected string, got array`);
+    expect(drifted((r) => (r["Q1.1"] = { none: null }))).toThrow(`${at}.Q1.1.none: expected string, got null`);
+  });
+
   it.each(Object.keys(BLOBS))("schemas/%s.schema.json is what the schema prints (npm run build)", (name) => {
     const tracked = JSON.parse(readFileSync(here(`../schemas/${name}.schema.json`), "utf8"));
     expect(tracked).toEqual({ $schema: "https://json-schema.org/draft/2020-12/schema", title: `window.__${name}__`, ...BLOBS[name]!.json() });

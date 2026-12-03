@@ -148,8 +148,8 @@
         "question_rationales": {
          "type": "object",
          "additionalProperties": {
-          "type": "array",
-          "items": {
+          "type": "object",
+          "additionalProperties": {
            "type": "string"
           }
          }

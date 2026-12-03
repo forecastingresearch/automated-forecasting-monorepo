@@ -33,8 +33,11 @@ export const Model = s.object({
   answers: s.record(Answer),
   /** Section id -> the model's rationale for that section. */
   rationales: s.optional(s.record(s.string)),
-  /** The October 2026 delivery: question id -> one rationale per prompt. */
-  question_rationales: s.optional(s.record(s.array(s.string))),
+  /**
+   * The October 2026 delivery only: question id -> prompt name -> the
+   * rationale the model gave under that prompt (five prompts per question).
+   */
+  question_rationales: s.optional(s.record(s.record(s.string))),
 });
 
 /** One web-access condition of one run; arms sharing an id are one paired run. */

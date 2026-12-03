@@ -94,6 +94,10 @@ def rsi_results(root):
     return root
 
 
+# The delivery keys each question's rationales by the prompt that produced them.
+OCTOBER_PROMPTS = ("none", "independent", "critical", "recent", "two-step")
+
+
 def _rsi_delivery(root):
     """A fictional file in the shape of the October delivery, which the page
     shows as a historical ensemble with per-question rationales."""
@@ -107,7 +111,7 @@ def _rsi_delivery(root):
         for s in sections:
             for q in s["questions"]:
                 key = q["id"].lower().replace(".", "_")
-                models[model][key] = dict(answers[q["id"]], rationales=[f"Fictional rationale, prompt {n}." for n in (1, 2)])
+                models[model][key] = dict(answers[q["id"]], rationales={p: f"Fictional rationale, {p} prompt." for p in OCTOBER_PROMPTS})
                 ensemble[key] = {f: answers[q["id"]][f] for f in fields(q)}
     data = json.dumps({"models": models, "ensemble": ensemble}).encode()
     (root / results.OCTOBER_DELIVERY).write_bytes(data)

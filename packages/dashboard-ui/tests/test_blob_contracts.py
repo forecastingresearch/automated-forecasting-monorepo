@@ -152,6 +152,24 @@ def test_a_drifted_builder_fails_with_the_field_named(built):
         problems({"type": "string", "pattern": "^a"}, "a", "x")
 
 
+def test_october_rationales_are_keyed_by_prompt_as_the_real_delivery_is(built):
+    """The published October run carries question -> prompt -> text. A list
+    per question, which the schema once described, is drift."""
+    survey = copy.deepcopy(built["SURVEY.history"])
+    for model in survey["runs"][0]["models"]:
+        assert "rationales" not in model
+        for by_prompt in model["question_rationales"].values():
+            assert sorted(by_prompt) == ["critical", "independent", "none", "recent", "two-step"]
+            assert all(type(text) is str for text in by_prompt.values())
+    assert all("question_rationales" not in model for run in survey["runs"][1:] for model in run["models"])
+    survey["runs"][0]["models"][0]["question_rationales"]["Q1.1"] = ["one", "two"]
+    survey["runs"][0]["models"][1]["question_rationales"]["Q1.2"]["none"] = ["one"]
+    assert problems(schema("SURVEY"), survey, "SURVEY") == [
+        "SURVEY.runs[0].models[0].question_rationales.Q1.1: expected object, got list",
+        "SURVEY.runs[0].models[1].question_rationales.Q1.2.none: expected string, got list",
+    ]
+
+
 def test_a_new_field_is_not_drift(built):
     """Objects are open: a builder may add a key without breaking the page."""
     survey = copy.deepcopy(built["SURVEY.history"])
