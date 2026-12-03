@@ -152,7 +152,8 @@ def run(path, worlds=10000, seed=20261118, record=None):
         record = synthetic.placeholder_record(spec)
     official = {k.removeprefix("official."): v["value"] for k, v in record.items() if k.startswith("official.")}
     blob = {"run_id": Path(path).stem, "run_date": rows[0]["run_date"], "instrument": rows[0]["instrument"],
-            "synthetic": any(r.get("synthetic") for r in rows), "seed": seed, "worlds": worlds,
+            "synthetic": any(r.get("synthetic") for r in rows),
+            "off_panel": any((r.get("panel") or {}).get("off_panel") for r in rows), "seed": seed, "worlds": worlds,
             "years": [spec["base_year"]] + spec["years"], "percentiles": list(PCTS),
             "systems": [], "skipped": {}, "probabilities": {},
             "summaries": {}, "diagnostics": {}, "official": official}

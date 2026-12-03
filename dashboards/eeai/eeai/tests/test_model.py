@@ -176,6 +176,20 @@ class TestRun(unittest.TestCase):
         with self.assertRaises(SystemExit):
             run.main(args)
 
+    def test_one_model_outside_the_panel(self):
+        members, provenance = run.off_panel("anthropic/claude-sonnet-5-5")
+        self.assertEqual([(m["key"], m["label"], m["reasoning"]) for m in members],
+                         [("claude-sonnet-5-5", "Sonnet 5.5", "max")])           # a known row's names
+        self.assertTrue(provenance["off_panel"])
+        self.assertEqual(provenance["members"], [{"label": "Sonnet 5.5", "eci": None, "rank": None}])
+        members, _ = run.off_panel("anthropic/claude-haiku-5-5")
+        self.assertEqual((members[0]["key"], members[0]["label"]), ("claude-haiku-5-5", "claude-haiku-5-5"))
+        with self.assertRaises(SystemExit):
+            run.off_panel("claude-sonnet-5-5")                                    # no provider
+        with self.assertRaises(SystemExit):                                       # not with the panel's choices
+            run.main(SimpleNamespace(synthetic=True, out="unused", today=None, smoke=True, models=None,
+                                     model="anthropic/claude-sonnet-5-5"))
+
     def test_synthetic_answers_work_with_a_real_record(self):
         # The real baselines.csv offers no automation baselines and can hold an
         # empty CPS cell (a share of 0); made-up answers still cover every component.
@@ -420,6 +434,19 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete"):
             mdetailed.check_publishable([(s["run_id"], {**s, "synthetic": False, "skipped": {"Model B": "incomplete"}})])
         mdetailed.check_publishable([(s["run_id"], {**s, "synthetic": False})])
+
+    def test_a_run_outside_the_panel_is_never_published(self):
+        from eeai.model import simulate
+        _, provenance = run.off_panel("anthropic/claude-sonnet-5-5")
+        rows = [json.loads(line) for line in self.run_file.read_text().splitlines()]
+        rows = [{**r, "panel": provenance} for r in rows if r["label"] == "Model A"]
+        test = self.dir / "off-panel.jsonl"
+        test.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        blob = simulate.run(test, worlds=50)
+        self.assertTrue(blob["off_panel"])
+        self.assertFalse(self.summary()["off_panel"])
+        with self.assertRaisesRegex(ValueError, "outside the panel"):
+            mdetailed.check_publishable([(blob["run_id"], {**blob, "synthetic": False})])
 
     def test_a_summary_from_before_the_10th_and_90th_percentiles_is_refused(self):
         s = self.summary()

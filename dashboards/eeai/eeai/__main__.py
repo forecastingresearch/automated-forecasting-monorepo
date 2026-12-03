@@ -120,6 +120,8 @@ def _model_parser(sub):
     r = ms.add_parser("run", help="ask the panel (PAID unless --synthetic)")
     r.add_argument("--smoke", action="store_true", help="the panel's top model only")
     r.add_argument("--models", help="panel members by key or label, comma-separated")
+    r.add_argument("--model", metavar="PROVIDER/ID",
+                   help="a test: one model outside the panel (e.g. anthropic/claude-sonnet-5-5); never published")
     r.add_argument("--resume", metavar="RUN_ID", help="add the models an earlier run file lacks")
     r.add_argument("--split", choices=splits, help="a few calls per model instead of one")
     r.add_argument("--workers", type=int, default=4)

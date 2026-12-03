@@ -35,10 +35,14 @@ def load_sims(sims_dir=None):
 
 
 def check_publishable(sims):
-    """Raise ValueError unless every summary is real (not synthetic) and complete (no model skipped)."""
+    """Raise ValueError unless every summary is real (not synthetic), from the panel (not a
+    `--model` test) and complete (no model skipped)."""
     for run_id, s in sims:
         if s.get("synthetic"):
             raise ValueError(f"EEAI publication: the economy model summary {run_id} is synthetic")
+        if s.get("off_panel"):
+            raise ValueError(f"EEAI publication: the economy model summary {run_id} is a test of one model "
+                             "outside the panel (model run --model)")
         if s.get("skipped") or not s.get("systems"):
             raise ValueError(f"EEAI publication: the economy model summary {run_id} is incomplete "
                              f"(skipped: {', '.join(s.get('skipped') or {}) or 'every model'})")

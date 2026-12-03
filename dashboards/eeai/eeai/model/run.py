@@ -2,6 +2,7 @@
 
     python3 -m eeai model run                    # the panel; PAID: model and search calls
     python3 -m eeai model run --smoke            # the panel's top model only
+    python3 -m eeai model run --model anthropic/claude-sonnet-5-5   # a test: one model outside the panel
     python3 -m eeai model run --split scenario   # a few calls per model instead of one
     python3 -m eeai model run --resume RUN_ID    # the models that run does not have yet
     python3 -m eeai model run --synthetic --out DIR   # no calls: made-up answers
@@ -129,6 +130,25 @@ def record_for(synthetic, spec):
     return record
 
 
+def off_panel(model):
+    """One model outside the panel, for a test run (--model PROVIDER/ID): no
+    index, no autoreg. -> (members, provenance), as select_members gives them.
+    The provenance says `off_panel`, and the simulation's summary carries it, so
+    a publication refuses the run (detailed.check_publishable)."""
+    from fri_forecaster import panel
+    if "/" not in model:
+        sys.exit(f"--model {model}: give it as PROVIDER/ID, e.g. anthropic/claude-sonnet-5-5")
+    known = next((m for m in panel.models(snapshot_dir=config.ECI_DIR)
+                  if model in (m["model"], panel.pi_model(m["model"]))), None)
+    key = known["key"] if known else model.rsplit("/", 1)[-1]
+    label = known["label"] if known else key
+    member = {"key": key, "label": label, "model": model,
+              "pi_model": panel.pi_model(model), "reasoning": panel.reasoning_for(model)}
+    provenance = {"set": "off-panel", "off_panel": True, "k": 1, "snapshot": None, "age_days": None,
+                  "members": [{"label": label, "eci": None, "rank": None}], "warnings": []}
+    return [member], provenance
+
+
 def main(args):
     spec = M.load()
     today = date.fromisoformat(args.today) if args.today else datetime.now(timezone.utc).date()
@@ -136,7 +156,12 @@ def main(args):
     if not record:
         sys.exit(f"{config.MODEL_BASELINES} is missing: the prompt would offer no 2025 data. "
                  "Build it first (python3 -m eeai model baselines).")
-    members, provenance = select_members(args)
+    if getattr(args, "model", None):
+        if args.smoke or args.models:
+            sys.exit("--model runs one model outside the panel: leave out --smoke and --models")
+        members, provenance = off_panel(args.model)
+    else:
+        members, provenance = select_members(args)
     from fri_forecaster.tool_cli import SEARCH_ENV, SEARCH_KEYS, search_name
     search = search_name()
     harness_run = None
