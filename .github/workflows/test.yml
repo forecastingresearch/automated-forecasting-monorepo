@@ -5,6 +5,12 @@
 # build stages are stdlib-only, redlines/llm.py imports its provider client
 # inside the call, and pi talks to the scripted model only). Actions are pinned
 # by commit.
+#
+# The dashboards' frontends (the npm workspace in the root package.json:
+# packages/dashboard-ui and dashboards/rsi/web) are typechecked, tested and
+# built on the py3.12 leg, after the Python tests. Production never runs that
+# build: it reads the built page tracked under dashboards/rsi/rsi_dashboard/web,
+# so the leg also fails if a rebuild does not reproduce the tracked bytes.
 name: test
 
 on:
@@ -33,7 +39,9 @@ jobs:
         with:
           node-version: "22.19"     # pi 0.99.2's engines floor
           cache: npm
-          cache-dependency-path: packages/forecaster/package-lock.json
+          cache-dependency-path: |
+            packages/forecaster/package-lock.json
+            package-lock.json
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ matrix.python-version }}
@@ -43,6 +51,32 @@ jobs:
       - run: python -m pytest -q -rs
       - run: node --test dashboards/airo/tests/test_tooltips.cjs
       - run: node --test packages/ops/cloudflare/worker.test.mjs
+      # The frontend workspace, once (it does not depend on the Python version),
+      # and last, so the Python tests above run as production does: with no
+      # node_modules at the repository root.
+      - name: frontend workspace (npm ci)
+        if: matrix.python-version == '3.12'
+        run: npm ci
+      - name: frontend typecheck
+        if: matrix.python-version == '3.12'
+        run: npm run typecheck
+      - name: frontend unit tests
+        if: matrix.python-version == '3.12'
+        run: npm run test
+      - name: frontend build
+        if: matrix.python-version == '3.12'
+        run: npm run build
+      - name: built frontend files match the tracked bytes
+        if: matrix.python-version == '3.12'
+        run: |
+          built="dashboards/rsi/rsi_dashboard/web packages/dashboard-ui/schemas"
+          if [ -n "$(git status --porcelain -- $built)" ]; then
+            echo "::error::npm run build did not reproduce the tracked files. Run it locally and commit the result."
+            git status --porcelain -- $built
+            git diff --stat -- $built
+            exit 1
+          fi
+          echo "npm run build reproduced the tracked page and schemas"
 
   # AIRO's README promises that `build` and `assemble` round-trip to the tracked
   # bytes. Rebuild everything on a fresh checkout and fail if anything tracked

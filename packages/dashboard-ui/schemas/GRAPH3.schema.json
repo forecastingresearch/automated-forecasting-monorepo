@@ -1,0 +1,1131 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "window.__GRAPH3__",
+ "type": "object",
+ "properties": {
+  "bare": {
+   "type": "object",
+   "properties": {
+    "pts": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "pred": {
+        "type": "number"
+       },
+       "obs": {
+        "type": "number"
+       },
+       "n": {
+        "type": "number"
+       },
+       "lo95": {
+        "type": "number"
+       },
+       "hi95": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "pred",
+       "obs",
+       "n",
+       "lo95",
+       "hi95"
+      ]
+     }
+    },
+    "n": {
+     "type": "number"
+    },
+    "brier": {
+     "type": "number"
+    },
+    "resolution": {
+     "type": "number"
+    },
+    "base": {
+     "type": "number"
+    },
+    "lo": {
+     "type": "object",
+     "properties": {
+      "n": {
+       "type": "number"
+      },
+      "pred": {
+       "type": "number"
+      },
+      "obs": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "n",
+      "pred",
+      "obs"
+     ]
+    },
+    "split": {
+     "type": "object",
+     "properties": {
+      "dataset": {
+       "type": "object",
+       "properties": {
+        "n": {
+         "type": "number"
+        },
+        "brier": {
+         "type": "number"
+        },
+        "lo": {
+         "type": "object",
+         "properties": {
+          "n": {
+           "type": "number"
+          },
+          "pred": {
+           "type": "number"
+          },
+          "obs": {
+           "type": "number"
+          }
+         },
+         "required": [
+          "n",
+          "pred",
+          "obs"
+         ]
+        }
+       },
+       "required": [
+        "n",
+        "brier",
+        "lo"
+       ]
+      },
+      "market": {
+       "type": "object",
+       "properties": {
+        "n": {
+         "type": "number"
+        },
+        "brier": {
+         "type": "number"
+        },
+        "lo": {
+         "type": "object",
+         "properties": {
+          "n": {
+           "type": "number"
+          },
+          "pred": {
+           "type": "number"
+          },
+          "obs": {
+           "type": "number"
+          }
+         },
+         "required": [
+          "n",
+          "pred",
+          "obs"
+         ]
+        }
+       },
+       "required": [
+        "n",
+        "brier",
+        "lo"
+       ]
+      }
+     },
+     "required": [
+      "dataset",
+      "market"
+     ]
+    },
+    "vsMarket": {
+     "type": "object",
+     "properties": {
+      "n": {
+       "type": "number"
+      },
+      "brier": {
+       "type": "number"
+      },
+      "market": {
+       "type": "number"
+      },
+      "edge": {
+       "type": "number"
+      },
+      "corr": {
+       "type": "number"
+      },
+      "medianGap": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "n",
+      "brier",
+      "market",
+      "edge",
+      "corr",
+      "medianGap"
+     ]
+    },
+    "models": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "rounds": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "absent": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "minModels": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "pts",
+    "n",
+    "brier",
+    "resolution",
+    "base",
+    "lo",
+    "split",
+    "vsMarket",
+    "models",
+    "rounds",
+    "absent",
+    "minModels"
+   ]
+  },
+  "tools": {
+   "type": "object",
+   "properties": {
+    "pts": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "pred": {
+        "type": "number"
+       },
+       "obs": {
+        "type": "number"
+       },
+       "n": {
+        "type": "number"
+       },
+       "lo95": {
+        "type": "number"
+       },
+       "hi95": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "pred",
+       "obs",
+       "n",
+       "lo95",
+       "hi95"
+      ]
+     }
+    },
+    "n": {
+     "type": "number"
+    },
+    "brier": {
+     "type": "number"
+    },
+    "resolution": {
+     "type": "number"
+    },
+    "base": {
+     "type": "number"
+    },
+    "lo": {
+     "type": "object",
+     "properties": {
+      "n": {
+       "type": "number"
+      },
+      "pred": {
+       "type": "number"
+      },
+      "obs": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "n",
+      "pred",
+      "obs"
+     ]
+    },
+    "split": {
+     "type": "object",
+     "properties": {
+      "dataset": {
+       "type": "object",
+       "properties": {
+        "n": {
+         "type": "number"
+        },
+        "brier": {
+         "type": "number"
+        },
+        "lo": {
+         "type": "object",
+         "properties": {
+          "n": {
+           "type": "number"
+          },
+          "pred": {
+           "type": "number"
+          },
+          "obs": {
+           "type": "number"
+          }
+         },
+         "required": [
+          "n",
+          "pred",
+          "obs"
+         ]
+        }
+       },
+       "required": [
+        "n",
+        "brier",
+        "lo"
+       ]
+      },
+      "market": {
+       "type": "object",
+       "properties": {
+        "n": {
+         "type": "number"
+        },
+        "brier": {
+         "type": "number"
+        },
+        "lo": {
+         "type": "object",
+         "properties": {
+          "n": {
+           "type": "number"
+          },
+          "pred": {
+           "type": "number"
+          },
+          "obs": {
+           "type": "number"
+          }
+         },
+         "required": [
+          "n",
+          "pred",
+          "obs"
+         ]
+        }
+       },
+       "required": [
+        "n",
+        "brier",
+        "lo"
+       ]
+      }
+     },
+     "required": [
+      "dataset",
+      "market"
+     ]
+    },
+    "vsMarket": {
+     "type": "object",
+     "properties": {
+      "n": {
+       "type": "number"
+      },
+      "brier": {
+       "type": "number"
+      },
+      "market": {
+       "type": "number"
+      },
+      "edge": {
+       "type": "number"
+      },
+      "corr": {
+       "type": "number"
+      },
+      "medianGap": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "n",
+      "brier",
+      "market",
+      "edge",
+      "corr",
+      "medianGap"
+     ]
+    },
+    "entries": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "rounds": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "pts",
+    "n",
+    "brier",
+    "resolution",
+    "base",
+    "lo",
+    "split",
+    "vsMarket",
+    "entries",
+    "rounds"
+   ]
+  },
+  "panel": {
+   "type": "object",
+   "properties": {
+    "pts": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "pred": {
+        "type": "number"
+       },
+       "obs": {
+        "type": "number"
+       },
+       "n": {
+        "type": "number"
+       },
+       "lo95": {
+        "type": "number"
+       },
+       "hi95": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "pred",
+       "obs",
+       "n",
+       "lo95",
+       "hi95"
+      ]
+     }
+    },
+    "n": {
+     "type": "number"
+    },
+    "brier": {
+     "type": "number"
+    },
+    "resolution": {
+     "type": "number"
+    },
+    "base": {
+     "type": "number"
+    },
+    "lo": {
+     "type": "object",
+     "properties": {
+      "n": {
+       "type": "number"
+      },
+      "pred": {
+       "type": "number"
+      },
+      "obs": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "n",
+      "pred",
+      "obs"
+     ]
+    },
+    "split": {
+     "type": "object",
+     "properties": {
+      "dataset": {
+       "type": "object",
+       "properties": {
+        "n": {
+         "type": "number"
+        },
+        "brier": {
+         "type": "number"
+        },
+        "lo": {
+         "type": "object",
+         "properties": {
+          "n": {
+           "type": "number"
+          },
+          "pred": {
+           "type": "number"
+          },
+          "obs": {
+           "type": "number"
+          }
+         },
+         "required": [
+          "n",
+          "pred",
+          "obs"
+         ]
+        }
+       },
+       "required": [
+        "n",
+        "brier",
+        "lo"
+       ]
+      },
+      "market": {
+       "type": "object",
+       "properties": {
+        "n": {
+         "type": "number"
+        },
+        "brier": {
+         "type": "number"
+        },
+        "lo": {
+         "type": "object",
+         "properties": {
+          "n": {
+           "type": "number"
+          },
+          "pred": {
+           "type": "number"
+          },
+          "obs": {
+           "type": "number"
+          }
+         },
+         "required": [
+          "n",
+          "pred",
+          "obs"
+         ]
+        }
+       },
+       "required": [
+        "n",
+        "brier",
+        "lo"
+       ]
+      }
+     },
+     "required": [
+      "dataset",
+      "market"
+     ]
+    },
+    "vsMarket": {
+     "type": "object",
+     "properties": {
+      "n": {
+       "type": "number"
+      },
+      "brier": {
+       "type": "number"
+      },
+      "market": {
+       "type": "number"
+      },
+      "edge": {
+       "type": "number"
+      },
+      "corr": {
+       "type": "number"
+      },
+      "medianGap": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "n",
+      "brier",
+      "market",
+      "edge",
+      "corr",
+      "medianGap"
+     ]
+    },
+    "k": {
+     "type": "number"
+    },
+    "minMembers": {
+     "type": "number"
+    },
+    "eciVintage": {
+     "type": "string"
+    },
+    "rounds": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "round": {
+        "type": "string"
+       },
+       "n": {
+        "type": "number"
+       },
+       "members": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "model": {
+           "type": "string"
+          },
+          "eci": {
+           "type": "number"
+          }
+         },
+         "required": [
+          "model",
+          "eci"
+         ]
+        }
+       }
+      },
+      "required": [
+       "round",
+       "n",
+       "members"
+      ]
+     }
+    },
+    "unmatched": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "pts",
+    "n",
+    "brier",
+    "resolution",
+    "base",
+    "lo",
+    "split",
+    "vsMarket",
+    "k",
+    "minMembers",
+    "eciVintage",
+    "rounds",
+    "unmatched"
+   ]
+  },
+  "sup": {
+   "type": "object",
+   "properties": {
+    "pts": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "pred": {
+        "type": "number"
+       },
+       "obs": {
+        "type": "number"
+       },
+       "n": {
+        "type": "number"
+       },
+       "lo95": {
+        "type": "number"
+       },
+       "hi95": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "pred",
+       "obs",
+       "n",
+       "lo95",
+       "hi95"
+      ]
+     }
+    },
+    "n": {
+     "type": "number"
+    },
+    "brier": {
+     "type": "number"
+    },
+    "resolution": {
+     "type": "number"
+    },
+    "base": {
+     "type": "number"
+    },
+    "lo": {
+     "type": "object",
+     "properties": {
+      "n": {
+       "type": "number"
+      },
+      "pred": {
+       "type": "number"
+      },
+      "obs": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "n",
+      "pred",
+      "obs"
+     ]
+    },
+    "split": {
+     "type": "object",
+     "properties": {
+      "dataset": {
+       "type": "object",
+       "properties": {
+        "n": {
+         "type": "number"
+        },
+        "brier": {
+         "type": "number"
+        },
+        "lo": {
+         "type": "object",
+         "properties": {
+          "n": {
+           "type": "number"
+          },
+          "pred": {
+           "type": "number"
+          },
+          "obs": {
+           "type": "number"
+          }
+         },
+         "required": [
+          "n",
+          "pred",
+          "obs"
+         ]
+        }
+       },
+       "required": [
+        "n",
+        "brier",
+        "lo"
+       ]
+      },
+      "market": {
+       "type": "object",
+       "properties": {
+        "n": {
+         "type": "number"
+        },
+        "brier": {
+         "type": "number"
+        },
+        "lo": {
+         "type": "object",
+         "properties": {
+          "n": {
+           "type": "number"
+          },
+          "pred": {
+           "type": "number"
+          },
+          "obs": {
+           "type": "number"
+          }
+         },
+         "required": [
+          "n",
+          "pred",
+          "obs"
+         ]
+        }
+       },
+       "required": [
+        "n",
+        "brier",
+        "lo"
+       ]
+      }
+     },
+     "required": [
+      "dataset",
+      "market"
+     ]
+    },
+    "vsMarket": {
+     "type": "object",
+     "properties": {
+      "n": {
+       "type": "number"
+      },
+      "brier": {
+       "type": "number"
+      },
+      "market": {
+       "type": "number"
+      },
+      "edge": {
+       "type": "number"
+      },
+      "corr": {
+       "type": "number"
+      },
+      "medianGap": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "n",
+      "brier",
+      "market",
+      "edge",
+      "corr",
+      "medianGap"
+     ]
+    },
+    "round": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "pts",
+    "n",
+    "brier",
+    "resolution",
+    "base",
+    "lo",
+    "split",
+    "vsMarket",
+    "round"
+   ]
+  },
+  "perModel": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "object",
+    "properties": {
+     "dataset": {
+      "type": "object",
+      "properties": {
+       "n": {
+        "type": "number"
+       },
+       "brier": {
+        "type": "number"
+       },
+       "lo": {
+        "type": "object",
+        "properties": {
+         "n": {
+          "type": "number"
+         },
+         "pred": {
+          "type": "number"
+         },
+         "obs": {
+          "type": "number"
+         }
+        },
+        "required": [
+         "n",
+         "pred",
+         "obs"
+        ]
+       }
+      },
+      "required": [
+       "n",
+       "brier",
+       "lo"
+      ]
+     },
+     "market": {
+      "type": "object",
+      "properties": {
+       "n": {
+        "type": "number"
+       },
+       "brier": {
+        "type": "number"
+       },
+       "lo": {
+        "type": "object",
+        "properties": {
+         "n": {
+          "type": "number"
+         },
+         "pred": {
+          "type": "number"
+         },
+         "obs": {
+          "type": "number"
+         }
+        },
+        "required": [
+         "n",
+         "pred",
+         "obs"
+        ]
+       }
+      },
+      "required": [
+       "n",
+       "brier",
+       "lo"
+      ]
+     },
+     "n": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "dataset",
+     "market",
+     "n"
+    ]
+   }
+  },
+  "grokControl": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "round": {
+      "type": "string"
+     },
+     "entry": {
+      "type": "string"
+     },
+     "n": {
+      "type": "number"
+     },
+     "bare": {
+      "type": "object",
+      "properties": {
+       "brier": {
+        "type": "number"
+       },
+       "lo": {
+        "type": "object",
+        "properties": {
+         "n": {
+          "type": "number"
+         },
+         "pred": {
+          "type": "number"
+         },
+         "obs": {
+          "type": "number"
+         }
+        },
+        "required": [
+         "n",
+         "pred",
+         "obs"
+        ]
+       }
+      },
+      "required": [
+       "brier",
+       "lo"
+      ]
+     },
+     "tools": {
+      "type": "object",
+      "properties": {
+       "brier": {
+        "type": "number"
+       },
+       "lo": {
+        "type": "object",
+        "properties": {
+         "n": {
+          "type": "number"
+         },
+         "pred": {
+          "type": "number"
+         },
+         "obs": {
+          "type": "number"
+         }
+        },
+        "required": [
+         "n",
+         "pred",
+         "obs"
+        ]
+       }
+      },
+      "required": [
+       "brier",
+       "lo"
+      ]
+     }
+    },
+    "required": [
+     "round",
+     "entry",
+     "n",
+     "bare",
+     "tools"
+    ]
+   }
+  },
+  "horizons": {
+   "type": "object",
+   "properties": {
+    "bare": {
+     "type": "object",
+     "properties": {
+      "ge90d": {
+       "type": "number"
+      },
+      "total": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "ge90d",
+      "total"
+     ]
+    },
+    "tools": {
+     "type": "object",
+     "properties": {
+      "ge90d": {
+       "type": "number"
+      },
+      "total": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "ge90d",
+      "total"
+     ]
+    },
+    "panel": {
+     "type": "object",
+     "properties": {
+      "ge90d": {
+       "type": "number"
+      },
+      "total": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "ge90d",
+      "total"
+     ]
+    },
+    "sup": {
+     "type": "object",
+     "properties": {
+      "ge90d": {
+       "type": "number"
+      },
+      "total": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "ge90d",
+      "total"
+     ]
+    }
+   },
+   "required": [
+    "bare",
+    "tools",
+    "panel",
+    "sup"
+   ]
+  },
+  "provenance": {
+   "type": "object",
+   "properties": {
+    "dataset": {
+     "type": "string"
+    },
+    "license": {
+     "type": "string"
+    },
+    "superCaveat": {
+     "type": "string"
+    },
+    "crossRound": {
+     "type": "string"
+    },
+    "toolsNote": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "dataset",
+    "license",
+    "superCaveat",
+    "crossRound",
+    "toolsNote"
+   ]
+  }
+ },
+ "required": [
+  "bare",
+  "tools",
+  "panel",
+  "sup",
+  "perModel",
+  "grokControl",
+  "horizons",
+  "provenance"
+ ]
+}

@@ -11,6 +11,10 @@
 #   submissions/forecastbench   forecastbench: the ForecastBench rounds
 #   submissions/leap            leap: the LEAP survey waves
 #   packages/ops                the production scheduler (a script, not installed)
+#
+# The dashboards' frontends are an npm workspace (package.json):
+# packages/dashboard-ui is the shared UI, dashboards/rsi/web the RSI page. Its
+# Python tests (the builders against the frontends' blob schemas) run with the rest.
 
 [tool.pytest.ini_options]
 # Every project's tests. The engine's run pi_tools.ts through the pinned pi
@@ -19,6 +23,7 @@
 testpaths = [
     "packages/forecaster/tests",
     "packages/dashboard/tests",
+    "packages/dashboard-ui/tests",
     "packages/ops/tests",
     "dashboards/airo/tests",
     "dashboards/eeai/eeai/tests",

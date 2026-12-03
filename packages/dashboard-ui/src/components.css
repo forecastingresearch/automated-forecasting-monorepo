@@ -1,0 +1,329 @@
+/*
+ * Styles for the shared components and chart marks, written against the
+ * tokens in theme.css. Class names are the ones the kit's pages already use
+ * (.card, .label, .comparison, #question-dialog ...), so a page ported from
+ * plain JS keeps its markup.
+ */
+
+/* --- Card, Panel, Eyebrow, Stat --- */
+.card {
+  background: var(--panel);
+  border-radius: var(--radius);
+  padding: 20px;
+}
+.label {
+  font: 500 12px/1.35 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+.ui-panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+.ui-eyebrow {
+  font: 500 11px/1.35 var(--font-mono);
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+.ui-stat-label {
+  font-size: 11px;
+  color: var(--ink-faint);
+  margin-bottom: 2px;
+}
+.ui-stat-value {
+  font: 500 18px var(--font-mono);
+}
+
+/* --- Toggle --- */
+.ui-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.ui-toggle button {
+  border: 0;
+  cursor: pointer;
+  padding: 6px 12px;
+  border-radius: 7px;
+  font: 500 13px var(--font-ui);
+  background: transparent;
+  color: var(--ink-soft);
+}
+.ui-toggle button[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--on-ink);
+}
+
+/* --- Download --- */
+.download {
+  display: inline-block;
+  background: var(--ink);
+  color: var(--on-ink);
+  border: 0;
+  padding: 14px 20px;
+  font: 16px var(--font-mono);
+  text-decoration: none;
+  cursor: pointer;
+}
+.download:disabled {
+  opacity: 0.5;
+}
+
+/* --- Legend and chart marks --- */
+.chart-legend {
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+}
+.chart-legend span::before {
+  content: "";
+  display: inline-block;
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: var(--legend-color, var(--ink));
+  margin-right: 0.4rem;
+}
+.chart-legend span + span::before {
+  background: var(--legend-color, var(--ink-faint));
+}
+.chart-legend span.hollow::before {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--legend-color, var(--ink));
+}
+.chart {
+  width: 100%;
+  height: auto;
+}
+.chart-grid:not([stroke]) {
+  stroke: var(--line);
+}
+.chart-tick:not([fill]) {
+  fill: var(--ink-soft);
+}
+.chart-line:not([stroke]),
+.chart-dot[fill="none"]:not([stroke]) {
+  stroke: var(--ink);
+}
+.chart-dot:not([fill]),
+.chart-band:not([fill]),
+.chart-axis:not([fill]),
+.chart-end-label:not([fill]) {
+  fill: var(--ink);
+}
+.cluster-target {
+  cursor: pointer;
+  fill: transparent;
+  stroke: transparent;
+}
+.cluster-target:is(:hover, [aria-describedby]) {
+  fill: rgb(16 43 35 / 5%);
+}
+.cluster-target:focus-visible {
+  stroke: var(--ink-soft);
+  outline: none;
+}
+
+/* --- Tooltips --- */
+.forecast-tooltip {
+  position: fixed;
+  z-index: 5;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  background: var(--panel);
+  color: var(--ink);
+  padding: 12px 16px;
+  border: 1px solid var(--ink-faint);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-float);
+}
+.forecast-tooltip strong {
+  display: block;
+  font: 500 17px var(--font-heading);
+  margin: 4px 0 8px;
+}
+.detail-hint {
+  position: fixed;
+  z-index: 10;
+  pointer-events: none;
+  max-width: min(30ch, calc(100vw - 16px));
+  padding: 8px 12px;
+  border-radius: var(--radius-small);
+  background: var(--ink);
+  color: var(--on-ink);
+  font: 500 13px/1.4 var(--font-ui);
+  box-shadow: var(--shadow-hint);
+}
+
+/* --- ModelTable --- */
+table.comparison {
+  min-width: 0;
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.35;
+}
+/* table.comparison, not .comparison: must outrank a page's own td:nth-child() widths. */
+table.comparison th,
+table.comparison td {
+  width: auto;
+  padding: 5px 4px;
+  vertical-align: middle;
+}
+.comparison tbody th {
+  text-transform: none;
+  letter-spacing: normal;
+  font: inherit;
+}
+.comparison td,
+.comparison thead th:not(:first-child) {
+  text-align: right;
+}
+.comparison tbody tr:last-child {
+  font-weight: 600;
+}
+
+/* --- Rationales --- */
+.rationale-intro {
+  color: var(--ink-soft);
+  margin-bottom: 12px;
+}
+.model-choices {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.model-choices button {
+  border: 0;
+  cursor: pointer;
+  background: var(--panel);
+  color: var(--ink);
+  font: 500 13px var(--font-mono);
+  padding: 7px 12px;
+  border-radius: var(--radius-small);
+}
+.model-choices button[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--on-ink);
+}
+.rationale-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+  gap: 24px;
+}
+.survey-text {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+/* --- Dialog --- */
+body:has(#question-dialog[open]) {
+  overflow: hidden;
+}
+#question-dialog {
+  width: 100%;
+  max-width: none;
+  height: 90dvh;
+  max-height: 90dvh;
+  padding: 0;
+  border: 0;
+  border-block: 1px solid var(--line-strong);
+  color: var(--ink);
+  background: #fff;
+  overscroll-behavior: contain;
+}
+#question-dialog::backdrop {
+  background: var(--scrim);
+}
+.question-shell {
+  max-width: 1024px;
+  margin: auto;
+  padding: 0 clamp(18px, 5vw, 64px) 40px;
+}
+.question-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  position: sticky;
+  top: 0;
+  background: #fff;
+  padding: 16px 0;
+  z-index: 1;
+}
+#question-close {
+  border: 0;
+  background: var(--panel);
+  color: var(--ink);
+  font: 500 13px var(--font-mono);
+  padding: 7px 12px;
+  border-radius: var(--radius-small);
+}
+#question-title {
+  font-size: clamp(22px, 3vw, 34px);
+  max-width: 42ch;
+}
+#question-views {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--rule);
+  margin: 20px 0;
+}
+#question-views button {
+  border: 0;
+  background: transparent;
+  border-bottom: 2px solid transparent;
+  color: var(--ink-soft);
+  padding: 8px 10px;
+  font: 500 14px var(--font-ui);
+}
+#question-views button[aria-pressed="true"] {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+#question-dialog button {
+  cursor: pointer;
+}
+@media (max-width: 640px) {
+  #question-dialog {
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cluster-target {
+    transition: fill 140ms ease;
+  }
+  .forecast-tooltip:not([hidden]),
+  #question-dialog[open] {
+    animation: forecast-reveal 150ms ease-out;
+  }
+  #question-views button,
+  .model-choices button {
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease;
+  }
+  @keyframes forecast-reveal {
+    from {
+      opacity: 0;
+      transform: translateY(3px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}

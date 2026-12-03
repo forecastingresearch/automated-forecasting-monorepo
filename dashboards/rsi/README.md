@@ -17,6 +17,17 @@ quantile ordering and section rationales without a provider. Pass
 `--instrument PATH` for a survey file outside the checkout and `--site DIR`
 for a different output folder.
 
+## The page's frontend
+
+The page is React + TypeScript in [`web/`](web), built on the shared
+[dashboard-ui](../../packages/dashboard-ui/README.md) package. `npm run build`
+(from the repository root) writes `rsi_dashboard/web/index.html`, one
+self-contained file that is tracked in git. The Python build below splices the
+survey data into that file, so previews, deploys and scheduled runs need no
+Node. After changing anything under `web/`, rebuild and commit the built file
+with it; CI fails if the two disagree. `npm run dev` serves the page with
+fixture data.
+
 ## Dashboard preview and hydration
 
 From the repository root, reproduce the supplied design at the private preview

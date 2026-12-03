@@ -1,0 +1,31 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "window.__RATIONALES__",
+ "type": "object",
+ "properties": {
+  "calls": {
+   "type": "object",
+   "additionalProperties": {}
+  },
+  "questions": {
+   "type": "object",
+   "additionalProperties": {}
+  },
+  "prompts": {
+   "type": "object",
+   "additionalProperties": {}
+  },
+  "conditionOrder": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  }
+ },
+ "required": [
+  "calls",
+  "questions",
+  "prompts",
+  "conditionOrder"
+ ]
+}

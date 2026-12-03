@@ -67,3 +67,10 @@ dashboards/eeai/eeai/web/fonts/
 
 # Local FRED credential
 /.fred
+
+# The frontend workspace (package.json): installed packages, and Vite's caches.
+# The built RSI page (dashboards/rsi/rsi_dashboard/web/index.html) IS tracked:
+# production reads it and never runs Node.
+node_modules/
+.vite/
+*.tsbuildinfo

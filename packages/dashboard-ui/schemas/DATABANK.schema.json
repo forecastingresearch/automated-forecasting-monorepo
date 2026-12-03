@@ -1,0 +1,65 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "window.__DATABANK__",
+ "type": "object",
+ "properties": {
+  "rows": {
+   "type": "array",
+   "items": {}
+  },
+  "instrumentInfo": {
+   "type": "object",
+   "properties": {
+    "version": {
+     "type": "string"
+    },
+    "available": {
+     "type": "boolean"
+    },
+    "runDate": {
+     "anyOf": [
+      {},
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "countingWindows": {
+     "type": "object",
+     "additionalProperties": {}
+    }
+   },
+   "required": [
+    "version",
+    "available",
+    "runDate",
+    "countingWindows"
+   ]
+  },
+  "horizons": {
+   "type": "array",
+   "items": {}
+  },
+  "counts": {
+   "type": "object",
+   "properties": {
+    "bottomLine": {
+     "type": "number"
+    },
+    "canary": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "bottomLine",
+    "canary"
+   ]
+  }
+ },
+ "required": [
+  "rows",
+  "instrumentInfo",
+  "horizons",
+  "counts"
+ ]
+}

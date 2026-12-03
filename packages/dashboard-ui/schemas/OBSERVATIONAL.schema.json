@@ -1,0 +1,373 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "window.__OBSERVATIONAL__",
+ "type": "object",
+ "properties": {
+  "source": {
+   "type": "object",
+   "properties": {
+    "bench": {
+     "type": "string"
+    },
+    "upstream": {
+     "type": "string"
+    },
+    "run": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "pairs": {
+     "type": "string"
+    },
+    "eci": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "bench",
+    "upstream",
+    "run",
+    "pairs",
+    "eci"
+   ]
+  },
+  "run": {
+   "type": "object",
+   "properties": {
+    "due": {
+     "type": "string"
+    },
+    "resolves": {
+     "type": "string"
+    },
+    "responses": {
+     "type": "number"
+    },
+    "models": {
+     "type": "number"
+    },
+    "reps": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "due",
+    "resolves",
+    "responses",
+    "models",
+    "reps"
+   ]
+  },
+  "pairs": {
+   "type": "object",
+   "properties": {
+    "scored": {
+     "type": "number"
+    },
+    "positive": {
+     "type": "number"
+    },
+    "control": {
+     "type": "number"
+    },
+    "probe": {
+     "type": "number"
+    },
+    "total": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "scored",
+    "positive",
+    "control",
+    "probe",
+    "total"
+   ]
+  },
+  "noise": {
+   "type": "object",
+   "properties": {
+    "ceiling": {
+     "type": "number"
+    },
+    "lo": {
+     "type": "number"
+    },
+    "hi": {
+     "type": "number"
+    },
+    "splitHalf": {
+     "type": "number"
+    },
+    "band": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "ceiling",
+    "lo",
+    "hi",
+    "splitHalf",
+    "band"
+   ]
+  },
+  "bar": {
+   "type": "number"
+  },
+  "controlZone": {
+   "type": "number"
+  },
+  "rho": {
+   "type": "number"
+  },
+  "rhoP": {
+   "type": "number"
+  },
+  "nPass": {
+   "type": "number"
+  },
+  "best": {
+   "type": "object",
+   "properties": {
+    "label": {
+     "type": "string"
+    },
+    "rho": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "label",
+    "rho"
+   ]
+  },
+  "excluded": {
+   "type": "array",
+   "items": {}
+  },
+  "models": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "label": {
+      "type": "string"
+     },
+     "eci": {
+      "type": "number"
+     },
+     "eciSource": {
+      "type": "string"
+     },
+     "inPanel": {
+      "type": "boolean"
+     },
+     "color": {
+      "type": "string"
+     },
+     "responses": {
+      "type": "number"
+     },
+     "pairsScored": {
+      "type": "number"
+     },
+     "coherence": {
+      "type": "number"
+     },
+     "direction": {
+      "type": "object",
+      "properties": {
+       "k": {
+        "type": "number"
+       },
+       "n": {
+        "type": "number"
+       },
+       "p": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "k",
+       "n",
+       "p"
+      ]
+     },
+     "controlShift": {
+      "type": "number"
+     },
+     "pass": {
+      "type": "boolean"
+     },
+     "rho": {
+      "type": "number"
+     },
+     "rhoPos": {
+      "type": "number"
+     },
+     "posInBand": {
+      "type": "number"
+     },
+     "sanity": {
+      "type": "object",
+      "properties": {
+       "pair": {
+        "type": "string"
+       },
+       "a": {
+        "type": "string"
+       },
+       "b": {
+        "type": "string"
+       },
+       "pba": {
+        "type": "number"
+       },
+       "pbna": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "pair",
+       "a",
+       "b",
+       "pba",
+       "pbna"
+      ]
+     },
+     "pos": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "pair": {
+         "type": "string"
+        },
+        "a": {
+         "type": "string"
+        },
+        "b": {
+         "type": "string"
+        },
+        "measured": {
+         "type": "number"
+        },
+        "implied": {
+         "type": "number"
+        },
+        "hw": {
+         "type": "number"
+        }
+       },
+       "required": [
+        "pair",
+        "a",
+        "b",
+        "measured",
+        "implied",
+        "hw"
+       ]
+      }
+     },
+     "ctrl": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "pair": {
+         "type": "string"
+        },
+        "a": {
+         "type": "string"
+        },
+        "b": {
+         "type": "string"
+        },
+        "shift": {
+         "type": "number"
+        },
+        "measured": {
+         "type": "number"
+        }
+       },
+       "required": [
+        "pair",
+        "a",
+        "b",
+        "shift",
+        "measured"
+       ]
+      }
+     },
+     "probe": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "pair": {
+         "type": "string"
+        },
+        "a": {
+         "type": "string"
+        },
+        "b": {
+         "type": "string"
+        },
+        "delta": {
+         "type": "number"
+        }
+       },
+       "required": [
+        "pair",
+        "a",
+        "b",
+        "delta"
+       ]
+      }
+     }
+    },
+    "required": [
+     "id",
+     "label",
+     "eci",
+     "eciSource",
+     "inPanel",
+     "color",
+     "responses",
+     "pairsScored",
+     "coherence",
+     "direction",
+     "controlShift",
+     "pass",
+     "rho",
+     "rhoPos",
+     "posInBand",
+     "sanity",
+     "pos",
+     "ctrl",
+     "probe"
+    ]
+   }
+  }
+ },
+ "required": [
+  "source",
+  "run",
+  "pairs",
+  "noise",
+  "bar",
+  "controlZone",
+  "rho",
+  "rhoP",
+  "nPass",
+  "best",
+  "excluded",
+  "models"
+ ]
+}
