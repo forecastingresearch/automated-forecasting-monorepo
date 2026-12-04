@@ -1,6 +1,7 @@
 {
- "instrument": "eeai-survey-v3",
+ "instrument": "eeai-survey-v4",
  "continues": [
+  "eeai-survey-v3",
   "eeai-survey-v2",
   "eeai-survey-v1"
  ],
@@ -154,8 +155,8 @@
  ],
  "questions": [
   {
-   "id": "gdp",
-   "title": "Change in Gross Domestic Product",
+   "id": "gdp_growth",
+   "title": "Real GDP Growth by Year",
    "short": "Real GDP growth",
    "category": "Economic Activity",
    "unit": "% per year",
@@ -165,44 +166,74 @@
    ],
    "decimals": 1,
    "uncertainty": true,
+   "range_scenarios": [
+    "unconditional",
+    "slow",
+    "moderate",
+    "rapid"
+   ],
+   "period": "year",
    "preamble": null,
-   "stem": "What will be the annualized change, in percent, in the real Gross Domestic Product (GDP) of the U.S. between",
+   "stem": "What will be the growth rate, in percent, of the real Gross Domestic Product (GDP) of the U.S.",
    "horizons": [
     {
+     "id": "2026",
+     "text": "in 2026?",
+     "added": true
+    },
+    {
      "id": "2027",
-     "text": "the beginning of 2022 and the beginning of 2027?",
+     "text": "in 2027?",
      "added": true
     },
     {
      "id": "2028",
-     "text": "the beginning of 2023 and the beginning of 2028?",
+     "text": "in 2028?",
      "added": true
     },
     {
      "id": "2029",
-     "text": "the beginning of 2024 and the beginning of 2029?",
+     "text": "in 2029?",
      "added": true
     },
     {
      "id": "2030",
-     "text": "the beginning of 2025 and the beginning of 2030?",
-     "added": false
+     "text": "in 2030?",
+     "added": true
+    },
+    {
+     "id": "2035",
+     "text": "per year on average from 2031 to 2035?",
+     "added": true
+    },
+    {
+     "id": "2040",
+     "text": "per year on average from 2036 to 2040?",
+     "added": true
+    },
+    {
+     "id": "2045",
+     "text": "per year on average from 2041 to 2045?",
+     "added": true
     },
     {
      "id": "2050",
-     "text": "the beginning of 2045 and the beginning of 2050?",
-     "added": false
+     "text": "per year on average from 2046 to 2050?",
+     "added": true
     }
    ],
-   "details": "Gross Domestic Product (GDP) measures the total value of goods and services a country produces in a given period of time. Real GDP is the GDP after adjusting for inflation—how much the value of money has decreased during that period—so it captures changes in actual output rather than just price changes.\n\nHere we ask you to estimate the annualized change in the real GDP. We can understand annualization with an example.\n\n1. The GDP in the U.S. increased by 2.5% between 2021 and 2022, and by 2.9% between 2022 and 2023.\n2. That means that the total change in the real GDP of the U.S. between 2021–2023 was an increase of approximately 5.47%: (100% + 2.5%) * (100% + 2.9%) - 100% = 5.47%.\n3. The corresponding annualized change is approximately 2.70%, because constant growth at this rate for two years would lead to the same total growth of 5.47%: (100% + 2.70%)^2 - 100% = 5.47%.\n\nIn this question, annualized change can be calculated by the formula\n\n(real GDP in 2030 / real GDP in 2025)^(1/5) - 100%\n\nfor the first question, and equivalently for the second question.\n\nIf you believe the question becomes invalid—for example, if human economic activity ceases—please enter -100% for the corresponding percentile and explain your reasoning below.\n\nThe historical data shown in the graph, as well as more information, can be found on FRED (https://fred.stlouisfed.org/series/A191RL1A225NBEA) (data from U.S. Bureau of Economic Analysis), which we will use to resolve this question. We show annualized rates over five years. For example, the point dated January 1, 2025, is the annualized change for the years 2020–2024.",
-   "history": "gdp",
+   "details": "Gross Domestic Product (GDP) measures the total value of goods and services a country produces in a given period of time. Real GDP is the GDP after adjusting for inflation, so it captures changes in actual output rather than just price changes.\n\nA year's growth rate is the percent change in real GDP from the previous year to that year, comparing annual totals, as the U.S. Bureau of Economic Analysis publishes it. For 2026 to 2030, give the growth rate in that single year. For 2035, 2040, 2045 and 2050, give the average annual growth rate over the five years ending in that year: the constant yearly rate that would take real GDP from its level five years earlier to its level in that year. For 2035 that is\n\n(real GDP in 2035 / real GDP in 2030)^(1/5) - 100%\n\nIf you believe the question becomes invalid—for example, if human economic activity ceases—please enter -100% for the corresponding percentile and explain your reasoning below.\n\nThe historical data, as well as more information, can be found on FRED (https://fred.stlouisfed.org/series/A191RL1A225NBEA) (data from U.S. Bureau of Economic Analysis), which we will use to resolve this question. Each point is one year's growth rate: the point dated January 1, 2025, is the growth from 2024 to 2025.",
+   "history": "gdp_annual",
+   "history_start": 1930,
    "resolver": "fred",
    "resolution": {
     "version": 1,
-    "method": "five_year_growth",
+    "method": "annual_growth",
     "series": "A191RL1A225NBEA",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "gdp",
+   "as_surveyed": false
   },
   {
    "id": "labor_productivity",
@@ -253,7 +284,9 @@
     "method": "q4_five_year_growth",
     "series": "PRS85006091",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "labor_productivity",
+   "as_surveyed": true
   },
   {
    "id": "tfp",
@@ -304,7 +337,9 @@
     "method": "five_year_growth",
     "series": "MPU4910013",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "tfp",
+   "as_surveyed": true
   },
   {
    "id": "lfpr",
@@ -355,7 +390,9 @@
     "method": "january",
     "series": "CIVPART",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "lfpr",
+   "as_surveyed": true
   },
   {
    "id": "unemployment",
@@ -406,7 +443,9 @@
     "method": "january",
     "series": "UNRATE",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "unemployment",
+   "as_surveyed": true
   },
   {
    "id": "youth_unemployment",
@@ -457,7 +496,9 @@
     "method": "january",
     "series": "LNS14000036",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "youth_unemployment",
+   "as_surveyed": true
   },
   {
    "id": "jobs_business_analytical",
@@ -513,7 +554,9 @@
     ],
     "denominator": "CLF16OV",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "jobs_business_analytical",
+   "as_surveyed": true
   },
   {
    "id": "jobs_skilled_trade_industrial",
@@ -567,7 +610,9 @@
     ],
     "denominator": "CLF16OV",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "jobs_skilled_trade_industrial",
+   "as_surveyed": true
   },
   {
    "id": "jobs_care_service",
@@ -624,7 +669,9 @@
     ],
     "denominator": "CLF16OV",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "jobs_care_service",
+   "as_surveyed": true
   },
   {
    "id": "wealth_inequality",
@@ -674,7 +721,9 @@
     "version": 1,
     "method": "adjudicated",
     "period": "US top-decile share in the OWID series for the horizon year, following the survey chart."
-   }
+   },
+   "survey_question": "wealth_inequality",
+   "as_surveyed": true
   },
   {
    "id": "labor_share",
@@ -727,7 +776,9 @@
     "anchor_date": "2023-01-01",
     "anchor_percent": 54.95711044,
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "labor_share",
+   "as_surveyed": true
   },
   {
    "id": "median_household_income",
@@ -780,7 +831,9 @@
     "nominal": "MEHOINUSA646N",
     "base_date": "2023-01-01",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "median_household_income",
+   "as_surveyed": true
   },
   {
    "id": "life_satisfaction",
@@ -830,7 +883,9 @@
     "version": 1,
     "method": "adjudicated",
     "period": "US three-year Cantril average ending in the horizon year, published in the following report edition."
-   }
+   },
+   "survey_question": "life_satisfaction",
+   "as_surveyed": true
   },
   {
    "id": "work_hours_assisted",
@@ -875,7 +930,9 @@
     "version": 1,
     "method": "adjudicated",
     "period": "Survey estimate for the beginning of the horizon year under the follow-up or FRI substitute-study criteria."
-   }
+   },
+   "survey_question": "work_hours_assisted",
+   "as_surveyed": true
   },
   {
    "id": "ai_electricity",
@@ -916,6 +973,530 @@
      "id": "2050",
      "text": "2050?",
      "added": false
+    }
+   ],
+   "details": "AI model training and deployment occur mainly through (https://www.iea.org/reports/energy-and-ai/energy-demand-from-ai) the use of data centers, which are giant computing centers that host computers (“servers”).\n\nServers in data centers are split into two main categories: conventional and AI-specialized servers (https://eta-publications.lbl.gov/sites/default/files/2024-12/lbnl-2024-united-states-data-center-energy-usage-report.pdf), the latter of which are better designed for and dedicated to AI workloads. This question asks about the electricity consumption of AI-specialized servers, regardless of the end application, which is, in practice, difficult to determine.\n\nHistorical baselines. There is currently no official reporting on the percentage of U.S. electricity consumption used for training and deploying AI systems. We estimate that this is 1.0% in 2024.\n\n[Nested text box] More information about this estimate:\n\n\t[Embedded PDF file of this (https://docs.google.com/document/d/1aCy2aSfX_NFFAvSf4apqoJj0xmZOseDhjvqlXcR_VUg/edit?usp=sharing) document]\n\nSome relevant sources that estimate future U.S. electricity consumption by data centers and by AI-specific usage:\n\n* Data Centers\n  * The 2024 United States Data Center Energy Usage Report estimates that data centers will consume approximately 6.7 to 12% (https://eta-publications.lbl.gov/sites/default/files/2024-12/lbnl-2024-united-states-data-center-energy-usage-report.pdf) of total U.S. electricity by 2028.\n  * A 2025 report by the National Academy of Sciences estimates U.S. data center demand as a percentage of total U.S. electricity demand under four different growth scenarios as between 4.6-9.1% (https://nap.nationalacademies.org/read/29101/chapter/4#11) in 2030.\n* AI-specific usage\n  * In February 2025,  Epoch AI estimates that  “AI could reach fairly eye-popping levels of energy usage by 2030, on the order of 10% (https://epoch.ai/gradient-updates/how-much-energy-does-chatgpt-use#:~:text=With%20reasonable%20and%20somewhat%20pessimistic,queries%20with%20very%20long%20inputs.) of US electricity.”\n  * A 2024 white paper estimates 40% (https://www.epri.com/research/products/3002028905) of AI energy usage by model training and development, and 60% for deployment, based on analysis of existing models.\n\nThe question will be resolved by\n\n* Credible reports of total U.S. electricity consumption and fraction of U.S. used for AI training and deployment, by sources such as the U.S. Energy Information Administration, the International Energy Agency, and peer-reviewed publications.\n* If credible reports are not available, FRI will resolve the question with input from at least 3 AI experts selected for expertise in estimating AI’s energy consumption.",
+   "history": "ai_electricity",
+   "resolver": "reviewed",
+   "resolution": {
+    "version": 1,
+    "method": "adjudicated",
+    "period": "Full horizon calendar year, using credible reports or input from at least three experts as specified in details."
+   },
+   "survey_question": "ai_electricity",
+   "as_surveyed": true
+  }
+ ],
+ "survey_questions": [
+  {
+   "id": "gdp",
+   "title": "Change in Gross Domestic Product",
+   "short": "Real GDP growth",
+   "category": "Economic Activity",
+   "unit": "% per year",
+   "bounds": [
+    -100,
+    1000
+   ],
+   "decimals": 1,
+   "uncertainty": true,
+   "preamble": null,
+   "stem": "What will be the annualized change, in percent, in the real Gross Domestic Product (GDP) of the U.S. between",
+   "horizons": [
+    {
+     "id": "2030",
+     "text": "the beginning of 2025 and the beginning of 2030?"
+    },
+    {
+     "id": "2050",
+     "text": "the beginning of 2045 and the beginning of 2050?"
+    }
+   ],
+   "details": "Gross Domestic Product (GDP) measures the total value of goods and services a country produces in a given period of time. Real GDP is the GDP after adjusting for inflation—how much the value of money has decreased during that period—so it captures changes in actual output rather than just price changes.\n\nHere we ask you to estimate the annualized change in the real GDP. We can understand annualization with an example.\n\n1. The GDP in the U.S. increased by 2.5% between 2021 and 2022, and by 2.9% between 2022 and 2023.\n2. That means that the total change in the real GDP of the U.S. between 2021–2023 was an increase of approximately 5.47%: (100% + 2.5%) * (100% + 2.9%) - 100% = 5.47%.\n3. The corresponding annualized change is approximately 2.70%, because constant growth at this rate for two years would lead to the same total growth of 5.47%: (100% + 2.70%)^2 - 100% = 5.47%.\n\nIn this question, annualized change can be calculated by the formula\n\n(real GDP in 2030 / real GDP in 2025)^(1/5) - 100%\n\nfor the first question, and equivalently for the second question.\n\nIf you believe the question becomes invalid—for example, if human economic activity ceases—please enter -100% for the corresponding percentile and explain your reasoning below.\n\nThe historical data shown in the graph, as well as more information, can be found on FRED (https://fred.stlouisfed.org/series/A191RL1A225NBEA) (data from U.S. Bureau of Economic Analysis), which we will use to resolve this question. We show annualized rates over five years. For example, the point dated January 1, 2025, is the annualized change for the years 2020–2024.",
+   "history": "gdp",
+   "resolver": "fred",
+   "resolution": {
+    "version": 1,
+    "method": "five_year_growth",
+    "series": "A191RL1A225NBEA",
+    "vintage": "first_complete"
+   }
+  },
+  {
+   "id": "labor_productivity",
+   "title": "Change in Labor Productivity",
+   "short": "Labor productivity growth",
+   "category": "Economic Activity",
+   "unit": "% per year",
+   "bounds": [
+    -100,
+    1000
+   ],
+   "decimals": 1,
+   "uncertainty": false,
+   "preamble": null,
+   "stem": "What will be the annualized change, in percent, in the labor productivity of the nonfarm business sector in the U.S. between",
+   "horizons": [
+    {
+     "id": "2030",
+     "text": "the beginning of 2025 and the beginning of 2030?"
+    },
+    {
+     "id": "2050",
+     "text": "the beginning of 2045 and the beginning of 2050?"
+    }
+   ],
+   "details": "Labor productivity measures how much economic value (goods and services) is produced per hour worked. The nonfarm business sector comprises private businesses and government enterprises, excluding farms, households, nonprofits, and general government.\n\nHere we ask you to estimate the annualized change in labor productivity. We can understand annualization with an example.\n\n1. Labor productivity in the U.S. increased by 0.9% between 2021 and 2022. From 2022 to 2023, it decreased by 1.4%.\n2. That means that the total change in labor productivity between 2021–2023 was a decrease of approximately 0.51%: (100% + 0.9%) * (100% - 1.4%) - 100% = -0.51%.\n3. The corresponding annualized change is approximately -0.26%, because constant change at this rate for two years would lead to the same total change of -0.51%: (100% - 0.26%)^2 - 100% = -0.52%. (The difference is due to a rounding error.)\n\nIn this question, annualized change can be calculated by the formula\n\n(labor productivity in 2030 / labor productivity in 2025)^(1/5) - 100%\n\nfor the first question, and equivalently for the second question.\n\nIf you believe the question becomes invalid—for example, if human economic activity ceases—please enter -100% for the corresponding percentile and explain your reasoning below.\n\nThe historical data shown in the graph, as well as more information, can be found on FRED (https://fred.stlouisfed.org/series/PRS85006091) (data from the U.S. Bureau of Labor Statistics), which we will use to resolve this question. We show annualized rates over five years. For example, the point dated January 1, 2025, is the annualized change for the years 2020–2024.",
+   "history": "labor_productivity",
+   "resolver": "fred",
+   "resolution": {
+    "version": 1,
+    "method": "q4_five_year_growth",
+    "series": "PRS85006091",
+    "vintage": "first_complete"
+   }
+  },
+  {
+   "id": "tfp",
+   "title": "Change in Total Factor Productivity",
+   "short": "Total factor productivity growth",
+   "category": "Economic Activity",
+   "unit": "% per year",
+   "bounds": [
+    -100,
+    1000
+   ],
+   "decimals": 1,
+   "uncertainty": false,
+   "preamble": null,
+   "stem": "What will be the annualized change, in percent, in the total factor productivity of the private nonfarm business sector in the U.S. between",
+   "horizons": [
+    {
+     "id": "2030",
+     "text": "the beginning of 2025 and the beginning of 2030?"
+    },
+    {
+     "id": "2050",
+     "text": "the beginning of 2045 and the beginning of 2050?"
+    }
+   ],
+   "details": "Total factor productivity (TFP) refers to how much output can be generated with a given amount of labor and capital inputs. An increase in TFP represents a higher efficiency in converting inputs to outputs, for example, due to advancements in technology and worker knowledge. The output consists of all goods and services produced by the sector. The private nonfarm business sector comprises private businesses, excluding farms, households, nonprofits, and all government operations, including government enterprises.\n\nHere we ask you to estimate the annualized change in total factor productivity. We can understand annualization with an example.\n\n- Total factor productivity in the U.S. increased by 3.8% between 2021 and 2022. From 2022 to 2023, it decreased by 1.1%.\n- That means that the total change in labor productivity between 2021–2023 was an increase of approximately 2.66%: (100% + 3.8%) * (100% - 1.1%) - 100% = 2.66%.\n- The corresponding annualized change is approximately 1.32%, because constant change at this rate for two years would lead to the same total change of 2.66%: (100% + 1.32%)^2 - 100% = 2.66%.\n\nIn this question, annualized change can be calculated by the formula\n\n(total factor productivity in 2030 / total factor productivity in 2025)^(1/5) - 100%\n\nfor the first question, and equivalently for the second question.\n\nIf you believe the question becomes invalid—for example, if human economic activity ceases—please enter -100% for the corresponding percentile and explain your reasoning below.\n\nThe historical data shown in the graph, as well as more information, can be found on FRED (https://fred.stlouisfed.org/series/MPU4910013#) (data from the U.S. Bureau of Labor Statistics), which we will use to resolve this question. We show annualized rates over five years. For example, the point dated January 1, 2025, is the annualized change for the years 2020–2024.",
+   "history": "tfp",
+   "resolver": "fred",
+   "resolution": {
+    "version": 1,
+    "method": "five_year_growth",
+    "series": "MPU4910013",
+    "vintage": "first_complete"
+   }
+  },
+  {
+   "id": "lfpr",
+   "title": "Labor Force Participation Rate",
+   "short": "Labor force participation",
+   "category": "Labor Markets",
+   "unit": "%",
+   "bounds": [
+    0,
+    100
+   ],
+   "decimals": 1,
+   "uncertainty": true,
+   "preamble": null,
+   "stem": "What will be the labor force participation rate in the U.S. at",
+   "horizons": [
+    {
+     "id": "2030",
+     "text": "the beginning of 2030?"
+    },
+    {
+     "id": "2050",
+     "text": "the beginning of 2050?"
+    }
+   ],
+   "details": "The labor force participation rate is the fraction of the civilian noninstitutional population who are in the labor force.\n\nThe civilian noninstitutional population includes all people residing in the U.S. aged 16 and above, except\n\n- active duty member of the U.S. Armed Forces\n- people confined to, or living in, institutions such as prisons and nursing homes.\n\nThe labor force includes people in the civilian noninstitutional population who are\n\n- employed\n- unemployed, and actively looking and available for work.\n\nIf you believe the question becomes invalid—for example, if the size of the civilian noninstitutional population is zero—please enter 0% for the corresponding percentile and explain your reasoning below.\n\nFor example, the civilian labor force participation rate was 62.4% in January 2023 and 62.5% in January 2024. The historical data shown in the graph can be found on FRED (https://fred.stlouisfed.org/series/CIVPART) (data from the U.S. Bureau of Labor Statistics), which we will use to resolve this question.",
+   "history": "lfpr",
+   "resolver": "fred",
+   "resolution": {
+    "version": 1,
+    "method": "january",
+    "series": "CIVPART",
+    "vintage": "first_complete"
+   }
+  },
+  {
+   "id": "unemployment",
+   "title": "Unemployment Rate",
+   "short": "Unemployment rate",
+   "category": "Labor Markets",
+   "unit": "%",
+   "bounds": [
+    0,
+    100
+   ],
+   "decimals": 1,
+   "uncertainty": true,
+   "preamble": null,
+   "stem": "What will be the unemployment rate in the U.S. at",
+   "horizons": [
+    {
+     "id": "2030",
+     "text": "the beginning of 2030?"
+    },
+    {
+     "id": "2050",
+     "text": "the beginning of 2050?"
+    }
+   ],
+   "details": "The unemployment rate is defined as the fraction of people in the labor force who are unemployed—people who are not working but are actively looking for work.\n\nThe labor force includes all people aged 16 and above who are either employed or unemployed and actively looking and available for work, except\n\n- active duty member of the U.S. Armed Forces\n- people confined to, or living in, institutions such as prisons and nursing homes\n\nThis definition is sometimes called the U-3 unemployment rate. For more details on how employment is measured, see the U.S. Bureau of Labor Statistics (https://www.bls.gov/cps/definitions.htm#ur).\n\nIf you believe the question becomes invalid—for example, if no human is employed or actively looking for work—please enter 0% for the corresponding percentile and explain your reasoning below.\n\nFor example, the unemployment rate in the U.S. was 3.5% in January 2023 and 3.7% in January 2024. The historical data shown in the graph can be found on FRED (https://fred.stlouisfed.org/series/UNRATE#) (data from the U.S. Bureau of Labor Statistics), which we will use to resolve this question.",
+   "history": "unemployment",
+   "resolver": "fred",
+   "resolution": {
+    "version": 1,
+    "method": "january",
+    "series": "UNRATE",
+    "vintage": "first_complete"
+   }
+  },
+  {
+   "id": "youth_unemployment",
+   "title": "Youth Unemployment Rate",
+   "short": "Youth unemployment rate (ages 20-24)",
+   "category": "Labor Markets",
+   "unit": "%",
+   "bounds": [
+    0,
+    100
+   ],
+   "decimals": 1,
+   "uncertainty": false,
+   "preamble": null,
+   "stem": "What will be the unemployment rate for 20-24 year-olds in the U.S. at",
+   "horizons": [
+    {
+     "id": "2030",
+     "text": "the beginning of 2030?"
+    },
+    {
+     "id": "2050",
+     "text": "the beginning of 2050?"
+    }
+   ],
+   "details": "For a definition of the unemployment rate, see “Details” under “Unemployment Rate”. Instead of the unemployment rate in the entire labor force, here we ask you to forecast the unemployment rate in the group of 20–24 year-olds in the labor force.\n\nIf you believe the question becomes invalid—for example, if no human is employed or actively looking for work—please enter 0% for the corresponding percentile and explain your reasoning below.\n\nFor example, the civilian unemployment rate in the U.S. was 7.1% in January 2023 and 6.0% in January 2024. The historical data shown in the graph can be found on FRED (https://fred.stlouisfed.org/series/LNS14000036) (data from the U.S. Bureau of Labor Statistics), which we will use to resolve this question.",
+   "history": "youth_unemployment",
+   "resolver": "fred",
+   "resolution": {
+    "version": 1,
+    "method": "january",
+    "series": "LNS14000036",
+    "vintage": "first_complete"
+   }
+  },
+  {
+   "id": "jobs_business_analytical",
+   "title": "Share of Business and Analytical Jobs",
+   "short": "Business and analytical jobs",
+   "category": "Labor Markets",
+   "unit": "% of labor force",
+   "bounds": [
+    0,
+    100
+   ],
+   "decimals": 1,
+   "uncertainty": false,
+   "preamble": null,
+   "stem": "What fraction of the labor force will be in business and analytical occupations in the U.S. at",
+   "horizons": [
+    {
+     "id": "2030",
+     "text": "the beginning of 2030?"
+    },
+    {
+     "id": "2050",
+     "text": "the beginning of 2050?"
+    }
+   ],
+   "details": "For the purposes of this question, [business and analytical/skilled trade and industrial/care and service] occupations are the occupations within\n\n- business and analytical occupations: the following “supersectors” in the private, service-producing industries, as defined (https://www.bls.gov/news.release/empsit.t17.htm) by the Bureau of Labor Statistics (BLS):\n  - Information\n  - Financial Activities\n  - Professional and Business Services\n- skilled trade and industrial occupations: the private, goods-producing industries, as defined (https://www.bls.gov/news.release/empsit.t17.htm) by the Bureau of Labor Statistics (BLS). These include the following “supersectors”:\n  - Natural Resources and Mining\n  - Construction\n  - Manufacturing\n- care and service occupations: the following “supersectors” in the private, service-producing industries, as defined (https://www.bls.gov/news.release/empsit.t17.htm) by the Bureau of Labor Statistics (BLS):\n  - Trade, Transportation, and Utilities\n  - (Private) Education and Health Services\n  - Leisure and Hospitality\n  - Other Services\n\nFor more details on how the BLS defines these “supersectors”, see this article (https://www.bls.gov/sae/additional-resources/naics-supersectors-for-ces-program.htm). If the definitions change, we will follow the standards adopted by the BLS. We use seasonally adjusted (https://www.bls.gov/sae/seasonal-adjustment/) data.\n\nHere we ask you to estimate how the number of these jobs changes as a fraction of the size of the labor force. We can understand this question through an example:\n\n- In January 2024, there were roughly\n  - 34.8 million employees in business and analytical occupations (as defined above).\n  - 21.6 million employees in skilled trade and industrial occupations (as defined above).\n  - 77.5 million employees in care and service occupations (as defined above).\n- In the same month, the size of the labor force was roughly 167.3 million individuals.\n- Therefore,\n  - 34.8/167.3 = 20.8% of the labor force worked in business and analytical occupations.\n  - 21.6/167.3 = 12.9% of the labor force worked in skilled trade and industrial occupations.\n  - 77.5/167.3 = 46.3% of the labor force worked in care and service occupations.\n\nIf you believe the question becomes invalid—for example, if human economic activity ceases—please enter 0% for the corresponding percentile and explain your reasoning below.\n\nThe historical data shown in the graph have been calculated using data found on FRED (employees within industries (https://fred.stlouisfed.org/release/tables?rid=50&eid=4881), size of the labor force (https://fred.stlouisfed.org/series/CLF16OV); data from the BLS). We will use these sources to resolve this question.",
+   "history": "whitecollar",
+   "resolver": "fred",
+   "resolution": {
+    "version": 1,
+    "method": "employment_share",
+    "numerators": [
+     "USINFO",
+     "USFIRE",
+     "USPBS"
+    ],
+    "denominator": "CLF16OV",
+    "vintage": "first_complete"
+   }
+  },
+  {
+   "id": "jobs_skilled_trade_industrial",
+   "title": "Share of Skilled Trade and Industrial Jobs",
+   "short": "Skilled trade and industrial jobs",
+   "category": "Labor Markets",
+   "unit": "% of labor force",
+   "bounds": [
+    0,
+    100
+   ],
+   "decimals": 1,
+   "uncertainty": false,
+   "preamble": null,
+   "stem": "What fraction of the labor force will be in skilled trade and industrial occupations in the U.S. at",
+   "horizons": [
+    {
+     "id": "2030",
+     "text": "the beginning of 2030?"
+    },
+    {
+     "id": "2050",
+     "text": "the beginning of 2050?"
+    }
+   ],
+   "details": "For the purposes of this question, [business and analytical/skilled trade and industrial/care and service] occupations are the occupations within\n\n- business and analytical occupations: the following “supersectors” in the private, service-producing industries, as defined (https://www.bls.gov/news.release/empsit.t17.htm) by the Bureau of Labor Statistics (BLS):\n  - Information\n  - Financial Activities\n  - Professional and Business Services\n- skilled trade and industrial occupations: the private, goods-producing industries, as defined (https://www.bls.gov/news.release/empsit.t17.htm) by the Bureau of Labor Statistics (BLS). These include the following “supersectors”:\n  - Natural Resources and Mining\n  - Construction\n  - Manufacturing\n- care and service occupations: the following “supersectors” in the private, service-producing industries, as defined (https://www.bls.gov/news.release/empsit.t17.htm) by the Bureau of Labor Statistics (BLS):\n  - Trade, Transportation, and Utilities\n  - (Private) Education and Health Services\n  - Leisure and Hospitality\n  - Other Services\n\nFor more details on how the BLS defines these “supersectors”, see this article (https://www.bls.gov/sae/additional-resources/naics-supersectors-for-ces-program.htm). If the definitions change, we will follow the standards adopted by the BLS. We use seasonally adjusted (https://www.bls.gov/sae/seasonal-adjustment/) data.\n\nHere we ask you to estimate how the number of these jobs changes as a fraction of the size of the labor force. We can understand this question through an example:\n\n- In January 2024, there were roughly\n  - 34.8 million employees in business and analytical occupations (as defined above).\n  - 21.6 million employees in skilled trade and industrial occupations (as defined above).\n  - 77.5 million employees in care and service occupations (as defined above).\n- In the same month, the size of the labor force was roughly 167.3 million individuals.\n- Therefore,\n  - 34.8/167.3 = 20.8% of the labor force worked in business and analytical occupations.\n  - 21.6/167.3 = 12.9% of the labor force worked in skilled trade and industrial occupations.\n  - 77.5/167.3 = 46.3% of the labor force worked in care and service occupations.\n\nIf you believe the question becomes invalid—for example, if human economic activity ceases—please enter 0% for the corresponding percentile and explain your reasoning below.\n\nThe historical data shown in the graph have been calculated using data found on FRED (employees within industries (https://fred.stlouisfed.org/release/tables?rid=50&eid=4881), size of the labor force (https://fred.stlouisfed.org/series/CLF16OV); data from the BLS). We will use these sources to resolve this question.",
+   "history": "bluecollar",
+   "resolver": "fred",
+   "resolution": {
+    "version": 1,
+    "method": "employment_share",
+    "numerators": [
+     "USGOOD"
+    ],
+    "denominator": "CLF16OV",
+    "vintage": "first_complete"
+   }
+  },
+  {
+   "id": "jobs_care_service",
+   "title": "Share of Care and Service Jobs",
+   "short": "Care and service jobs",
+   "category": "Labor Markets",
+   "unit": "% of labor force",
+   "bounds": [
+    0,
+    100
+   ],
+   "decimals": 1,
+   "uncertainty": false,
+   "preamble": null,
+   "stem": "What fraction of the labor force will be in care and service occupations in the U.S. at",
+   "horizons": [
+    {
+     "id": "2030",
+     "text": "the beginning of 2030?"
+    },
+    {
+     "id": "2050",
+     "text": "the beginning of 2050?"
+    }
+   ],
+   "details": "For the purposes of this question, [business and analytical/skilled trade and industrial/care and service] occupations are the occupations within\n\n- business and analytical occupations: the following “supersectors” in the private, service-producing industries, as defined (https://www.bls.gov/news.release/empsit.t17.htm) by the Bureau of Labor Statistics (BLS):\n  - Information\n  - Financial Activities\n  - Professional and Business Services\n- skilled trade and industrial occupations: the private, goods-producing industries, as defined (https://www.bls.gov/news.release/empsit.t17.htm) by the Bureau of Labor Statistics (BLS). These include the following “supersectors”:\n  - Natural Resources and Mining\n  - Construction\n  - Manufacturing\n- care and service occupations: the following “supersectors” in the private, service-producing industries, as defined (https://www.bls.gov/news.release/empsit.t17.htm) by the Bureau of Labor Statistics (BLS):\n  - Trade, Transportation, and Utilities\n  - (Private) Education and Health Services\n  - Leisure and Hospitality\n  - Other Services\n\nFor more details on how the BLS defines these “supersectors”, see this article (https://www.bls.gov/sae/additional-resources/naics-supersectors-for-ces-program.htm). If the definitions change, we will follow the standards adopted by the BLS. We use seasonally adjusted (https://www.bls.gov/sae/seasonal-adjustment/) data.\n\nHere we ask you to estimate how the number of these jobs changes as a fraction of the size of the labor force. We can understand this question through an example:\n\n- In January 2024, there were roughly\n  - 34.8 million employees in business and analytical occupations (as defined above).\n  - 21.6 million employees in skilled trade and industrial occupations (as defined above).\n  - 77.5 million employees in care and service occupations (as defined above).\n- In the same month, the size of the labor force was roughly 167.3 million individuals.\n- Therefore,\n  - 34.8/167.3 = 20.8% of the labor force worked in business and analytical occupations.\n  - 21.6/167.3 = 12.9% of the labor force worked in skilled trade and industrial occupations.\n  - 77.5/167.3 = 46.3% of the labor force worked in care and service occupations.\n\nIf you believe the question becomes invalid—for example, if human economic activity ceases—please enter 0% for the corresponding percentile and explain your reasoning below.\n\nThe historical data shown in the graph have been calculated using data found on FRED (employees within industries (https://fred.stlouisfed.org/release/tables?rid=50&eid=4881), size of the labor force (https://fred.stlouisfed.org/series/CLF16OV); data from the BLS). We will use these sources to resolve this question.",
+   "history": "pinkcollar",
+   "resolver": "fred",
+   "resolution": {
+    "version": 1,
+    "method": "employment_share",
+    "numerators": [
+     "USTPU",
+     "USEHS",
+     "USLAH",
+     "USSERV"
+    ],
+    "denominator": "CLF16OV",
+    "vintage": "first_complete"
+   }
+  },
+  {
+   "id": "wealth_inequality",
+   "title": "Wealth Inequality",
+   "short": "Wealth share of the top 10%",
+   "category": "Economic Inequality",
+   "unit": "%",
+   "bounds": [
+    0,
+    100
+   ],
+   "decimals": 1,
+   "uncertainty": true,
+   "preamble": null,
+   "stem": "What will be the fraction of the national wealth owned by the top 10% wealthiest individuals in the U.S. at",
+   "horizons": [
+    {
+     "id": "2030",
+     "text": "the beginning of 2030?"
+    },
+    {
+     "id": "2050",
+     "text": "the beginning of 2050?"
+    }
+   ],
+   "details": "The wealth of a household contains the total of all financial and non-financial assets (such as houses, land, deposits, bonds, and others) owned by the household, minus their debts.\n\nHere we ask you to estimate what percentage of the wealth of all U.S. households will be owned by the wealthiest 10% of households. For example, the wealthiest 10% in the U.S. owned 71.2% of the total wealth of all U.S. households in 2023.\n\nIf you believe the question becomes invalid—for example, if humans go extinct—please enter 0% for the corresponding percentile and explain your reasoning below.\n\nThe historical data shown in the graph, as well as more information, can be found at Our World in Data (https://ourworldindata.org/grapher/wealth-share-richest-10-percent?tab=chart&country=~USA&mapSelect=~USA), which we will use to resolve this question.",
+   "history": "wealth_inequality",
+   "resolver": "reviewed",
+   "resolution": {
+    "version": 1,
+    "method": "adjudicated",
+    "period": "US top-decile share in the OWID series for the horizon year, following the survey chart."
+   }
+  },
+  {
+   "id": "labor_share",
+   "title": "Labor Share",
+   "short": "Labor share of output",
+   "category": "Economic Inequality",
+   "unit": "%",
+   "bounds": [
+    0,
+    100
+   ],
+   "decimals": 1,
+   "uncertainty": false,
+   "preamble": null,
+   "stem": "What will be the labor share in the nonfarm business sector in the U.S. at",
+   "horizons": [
+    {
+     "id": "2030",
+     "text": "the beginning of 2030?"
+    },
+    {
+     "id": "2050",
+     "text": "the beginning of 2050?"
+    }
+   ],
+   "details": "Labor share is the share of economic output that workers receive in the form of wages, salaries, benefits, and other compensation. It reflects how much of the value produced is distributed among workers.\n\nHere, we ask you to estimate the labor share for workers in the nonfarm business sector in the U.S.. For example, the labor share in Q1 of 2023 was 55.0%. You can find more information about how labor share is defined and estimated in this U.S. Bureau of Labor Statistics (BLS) article (https://www.bls.gov/opub/mlr/2017/article/estimating-the-us-labor-share.htm#edn10).\n\nIf you believe the question becomes invalid—for example, if human economic activity ceases—please enter 0% for the corresponding percentile and explain your reasoning below.\n\nThe historical data shown in the graph are extrapolated from level data shown in this figure (https://www.bls.gov/opub/ted/2017/labor-share-of-output-has-declined-since-1947.htm), published by the BLS, using index data available on FRED (https://fred.stlouisfed.org/series/PRS85006173) (data from the BLS). We will use data computed in this way to resolve the question, or level data directly from the BLS if these become available.",
+   "history": "labor_share",
+   "resolver": "fred",
+   "resolution": {
+    "version": 1,
+    "method": "anchored_index",
+    "series": "PRS85006173",
+    "anchor_date": "2023-01-01",
+    "anchor_percent": 54.95711044,
+    "vintage": "first_complete"
+   }
+  },
+  {
+   "id": "median_household_income",
+   "title": "Median Household Income",
+   "short": "Real median household income",
+   "category": "Income and Well-Being",
+   "unit": "2023 US$",
+   "bounds": [
+    0,
+    100000000.0
+   ],
+   "decimals": 0,
+   "uncertainty": true,
+   "preamble": null,
+   "stem": "What will be the real median household income in the U.S. at",
+   "horizons": [
+    {
+     "id": "2030",
+     "text": "the beginning of 2030?"
+    },
+    {
+     "id": "2050",
+     "text": "the beginning of 2050?"
+    }
+   ],
+   "details": "The median household income represents the “middle” annual income of all household incomes—it shows the income for which half of the households earn more, and half less. The prefix ‘real’ means that this value is adjusted for inflation. Here, the values are adjusted to the value of the U.S. dollar in 2023.\n\nA household consists of all people who occupy a housing unit as their usual place of residence. Income includes all money received, such as earnings, government benefits, rental income, and pensions. It excludes noncash benefits, such as food stamps and subsidized housing, and tax credits such as the Earned Income Tax Credit. For definitions of household and income, see the U.S. Census Bureau (https://www.census.gov/programs-surveys/cps/technical-documentation/subject-definitions.html).\n\nFor example, the real median household income in the U.S. was $77,540 in 2022 and $80,610 in 2023.\n\nIf you believe the question becomes invalid—for example, if human economic activity ceases—please enter 0% for the corresponding percentile and explain your reasoning below.\n\nThe historical data shown in the graph, as well as more information, can be found on FRED (https://fred.stlouisfed.org/series/MEHOINUSA672N) (data from the U.S. Census Bureau), which we will use to resolve this question.",
+   "history": "median_household_income",
+   "resolver": "fred",
+   "resolution": {
+    "version": 1,
+    "method": "income_2023_dollars",
+    "series": "MEHOINUSA672N",
+    "nominal": "MEHOINUSA646N",
+    "base_date": "2023-01-01",
+    "vintage": "first_complete"
+   }
+  },
+  {
+   "id": "life_satisfaction",
+   "title": "Life Satisfaction",
+   "short": "Life satisfaction (0-10 ladder)",
+   "category": "Income and Well-Being",
+   "unit": "Cantril ladder, 0-10",
+   "bounds": [
+    0,
+    10
+   ],
+   "decimals": 2,
+   "uncertainty": false,
+   "preamble": null,
+   "stem": "What will be the average life evaluation in the U.S. on the Cantril ladder according to the World Happiness Report at",
+   "horizons": [
+    {
+     "id": "2030",
+     "text": "the beginning of 2030?"
+    },
+    {
+     "id": "2050",
+     "text": "the beginning of 2050?"
+    }
+   ],
+   "details": "The World Happiness Report reports the average response from the previous three years to the Cantril ladder question in the Gallup World Poll. This question, posed to approximately 1000 people in each country, asks:\n\n“Please imagine a ladder with steps numbered from 0 at the bottom to 10 at the top. The top of the ladder represents the best possible life for you and the bottom of the ladder represents the worst possible life for you. On which step of the ladder would you say you personally feel you stand at this time?”\n\nHere we ask you to estimate the average life evaluation of U.S. respondents as presented in the World Happiness Report. For example, in the 2025 World Happiness Report, the average of U.S. respondents’ self-assessed life evaluation was 6.724 for the years 2022–2024.\n\nIf you believe the question becomes invalid—for example, if humans go extinct—please enter 0 for the corresponding percentile and explain your reasoning below.\n\nThe historical data shown in the graph, as well as more information, can be accessed on the U.S. country profile from the World Happiness Report (https://data.worldhappiness.report/country/USA), which we will use to resolve this question.",
+   "history": "life_satisfaction",
+   "resolver": "reviewed",
+   "resolution": {
+    "version": 1,
+    "method": "adjudicated",
+    "period": "US three-year Cantril average ending in the horizon year, published in the following report edition."
+   }
+  },
+  {
+   "id": "work_hours_assisted",
+   "title": "Work Hours Assisted by Generative AI",
+   "short": "Work hours assisted by generative AI",
+   "category": "AI Adoption",
+   "unit": "% of work hours",
+   "bounds": [
+    0,
+    100
+   ],
+   "decimals": 1,
+   "uncertainty": false,
+   "preamble": "A study (https://fedinprint.org/item/fedlwp/98805/101172) by the Federal Reserve Bank of St. Louis estimated that between 1.3% and 5.4% of all work hours in the U.S. were assisted by generative AI in late 2024. This is based on data collected in the Real-Time Population Survey in November 2024 (N=1008) and measures the intensity of generative AI adoption.",
+   "stem": "What will a future iteration of this study estimate as the percentage of work hours in the U.S. assisted by generative AI at",
+   "horizons": [
+    {
+     "id": "2030",
+     "text": "the beginning of 2030?"
+    }
+   ],
+   "details": "The estimate is based on survey responses to questions about\n\n- usage intensity: for how long do people use generative AI on the days they use it\n- usage frequency: on how many work days they use generative AI\n- amount worked: days and hours worked in the previous week\n\nFor details, see Section 5.1 in the paper (https://fedinprint.org/item/fedlwp/98805/101172).\n\nIf the authors at the Federal Reserve Bank of St. Louis do not run a follow-up study meeting the requirements of this question, the Forecasting Research Institute will appoint a panel of experts to identify an appropriate substitute study.\n\nIf you believe the question becomes invalid—for example, if humans go extinct—please enter 0% for the corresponding percentile and explain your reasoning below.\n\nWe show the midpoint of the range 1.3%-5.4% (3.35%) in the graph below.",
+   "history": "work_hours_assisted",
+   "resolver": "reviewed",
+   "resolution": {
+    "version": 1,
+    "method": "adjudicated",
+    "period": "Survey estimate for the beginning of the horizon year under the follow-up or FRI substitute-study criteria."
+   }
+  },
+  {
+   "id": "ai_electricity",
+   "title": "AI Electricity Consumption",
+   "short": "AI share of electricity use",
+   "category": "AI Adoption",
+   "unit": "% of U.S. electricity",
+   "bounds": [
+    0,
+    100
+   ],
+   "decimals": 1,
+   "uncertainty": false,
+   "preamble": null,
+   "stem": "What percent of U.S. electricity consumption will be used for training and deploying AI systems in",
+   "horizons": [
+    {
+     "id": "2030",
+     "text": "2030?"
+    },
+    {
+     "id": "2050",
+     "text": "2050?"
     }
    ],
    "details": "AI model training and deployment occur mainly through (https://www.iea.org/reports/energy-and-ai/energy-demand-from-ai) the use of data centers, which are giant computing centers that host computers (“servers”).\n\nServers in data centers are split into two main categories: conventional and AI-specialized servers (https://eta-publications.lbl.gov/sites/default/files/2024-12/lbnl-2024-united-states-data-center-energy-usage-report.pdf), the latter of which are better designed for and dedicated to AI workloads. This question asks about the electricity consumption of AI-specialized servers, regardless of the end application, which is, in practice, difficult to determine.\n\nHistorical baselines. There is currently no official reporting on the percentage of U.S. electricity consumption used for training and deploying AI systems. We estimate that this is 1.0% in 2024.\n\n[Nested text box] More information about this estimate:\n\n\t[Embedded PDF file of this (https://docs.google.com/document/d/1aCy2aSfX_NFFAvSf4apqoJj0xmZOseDhjvqlXcR_VUg/edit?usp=sharing) document]\n\nSome relevant sources that estimate future U.S. electricity consumption by data centers and by AI-specific usage:\n\n* Data Centers\n  * The 2024 United States Data Center Energy Usage Report estimates that data centers will consume approximately 6.7 to 12% (https://eta-publications.lbl.gov/sites/default/files/2024-12/lbnl-2024-united-states-data-center-energy-usage-report.pdf) of total U.S. electricity by 2028.\n  * A 2025 report by the National Academy of Sciences estimates U.S. data center demand as a percentage of total U.S. electricity demand under four different growth scenarios as between 4.6-9.1% (https://nap.nationalacademies.org/read/29101/chapter/4#11) in 2030.\n* AI-specific usage\n  * In February 2025,  Epoch AI estimates that  “AI could reach fairly eye-popping levels of energy usage by 2030, on the order of 10% (https://epoch.ai/gradient-updates/how-much-energy-does-chatgpt-use#:~:text=With%20reasonable%20and%20somewhat%20pessimistic,queries%20with%20very%20long%20inputs.) of US electricity.”\n  * A 2024 white paper estimates 40% (https://www.epri.com/research/products/3002028905) of AI energy usage by model training and development, and 60% for deployment, based on analysis of existing models.\n\nThe question will be resolved by\n\n* Credible reports of total U.S. electricity consumption and fraction of U.S. used for AI training and deployment, by sources such as the U.S. Energy Information Administration, the International Energy Agency, and peer-reviewed publications.\n* If credible reports are not available, FRI will resolve the question with input from at least 3 AI experts selected for expertise in estimating AI’s energy consumption.",

@@ -71,12 +71,16 @@ const humanIndex = new Map((window.__EEAI__?.human || []).map(r => [
   humanKey(r.question, r.horizon, r.condition, r.cohort, r.elicited_statistic, r.option), r
 ]));
 const humanCell = (question, hz, condition, cohort, stat = "p50", option = "") =>
-  humanIndex.get(humanKey(question, hz, condition, cohort, stat, option));
+  question == null ? undefined : humanIndex.get(humanKey(question, hz, condition, cohort, stat, option));
+// The human forecasts set beside a question's are its survey question's, and only when the panel is
+// asked that question as worded (q.human_question; null for GDP growth by year, whose survey asked
+// five-year growth -- its detailed dialog compares the two separately).
+const humanOf = q => q.human_question;
 
 function humanPoints(q, hz, series) {
   const points = [];
   for (const sc of series) for (const panel of HUMAN_PANELS) {
-    const row = humanCell(q.id, hz, sc.id, panel.id);
+    const row = humanCell(humanOf(q), hz, sc.id, panel.id);
     if (row) points.push({ sc, panel, row });
   }
   return points;
@@ -103,11 +107,12 @@ function niceTicks(lo, hi, n) {
 }
 
 // The frame both views share: the svg, the scales, the y grid and the baseline.
+// size: "hero" (a dialog's main chart, with end labels), "compare" (as large, without them), or a card's.
 function frame(box, q, size, x0, x1, ys, surveyLane = false) {
-  const hero = size === "hero";
+  const hero = size === "hero" || size === "compare";
   const W = Math.max(240, box.clientWidth || 600);
-  const H = hero ? Math.max(300, Math.min(460, W * 0.5)) : 150;
-  const labels = hero && W >= 620;
+  const H = size === "hero" ? Math.max(300, Math.min(460, W * 0.5)) : hero ? Math.max(240, Math.min(340, W * 0.45)) : 150;
+  const labels = size === "hero" && W >= 620;
   const m = { l: hero ? 50 : 34, r: labels ? 178 : 14, t: 14, b: 26 };
   const axisLeft = m.l, surveyX = axisLeft + 20;
   if (surveyLane) m.l += 50;
@@ -135,12 +140,13 @@ function frame(box, q, size, x0, x1, ys, surveyLane = false) {
 }
 
 // Each series named at its last point (the hero chart, when it is wide enough).
-function endLabels(f, q, ends) {
+// (values: false names the series without its last value)
+function endLabels(f, q, ends, values = true) {
   if (!f.labels) return;
   ends.sort((a, b) => a.y - b.y);
   for (let i = 1; i < ends.length; i++) ends[i].ly = Math.max(ends[i].y, (ends[i - 1].ly ?? ends[i - 1].y) + 17);
   for (const e of ends) f.svg.append(s("text", { class: "end", x: e.x + 23, y: (e.ly ?? e.y) + 4,
-    "font-weight": e.sc.id === "unconditional" ? 600 : 400 }, `${e.sc.label} ${fmt(q, e.v)}`));
+    "font-weight": e.sc.id === "unconditional" ? 600 : 400 }, values ? `${e.sc.label} ${fmt(q, e.v)}` : e.sc.label));
 }
 
 // Hover: a crosshair on the nearest stop ({x, ...}) and a tooltip of rows(stop).
@@ -173,10 +179,10 @@ function breakdown(q, series, hz, run = {}, order, detail) {
   if (hasMedian) grid.append(label("Model panel median", date, true),
     ...series.map(sc => number(ensemble[sc.id], detail?.(sc), true)));
   for (const m of labels) grid.append(label(m, date), ...series.map(sc => number(models[m]?.[hz]?.[sc.id])));
-  const panels = HUMAN_PANELS.filter(panel => series.some(sc => humanCell(q.id, hz, sc.id, panel.id)));
+  const panels = HUMAN_PANELS.filter(panel => series.some(sc => humanCell(humanOf(q), hz, sc.id, panel.id)));
   if (panels.length) grid.append(group("Human forecasts"));
   for (const panel of panels) {
-    const at = (sc, stat) => humanCell(q.id, hz, sc.id, panel.id, stat);
+    const at = (sc, stat) => humanCell(humanOf(q), hz, sc.id, panel.id, stat);
     grid.append(label(panel.label, humanSurveyDate, panel.id === "superforecaster"), ...series.map(sc => {
       const row = at(sc), lo = at(sc, "p10"), hi = at(sc, "p90");
       return tipNumber(q, row && Number(row.value), row && [rangeText(q, lo && Number(lo.value), hi && Number(hi.value)),
@@ -210,7 +216,8 @@ function conditionalRange(f, sc, observations, anchor) {
   f.traces.push({ hit, band });
 }
 
-function hover(f, box, stops, rows, surveyStop = null) {
+// pick (optional): a click calls pick(the nearest stop, the id of the series line clicked, or null).
+function hover(f, box, stops, rows, surveyStop = null, pick = null) {
   const { svg, X, W, H, m } = f;
   const cross = s("line", { y1: m.t, y2: H - m.b, stroke: "var(--ink-faint)", "stroke-dasharray": "3 3", visibility: "hidden" });
   const leftEdge = surveyStop ? f.surveyX - 20 : m.l;
@@ -239,6 +246,15 @@ function hover(f, box, stops, rows, surveyStop = null) {
   svg.addEventListener("pointermove", show);
   svg.addEventListener("pointerdown", show);
   svg.addEventListener("pointerleave", hide);
+  if (pick && stops.length) {
+    svg.classList.add("pickable");
+    svg.addEventListener("click", ev => {
+      if (ev.target !== hit && !ev.target.hasAttribute("data-series")) return;
+      const r = svg.getBoundingClientRect(), px = (ev.clientX - r.left) * W / r.width;
+      const xv = f.x0 + (px - m.l) / (W - m.l - m.r) * (f.x1 - f.x0);
+      pick(stops.reduce((a, b) => Math.abs(b.x - xv) < Math.abs(a.x - xv) ? b : a), ev.target.getAttribute("data-series"));
+    });
+  }
   box.replaceChildren(svg, tip);
 }
 
@@ -298,6 +314,9 @@ function drawTimeline(box, q, opts) {
   if (!ys.length) { box.replaceChildren(h("p", { class: "empty" }, "No observations or forecasts in this window.")); return; }
   const f = frame(box, q, opts.size, x0, x1, ys), { svg, X, Y } = f;
   svg.setAttribute("aria-label", `${q.short}: historical outcomes and model forecasts. Human survey medians appear at surveyed horizons. Open the forecast details for values and respondent counts.`);
+  // A chart whose dates can be picked (opts.onPick) shades the one picked (opts.picked).
+  if (opts.picked && horizons.some(z => z.id === opts.picked))
+    svg.append(s("rect", { class: "picked", x: X(+opts.picked) - 10, y: f.m.t, width: 20, height: f.H - f.m.t - f.m.b, rx: 4 }));
   const step = [1, 2, 5, 10, 20, 50].find(n => (x1 - x0) / n <= (f.W - f.m.l - f.m.r) / 40) || 100;
   for (let yr = Math.ceil(x0 / step) * step; yr <= x1; yr += step) f.tick(yr, yr);
   const band = opts.split ? [] : ahead.filter(z => val(q, z.id, "unconditional", "p10") != null && val(q, z.id, "unconditional", "p90") != null);
@@ -335,7 +354,7 @@ function drawTimeline(box, q, opts) {
     for (const p of pts) f.dot(p[0], p[1], sc);
     ends.push({ sc, y: Y(pts[pts.length - 1][1]), x: X(pts[pts.length - 1][0]), v: pts[pts.length - 1][1] });
   }
-  endLabels(f, q, ends);
+  endLabels(f, q, ends, opts.endValues !== false);
   // The stops: a data point, or a date asked about (its outcome's point, once there is one).
   const byDate = new Map(hist.map(p => [p[0], { x: p[0], hist: p }]));
   for (const hz of horizons) {
@@ -359,7 +378,7 @@ function drawTimeline(box, q, opts) {
         return v != null && scoreable(sc.id) ? `(${missText(q, v - a)})` : "";
       }),
       z.asked && tipRow("Forecast made", z.asked)];
-  });
+  }, null, opts.onPick && ((st, series) => { if (st.hz) opts.onPick(st.hz.id, series); }));
   if (opts.previousScale) zoomTimeline(box, f, opts.previousScale);
 }
 

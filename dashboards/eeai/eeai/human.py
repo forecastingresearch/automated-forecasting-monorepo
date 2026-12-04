@@ -19,12 +19,11 @@ ALIASES = {"whitecollar": "jobs_business_analytical", "bluecollar": "jobs_skille
 
 
 def display_cells():
-    """The original survey cells and the precision shown in the forecast charts and details."""
+    """The original survey cells and the precision shown in the forecast charts and details.
+    The cells are the survey's own questions (survey_questions), as the experts answered them."""
     cells = {}
-    for q in survey.load()["questions"]:
+    for q in survey.load()["survey_questions"]:
         for horizon in q["horizons"]:
-            if horizon["added"]:
-                continue
             for condition in ("unconditional", "slow", "moderate", "rapid"):
                 stats = ("p10", "p50", "p90") if q["uncertainty"] and condition in ("unconditional", "rapid") else ("p50",)
                 for stat in stats:
