@@ -28,19 +28,36 @@
 //                      submit_forecast is offered and the model is asked for it
 //                      in words, for up to two more turns; then no tools. Also
 //                      turns a reply in prose into a nudge to research or submit
-//   flat_context       true or {carry?: [cell fields], compact_at?: tokens}: for a
-//                      call that delivers more than a context holds (EEAI's
-//                      economy model, 2026-12-03). Once a turn is over, the
-//                      arguments of its submit_cells calls become {forecasts:
-//                      []} in the conversation (each result says so, and what
-//                      was received; the cells are on disk); and compaction is ours, without a model
-//                      call: the prompt again (prompt.txt) and a ledger of what
-//                      is received and missing, plus the `carry` fields of the
-//                      received cells (a rationale, say). It runs when the
-//                      provider's own token counts near the window (or pass
+//   flat_context       true or {carry?: [cell fields], carry_chars?: characters,
+//                      compact_at?: tokens}: for a call that delivers more than
+//                      a context holds (EEAI's economy model, 2026-12-03). Once
+//                      a turn is over, each cell of its submit_cells calls is
+//                      cut down in the conversation to its key fields, its
+//                      `carry` fields (a rationale, say) and whatever else the
+//                      cell schema requires, so the call stays within the
+//                      tool's schema (each result says so, and what was
+//                      received; the cells are on disk, whole). Never to
+//                      {forecasts: []}: a model that reads its own deliveries
+//                      as empty calls starts to make them (2026-12-04, 54 of
+//                      70). A call that delivers nothing (no cells, or cells
+//                      with their key fields only) is refused, and
+//                      STRIKE_LIMIT of them in a row, or a reply the provider
+//                      refused, replace the conversation with the ledger
+//                      (below) and go on, while cells keep arriving and at
+//                      most RESET_LIMIT times each; after that the call
+//                      stops. A reply in prose is answered with what is still
+//                      missing, not with a request for the final answer.
+//                      Compaction is ours, without a model call: the prompt
+//                      again (prompt.txt) and a ledger of what is received and
+//                      missing, plus the `carry` fields of the received cells,
+//                      `carry_chars` characters of them per field (default
+//                      CARRY_CHARS; past that the longest are shortened to one
+//                      length, none is dropped). It runs when the provider's
+//                      own token counts near the window (or pass
 //                      `compact_at`), and whenever pi compacts on its own
 //                      account, so pi's summary call, which can fail, is never
-//                      made
+//                      made. flat.json counts the refused calls, the refused
+//                      replies and the resets
 //   debrief            {tool: {name, description, parameters}, prompt, retries,
 //                      validator?: {file, function, kwargs}}: after the final
 //                      answer, one more user turn offering only the debrief
@@ -81,8 +98,29 @@ const withholdFinal = !!spec.withhold_final;
 const warnMissing = spec.warn_missing_keys !== false;
 const maxTurns: number = spec.max_turns || 0;
 const debrief = spec.debrief || null;
-const flat: { carry?: string[]; compact_at?: number } | null =
+const flat: { carry?: string[]; carry_chars?: number; compact_at?: number } | null =
   spec.flat_context ? (typeof spec.flat_context === "object" ? spec.flat_context : {}) : null;
+const carry: string[] = Array.isArray(flat?.carry) ? flat!.carry! : [];
+// flat_context: the ledger's room for each carried field, in characters, and
+// for any one cell's text within it.
+const CARRY_CHARS = 60000;
+const CARRY_ITEM_CHARS = 2000;
+const carryChars = Number(flat?.carry_chars) > 0 ? Math.floor(Number(flat!.carry_chars)) : CARRY_CHARS;
+// flat_context: submit_cells calls in a row that may deliver nothing before the
+// conversation is replaced by the ledger; and how many times that, or the reset
+// after a refused reply, is tried in one call (each needs cells received since
+// the one before: a reset that changed nothing is not made twice).
+const STRIKE_LIMIT = 3;
+const RESET_LIMIT = 3;
+// A reply the provider's safety system refused or cut off, as pi 0.99.2 hands
+// it on: stopReason "error", the provider's own stop reason kept in
+// rawStopReason (Anthropic "refusal" and "sensitive", OpenAI "content_filter",
+// Gemini "SAFETY" and its kin), and for Anthropic the refusal's explanation as
+// the error message. harness.py (is_refusal) reads the trace the same way.
+const REFUSAL_STOPS = new Set(["refusal", "sensitive", "content_filter", "safety", "prohibited_content", "blocklist", "spii", "recitation"]);
+const REFUSAL_TEXT = /the model refused to complete|finish_reason: content_filter|stopped with: (sensitive|safety|prohibited_content|blocklist|spii|recitation)\b/i;
+const isRefusal = (m: any) => m?.stopReason === "error" &&
+  (REFUSAL_STOPS.has(String(m.rawStopReason || "").toLowerCase().split(".").pop()!) || REFUSAL_TEXT.test(m.errorMessage || ""));
 // Replies in a row that may fail (a provider error pi's own retries did not
 // outlast) or be cut off at the output limit before the call is given up: each is answered with a nudge, and without
 // a bound a full context is nudged to the turn limit (441 times, 2026-12-03).
@@ -140,11 +178,32 @@ function say(text: string) {
   return { type: "custom_message" as const, customType: "forecaster", content: text, display: true };
 }
 
-// flat_context: said in the result of every submit_cells call, whose arguments
-// become {forecasts: []} once its turn is over. The note is in the result, not
-// in the arguments: those stay within the tool's schema, which a provider may
-// hold the conversation's earlier calls to (Gemini).
-const EMPTIED = "The harness now empties this call's `forecasts` in the conversation to save room; what was accepted is saved on disk and need not be sent again.";
+// flat_context: what is left of a delivered cell in the conversation. Its key
+// fields, the carried ones, and whatever else the tool's schema requires of a
+// cell: what stands there is then still a call the schema allows, which a
+// provider may hold the conversation's earlier calls to (Gemini). A dashboard
+// whose cells are to shrink requires only their key fields (EEAI).
+const cellRequired: string[] = spec.tools.submit_cells?.parameters?.properties?.forecasts?.items?.required
+  || spec.cell_schema?.required || [];
+const shownFields = [...new Set([...keyFields, ...carry, ...cellRequired])];
+const shorten = (f: any) => Object.fromEntries(Object.entries(f).filter(([k]) => shownFields.includes(k)));
+// ...and a cell that is nothing but its key: no field beyond the key fields
+// holds anything. A carried field is a value like any other: a cell may be
+// its rationale and nothing else (EEAI's {question_id, rationale}), and that is
+// also how it still reads once cut down, so sending it again changes nothing.
+const blank = (v: any) => v == null || (typeof v === "string" && !v.trim()) ||
+  (typeof v === "object" && !Object.keys(v).length);
+const bare = (f: any) => !Object.entries(f).some(([k, v]) => !keyFields.includes(k) && !blank(v));
+const ticked = (names: string[]) => names.map((k) => `\`${k}\``).join(", ");
+// Said in the result of every submit_cells call that was run: the note is in
+// the result, not in the arguments, which stay a call the model could have made.
+const CUT = `The harness now cuts this call's cells in the conversation down to ${ticked(shownFields)} to save room.`;
+const SHORTENED = `${CUT} They were sent whole, and what was accepted is saved on disk whole and need not be sent again: ` +
+  "every call you make must still carry whole cells.";
+// ...and of one that was not (pi refused its arguments, or it was cut off): nothing of it is kept.
+const EMPTIED = "The harness now empties this call's `forecasts` in the conversation to save room.";
+// ...and of one that delivered nothing, which stays as it was sent.
+const NOTHING = "Nothing was delivered by this call";
 
 // flat_context: the whole of a compaction. pi puts it where the conversation
 // was, so it carries the prompt (the first user message goes with the rest).
@@ -165,16 +224,18 @@ function ledger() {
       ? [`Research so far: ${research + researchFailed} tool call(s). Their results are no longer shown; search again for anything you need.`]
       : []),
   ];
-  for (const field of flat?.carry || []) {
-    const kept = [...received].filter(([, f]) => typeof f?.[field] === "string" && f[field].trim());
+  for (const field of carry) {
+    const kept = [...received].filter(([, f]) => typeof f?.[field] === "string" && f[field].trim())
+      .map(([k, f]) => [k, cap(String(f[field]).trim(), CARRY_ITEM_CHARS)] as [string, string]);
     if (!kept.length) continue;
-    lines.push("", `Your ${field} for what you delivered:`);
-    let room = 60000;
-    for (const [k, f] of kept) {
-      const line = `${k}: ${cap(String(f[field]).trim(), 2000)}`;
-      if ((room -= line.length) < 0) { lines.push("(the rest left out for length)"); break; }
-      lines.push(line);
-    }
+    // Every cell keeps its line. Past the room, the longest texts are cut to
+    // one length (the shorter ones stay whole): dropping the tail instead left
+    // out the groups delivered last, the ones the next cells build on.
+    const room = carryChars - kept.reduce((n, [k]) => n + k.length + 2, 0);
+    const level = fit(kept.map(([, text]) => text.length), room);
+    const cut = kept.filter(([, text]) => text.length > level).length;
+    lines.push("", `Your ${field} for what you delivered` + (cut ? ` (${cut} of ${kept.length} shortened for length)` : "") + ":");
+    for (const [k, text] of kept) lines.push(level > 0 ? `${k}: ${text.length > level ? text.slice(0, level - 1).trimEnd() + "…" : text}` : k);
   }
   lines.push("", finalDone ? "The final answer has been submitted."
     : miss.length && spec.tools.submit_cells ? "Go on delivering what is missing with submit_cells, in small pieces, then call submit_forecast once."
@@ -182,11 +243,74 @@ function ledger() {
   return lines.join("\n");
 }
 
+// The longest length to which every text can be cut for all of them to fit in
+// `room` characters: texts no longer than it stay whole.
+function fit(lengths: number[], room: number) {
+  const total = lengths.reduce((a, b) => a + b, 0);
+  if (total <= room) return Infinity;
+  let left = Math.max(0, room), n = lengths.length;
+  for (const len of [...lengths].sort((a, b) => a - b)) {
+    if (len * n > left) return Math.floor(left / n);
+    left -= len;
+    n -= 1;
+  }
+  return Infinity;
+}
+
 let finalDone = false;   // one final answer per call
 let finalWarned = false; // one chance to fix unknown/missing keys, then accepted as is
 const cells = Type.Array(Type.Unsafe<any>(spec.cell_schema));
 const paramsOf = (name: string, builtin: any) =>
   spec.tools[name]?.parameters ? Type.Unsafe<any>(spec.tools[name].parameters) : builtin;
+
+// flat_context: what the turn's end leaves of each submit_cells call that was
+// run, by tool call id (null: the call delivered nothing and stays as sent).
+const ran = new Map<string, any[] | null>();
+let strikes = 0;         // submit_cells calls in a row that delivered nothing
+let struckOut = false;   // ...STRIKE_LIMIT of them, with no reset left: the call stops at the turn's end
+let resetDue = false;    // ...or with one: the turn's end replaces the conversation with the ledger
+// Counted for the driver (flat.json), and to bound the resets: `at` is how many
+// cells were received when the last one was made.
+const stats = { empty_calls: 0, empty_call_resets: 0, refusals: 0, refusal_resets: 0 };
+const resets = { strikes: { n: 0, at: -1 }, refusals: { n: 0, at: -1 } };
+const saveStats = () => { if (flat) writeFileSync(`${OUT}/flat.json`, JSON.stringify(stats, null, 1)); };
+function mayReset(r: { n: number; at: number }) {
+  if (r.n >= RESET_LIMIT || (r.n > 0 && received.size <= r.at)) return false;
+  r.n += 1;
+  r.at = received.size;
+  return true;
+}
+
+// flat_context: a submit_cells call with nothing in it. An error, and without
+// the sentence about what is saved: answered like a delivery, it is one more
+// example of a call that "worked" (2026-12-04).
+function nothing(id: string, cells: number) {
+  ran.set(id, null);
+  stats.empty_calls += 1;
+  // Not while a reset is already due at this turn's end: the calls of one
+  // reply are answered together, and those after the third would count
+  // against a ledger the model has not read yet.
+  if (!resetDue && !struckOut) strikes += 1;
+  let then = "";
+  if (strikes >= STRIKE_LIMIT) {
+    strikes = 0;
+    if (mayReset(resets.strikes)) {
+      resetDue = true;
+      stats.empty_call_resets += 1;
+      then = ` That is ${STRIKE_LIMIT} such calls in a row: the conversation is now replaced by a note of your progress.`;
+    } else {
+      struckOut = true;
+      then = ` That is ${STRIKE_LIMIT} such calls in a row again: the call stops here.`;
+    }
+  }
+  saveStats();
+  const miss = missing();
+  return refuse({
+    error: `${NOTHING}: ` + (cells ? `its ${cells} cell(s) held only ${ticked(keyFields)} and no values` : "`forecasts` was empty") +
+      ". Earlier submit_cells calls look short in this conversation only because the harness cuts them down once they are accepted: " +
+      "each was sent with whole cells. Call submit_cells again with whole cells, every field the task asks for, for what is still missing." + then,
+    accepted: 0, received: received.size, of: allowed.size, missing: miss.length, missing_first: miss.slice(0, 20) });
+}
 
 export default function (pi: ExtensionAPI) {
   const research_tools: string[] = spec.research_tools;
@@ -228,19 +352,42 @@ export default function (pi: ExtensionAPI) {
     name: "submit_cells", label: "submit_cells",
     description: spec.tools.submit_cells.description,
     parameters: paramsOf("submit_cells", Type.Object({ forecasts: cells })),
-    async execute(_id, params: any) {
+    async execute(id, params: any) {
       if (!unlocked()) return notYet("submit_cells");
-      let n = 0;
-      for (const f of params.forecasts || []) {
-        if (f && typeof f === "object" && allowed.has(keyOf(f))) {
+      const sent: any[] = Array.isArray(params.forecasts) ? params.forecasts : [];
+      // flat_context: a cell that is only its key is not a delivery. It is what
+      // the model reads of its earlier calls, sent back (2026-12-04).
+      const empty = flat ? sent.filter((f) => f && typeof f === "object" && bare(f)) : [];
+      if (flat && empty.length === sent.length) return nothing(id, sent.length);
+      const taken: any[] = [];
+      for (const f of sent) {
+        if (f && typeof f === "object" && allowed.has(keyOf(f)) && !empty.includes(f)) {
           received.set(keyOf(f), f);
-          n += 1;
+          taken.push(f);
         }
       }
-      appendFileSync(`${OUT}/pieces.jsonl`, JSON.stringify({ t: Date.now(), accepted: n, forecasts: params.forecasts }) + "\n");
+      const n = taken.length;
+      // flat_context: what the turn's end leaves of the call. With nothing
+      // accepted (no key that was asked for), the keys it sent, and an error:
+      // never an empty call that reads as a delivery.
+      const none = !!flat && !n;
+      if (flat) {
+        ran.set(id, (n ? taken : sent.filter((f) => f && typeof f === "object")).map(shorten));
+        if (n) strikes = 0;
+      }
+      // The cells without values are not written among the pieces: the driver
+      // takes the last cell written for a key, and would take an empty one.
+      appendFileSync(`${OUT}/pieces.jsonl`, JSON.stringify({ t: Date.now(), accepted: n,
+        forecasts: empty.length ? sent.filter((f) => !empty.includes(f)) : params.forecasts,
+        ...(empty.length ? { without_values: empty.map(keyOf) } : {}) }) + "\n");
       const miss = missing();
-      const r = { accepted: n, received: received.size, of: allowed.size, missing: miss.length, missing_first: miss.slice(0, 20) };
-      return { content: [{ type: "text", text: JSON.stringify(r) + (flat ? ` ${EMPTIED}` : "") }], details: r };
+      const r = { accepted: n, received: received.size, of: allowed.size, missing: miss.length, missing_first: miss.slice(0, 20),
+        ...(empty.length ? { not_accepted_without_values: empty.map(keyOf).slice(0, 20) } : {}) };
+      if (none) {
+        return { content: [{ type: "text" as const, text: JSON.stringify({ error: "None of this call's cells was accepted: " +
+          "their keys are not among those asked for (missing_first has the next ones that are).", ...r }) + ` ${CUT}` }], details: r, isError: true };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(r) + (flat ? ` ${SHORTENED}` : "") }], details: r };
     },
   });
   const finalProps: Record<string, any> = {
@@ -256,6 +403,12 @@ export default function (pi: ExtensionAPI) {
     async execute(_id, params: any) {
       if (!unlocked()) return notYet("submit_forecast");
       if (finalDone) return refuse({ error: "submit_forecast was already called; stop here." });
+      // flat_context: the final answer's cells replace the pieces', and a cell
+      // that is only its key (what the model reads of its deliveries) would
+      // replace a delivered one with nothing. Such cells are left out.
+      const valueless = flat && Array.isArray(params.forecasts)
+        ? params.forecasts.filter((f: any) => f && typeof f === "object" && bare(f)) : [];
+      if (valueless.length) params = { ...params, forecasts: params.forecasts.filter((f: any) => !valueless.includes(f)) };
       const unknown = (params.forecasts || []).filter((f: any) => !allowed.has(keyOf(f))).map(keyOf);
       const have = new Set([...received.keys(), ...(params.forecasts || []).map(keyOf).filter((k: string) => allowed.has(k))]);
       const stillMissing = [...allowed].filter((k) => !have.has(k));
@@ -264,8 +417,10 @@ export default function (pi: ExtensionAPI) {
         return refuse({ error: "not submitted: fix and call submit_forecast again", unknown_keys: unknown, missing_keys: stillMissing });
       }
       finalDone = true;
-      writeFileSync(`${OUT}/final.json`, JSON.stringify({ t: Date.now(), research, research_failed: researchFailed, forced: forcing, answer: params }, null, 1));
-      const r = { ok: true, received: received.size, of: allowed.size, in_final: (params.forecasts || []).length };
+      writeFileSync(`${OUT}/final.json`, JSON.stringify({ t: Date.now(), research, research_failed: researchFailed, forced: forcing, answer: params,
+        ...(valueless.length ? { without_values: valueless.map(keyOf) } : {}) }, null, 1));
+      const r = { ok: true, received: received.size, of: allowed.size, in_final: (params.forecasts || []).length,
+        ...(valueless.length ? { not_accepted_without_values: valueless.map(keyOf).slice(0, 20) } : {}) };
       return { content: [{ type: "text", text: JSON.stringify(r) + (debrief ? "" : " Done: stop here.") }], details: r };
     },
   });
@@ -312,7 +467,7 @@ export default function (pi: ExtensionAPI) {
   const askFinal = "Now call submit_forecast with your final answer. Include any remaining forecast cells and required summary fields; previously accepted cells are retained.";
   // The run of replies that failed or were cut off, and how the last reply ended.
   let dead = 0;
-  let last: { stop?: string; error?: string } = {};
+  let last: { stop?: string; error?: string; refusal?: boolean } = {};
   let overflow: string | null = null;   // pi could not mend a full context
   let fatal: string | null = null;      // the call cannot go on: fatal.json says why
 
@@ -320,7 +475,8 @@ export default function (pi: ExtensionAPI) {
     if (fatal) return;
     fatal = error;
     writeFileSync(`${OUT}/fatal.json`, JSON.stringify({ t: Date.now(), error, turns, received: received.size, of: allowed.size,
-      last_stop: last.stop || null, last_error: last.error ? cap(last.error, 600) : null }, null, 1));
+      last_stop: last.stop || null, last_error: last.error ? cap(last.error, 600) : null,
+      last_refused: !!last.refusal, refusals: stats.refusals }, null, 1));
     pi.setActiveTools([]);
   }
 
@@ -332,15 +488,15 @@ export default function (pi: ExtensionAPI) {
   // A refused answer call carries the whole call back ("Received arguments:"
   // and the arguments, re-indented): for cells that doubles a payload the model
   // has to send again anyway. The reasons stay; the echo goes. Under
-  // flat_context a submit_cells call that was not run (refused, or cut off) is
-  // emptied like the others, and its result says so.
+  // flat_context a submit_cells call that was not run (refused by pi, or cut
+  // off) is emptied in the conversation, and its result says so.
   pi.on("message_end", async (event: any) => {
     const m = event.message;
     if (m?.role !== "toolResult" || !m.isError || !submitTools.includes(m.toolName)) return;
     const text = (m.content || []).map((c: any) => (c.type === "text" ? c.text : "")).join("");
     const at = text.indexOf("\n\nReceived arguments:\n");
     const echoed = text.startsWith("Validation failed") && at >= 0;
-    const emptied = !!flat && m.toolName === "submit_cells" && !text.includes(EMPTIED);
+    const emptied = !!flat && m.toolName === "submit_cells" && ![EMPTIED, NOTHING, CUT].some((said) => text.includes(said));
     if (!echoed && !emptied) return;
     const said = echoed
       ? `${cap(text.slice(0, at), 4000)}\n\nNothing in this call was saved. Call ${m.toolName} again with this fixed` +
@@ -349,9 +505,12 @@ export default function (pi: ExtensionAPI) {
     return { message: { ...m, content: [{ type: "text" as const, text: said + (emptied ? ` ${EMPTIED}` : "") }] } };
   });
 
-  // flat_context, at the end of a turn: its submit_cells calls are emptied (each
-  // result has said so: EMPTIED), and if the conversation is near the window, it is compacted to the
-  // ledger. The provider's token counts are the measure: once a context is
+  // flat_context, at the end of a turn: its submit_cells calls are cut down
+  // (each result has said so: SHORTENED, or EMPTIED for a call that was not
+  // run), and if the conversation is near the window, it is compacted to the
+  // ledger. One edit for each reply, made before the next request and never
+  // again: what the provider has read, and cached, is never changed under it.
+  // The provider's token counts are the measure: once a context is
   // edited pi estimates its size from characters, which reads a table of
   // numbers at a third of its tokens and reasoning at less.
   function flatten(event: any, ctx: any) {
@@ -359,10 +518,13 @@ export default function (pi: ExtensionAPI) {
     if (!flat || m?.role !== "assistant" || m.stopReason === "error" || m.stopReason === "aborted") return [];
     const out: any[] = [];
     const content = Array.isArray(m.content) ? m.content : [];
-    if (event.messageEntryId && content.some((b: any) => b.type === "toolCall" && b.name === "submit_cells")) {
+    const mine = (b: any) => b.type === "toolCall" && b.name === "submit_cells";
+    // A call that delivered nothing stays as it was sent (ran: null).
+    if (event.messageEntryId && content.some((b: any) => mine(b) && ran.get(b.id) !== null)) {
       out.push({ type: "context_edit", targetId: event.messageEntryId, replacement: { content: content.map((b: any) =>
-        b.type === "toolCall" && b.name === "submit_cells" ? { ...b, arguments: { forecasts: [] } } : b) } });
+        mine(b) && ran.get(b.id) !== null ? { ...b, arguments: { forecasts: ran.get(b.id) || [] } } : b) } });
     }
+    for (const b of content) if (mine(b)) ran.delete(b.id);
     const u = m.usage || {};
     const used = u.totalTokens || (u.input || 0) + (u.output || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0);
     const results = (event.toolResults || []).reduce((n: number, r: any) =>
@@ -418,7 +580,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("turn_end", async (event: any, ctx: any) => {
     const m = event?.message || {};
-    last = { stop: m.stopReason, error: m.errorMessage };
+    last = { stop: m.stopReason, error: m.errorMessage, refusal: isRefusal(m) };
     const errored = m.stopReason === "error" || m.stopReason === "aborted";
     // A reply the provider refused is not a turn the model took: it is bounded
     // by DEAD_LIMIT, not by max_turns.
@@ -431,11 +593,15 @@ export default function (pi: ExtensionAPI) {
     else if (!errored) { dead = 0; overflow = null; rescues = 0; }
     saveModel(ctx);
     const pre = fatal ? [] : flatten(event, ctx);
-    if (!fatal && rescueDue && !errored && event.messageEntryId && (event.toolResults || []).length) {
-      rescueDue = false;
+    // The ledger in place of the conversation, for one of two reasons: pi's own
+    // compaction failed, or (flat_context) call after call delivered nothing,
+    // which the conversation itself teaches once it holds enough of them.
+    if (!fatal && (rescueDue || resetDue) && !errored && event.messageEntryId && (event.toolResults || []).length) {
+      const reason = resetDue ? `${STRIKE_LIMIT} submit_cells calls in a row delivered nothing` : "pi's compaction failed";
+      rescueDue = resetDue = false;
       if (!pre.some((e: any) => e.type === "compaction")) {
         pre.push({ type: "compaction", summary: ledger(), firstKeptEntryId: event.messageEntryId,
-          details: { by: "fri-forecaster", reason: "pi's compaction failed", received: received.size, of: allowed.size } });
+          details: { by: "fri-forecaster", reason, received: received.size, of: allowed.size } });
       }
     }
     const reply = (r?: { entries?: any[]; continue?: boolean }) =>
@@ -464,6 +630,13 @@ export default function (pi: ExtensionAPI) {
       if (!called) return reply();
       return reply({ entries: [say(`Call ${debrief.tool.name} again with what is still missing or wrong (entries you already sent are kept), fixing: ${d.problems.join("; ").slice(0, 4000)}`)], continue: true });
     }
+    if (phase === "forecast" && !finalDone && struckOut) {
+      // flat_context: the ledger did not end the empty calls. More of them would not.
+      fail(`${STRIKE_LIMIT} submit_cells calls in a row delivered nothing (no cells, or cells without values), again after ` +
+        `the conversation was replaced by the ledger (${stats.empty_calls} such calls in all)`);
+      ctx?.abort?.();
+      return reply();
+    }
     if (phase === "forecast" && !finalDone && dead >= DEAD_LIMIT) {
       // Cut off again and again with tool calls in the reply, pi goes on by
       // itself and agent_before_settle is never asked: stop the run here.
@@ -490,6 +663,7 @@ export default function (pi: ExtensionAPI) {
     if (fatal || phase === "done") return;
     // pi's own retries are spent by now: a run that ended in an error is a strike.
     if (last.stop === "error" || last.stop === "aborted") dead += 1;
+    if (last.refusal) { stats.refusals += 1; saveStats(); }
     // Only while the answer is still owed: after it, the debrief has its own
     // bound (its attempts), and a call that delivered is not a failed one.
     if (phase === "forecast" && !finalDone) {
@@ -507,8 +681,23 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       if (dead >= DEAD_LIMIT) {
-        fail(`${dead} replies in a row failed or were cut off at the output limit` + (last.error ? `; the last error: ${cap(last.error, 300)}` : ""));
+        fail(`${dead} replies in a row failed or were cut off at the output limit` +
+          (last.refusal ? " (the last was refused by the provider)" : "") + (last.error ? `; the last error: ${cap(last.error, 300)}` : ""));
         return;
+      }
+      // flat_context: a reply the provider refused is not asked for again over
+      // the same conversation (Anthropic: reset the context, do not retry).
+      // Everything goes but the ledger; a refusal with no cells received since
+      // the last such reset is a strike like any failed reply, nudged, and
+      // DEAD_LIMIT in a row stop the call above. Not past the turn limit: there
+      // the model has been asked for its final answer, and the ledger would ask
+      // for cells with a tool that is no longer offered.
+      if (flat && last.refusal && !forcing && !(maxTurns && turns >= limit) && mayReset(resets.refusals)) {
+        stats.refusal_resets += 1;
+        saveStats();
+        rescueDue = resetDue = false;
+        return { entries: [{ type: "compaction" as const, summary: ledger(), firstKeptEntryId: null,
+          details: { by: "fri-forecaster", reason: "the provider refused the reply", received: received.size, of: allowed.size } }], continue: true };
       }
     }
     if (phase === "debrief") return { entries: [say(`Now call ${debrief.tool.name} with the debrief.`)], continue: true };
@@ -524,7 +713,14 @@ export default function (pi: ExtensionAPI) {
           ? `Go on in smaller pieces: call submit_cells with fewer cells per call (${miss} still missing), and submit_forecast once they are delivered.`
           : "Call submit_forecast with your final answer, kept short.")
       : null;
-    return { entries: [say(cut || (unlocked()
+    // flat_context: with cells still owed, a reply without a call is not the
+    // end of the delivery. Asked for the final answer here, the model wrote one
+    // that gave up 1,400 cells (2026-12-04).
+    const owed = flat && spec.tools.submit_cells && miss && unlocked()
+      ? `${miss} of ${allowed.size} cells are still missing. Go on delivering them with submit_cells, whole cells and a few per call ` +
+        "(each result lists what is missing next); call submit_forecast once, when nothing is missing."
+      : null;
+    return { entries: [say(cut || owed || (unlocked()
       ? "Now call submit_forecast with your final answer."
       : `Keep researching with the tools: submit_forecast is offered after ${minResearch} tool calls have returned (${counted()} so far)` +
         (missingCover.length ? ` and after a web_search with recent_days on each of: ${missingCover.join(", ")}` : "") + "."))], continue: true };

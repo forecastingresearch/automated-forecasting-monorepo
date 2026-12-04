@@ -136,6 +136,37 @@ class HarnessTest(unittest.TestCase):
             self.assertEqual(sorted(os.listdir(os.path.join(d, "w"))), ["attempt-1", "attempt-2", "attempt-3"])
             self.assertTrue(res["workdir"].endswith("attempt-3"))
 
+    def test_a_refused_reply_is_counted_apart_from_a_provider_error(self):
+        def reply(**message):
+            return json.dumps({"type": "message_end", "message": dict({"role": "assistant", "usage": {}}, **message)})
+        refused = [  # as pi 0.99.2 hands them on: Anthropic (the refusal's explanation is the message), OpenAI, Gemini
+            {"stopReason": "error", "rawStopReason": "refusal", "errorMessage": "This request was declined (fictional)."},
+            {"stopReason": "error", "errorMessage": "The model refused to complete the request"},
+            {"stopReason": "error", "rawStopReason": "sensitive", "errorMessage": "Provider stopped with: sensitive"},
+            {"stopReason": "error", "rawStopReason": "content_filter", "errorMessage": "Provider finish_reason: content_filter"},
+            {"stopReason": "error", "rawStopReason": "incomplete.content_filter", "errorMessage": "incomplete: content_filter"},
+            {"stopReason": "error", "rawStopReason": "SAFETY", "errorMessage": "Provider stopped with: SAFETY"},
+        ]
+        errors = [
+            {"stopReason": "error", "errorMessage": "529 {\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}"},
+            {"stopReason": "error", "errorMessage": "prompt is too long: 1000010 tokens > 1000000 maximum"},
+            {"stopReason": "error", "rawStopReason": "network_error", "errorMessage": "Provider finish_reason: network_error"},
+            {"stopReason": "error", "rawStopReason": "MALFORMED_FUNCTION_CALL",
+             "errorMessage": "Provider stopped with: MALFORMED_FUNCTION_CALL"},
+            {"stopReason": "length", "rawStopReason": "max_tokens"},
+            {"stopReason": "stop", "rawStopReason": "refusal"},      # only a reply that ended in an error
+            {"stopReason": "toolUse"},
+        ]
+        self.assertEqual([harness.is_refusal(m) for m in refused], [True] * len(refused))
+        self.assertEqual([harness.is_refusal(m) for m in errors], [False] * len(errors))
+        _, usage = harness.parse_events([reply(**errors[0]), reply(**refused[0]), reply(stopReason="toolUse")])
+        self.assertEqual((usage["refusals"], usage["refused"], usage["turns"]), (1, False, 3))
+        self.assertTrue(usage["api_error"].startswith("This request was declined"))     # still an error of the call
+        _, usage = harness.parse_events([reply(stopReason="toolUse"), reply(**refused[0]), reply(**refused[3])])
+        self.assertEqual((usage["refusals"], usage["refused"]), (2, True))
+        _, usage = harness.parse_events([reply(**errors[0]), reply(stopReason="stop")])
+        self.assertEqual((usage["refusals"], usage["refused"]), (0, False))
+
     def test_pi_is_billed_to_api_keys_only(self):
         kw = dict(system="S", prompt="P", cell_schema=SCHEMA, key_fields=["k"], allowed_keys=["a"], tool_descriptions=DESC)
         with tempfile.TemporaryDirectory() as d:

@@ -102,10 +102,11 @@ class ScriptedModel:
             delta, finish = {"role": "assistant", "content": ""}, "content_filter"
         elif isinstance(turn, str):
             delta, finish = {"role": "assistant", "content": turn}, "stop"
-        else:
-            name, args = turn
-            delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": f"call_{n}", "type": "function",
-                                                           "function": {"name": name, "arguments": json.dumps(args)}}]}
+        else:       # one call, or a list of them in one reply
+            delta = {"role": "assistant", "tool_calls": [
+                {"index": i, "id": f"call_{n}" + (f"_{i}" if i else ""), "type": "function",
+                 "function": {"name": name, "arguments": json.dumps(args)}}
+                for i, (name, args) in enumerate(turn if isinstance(turn, list) else [turn])]}
             finish = "tool_calls"
         yield dict(base, choices=[{"index": 0, "delta": delta, "finish_reason": None}])
         yield dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": cut or finish}])
@@ -367,6 +368,18 @@ def events(res, kind):
 
 
 BIG = [{"k": "a", "probability": 0.123456789}, {"k": "zzz", "probability": 0.987654321}]
+# A cell as flat_context wants it: only the key is required (EEAI's cells), so a
+# delivered cell can be cut down to it and still be one the schema allows.
+FLAT = {"type": "object", "required": ["k"],
+        "properties": {"k": {"type": "string"}, "probability": {"type": "number"}, "why": {"type": "string"}}}
+NULLABLE = dict(FLAT, properties=dict(FLAT["properties"], probability={"type": ["number", "null"]}))
+
+
+def calls(model, n):
+    """Every tool call in request n (1-based), as the provider got it."""
+    return [c for m in model.requests[n - 1]["messages"] for c in m.get("tool_calls") or []]
+
+
 # pi compacts only a conversation longer than what it keeps (20k tokens, by its
 # estimate of four characters each): two searches this long make one.
 LONG = [("web_search", {"query": f"FINDME-{i} " + "x" * 90000}) for i in (1, 2)]
@@ -380,30 +393,342 @@ class LongDeliveryTest(PiCase):
     (its summary call ran into its own output cap), and the nudge restarted the
     full context 441 times, to the 500-turn limit."""
 
-    def test_delivered_cells_leave_the_conversation(self):
+    def test_delivered_cells_are_cut_down_to_their_keys_and_carried_fields(self):
         res, model = self.run_pi([
-            ("submit_cells", {"forecasts": BIG}),                                   # 1
-            ("submit_cells", {"forecasts": [{"k": "b", "probability": 0.5}]}),      # 2
-            ("submit_forecast", {"forecasts": [], "rationale": "r"}),               # 3
+            ("submit_cells", {"forecasts": [dict(BIG[0], why="because A"), BIG[1]]}),            # 1
+            ("submit_cells", {"forecasts": [{"k": "b", "probability": 0.5}]}),                      # 2
+            ("submit_forecast", {"forecasts": [], "rationale": "r"}),                               # 3
             "done",
-        ], min_research=0, flat_context=True)
+        ], min_research=0, cell_schema=FLAT, flat_context={"carry": ["why"]})
         self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
         # the model still reads what came of the call ...
         self.assertEqual(json.loads(model.tool_result(2).split(" The harness")[0])["received"], 1)
-        # ... but from the next request on, a note stands where the cells were
+        # ... but from the next request on the cells' values are gone, and the result says what was done
         for n in (2, 3, 4):
             self.assertNotIn("0.123456789", model.sent(n))
-            self.assertIn("The harness now empties this call's `forecasts`", model.sent(n))
+            self.assertIn("The harness now cuts this call's cells in the conversation down to `k`, `why`", model.sent(n))
+            self.assertIn("every call you make must still carry whole cells", model.sent(n))
         self.assertNotIn('\\"probability\\": 0.5', model.sent(3))
-        calls = [c for m in model.requests[3]["messages"] for c in m.get("tool_calls") or []]
-        # what stands in their place is within the tool's schema: a provider may check earlier calls against it
-        self.assertEqual([json.loads(c["function"]["arguments"]) for c in calls[:2]], [{"forecasts": []}] * 2)
+        # what stands in their place: the accepted cells' keys and carried fields (zzz was not wanted), never
+        # an empty call. Read back as `{forecasts: []}`, its own deliveries taught the model to send that (2026-12-04).
+        self.assertEqual([json.loads(c["function"]["arguments"]) for c in calls(model, 4)[:2]],
+                         [{"forecasts": [{"k": "a", "why": "because A"}]}, {"forecasts": [{"k": "b"}]}])
         self.assertEqual(json.loads(model.tool_result(2).split(" The harness")[0])["accepted"], 1)
-        self.assertEqual(json.loads(calls[2]["function"]["arguments"])["rationale"], "r")   # other calls are left alone
+        self.assertEqual(json.loads(calls(model, 4)[2]["function"]["arguments"])["rationale"], "r")   # other calls are left alone
         # nothing is lost: the pieces on disk are whole
-        self.assertEqual(json.loads(open(os.path.join(res["workdir"], "pieces.jsonl")).readline())["forecasts"], BIG)
+        self.assertEqual(json.loads(open(os.path.join(res["workdir"], "pieces.jsonl")).readline())["forecasts"],
+                         [dict(BIG[0], why="because A"), BIG[1]])
         self.assertEqual({k: c["probability"] for k, c in res["cells"].items()}, {"a": 0.123456789, "b": 0.5})
         self.assertIsNone(res["fatal"])
+        self.assertEqual(res["delivery"]["cells_calls"], 2)
+        self.assertNotIn("empty_calls", res["delivery"])      # flat.json is written only when there is something to count
+
+    def test_a_reply_is_edited_once_and_never_again(self):
+        """The provider caches the conversation it has read: each request must begin with the one before it, to the
+        byte. A reply's cells are cut down before the request after it, and the turns before are never touched."""
+        res, model = self.run_pi([
+            ("web_search", {"query": "q"}),
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2, "why": "because A"}]}),
+            ("submit_cells", {"forecasts": []}),                                                    # refused: stays as sent
+            ("submit_cells", {"forecasts": [{"k": "b", "probability": 0.3}, {"k": "c"}]}),
+            ("submit_cells", {"forecasts": [{"k": "c", "probability": 0.4, "why": "because C"}]}),
+            ("submit_forecast", {"forecasts": [], "rationale": "r"}),
+            "done",
+        ], min_research=0, cell_schema=FLAT, allowed_keys=["a", "b", "c"], flat_context={"carry": ["why"]})
+        self.assertEqual(len(model.requests), 7)
+        for before, after in zip(model.requests, model.requests[1:]):
+            self.assertEqual(after["messages"][:len(before["messages"])], before["messages"])
+            self.assertEqual(len(after["messages"]), len(before["messages"]) + 2)     # the reply and its result
+        edits = [e["entry"] for e in events(res, "entry_appended") if e["entry"]["type"] == "context_edit"]
+        self.assertEqual(len(edits), 3)                        # one for each reply that delivered
+        self.assertEqual(len({e["targetId"] for e in edits}), 3)
+        self.assertEqual([json.loads(c["function"]["arguments"])["forecasts"] for c in calls(model, 7)[1:5]],
+                         [[{"k": "a", "why": "because A"}], [], [{"k": "b"}], [{"k": "c", "why": "because C"}]])
+        self.assertEqual(sorted(res["cells"]), ["a", "b", "c"])
+
+    def test_what_the_schema_requires_of_a_cell_is_kept(self):
+        """What stands in the conversation is still a call the tool's schema allows (a provider may hold earlier
+        calls to it): a schema that requires a cell's values keeps them. EEAI's requires the key alone."""
+        for params in (None, {"submit_cells": {"type": "object", "required": ["forecasts"], "properties": {
+                "forecasts": {"type": "array", "items": dict(FLAT, required=["k", "why"])}}}}):
+            with self.subTest(tool_parameters=bool(params)):
+                res, model = self.run_pi([
+                    ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2, "why": "because A"}]}),
+                    ("submit_forecast", {"forecasts": [{"k": "b", "probability": 0.3}], "rationale": "r"}),
+                    "done",
+                ], min_research=0, flat_context=True, tool_parameters=params,
+                    cell_schema=dict(SCHEMA, properties=FLAT["properties"]))        # requires k and probability
+                self.assertEqual(json.loads(calls(model, 3)[0]["function"]["arguments"]),
+                                 {"forecasts": [{"k": "a", "why": "because A"} if params else {"k": "a", "probability": 0.2}]})
+
+    def test_a_call_that_delivers_nothing_is_refused(self):
+        """2026-12-04: 54 of 70 submit_cells calls were `{forecasts: []}`, each answered like a delivery."""
+        res, model = self.run_pi([
+            ("submit_cells", {"forecasts": []}),                                                    # 1: no cells
+            ("submit_cells", {"forecasts": [{"k": "a"}, {"k": "b", "why": " ", "probability": None}]}),   # 2: keys alone
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}]}),                      # 3
+            ("submit_cells", {"forecasts": [{"k": "zzz", "probability": 0.9}]}),                    # 4: not wanted, as before
+            ("submit_forecast", {"forecasts": [{"k": "b", "probability": 0.3}], "rationale": "r"}),
+            "done",
+        ], min_research=0, cell_schema=NULLABLE, flat_context=True)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        for n, why in ((2, "`forecasts` was empty"), (3, "its 2 cell(s) held only `k` and no values")):
+            refused = json.loads(model.tool_result(n))                  # nothing after the JSON: no sentence at all
+            self.assertTrue(refused["error"].startswith("Nothing was delivered by this call: " + why), refused)
+            self.assertIn("Call submit_cells again with whole cells", refused["error"])
+            self.assertEqual((refused["accepted"], refused["received"], refused["missing"], refused["missing_first"]),
+                             (0, 0, 2, ["a", "b"]))
+            for said in ("saved on disk", "need not be sent again", "The harness now", "in a row"):
+                self.assertNotIn(said, model.tool_result(n))
+        self.assertEqual(json.loads(model.tool_result(4).split(" The harness")[0])["accepted"], 1)
+        # a call with values but no key that was asked for: an error too, and not read as a delivery either
+        unknown = json.loads(model.tool_result(5).split(" The harness")[0])
+        self.assertEqual((unknown["accepted"], unknown["missing_first"]), (0, ["b"]))
+        self.assertTrue(unknown["error"].startswith("None of this call's cells was accepted"), unknown)
+        self.assertTrue(model.tool_result(5).endswith("down to `k` to save room."), model.tool_result(5))
+        self.assertNotIn("saved on disk", model.tool_result(5))
+        # the refused calls stay as they were sent, the other is cut down to the key it sent: none reads as
+        # an empty call that worked. Nothing of the refused ones is on disk
+        self.assertEqual([json.loads(c["function"]["arguments"])["forecasts"] for c in calls(model, 5)],
+                         [[], [{"k": "a"}, {"k": "b", "why": " ", "probability": None}], [{"k": "a"}], [{"k": "zzz"}]])
+        self.assertEqual([json.loads(l)["accepted"] for l in open(os.path.join(res["workdir"], "pieces.jsonl"))], [1, 0])
+        self.assertEqual({k: c["probability"] for k, c in res["cells"].items()}, {"a": 0.2, "b": 0.3})
+        self.assertEqual((res["delivery"]["empty_calls"], res["delivery"]["empty_call_resets"]), (2, 0))
+        self.assertIsNone(res["fatal"])
+
+    def test_a_cell_without_values_never_replaces_one_with(self):
+        res, model = self.run_pi([
+            ("submit_cells", {"forecasts": [{"k": "b", "probability": 0.3, "why": "because B"}]}),  # 1
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}, {"k": "b"}]}),          # 2: one of each
+            ("submit_forecast", {"forecasts": [], "rationale": "r"}),
+            "done",
+        ], min_research=0, cell_schema=FLAT, flat_context={"carry": ["why"]})
+        mixed = json.loads(model.tool_result(3).split(" The harness")[0])
+        self.assertEqual((mixed["accepted"], mixed["received"], mixed["not_accepted_without_values"]), (1, 2, ["b"]))
+        self.assertIn("The harness now cuts this call's cells", model.tool_result(3))     # a delivery: not refused
+        self.assertEqual(json.loads(calls(model, 3)[1]["function"]["arguments"]), {"forecasts": [{"k": "a"}]})
+        pieces = [json.loads(l) for l in open(os.path.join(res["workdir"], "pieces.jsonl"))]
+        self.assertEqual((pieces[1]["forecasts"], pieces[1]["without_values"]), ([{"k": "a", "probability": 0.2}], ["b"]))
+        self.assertEqual(res["cells"]["b"], {"k": "b", "probability": 0.3, "why": "because B"})
+        self.assertNotIn("empty_calls", res["delivery"])        # and not a strike
+
+    def test_a_rationale_alone_is_a_cell(self):
+        # EEAI's rationale cells are {question_id, rationale}: a carried field is a value
+        res, model = self.run_pi([
+            ("submit_cells", {"forecasts": [{"k": "a", "why": "because A"}]}),
+            ("submit_forecast", {"forecasts": [{"k": "b", "probability": 0.3}], "rationale": "r"}),
+            "done",
+        ], min_research=0, cell_schema=FLAT, flat_context={"carry": ["why"]})
+        self.assertEqual(json.loads(model.tool_result(2).split(" The harness")[0])["accepted"], 1)
+        self.assertEqual(res["cells"]["a"], {"k": "a", "why": "because A"})
+
+    def test_the_final_answer_cannot_blank_a_delivered_cell(self):
+        """The final answer's cells replace the pieces'. Asked for "any remaining cells", a model that has read
+        its deliveries as keys may send keys."""
+        final = {"forecasts": [{"k": "a"}, {"k": "b", "probability": 0.3}], "rationale": "r"}
+        script = [("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}]}), ("submit_forecast", final), "done"]
+        res, model = self.run_pi(script, min_research=0, cell_schema=FLAT, flat_context=True)
+        said = json.loads(model.tool_result(3).split(" Done")[0])
+        self.assertEqual((said["ok"], said["in_final"], said["not_accepted_without_values"]), (True, 1, ["a"]))
+        saved = json.load(open(os.path.join(res["workdir"], "final.json")))
+        self.assertEqual((saved["answer"]["forecasts"], saved["without_values"]), ([{"k": "b", "probability": 0.3}], ["a"]))
+        self.assertEqual({k: c.get("probability") for k, c in res["cells"].items()}, {"a": 0.2, "b": 0.3})
+        # without the option the final answer is taken as sent, as before
+        res, model = self.run_pi(script, min_research=0, cell_schema=FLAT)
+        self.assertEqual(json.load(open(os.path.join(res["workdir"], "final.json")))["answer"], final)
+        self.assertEqual(res["cells"]["a"], {"k": "a"})
+
+    def test_without_the_option_an_empty_call_is_answered_as_before(self):
+        res, model = self.run_pi([
+            ("submit_cells", {"forecasts": []}),
+            ("submit_cells", {"forecasts": [{"k": "a"}]}),
+            ("submit_forecast", {"forecasts": [{"k": "a", "probability": 0.2}, {"k": "b", "probability": 0.3}],
+                                 "rationale": "r"}),
+            "done",
+        ], min_research=0, cell_schema=FLAT)
+        self.assertEqual(json.loads(model.tool_result(2)), {"accepted": 0, "received": 0, "of": 2, "missing": 2,
+                                                            "missing_first": ["a", "b"]})
+        self.assertEqual(json.loads(model.tool_result(3))["accepted"], 1)
+        self.assertEqual([json.loads(l)["forecasts"] for l in open(os.path.join(res["workdir"], "pieces.jsonl"))],
+                         [[], [{"k": "a"}]])
+        self.assertFalse(os.path.exists(os.path.join(res["workdir"], "flat.json")))
+        self.assertEqual(events(res, "entry_appended"), [])
+
+    EMPTY = ("submit_cells", {"forecasts": []})
+    KEYS = ("submit_cells", {"forecasts": [{"k": "b"}]})
+
+    def test_three_empty_calls_in_a_row_reset_the_conversation(self):
+        """The conversation teaches the empty call once it holds enough of them: the ledger takes its place."""
+        script = [
+            ("web_search", {"query": "FINDME-1"}),                                                  # 1
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2, "why": "because A"}]}),  # 2
+            self.EMPTY, self.KEYS,                                                                  # 3, 4
+            ("submit_cells", {"forecasts": [{"k": "zzz", "probability": 0.9}]}),                    # 5: not one, nor a delivery
+            self.EMPTY,                                                                             # 6: the third in a row
+            ("submit_cells", {"forecasts": [{"k": "b", "probability": 0.3}]}),                      # 7: from the ledger
+            ("submit_forecast", {"forecasts": [], "rationale": "r"}),
+            "done",
+        ]
+        res, model = self.run_pi(script, min_research=0, prompt="THE TASK", cell_schema=FLAT,
+                                 flat_context={"carry": ["why"]})
+        self.assertEqual(len(model.requests), len(script))
+        self.assertNotIn("PROGRESS (written by the harness", model.sent(6))
+        self.assertIn("That is 3 such calls in a row: the conversation is now replaced by a note of your progress",
+                      model.tool_result(7))
+        for part in ("THE TASK", "PROGRESS (written by the harness", "Received so far: 1 of 2.", "Still missing (1): b.",
+                     "a: because A"):
+            self.assertIn(part, model.sent(7))
+        self.assertNotIn("FINDME-1", model.sent(7))
+        # the system prompt, the ledger, and the turn under way (the run goes on from its result)
+        self.assertEqual([m["role"] for m in model.requests[6]["messages"]], ["system", "user", "assistant", "tool"])
+        made = [e["entry"] for e in events(res, "entry_appended") if e["entry"]["type"] == "compaction"]
+        self.assertEqual([m["details"]["reason"] for m in made], ["3 submit_cells calls in a row delivered nothing"])
+        self.assertEqual(len(calls(model, 9)), 3)             # the poisoned calls are gone but the last
+        self.assertIsNone(res["fatal"])
+        self.assertEqual({k: c["probability"] for k, c in res["cells"].items()}, {"a": 0.2, "b": 0.3})
+        self.assertEqual((res["delivery"]["empty_calls"], res["delivery"]["empty_call_resets"]), (3, 1))
+
+    def test_empty_calls_in_one_reply_get_the_reset_before_the_stop(self):
+        """Six in one reply are answered together: the last three would count against a ledger not yet read."""
+        six = {"step": [self.EMPTY] * 6, "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+               "finish": None}
+        res, model = self.run_pi([six, ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}]}),
+                                  ("submit_forecast", {"forecasts": [{"k": "b", "probability": 0.3}], "rationale": "r"}),
+                                  "done"], min_research=0, prompt="THE TASK", cell_schema=FLAT, flat_context=True)
+        self.assertIsNone(res["fatal"])
+        self.assertIn("PROGRESS (written by the harness", model.sent(2))
+        self.assertEqual(sorted(res["cells"]), ["a", "b"])
+        self.assertEqual((res["delivery"]["empty_calls"], res["delivery"]["empty_call_resets"]), (6, 1))
+
+    def test_empty_calls_again_after_the_reset_stop_the_call(self):
+        res, model = self.run_pi([("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}]})] +
+                                 [self.EMPTY, self.KEYS, self.EMPTY] * 10, min_research=0, cell_schema=FLAT,
+                                 max_turns=50, flat_context=True)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        self.assertLessEqual(len(model.requests), 1 + 6 + 1)      # three, the reset, three more: not fifty turns
+        self.assertGreaterEqual(len(model.requests), 1 + 6)
+        self.assertIn("3 submit_cells calls in a row delivered nothing", res["fatal"])
+        self.assertIn("again after the conversation was replaced by the ledger (6 such calls in all)", res["fatal"])
+        self.assertEqual(sorted(res["cells"]), ["a"])             # what was delivered before is kept
+        self.assertEqual((res["delivery"]["empty_calls"], res["delivery"]["empty_call_resets"]), (6, 1))
+        self.assertFalse(res["usage"]["refused"])
+
+    def test_a_reset_is_made_again_only_after_cells_arrived(self):
+        res, model = self.run_pi(
+            [self.EMPTY] * 3 + [("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}]})] +
+            [self.EMPTY] * 3 + [("submit_cells", {"forecasts": [{"k": "b", "probability": 0.3}]})] +
+            [self.EMPTY] * 3 + [("submit_cells", {"forecasts": [{"k": "c", "probability": 0.4}]})] +
+            [self.EMPTY] * 3 + [("submit_forecast", {"forecasts": [], "rationale": "r"}), "done"],
+            min_research=0, cell_schema=FLAT, allowed_keys=["a", "b", "c"], flat_context=True)
+        # three resets, each after a delivery; the fourth run of empty calls ends the call (RESET_LIMIT)
+        self.assertIn("3 submit_cells calls in a row delivered nothing", res["fatal"])
+        self.assertEqual(sorted(res["cells"]), ["a", "b", "c"])
+        self.assertEqual((res["delivery"]["empty_calls"], res["delivery"]["empty_call_resets"]), (12, 3))
+
+    def test_a_reply_in_prose_is_asked_for_the_missing_cells(self):
+        """2026-12-04: asked for the final answer with 1,400 cells missing, the model wrote one that gave them up."""
+        script = [
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}]}),                      # 1
+            "I will stop here.",                                                                    # 2
+            ("submit_cells", {"forecasts": [{"k": "b", "probability": 0.3}]}),                      # 3
+            "All delivered.",                                                                       # 4
+            ("submit_forecast", {"forecasts": [], "rationale": "r"}),
+            "done",
+        ]
+        res, model = self.run_pi(script, min_research=0, max_turns=50, withhold_final=True, warn_missing_keys=False,
+                                 cell_schema=FLAT, flat_context=True)
+        nudge = model.last_user(3)
+        self.assertTrue(nudge.startswith("1 of 2 cells are still missing. Go on delivering them with submit_cells"), nudge)
+        self.assertNotIn("Now call submit_forecast", nudge)
+        self.assertEqual(model.last_user(5), "Now call submit_forecast with your final answer.")   # nothing is missing
+        self.assertEqual(sorted(res["cells"]), ["a", "b"])
+        # without the option, as before
+        res, model = self.run_pi(script, min_research=0, max_turns=50, withhold_final=True, warn_missing_keys=False,
+                                 cell_schema=FLAT)
+        self.assertEqual(model.last_user(3), "Now call submit_forecast with your final answer.")
+
+    def test_a_refused_reply_resets_the_conversation(self):
+        """2026-12-04: Anthropic refused a reply mid-stream (stop_reason "refusal"); asked again over the same
+        conversation, the model gave up. Its advice for a refusal is a fresh context, not a retry."""
+        script = [
+            ("web_search", {"query": "FINDME-1"}),                                                  # 1
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2, "why": "because A"}]}),  # 2
+            REFUSAL,                                                                                # 3
+            ("submit_cells", {"forecasts": [{"k": "b", "probability": 0.3}]}),                      # 4: from the ledger
+            REFUSAL,                                                                                # 5: again, after a delivery
+            ("submit_forecast", {"forecasts": [], "rationale": "r"}),                               # 6
+            "done",
+        ]
+        for loop in ({"max_turns": 50, "withhold_final": True, "warn_missing_keys": False}, {}):
+            with self.subTest(loop=sorted(loop)):
+                res, model = self.run_pi(script, min_research=0, prompt="THE TASK", cell_schema=FLAT,
+                                         flat_context={"carry": ["why"]}, **loop)
+                self.assertEqual(len(model.requests), len(script))
+                self.assertIn("FINDME-1", model.sent(3))
+                for n, got in ((4, 1), (6, 2)):
+                    self.assertEqual([m["role"] for m in model.requests[n - 1]["messages"]], ["system", "user"])
+                    for part in ("THE TASK", "PROGRESS (written by the harness", f"Received so far: {got} of 2.",
+                                 "a: because A"):
+                        self.assertIn(part, model.sent(n))
+                    self.assertNotIn("FINDME-1", model.sent(n))
+                self.assertIn("Go on delivering what is missing with submit_cells", model.sent(4))
+                made = [e["entry"] for e in events(res, "entry_appended") if e["entry"]["type"] == "compaction"]
+                self.assertEqual([m["details"]["reason"] for m in made], ["the provider refused the reply"] * 2)
+                self.assertIsNone(res["fatal"])
+                self.assertEqual(sorted(res["cells"]), ["a", "b"])
+                # counted apart from an ordinary provider error
+                self.assertEqual((res["usage"]["refusals"], res["usage"]["refused"]), (2, False))
+                self.assertIn("content_filter", res["usage"]["api_error"])
+                self.assertEqual((res["delivery"]["refusals"], res["delivery"]["refusal_resets"]), (2, 2))
+
+    def test_refusals_after_the_reset_stop_the_call(self):
+        res, model = self.run_pi([("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}]})] + [REFUSAL] * 10,
+                                 min_research=0, max_turns=50, withhold_final=True, warn_missing_keys=False,
+                                 cell_schema=FLAT, flat_context=True)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        self.assertEqual(len(model.requests), 1 + 3)          # refused, the reset, refused, a nudge, refused: no more
+        self.assertEqual([m["role"] for m in model.requests[2]["messages"]], ["system", "user"])
+        self.assertIn("1 of 2 cells are still missing", model.last_user(4))      # the nudge, not the final answer
+        self.assertIn("3 replies in a row failed or were cut off at the output limit (the last was refused by the provider)",
+                      res["fatal"])
+        fatal = json.load(open(os.path.join(res["workdir"], "fatal.json")))
+        self.assertEqual((fatal["refusals"], fatal["last_refused"], fatal["received"]), (3, True, 1))
+        self.assertEqual((res["usage"]["refusals"], res["usage"]["refused"]), (3, True))
+        self.assertEqual((res["delivery"]["refusals"], res["delivery"]["refusal_resets"]), (3, 1))
+        self.assertEqual(sorted(res["cells"]), ["a"])
+
+    def test_a_refusal_past_the_turn_limit_is_not_a_reset(self):
+        # max_turns=2: from the first reply on only submit_forecast is offered, and the ledger would ask for
+        # cells. As without the option, a reply refused there ends the call with what was delivered.
+        res, model = self.run_pi([
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}]}),                      # 1: the limit
+            REFUSAL,                                                                                # 2
+            "never asked",
+        ], min_research=0, max_turns=2, warn_missing_keys=False, cell_schema=FLAT, flat_context=True)
+        self.assertEqual(model.tools(2), {"submit_forecast"})
+        self.assertEqual(len(model.requests), 2)
+        self.assertEqual(events(res, "compaction_end") + [e for e in events(res, "entry_appended")
+                                                          if e["entry"]["type"] == "compaction"], [])
+        self.assertEqual((res["delivery"]["refusals"], res["delivery"]["refusal_resets"]), (1, 0))
+        self.assertEqual((res["usage"]["refusals"], res["usage"]["refused"]), (1, True))
+        self.assertEqual(sorted(res["cells"]), ["a"])
+
+    def test_the_carried_fields_share_their_room_evenly(self):
+        """60,000 characters were 284 a rationale for EEAI's 211, and past them the last delivered were dropped."""
+        three = [{"k": "a", "probability": 0.1, "why": "short A"},
+                 {"k": "b", "probability": 0.2, "why": "B" * 500},
+                 {"k": "c", "probability": 0.3, "why": "C" * 500}]
+        script = [turn(("submit_cells", {"forecasts": three}), prompt_tokens=11000), "done"]
+        for chars, b, c, note in ((300, "B" * 141 + "…", "C" * 141 + "…", " (2 of 3 shortened for length)"),
+                                  (None, "B" * 500, "C" * 500, "")):
+            with self.subTest(carry_chars=chars):
+                res, model = self.run_pi(script, min_research=0, cell_schema=FLAT, allowed_keys=["a", "b", "c", "d"],
+                                         flat_context=dict({"carry": ["why"], "compact_at": 100},
+                                                           **({"carry_chars": chars} if chars else {})))
+                ledger = model.requests[1]["messages"][1]["content"][0]["text"]
+                self.assertIn(f"Your why for what you delivered{note}:\na: short A\nb: {b}\nc: {c}\n\n", ledger)
+                if chars:      # 300 characters, the keys and all: the short one whole, the long ones alike
+                    self.assertEqual(sum(map(len, ("a: short A", f"b: {b}", f"c: {c}"))), 300)
 
     def test_without_the_option_the_conversation_is_left_alone(self):
         res, model = self.run_pi([
@@ -433,8 +758,11 @@ class LongDeliveryTest(PiCase):
         self.assertNotIn("0.333", refused)
         self.assertNotIn("0.333", model.sent(3))             # and the refused call's cells are gone too
         self.assertIn("The harness now empties this call's `forecasts`", refused)
-        calls = [c for m in model.requests[2]["messages"] for c in m.get("tool_calls") or []]
-        self.assertEqual(json.loads(calls[0]["function"]["arguments"]), {"forecasts": []})
+        self.assertNotIn("saved on disk", refused)
+        # a call pi did not run is emptied: cut down to its keys it would still be past the bound
+        self.assertEqual(json.loads(calls(model, 3)[0]["function"]["arguments"]), {"forecasts": []})
+        self.assertEqual(json.loads(calls(model, 4)[1]["function"]["arguments"]),
+                         {"forecasts": [{"k": "a", "probability": 0.111}, {"k": "b", "probability": 0.222}]})
         self.assertEqual([json.loads(l)["accepted"] for l in open(os.path.join(res["workdir"], "pieces.jsonl"))], [2])
         self.assertEqual(sorted(res["cells"]), ["a", "b"])
 
@@ -460,8 +788,10 @@ class LongDeliveryTest(PiCase):
         for part in ("THE TASK", "PROGRESS (written by the harness", "Received so far: 1 of 2.",
                      "Still missing (1): b.", "a: because A", "Research so far: 1 tool call(s)"):
             self.assertIn(part, ledger)
-        # the turn that was under way is kept: its call (now a note) and its result
-        self.assertIn("The harness now empties this call's `forecasts`", ledger)
+        # the turn that was under way is kept: its call (cut down) and its result
+        self.assertIn("The harness now cuts this call's cells", ledger)
+        self.assertEqual(json.loads(calls(model, 3)[0]["function"]["arguments"]),
+                         {"forecasts": [{"k": "a", "probability": 0.2, "why": "because A"}]})   # SCHEMA requires probability
         self.assertEqual(json.loads(model.tool_result(3).split(" The harness")[0])["missing_first"], ["b"])
         made = [e["entry"] for e in events(res, "entry_appended") if e["entry"]["type"] == "compaction"]
         self.assertEqual(len(made), 1)
@@ -600,6 +930,10 @@ class LongDeliveryTest(PiCase):
         self.assertEqual(len(model.requests), 4)          # three refusals, two nudges between them
         self.assertIn("3 replies in a row failed or were cut off", res["fatal"])
         self.assertEqual(json.load(open(os.path.join(res["workdir"], "fatal.json")))["turns"], 1)
+        # without flat_context a refusal is nudged as before, and counted for what it is
+        self.assertEqual([len(r["messages"]) for r in model.requests], [2, 4, 5, 6])     # nothing was removed
+        self.assertEqual((res["usage"]["refusals"], res["usage"]["refused"]), (3, True))
+        self.assertFalse(os.path.exists(os.path.join(res["workdir"], "flat.json")))
 
     def test_calls_cut_off_in_a_row_stop_the_call(self):
         # Cut off inside a tool call, pi answers the call itself ("was not executed") and goes on: no nudge is asked for.
@@ -655,6 +989,8 @@ class LongDeliveryTest(PiCase):
         self.assertEqual(len(model.requests), 1 + 3 * 4)      # three runs of pi's four attempts: no more
         self.assertIn("3 replies in a row failed or were cut off", res["fatal"])
         self.assertIn("529", res["fatal"])
+        self.assertEqual((res["usage"]["refusals"], res["usage"]["refused"]), (0, False))   # an error, not a refusal
+        self.assertNotIn("refused by the provider", res["fatal"])
         self.assertEqual(sorted(res["cells"]), ["a"])         # what was delivered before is kept
 
     def test_failed_replies_after_the_answer_are_not_a_failed_call(self):
