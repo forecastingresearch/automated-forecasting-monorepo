@@ -63,7 +63,7 @@ runner turns them on to match its own instrument. `harness.run(..., **options)`:
 | `warn_missing_keys=False` | the final answer is accepted as sent, with no warning about missing cells |
 | `max_turns=N` | from turn N only `submit_forecast` is offered and asked for, for up to two more turns; a reply in prose gets a nudge |
 | `debrief={...}` | after the answer, one more turn for a structured debrief, validated, with retries, saved to `debrief.json` |
-| `flat_context=True` or `{carry, compact_at}` | for a call that delivers more than a context holds: once a turn is over, its `submit_cells` calls are emptied in the conversation to `{forecasts: []}`, still within the tool's schema; each call's result says so and what was received (the cells are on disk), and compaction is the harness's own, with no model call: the prompt again, a ledger of what is received and missing, and the `carry` fields of the received cells |
+| `flat_context=True` or `{carry, carry_chars, compact_at}` | for a call that delivers more than a context holds: once a turn is over, each cell of its `submit_cells` calls is cut down in the conversation to its key fields, its `carry` fields (a rationale, say) and whatever else the cell schema requires, so the call is still one the tool's schema allows; each call's result says so and what was received (the cells are on disk, whole). Compaction is the harness's own, with no model call: the prompt again, a ledger of what is received and missing, and the `carry` fields of the received cells. More under [Long deliveries](#long-deliveries-flat_context) |
 | `tool_parameters={...}` | replace a tool's parameter schema, e.g. to require a `cause` on `web_search`, or to bound a `submit_cells` call with `maxItems` (a refused call is answered with the reasons, without pi's echo of its arguments) |
 
 Whatever the options, a context pi cannot compact is compacted by the harness:
@@ -78,6 +78,58 @@ and only while the answer is still owed. The result's `fatal` (and
 `usage["fatal"]`, and `fatal.json`) says why; the cells delivered before it
 are kept. A reply that ends in a provider error does not count toward
 `max_turns`.
+
+### Long deliveries (`flat_context`)
+
+`flat_context` is for one call that delivers more cells than a context holds
+(EEAI's economy model: 1,682). What it does, beyond the table's row:
+
+- **A delivered call keeps its keys.** At the end of a turn each accepted cell
+  is cut down to its key fields, the `carry` fields and anything else the cell
+  schema lists as `required`; cells that were not accepted are dropped from it.
+  Give the cells a schema that requires only their key fields (EEAI's does), or
+  the required values stay in the conversation too. The edit is made once per
+  reply, before the next request, and earlier turns are never touched, so a
+  provider's prompt cache stays valid. A call pi did not run (past the schema's
+  `maxItems`, or cut off) is emptied to `{forecasts: []}`, and its result says
+  so. Delivered calls are never emptied: a model that reads its own deliveries
+  as `{forecasts: []}` starts sending that (2026-12-04, 54 of 70 calls). A call
+  whose cells all have keys that were not asked for is an error, cut down to
+  the keys it sent.
+- **A call that delivers nothing is refused.** No cells, or only cells with
+  nothing but their key fields: the result is an error that says so, without
+  the sentence about what is saved, and the call stays in the conversation as
+  sent. A cell without values in a call that has others, or in the final
+  answer, is left out (`not_accepted_without_values`) and never replaces a cell
+  already received. A carried field counts as a value: a cell may be its
+  rationale alone. Three such calls in a row replace the conversation with the
+  ledger and the call goes on; three more, with no cell received since, stop
+  it (`fatal`).
+- **A reply the provider refused resets the conversation.** Anthropic's
+  `stop_reason: "refusal"` (which pi reports as an error carrying the refusal's
+  explanation), OpenAI's `content_filter`, Gemini's `SAFETY`: the conversation
+  is replaced by the ledger and the call goes on, the fresh context Anthropic
+  recommends over a retry. A refusal with no cell received since the last such
+  reset, or past the turn limit, is a failed reply like any other (nudged under
+  `max_turns`), and three in a row stop the call. Either kind of reset is made
+  at most three times in a call.
+- **A reply in prose is asked for the missing cells** (under `max_turns`): "N
+  of M cells are still missing. Go on delivering them with submit_cells", and
+  for `submit_forecast` only when nothing is missing.
+- **`carry_chars`** is the ledger's room for each carried field, in characters
+  (default 60,000; a cell's text is cut at 2,000 first). Past it every cell
+  still gets its line: the longest texts are shortened to one common length and
+  the short ones stay whole. Size it to the delivery, e.g. `{"carry":
+  ["rationale"], "carry_chars": 240000}` for 211 rationales of about 1,100
+  characters.
+
+`usage["refusals"]` counts the replies a provider refused and `usage["refused"]`
+says whether the call's last reply was one, for any caller (`harness.is_refusal`);
+`usage["api_error"]` still carries the message. Under `flat_context` the
+result's `delivery` also has `empty_calls`, `empty_call_resets`, `refusals` (the
+refused replies that ended a run of pi's, each answered by a reset or a nudge)
+and `refusal_resets` once any of them is counted (`flat.json`), and `fatal.json`
+has `refusals` and `last_refused`.
 
 `usage["model_limits"]` is the model as pi resolved it (context window, output
 limit, reasoning). pi 0.99.2 knows the panel's models up to Fable 5.1, GPT-6.1

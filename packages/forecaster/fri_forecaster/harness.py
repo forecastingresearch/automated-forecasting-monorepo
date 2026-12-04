@@ -15,6 +15,7 @@ Nothing here knows about any one caller's questions or rows.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -70,6 +71,26 @@ def auth_error(usage):
     """Did the call end because the provider refused the API key?"""
     e = (usage.get("api_error") or "").lower()
     return e.startswith("401") or any(s in e for s in AUTH_ERRORS)
+
+
+# A reply the provider's safety system refused or cut off is not an ordinary
+# provider error: no wait mends it, and Anthropic's advice is a changed prompt
+# or a fresh context, not the same request again. pi 0.99.2 hands it on as
+# stopReason "error" with the provider's own stop reason in rawStopReason
+# (Anthropic "refusal" and "sensitive", OpenAI "content_filter", Gemini "SAFETY"
+# and its kin); pi_tools.ts (isRefusal) reads it the same way.
+REFUSAL_STOPS = {"refusal", "sensitive", "content_filter", "safety", "prohibited_content", "blocklist", "spii",
+                 "recitation"}
+REFUSAL_TEXT = re.compile(r"the model refused to complete|finish_reason: content_filter|"
+                          r"stopped with: (sensitive|safety|prohibited_content|blocklist|spii|recitation)\b", re.I)
+
+
+def is_refusal(message):
+    """Is this assistant message (pi's, from the trace) a reply the provider refused?"""
+    if message.get("stopReason") != "error":
+        return False
+    raw = str(message.get("rawStopReason") or "").lower().rpartition(".")[2]
+    return raw in REFUSAL_STOPS or bool(REFUSAL_TEXT.search(message.get("errorMessage") or ""))
 
 
 def key_of(cell, key_fields):
@@ -152,10 +173,13 @@ def new_attempt_dir(workdir):
 def parse_events(lines):
     """pi's JSON event stream -> (evidence, usage). usage has turns, tokens, cost.
     pi (0.99) puts a tool's args on tool_execution_start and its result on
-    tool_execution_end: they are joined by toolCallId."""
+    tool_execution_end: they are joined by toolCallId. A reply the provider
+    refused (is_refusal) is an api_error like any failed reply, and is counted
+    apart: `refusals`, and `refused` when the last reply of the call was one."""
     args_by_id = {}
     evidence, turns = [], 0
-    usage = {"turns": 0, "input_tokens": 0, "output_tokens": 0, "cached_tokens": 0, "cost_usd": 0.0, "api_error": None}
+    usage = {"turns": 0, "input_tokens": 0, "output_tokens": 0, "cached_tokens": 0, "cost_usd": 0.0, "api_error": None,
+             "refusals": 0, "refused": False}
     for line in lines:
         if not line.strip():
             continue
@@ -182,6 +206,8 @@ def parse_events(lines):
             usage["cost_usd"] = round(usage["cost_usd"] + float(((u.get("cost") or {}).get("total")) or 0), 6)
             if e["message"].get("stopReason") == "error":
                 usage["api_error"] = (e["message"].get("errorMessage") or "error")[:300]
+            usage["refused"] = is_refusal(e["message"])
+            usage["refusals"] += usage["refused"]
     usage["turns"] = turns
     usage["research_ok"] = sum(1 for ev in evidence if not ev["error"])
     usage["research_failed"] = sum(1 for ev in evidence if ev["error"])
@@ -240,8 +266,8 @@ def run(*, model, system, prompt, workdir, cell_schema, key_fields, allowed_keys
         retries=0, **loop):
     """One pi call, in a fresh workdir/attempt-N (returned as "workdir").
     Writes spec.json, prompt.txt, system.txt, events.jsonl, stderr.txt there
-    (and pi_tools.ts writes pieces.jsonl, final.json, debrief.json, and
-    fatal.json when it stops a call that cannot go on: a full context that
+    (and pi_tools.ts writes pieces.jsonl, final.json, debrief.json, flat.json
+    under flat_context, and fatal.json when it stops a call that cannot go on: a full context that
     compaction did not mend, or reply after reply failing; "fatal" is its
     error, also in usage, and the cells delivered before it are kept). pi's
     environment is pi_env's: billed to API keys only. A call that ends in a
@@ -286,6 +312,10 @@ def _call(*, model, system, prompt, workdir, cell_schema, key_fields, allowed_ke
     usage["harness"] = "pi"
     usage["seconds"] = round(secs)
     cells, answer, delivery = collect(workdir, key_fields, allowed_keys)
+    # flat_context (pi_tools.ts writes flat.json): the submit_cells calls that
+    # delivered nothing, the replies the provider refused, and the times the
+    # conversation was replaced by the ledger on account of either.
+    delivery.update(read_json(os.path.join(workdir, "flat.json")) or {})
     final = read_json(os.path.join(workdir, "final.json")) or {}
     fatal = (read_json(os.path.join(workdir, "fatal.json")) or {}).get("error")
     usage["fatal"] = fatal
