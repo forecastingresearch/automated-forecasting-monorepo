@@ -53,12 +53,14 @@ class TestDownloads(unittest.TestCase):
 
     def test_rationale_lines_reject_a_missing_call_id_and_rows_that_disagree(self):
         row = {"call_id": "c1", "rationale": "a", "key_sources": ["s"]}
-        self.assertEqual(len(list(export._rationale_lines([row, dict(row)]))), 1)
-        for bad in ([row, dict(row, rationale="b")],
-                    [row, dict(row, key_sources=["t"])],
-                    [dict(row, call_id="")]):
-            with self.assertRaises(ValueError):
-                list(export._rationale_lines(bad))
+        self.assertEqual(len(list(export._rationale_lines([row, dict(row, question_id="q2")]))), 1)
+        for field, changes in (("rationale", {"rationale": "b"}), ("sources", {"key_sources": ["t"]}),
+                               ("search_hits", {"search_hits": 0}), ("panel_snapshot", {"panel": {"snapshot": "p"}})):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, f"call c1: rows disagree on {field}"):
+                list(export._rationale_lines([row, dict(row, **changes)]))
+        for bad in ({}, {"call_id": ""}):
+            with self.subTest(row=bad), self.assertRaisesRegex(ValueError, "without call_id"):
+                list(export._rationale_lines([bad]))
 
     def test_bundle_carries_the_csvs_the_raw_logs_the_questions_and_a_readme(self):
         import zipfile

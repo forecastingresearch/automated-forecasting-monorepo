@@ -185,8 +185,7 @@ RATIONALE_COLUMNS = ["elicited_at", "run_id", "protocol", "experiment", "model",
 
 
 def _rationale_lines(rows):
-    # Each row of a call has the same rationale and sources. Keep the first row
-    # of each call. Stop if a row has no call_id or if the rows of a call disagree.
+    """Yield one line per call. Its exported fields must agree across all rows."""
     kept = {}
     for r in rows:
         call_id = r.get("call_id")
@@ -194,12 +193,7 @@ def _rationale_lines(rows):
             raise ValueError(f"rationale row without call_id (run {r.get('run_id')})")
         rationale = r.get("rationale") or ""
         sources = " | ".join(s for s in (r.get("key_sources") or []) if isinstance(s, str))
-        if call_id in kept:
-            if kept[call_id] != (rationale, sources):
-                raise ValueError(f"call {call_id}: rows disagree on rationale or sources")
-            continue
-        kept[call_id] = (rationale, sources)
-        yield {
+        line = {
             "elicited_at": r.get("elicited_at", ""),
             "run_id": r.get("run_id", ""),
             "protocol": r.get("protocol", ""),
@@ -218,6 +212,12 @@ def _rationale_lines(rows):
             "sources": sources,
             "panel_set": _panel(r)[0], "panel_snapshot": _panel(r)[1],
         }
+        if call_id not in kept:
+            kept[call_id] = line
+            yield line
+        elif line != kept[call_id]:
+            fields = ", ".join(key for key in line if line[key] != kept[call_id][key])
+            raise ValueError(f"call {call_id}: rows disagree on {fields}")
 
 
 def _debrief_group(key):
