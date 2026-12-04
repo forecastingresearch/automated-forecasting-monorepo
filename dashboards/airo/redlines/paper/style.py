@@ -1,6 +1,7 @@
 """Paper figure style: sizes, fonts, and the dashboard's palette in hex.
 
-The dashboard sets its colours as oklch() CSS variables (web/demo/00-head.html);
+The dashboard sets its colours as CSS variables (web/src/page.css and the shared
+packages/dashboard-ui/src/theme.css);
 the hex values here are those variables converted to sRGB, so a series is the
 same colour on the page and in the paper. Model colours come from
 redlines.registry via each blob (never retyped here).
@@ -21,7 +22,7 @@ from __future__ import annotations
 COL_W = 3.3
 FULL_W = 6.5
 
-# web/demo/00-head.html CSS variables -> sRGB hex.
+# The page's CSS variables -> sRGB hex.
 INK = "#212730"          # --ink
 INK_SOFT = "#575e69"     # --ink-soft
 INK_FAINT = "#81868f"    # --ink-faint

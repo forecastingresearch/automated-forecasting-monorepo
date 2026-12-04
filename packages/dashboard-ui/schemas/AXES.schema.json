@@ -1,0 +1,1415 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "window.__AXES__",
+ "type": "object",
+ "properties": {
+  "title": {
+   "type": "string"
+  },
+  "instrumentInfo": {
+   "type": "object",
+   "properties": {
+    "version": {
+     "type": "string"
+    },
+    "available": {
+     "type": "boolean"
+    },
+    "runDate": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "countingWindows": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "start": {
+         "type": "string"
+        },
+        "end": {
+         "type": "string"
+        },
+        "timezone": {
+         "type": "string"
+        },
+        "harm_years": {
+         "type": "number"
+        }
+       },
+       "required": [
+        "start",
+        "end",
+        "timezone",
+        "harm_years"
+       ]
+      }
+     }
+    }
+   },
+   "required": [
+    "version",
+    "available",
+    "runDate",
+    "countingWindows"
+   ]
+  },
+  "generatedAt": {
+   "anyOf": [
+    {
+     "type": "string"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "day": {
+   "anyOf": [
+    {
+     "type": "string"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "protocol": {
+   "type": "string"
+  },
+  "instrument": {
+   "type": "object",
+   "properties": {
+    "set": {
+     "type": "string"
+    },
+    "log": {
+     "type": "string"
+    },
+    "slug": {
+     "type": "string"
+    },
+    "title": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "set",
+    "log",
+    "slug",
+    "title"
+   ]
+  },
+  "conditioning": {
+   "type": "object",
+   "properties": {
+    "instruction": {
+     "type": "string"
+    },
+    "unconditional_forecast": {
+     "type": "string"
+    },
+    "definitions": {
+     "type": "string"
+    },
+    "horizon": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "instruction",
+    "unconditional_forecast",
+    "definitions",
+    "horizon"
+   ]
+  },
+  "leap": {
+   "type": "object",
+   "properties": {
+    "file": {
+     "type": "string"
+    },
+    "pulled": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "file",
+    "pulled"
+   ]
+  },
+  "horizons": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "defaultHorizon": {
+   "type": "string"
+  },
+  "defaultQuestion": {
+   "type": "string"
+  },
+  "defaultAxis": {
+   "type": "string"
+  },
+  "questions": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "short": {
+      "type": "string"
+     },
+     "heading": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "group": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "groupKey": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "severity": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "railLabel": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "color": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "valueKind": {
+      "type": "string"
+     },
+     "horizons": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    },
+    "required": [
+     "id",
+     "short",
+     "heading",
+     "group",
+     "groupKey",
+     "severity",
+     "railLabel",
+     "color",
+     "valueKind",
+     "horizons"
+    ]
+   }
+  },
+  "models": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "label": {
+      "type": "string"
+     },
+     "color": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "label",
+     "color"
+    ]
+   }
+  },
+  "axes": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "key": {
+      "type": "string"
+     },
+     "label": {
+      "type": "string"
+     },
+     "short": {
+      "type": "string"
+     },
+     "phrase": {
+      "type": "string"
+     },
+     "heading": {
+      "type": "string"
+     },
+     "kind": {
+      "type": "string"
+     },
+     "scale": {
+      "type": "string"
+     },
+     "fmt": {
+      "type": "string"
+     },
+     "xTitle": {
+      "type": "string"
+     },
+     "unit": {
+      "type": "string"
+     },
+     "targetDate": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "levels": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "id": {
+         "type": "string"
+        },
+        "value": {
+         "type": "number"
+        },
+        "unit": {
+         "type": "string"
+        },
+        "label": {
+         "type": "string"
+        },
+        "from": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "id",
+        "value",
+        "unit",
+        "label",
+        "from"
+       ]
+      }
+     },
+     "reference": {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "type": "string"
+       },
+       "wave": {
+        "type": "string"
+       },
+       "question": {
+        "type": "string"
+       },
+       "fielded": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "percentiles": {
+        "type": "array",
+        "items": {
+         "type": "number"
+        }
+       },
+       "panels": {
+        "type": "object",
+        "properties": {
+         "expert": {
+          "type": "object",
+          "properties": {
+           "n": {
+            "type": "number"
+           },
+           "p10": {
+            "type": "number"
+           },
+           "p50": {
+            "type": "number"
+           },
+           "p90": {
+            "type": "number"
+           },
+           "p5": {
+            "type": "number"
+           },
+           "p25": {
+            "type": "number"
+           },
+           "p75": {
+            "type": "number"
+           },
+           "p95": {
+            "type": "number"
+           }
+          },
+          "required": [
+           "n",
+           "p50"
+          ]
+         },
+         "public": {
+          "type": "object",
+          "properties": {
+           "n": {
+            "type": "number"
+           },
+           "p10": {
+            "type": "number"
+           },
+           "p50": {
+            "type": "number"
+           },
+           "p90": {
+            "type": "number"
+           },
+           "p5": {
+            "type": "number"
+           },
+           "p25": {
+            "type": "number"
+           },
+           "p75": {
+            "type": "number"
+           },
+           "p95": {
+            "type": "number"
+           }
+          },
+          "required": [
+           "n",
+           "p50"
+          ]
+         },
+         "superforecaster": {
+          "type": "object",
+          "properties": {
+           "n": {
+            "type": "number"
+           },
+           "p10": {
+            "type": "number"
+           },
+           "p50": {
+            "type": "number"
+           },
+           "p90": {
+            "type": "number"
+           },
+           "p5": {
+            "type": "number"
+           },
+           "p25": {
+            "type": "number"
+           },
+           "p75": {
+            "type": "number"
+           },
+           "p95": {
+            "type": "number"
+           }
+          },
+          "required": [
+           "n",
+           "p50"
+          ]
+         }
+        },
+        "required": [
+         "expert",
+         "public",
+         "superforecaster"
+        ]
+       },
+       "shown": {
+        "type": "string"
+       },
+       "pBefore2100": {
+        "type": "object",
+        "properties": {
+         "expert": {
+          "type": "number"
+         },
+         "public": {
+          "type": "number"
+         },
+         "superforecaster": {
+          "type": "number"
+         }
+        },
+        "required": [
+         "expert",
+         "public",
+         "superforecaster"
+        ]
+       },
+       "source": {
+        "type": "string"
+       },
+       "dataDate": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "url": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "at": {
+        "type": "string"
+       },
+       "p25": {
+        "type": "number"
+       },
+       "p50": {
+        "type": "number"
+       },
+       "p75": {
+        "type": "number"
+       },
+       "pace": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "kind",
+       "percentiles",
+       "shown"
+      ]
+     },
+     "leap": {
+      "anyOf": [
+       {
+        "type": "object",
+        "properties": {
+         "kind": {
+          "type": "string"
+         },
+         "wave": {
+          "type": "string"
+         },
+         "question": {
+          "type": "string"
+         },
+         "dimension": {
+          "type": "string"
+         },
+         "fielded": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "url": {
+          "type": "string"
+         },
+         "at": {
+          "type": "string"
+         },
+         "percentiles": {
+          "type": "array",
+          "items": {
+           "type": "number"
+          }
+         },
+         "panels": {
+          "type": "object",
+          "properties": {
+           "expert": {
+            "type": "object",
+            "properties": {
+             "n": {
+              "type": "number"
+             },
+             "p25": {
+              "type": "number"
+             },
+             "p50": {
+              "type": "number"
+             },
+             "p75": {
+              "type": "number"
+             }
+            },
+            "required": [
+             "n",
+             "p25",
+             "p50",
+             "p75"
+            ]
+           },
+           "public": {
+            "type": "object",
+            "properties": {
+             "n": {
+              "type": "number"
+             },
+             "p25": {
+              "type": "number"
+             },
+             "p50": {
+              "type": "number"
+             },
+             "p75": {
+              "type": "number"
+             }
+            },
+            "required": [
+             "n",
+             "p25",
+             "p50",
+             "p75"
+            ]
+           },
+           "superforecaster": {
+            "type": "object",
+            "properties": {
+             "n": {
+              "type": "number"
+             },
+             "p25": {
+              "type": "number"
+             },
+             "p50": {
+              "type": "number"
+             },
+             "p75": {
+              "type": "number"
+             }
+            },
+            "required": [
+             "n",
+             "p25",
+             "p50",
+             "p75"
+            ]
+           }
+          },
+          "required": [
+           "expert",
+           "public",
+           "superforecaster"
+          ]
+         },
+         "shown": {
+          "type": "string"
+         },
+         "scale": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "kind",
+         "wave",
+         "question",
+         "dimension",
+         "fielded",
+         "url",
+         "at",
+         "percentiles",
+         "panels",
+         "shown",
+         "scale"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "forecast": {
+      "type": "object",
+      "properties": {
+       "key": {
+        "type": "string"
+       },
+       "fields": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "percentiles": {
+        "type": "object",
+        "properties": {
+         "p10": {
+          "type": "number"
+         },
+         "p50": {
+          "type": "number"
+         },
+         "p90": {
+          "type": "number"
+         },
+         "p5": {
+          "type": "number"
+         },
+         "p25": {
+          "type": "number"
+         },
+         "p75": {
+          "type": "number"
+         },
+         "p95": {
+          "type": "number"
+         }
+        },
+        "required": [
+         "p50"
+        ]
+       },
+       "models": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "label": {
+           "type": "string"
+          },
+          "color": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "n": {
+           "type": "number"
+          },
+          "p5": {
+           "anyOf": [
+            {
+             "type": "number"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "p10": {
+           "anyOf": [
+            {
+             "type": "number"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "p25": {
+           "anyOf": [
+            {
+             "type": "number"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "p50": {
+           "anyOf": [
+            {
+             "type": "number"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "p75": {
+           "anyOf": [
+            {
+             "type": "number"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "p90": {
+           "anyOf": [
+            {
+             "type": "number"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "p95": {
+           "anyOf": [
+            {
+             "type": "number"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          }
+         },
+         "required": [
+          "label",
+          "color",
+          "n"
+         ]
+        }
+       },
+       "ensemble": {
+        "anyOf": [
+         {
+          "type": "object",
+          "properties": {
+           "p5": {
+            "anyOf": [
+             {
+              "type": "number"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "p10": {
+            "anyOf": [
+             {
+              "type": "number"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "p25": {
+            "anyOf": [
+             {
+              "type": "number"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "p50": {
+            "anyOf": [
+             {
+              "type": "number"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "p75": {
+            "anyOf": [
+             {
+              "type": "number"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "p90": {
+            "anyOf": [
+             {
+              "type": "number"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "p95": {
+            "anyOf": [
+             {
+              "type": "number"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           }
+          },
+          "required": []
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "key",
+       "fields",
+       "percentiles",
+       "models",
+       "ensemble"
+      ]
+     },
+     "elicit": {
+      "type": "object",
+      "properties": {
+       "key": {
+        "type": "string"
+       },
+       "text": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "key",
+       "text"
+      ]
+     },
+     "instruction": {
+      "type": "string"
+     },
+     "assumption": {
+      "type": "string"
+     },
+     "source": {
+      "type": "object",
+      "properties": {
+       "panel": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "wave": {
+        "type": "string"
+       },
+       "status": {
+        "type": "string"
+       },
+       "documents": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "question_group": {
+        "type": "string"
+       },
+       "question_group_id": {
+        "type": "string"
+       },
+       "unit": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "display": {
+          "type": "string"
+         },
+         "abbreviation": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "min": {
+          "type": "number"
+         },
+         "max": {
+          "type": "number"
+         }
+        },
+        "required": [
+         "name",
+         "display",
+         "abbreviation",
+         "min",
+         "max"
+        ]
+       }
+      },
+      "required": [
+       "panel",
+       "wave",
+       "status",
+       "documents"
+      ]
+     },
+     "questions": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "id": {
+         "type": "string"
+        },
+        "name": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "short": {
+         "type": "string"
+        },
+        "heading": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "group": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "groupKey": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "severity": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "railLabel": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "color": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "valueKind": {
+         "type": "string"
+        },
+        "horizons": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "byHorizon": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "object",
+          "properties": {
+           "valueKind": {
+            "type": "string"
+           },
+           "baselineMedian": {
+            "anyOf": [
+             {
+              "type": "number"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "humans": {
+            "type": "array",
+            "items": {
+             "type": "object",
+             "properties": {
+              "panel": {
+               "type": "string"
+              },
+              "group": {
+               "type": "string"
+              },
+              "date": {
+               "anyOf": [
+                {
+                 "type": "string"
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              },
+              "p": {
+               "anyOf": [
+                {
+                 "type": "number"
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              }
+             },
+             "required": [
+              "panel",
+              "group",
+              "date",
+              "p"
+             ]
+            }
+           },
+           "baselines": {
+            "type": "array",
+            "items": {
+             "type": "object",
+             "properties": {
+              "label": {
+               "type": "string"
+              },
+              "color": {
+               "anyOf": [
+                {
+                 "type": "string"
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              },
+              "p": {
+               "anyOf": [
+                {
+                 "type": "number"
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              },
+              "n": {
+               "anyOf": [
+                {
+                 "type": "number"
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              }
+             },
+             "required": [
+              "label",
+              "color",
+              "p",
+              "n"
+             ]
+            }
+           },
+           "levels": {
+            "type": "array",
+            "items": {
+             "type": "object",
+             "properties": {
+              "id": {
+               "type": "string"
+              },
+              "median": {
+               "anyOf": [
+                {
+                 "type": "number"
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              },
+              "nModels": {
+               "anyOf": [
+                {
+                 "type": "number"
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              },
+              "models": {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "label": {
+                  "type": "string"
+                 },
+                 "color": {
+                  "anyOf": [
+                   {
+                    "type": "string"
+                   },
+                   {
+                    "type": "null"
+                   }
+                  ]
+                 },
+                 "p": {
+                  "anyOf": [
+                   {
+                    "type": "number"
+                   },
+                   {
+                    "type": "null"
+                   }
+                  ]
+                 },
+                 "baseline": {
+                  "anyOf": [
+                   {
+                    "type": "number"
+                   },
+                   {
+                    "type": "null"
+                   }
+                  ]
+                 },
+                 "grounded": {
+                  "anyOf": [
+                   {
+                    "type": "boolean"
+                   },
+                   {
+                    "type": "null"
+                   }
+                  ]
+                 }
+                },
+                "required": [
+                 "label",
+                 "color",
+                 "p",
+                 "baseline",
+                 "grounded"
+                ]
+               }
+              }
+             },
+             "required": [
+              "id",
+              "median",
+              "nModels",
+              "models"
+             ]
+            }
+           }
+          },
+          "required": [
+           "valueKind",
+           "baselineMedian",
+           "humans",
+           "baselines",
+           "levels"
+          ]
+         }
+        }
+       },
+       "required": [
+        "id",
+        "short",
+        "heading",
+        "group",
+        "groupKey",
+        "severity",
+        "railLabel",
+        "color",
+        "valueKind",
+        "horizons",
+        "byHorizon"
+       ]
+      }
+     }
+    },
+    "required": [
+     "key",
+     "label",
+     "short",
+     "phrase",
+     "heading",
+     "kind",
+     "scale",
+     "fmt",
+     "xTitle",
+     "unit",
+     "targetDate",
+     "levels",
+     "reference",
+     "leap",
+     "forecast",
+     "elicit",
+     "instruction",
+     "assumption",
+     "source",
+     "questions"
+    ]
+   }
+  },
+  "notes": {
+   "type": "object",
+   "properties": {
+    "design": {
+     "type": "string"
+    },
+    "levels": {
+     "type": "string"
+    },
+    "conditioning": {
+     "type": "string"
+    },
+    "target": {
+     "type": "string"
+    },
+    "cost": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "design",
+    "levels",
+    "conditioning",
+    "target",
+    "cost"
+   ]
+  }
+ },
+ "required": [
+  "title",
+  "instrumentInfo",
+  "generatedAt",
+  "day",
+  "protocol",
+  "instrument",
+  "conditioning",
+  "leap",
+  "horizons",
+  "defaultHorizon",
+  "defaultQuestion",
+  "defaultAxis",
+  "questions",
+  "models",
+  "axes",
+  "notes"
+ ]
+}

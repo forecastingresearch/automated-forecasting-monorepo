@@ -2,7 +2,7 @@
 # Scheduled forecast run. Lives on the box that serves airo.forecastingresearch.org, fired
 # by cron at 12:00 UTC = 05:00 PT. WHAT RUNS ON WHICH DAY is each condition's
 # `cadence` (experiments/*.toml, redlines/experiments.py; 2026-10-21): the
-# published series, experiments/airo.toml, runs WEDNESDAYS AND FRIDAYS (twice
+# published series, experiments/airo.toml, runs TUESDAYS AND FRIDAYS (twice
 # weekly from 2026-09-16; Fridays only from 2026-08-14, Mondays before that),
 # and a day with nothing due ends before anything is logged. The crontab only
 # has to fire on every day any cadence names (daily covers all of them). Safe to

@@ -503,4 +503,4 @@ are shown side by side with a one-line note explaining the gap between them. The
 exclusion is a stated finding on the chart itself, not an edit made before the reader
 sees it. See `redlines/views/graph4.py::build()` (computes both series, tags every
 model/scatter entry with `architecture`/`excluded`) and
-`web/demo/40-graph3-graph4-charts.jsx::ECIScatter` (renders both).
+`web/src/Graph4.tsx::ECIScatter` (renders both).

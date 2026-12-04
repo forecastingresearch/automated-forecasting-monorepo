@@ -1,0 +1,229 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "window.__RATIONALES__",
+ "type": "object",
+ "properties": {
+  "calls": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "object",
+    "properties": {
+     "condition": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "promptVariant": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "promptLabel": {
+      "type": "string"
+     },
+     "promptInstruction": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "promptId": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "forecasts": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "number"
+       }
+      }
+     },
+     "model": {
+      "type": "string"
+     },
+     "modelId": {
+      "type": "string"
+     },
+     "run": {
+      "type": "string"
+     },
+     "elicitedAt": {
+      "type": "string"
+     },
+     "date": {
+      "type": "string"
+     },
+     "instrument": {
+      "type": "string"
+     },
+     "protocol": {
+      "type": "string"
+     },
+     "rationale": {
+      "type": "string"
+     },
+     "sources": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "debriefs": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "object",
+       "properties": {
+        "rationale": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "weakest_link": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "key_sources": {
+         "anyOf": [
+          {
+           "type": "array",
+           "items": {
+            "anyOf": [
+             {
+              "type": "string"
+             },
+             {
+              "type": "object",
+              "properties": {
+               "url": {
+                "anyOf": [
+                 {
+                  "type": "string"
+                 },
+                 {
+                  "type": "null"
+                 }
+                ]
+               },
+               "contribution": {
+                "anyOf": [
+                 {
+                  "type": "string"
+                 },
+                 {
+                  "type": "null"
+                 }
+                ]
+               }
+              },
+              "required": []
+             }
+            ]
+           }
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       },
+       "required": []
+      }
+     }
+    },
+    "required": [
+     "condition",
+     "promptVariant",
+     "promptLabel",
+     "promptInstruction",
+     "promptId",
+     "forecasts",
+     "model",
+     "modelId",
+     "run",
+     "elicitedAt",
+     "date",
+     "instrument",
+     "protocol",
+     "rationale",
+     "sources",
+     "debriefs"
+    ]
+   }
+  },
+  "questions": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "object",
+    "additionalProperties": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "prompts": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "object",
+    "properties": {
+     "system": {
+      "type": "string"
+     },
+     "user": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "system",
+     "user"
+    ]
+   }
+  },
+  "conditionOrder": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  }
+ },
+ "required": [
+  "calls",
+  "questions",
+  "prompts",
+  "conditionOrder"
+ ]
+}

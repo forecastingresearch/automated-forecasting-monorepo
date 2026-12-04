@@ -1,4 +1,4 @@
-"""The METHOD blob: the elicitation as the FAQ shows it (web/demo/79-faq.jsx).
+"""The METHOD blob: the elicitation as the FAQ shows it (web/src/Faq.tsx).
 
 Two things the "How do you elicit the forecasts?" and "Which models are in
 the ensemble?" answers render live instead of by hand:

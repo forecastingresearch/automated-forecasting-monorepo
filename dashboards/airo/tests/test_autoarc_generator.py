@@ -376,16 +376,16 @@ class TestInputsAgree(unittest.TestCase):
 
 
 class TestNoThresholdLiteralsInPageSource(unittest.TestCase):
-    """No page chunk may state a threshold. This is the SSOT, enforced.
+    """No page source file may state a threshold. This is the SSOT, enforced.
 
     Project lead, 2026-08-17: the page text and the questions must never come
     apart. There was exactly one way they could, and it had already happened —
-    web/demo/80-app.jsx announced "Catastrophic = >= 10 million deaths (or >=
+    the page header (then web/demo/80-app.jsx) announced "Catastrophic = >= 10 million deaths (or >=
     $1T economic damage)" beside a question asking about 10% of humans alive,
     roughly 820 million. Eighty times out, in the headline, until someone
     caught it by eye.
 
-    Nothing structural prevented that. Prose in a JSX file has no link to the
+    Nothing structural prevented that. Prose in a page source file has no link to the
     question it describes, so it cannot be wrong in a way anything notices.
     This test is the link: every threshold a reader sees must arrive through a
     blob field rendered by redlines/questions.py::severity_label.
@@ -394,7 +394,8 @@ class TestNoThresholdLiteralsInPageSource(unittest.TestCase):
     string it replaced, which is the right place for it.
     """
 
-    WEB = REPO / "web"
+    # The page's source (React + TypeScript); web/demo/index.html is built from it.
+    WEB = REPO / "web" / "src"
     # Patterns that only appear when someone has written a threshold by hand.
     BANNED = [
         r"\d+\s*million\s+deaths",
@@ -418,12 +419,9 @@ class TestNoThresholdLiteralsInPageSource(unittest.TestCase):
 
     def test_no_threshold_literals(self):
         offenders = []
-        for path in sorted(self.WEB.rglob("*.jsx")):
-            # The mock chunks are the lead author's original prototype with invented
-            # numbers, kept verbatim as the fallback when no blob is injected.
-            # They describe nothing real, so they cannot disagree with it.
-            if "mock" in path.name:
-                continue
+        sources = sorted(p for p in self.WEB.rglob("*") if p.suffix in (".ts", ".tsx"))
+        self.assertTrue(sources, f"no page source under {self.WEB}")
+        for path in sources:
             body = self.strip_comments(path.read_text(encoding="utf-8"))
             for pat in self.BANNED:
                 for m in re.finditer(pat, body, re.I):

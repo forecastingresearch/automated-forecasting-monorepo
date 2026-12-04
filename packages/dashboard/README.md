@@ -37,6 +37,12 @@ and the chunks. A blob `NAME` goes between `<!--NAME_DATA-->` and
 What a dashboard still writes itself: its questions and prompt, its run, the
 view from its rows to blobs and tables, and the page's HTML, CSS and JS.
 
+A page's chunks can be hand-written files (AIRO, EEAI) or a single built file:
+RSI's page is React + TypeScript on the shared
+[dashboard-ui](../dashboard-ui/README.md) package, built ahead of time into one
+tracked `index.html` that is its manifest's only chunk. Either way the kit
+reads files from the checkout, and building a page never needs Node.
+
 Users: `dashboards/airo` (`redlines.pages`, `redlines.hydrate`,
 `redlines.export`), `dashboards/eeai` (`eeai.build`, `eeai.export`) and the
 production scheduler (`packages/ops`), which reads published data through it.

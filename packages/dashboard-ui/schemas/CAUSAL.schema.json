@@ -1,0 +1,201 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "window.__CAUSAL__",
+ "type": "object",
+ "properties": {
+  "source": {
+   "type": "object",
+   "properties": {
+    "bench": {
+     "type": "string"
+    },
+    "upstream": {
+     "type": "string"
+    },
+    "file": {
+     "type": "string"
+    },
+    "eci": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "bench",
+    "upstream",
+    "file",
+    "eci"
+   ]
+  },
+  "design": {
+   "type": "string"
+  },
+  "headline": {
+   "type": "object",
+   "properties": {
+    "rho": {
+     "type": "number"
+    },
+    "p": {
+     "type": "number"
+    },
+    "n": {
+     "type": "number"
+    },
+    "baselineRho": {
+     "type": "number"
+    },
+    "baselineP": {
+     "type": "number"
+    },
+    "perRung": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "object",
+      "properties": {
+       "rho": {
+        "type": "number"
+       },
+       "p": {
+        "type": "number"
+       },
+       "n": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "rho",
+       "p",
+       "n"
+      ]
+     }
+    }
+   },
+   "required": [
+    "rho",
+    "p",
+    "n",
+    "baselineRho",
+    "baselineP",
+    "perRung"
+   ]
+  },
+  "excluded": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "label": {
+      "type": "string"
+     },
+     "why": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "label",
+     "why"
+    ]
+   }
+  },
+  "best": {
+   "type": "object",
+   "properties": {
+    "label": {
+     "type": "string"
+    },
+    "recovered": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "label",
+    "recovered"
+   ]
+  },
+  "worst": {
+   "type": "object",
+   "properties": {
+    "label": {
+     "type": "string"
+    },
+    "recovered": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "label",
+    "recovered"
+   ]
+  },
+  "models": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "label": {
+      "type": "string"
+     },
+     "eci": {
+      "type": "number"
+     },
+     "inPanel": {
+      "type": "boolean"
+     },
+     "color": {
+      "type": "string"
+     },
+     "recovered": {
+      "type": "number"
+     },
+     "baseline": {
+      "type": "number"
+     },
+     "perRung": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "object",
+       "properties": {
+        "intervention": {
+         "type": "number"
+        },
+        "effect": {
+         "type": "number"
+        }
+       },
+       "required": [
+        "intervention",
+        "effect"
+       ]
+      }
+     }
+    },
+    "required": [
+     "id",
+     "label",
+     "eci",
+     "inPanel",
+     "color",
+     "recovered",
+     "baseline",
+     "perRung"
+    ]
+   }
+  }
+ },
+ "required": [
+  "source",
+  "design",
+  "headline",
+  "excluded",
+  "best",
+  "worst",
+  "models"
+ ]
+}

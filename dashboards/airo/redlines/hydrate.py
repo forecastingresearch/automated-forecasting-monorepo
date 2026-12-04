@@ -13,9 +13,10 @@ produces, inside <head>:
     <script>window.__GRAPH1__ = {...};</script>
     <!--/GRAPH1_DATA-->
 
-The React app reads window.__GRAPH1__ and falls back to the mock (dimmed) panel
-when absent. The page itself is a build artifact assembled from web/demo/
-(redlines.pages); inject() only ever rewrites an existing page.
+The React app reads window.__GRAPH1__ (through web/src/data.ts) and, when it is
+absent, says the panel is waiting or does not draw it. The page itself is a
+build artifact assembled from web/demo/ (redlines.pages); inject() only ever
+rewrites an existing page.
 
 Moved from code/hydrate.py; code/hydrate.py is now a thin shim re-exporting
 this module's names. Two behaviors here are deliberate 2026-08 hardening
