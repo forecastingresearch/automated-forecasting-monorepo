@@ -85,6 +85,46 @@ class TestInstrument(unittest.TestCase):
         self.assertIn("Still needed: Q.retail", retry)
         self.assertNotIn("sigma.<industry id>", retry)
 
+    def test_a_delivery_is_bounded_well_under_a_replys_output_limit(self):
+        """2026-12-03: nothing told the model how much one call could hold. The retry lost a 128,000-token
+        reply whole, and the first run's calls stayed in a context that then overflowed."""
+        (one,) = I.calls(self.spec)
+        prompt, keys = I.build_prompt(self.spec, one, self.record, TODAY)
+        submit_cells, submit_forecast = I.tools(self.spec, one)
+        for tool in (submit_cells, submit_forecast):
+            self.assertEqual(tool["parameters"]["properties"]["forecasts"]["maxItems"], I.MAX_CELLS_PER_CALL)
+        self.assertIn(f"at most {I.MAX_CELLS_PER_CALL}", submit_cells["description"])
+        per_cell = max(len(p) for p in I.asked(self.spec, one).values())
+        self.assertEqual(per_cell, len(self.spec["years"]) * 3)
+        # the largest call the schema lets through, against the smallest output limit on the panel
+        # (Gemini 3.1 Pro's 65,536; the Claude and GPT models have 128,000), reasoning left room for
+        self.assertLess(I.MAX_CELLS_PER_CALL * per_cell * I.TOKENS_PER_SET, 0.6 * 65536)
+        # what the prompt asks for is a third of that again
+        self.assertLess(I.SETS_PER_CALL * I.TOKENS_PER_SET, 20000)
+        for needle in (f"at most {I.MAX_CELLS_PER_CALL} cells (components or rationales) per call",
+                       f"about {I.SETS_PER_CALL} sets of quantiles, which is {I.SETS_PER_CALL // per_cell} components "
+                       f"that have {per_cell} sets each",
+                       "is refused whole", "is cut off and nothing in it is received",
+                       "removed from this conversation", "When nothing is missing, call submit_forecast ONCE"):
+            self.assertIn(needle, prompt)
+        for gone in ("as many calls as you like", "any cells not yet delivered"):
+            self.assertNotIn(gone, prompt + submit_cells["description"] + submit_forecast["description"])
+        # and the whole answer still fits the turn limit several times over
+        self.assertLess(len(keys) / I.MAX_CELLS_PER_CALL + 21231 / I.SETS_PER_CALL, config.MODEL_MAX_TURNS / 3)
+        # a retry for baselines only (one set each) does not speak of components with many sets
+        retry, _ = I.build_prompt(self.spec, one, self.record, TODAY, only={"base.N0.retail"})
+        self.assertIn(f"about {I.SETS_PER_CALL} sets of quantiles. A call", retry)
+
+    def test_the_estimate_is_the_first_runs_measure(self):
+        """Sonnet 5.5, 2026-12-03: 6,572 sets took 377,620 tokens of cells (57 a set) and 413,125 of
+        reasoning between them (63 a set); the estimate had 45 and none."""
+        self.assertTrue(55 <= I.TOKENS_PER_SET <= 65)
+        self.assertTrue(55 <= I.REASONING_PER_SET <= 70)
+        (one,) = I.calls(self.spec)
+        est = I.estimate(self.spec, one, "p" * 400)
+        self.assertEqual(est["input_tokens"], 100)
+        self.assertEqual(est["output_tokens"], 21231 * (I.TOKENS_PER_SET + I.REASONING_PER_SET) + 211 * 120)
+
     def test_clean_cell_keeps_what_was_asked_and_names_the_rest(self):
         every = M.by_id(self.spec)
         share, index = every["sigma.retail.sales"], every["Q.retail"]
@@ -136,6 +176,40 @@ class TestRun(unittest.TestCase):
         self.assertEqual((seen["max_turns"], seen["timeout"]), (config.MODEL_MAX_TURNS, config.MODEL_TIMEOUT))
         self.assertEqual(seen["system"], " ")
         self.assertEqual(seen["min_research"], 0)
+
+    def test_the_call_keeps_its_deliveries_out_of_the_context(self):
+        seen = {}
+        full = synthetic.harness_run(self.spec, self.record, TODAY)
+
+        def spy(**kw):
+            seen.update(kw)
+            return full(**kw)
+        self._rows(MEMBERS[0], spy)
+        self.assertEqual(seen["flat_context"], {"carry": ["rationale"]})
+        self.assertEqual(seen["tool_parameters"]["submit_cells"]["properties"]["forecasts"]["maxItems"],
+                         I.MAX_CELLS_PER_CALL)
+        # the harness accepts the option (an unknown loop option is a TypeError there)
+        from fri_forecaster import harness
+        self.assertIn("flat_context", harness.LOOP_OPTIONS)
+
+    def test_a_call_the_harness_stopped_is_asked_again_and_says_why(self):
+        full = synthetic.harness_run(self.spec, self.record, TODAY)
+        asked = []
+
+        def stopped_then_full(**kw):
+            asked.append(list(kw["allowed_keys"]))
+            res = full(**kw)
+            if len(asked) == 1:
+                res["cells"] = {k: v for k, v in res["cells"].items() if k.startswith("base.")}
+                res["fatal"] = res["usage"]["fatal"] = "the context is full and could not be compacted: 400 prompt is too long"
+            return res
+        rows = self._rows(MEMBERS[0], stopped_then_full)
+        self.assertEqual(len(asked), 2)
+        self.assertFalse(any(k.startswith("base.") for k in asked[1]))
+        call = rows[0]["call"]
+        self.assertEqual((call["values"], call["attempts"]), (21231, {"all": 2}))
+        self.assertIn("the context is full", call["usage"][0]["fatal"])
+        self.assertIsNone(call["usage"][1].get("fatal"))
 
     def test_the_call_searches_with_the_backend_given_and_records_it(self):
         from fri_forecaster.tool_cli import SEARCH_ENV

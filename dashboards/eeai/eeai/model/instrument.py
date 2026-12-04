@@ -2,10 +2,12 @@
 
 By default one call per model asks for everything: the 2025 baselines, the
 scenario probabilities, and every component for every scenario and year. The
-agent delivers with submit_cells in as many pieces as it likes; pi compacts
-the conversation as it fills, and every piece is kept on disk, so the size of
-the answer is not limited by the context. calls(split=...) breaks the
-elicitation into a few calls instead, should a run show that compaction hurts.
+agent delivers with submit_cells in small pieces (MAX_CELLS_PER_CALL); every
+piece is kept on disk and then leaves the conversation, which the harness
+compacts itself when it still fills (fri_forecaster's flat_context, run.py),
+so the size of the answer is not limited by the context. calls(split=...)
+breaks the elicitation into a few calls instead, should a run show that
+compaction hurts.
 
 Every component is a question: its answer is a cell {question_id, forecasts:
 {year: {scenario: {q05, q25, q50, q75, q95}}}}; a 2025 baseline answers under
@@ -21,9 +23,23 @@ from .. import config
 from . import spec as M
 
 SPLITS = (None, "scenario", "block")
-# Output tokens a quantile set costs in a submit_cells call, roughly: five
-# named numbers, the year and scenario keys, the JSON around them.
-TOKENS_PER_SET = 45
+# Output tokens a quantile set costs in a submit_cells call: five named
+# numbers, the year and scenario keys, the JSON around them. Measured on the
+# first run (Sonnet 5.5, 2026-12-03, 6,572 sets in 39 calls): 57 on average, 47
+# to 59 for a component with every year and scenario, 76 to 92 for a baseline
+# (one set, so the id is paid for each time).
+TOKENS_PER_SET = 60
+# ...and the reasoning between the calls, per set, on the same run at the top
+# reasoning level: 63 (413k tokens). It is billed as output too.
+REASONING_PER_SET = 60
+# One submit_cells call. A reply has an output limit (128,000 tokens for the
+# panel's Claude models, reasoning included; 65,536 for Gemini 3.1 Pro), and a
+# call cut off there is lost whole: the largest piece the schema lets through,
+# MAX_CELLS_PER_CALL components with every year and scenario, is about 39,000
+# tokens. The prompt asks for about SETS_PER_CALL sets a call (the run's
+# largest, 324 sets, was 17,589 tokens).
+MAX_CELLS_PER_CALL = 24
+SETS_PER_CALL = 300
 
 
 # ── what each call asks ──────────────────────────────────────────────────────
@@ -192,13 +208,21 @@ def build_prompt(spec, call, record, today, only=None):
                 "in submit_cells: what drives your forecasts for that group, and the sources that informed them.",
                 "Ids: " + ", ".join(g for g, _ in why), ""]
 
+    per_cell = max((len(p) for p in want.values()), default=1)
     out += ["===== DELIVERY =====", "",
-            "Deliver with submit_cells, in as many calls as you like: any subset of the components per call, each "
-            "with every year and scenario it asks for; a later cell for a component replaces the earlier one. "
-            "submit_cells replies with what is still missing. Deliver block by block in the order above. "
-            "Then call submit_forecast ONCE"
+            "Deliver with submit_cells, a small piece at a time, in many calls: at most "
+            f"{MAX_CELLS_PER_CALL} cells (components or rationales) per call, and about {SETS_PER_CALL} sets of quantiles"
+            + (f", which is {max(1, SETS_PER_CALL // per_cell)} components that have {per_cell} sets each" if per_cell > 1 else "")
+            + f". A call with more than {MAX_CELLS_PER_CALL} cells is refused whole, and a reply that runs past the "
+            "output limit is cut off and nothing in it is received, so keep each call well within these sizes. "
+            "Each component comes with every year and scenario it asks for; a later cell for a component replaces "
+            "the earlier one. submit_cells replies with how many have been received and what is still missing. "
+            "Once a call is accepted its cells are saved, and they are removed from this conversation to make "
+            "room (the call's result says so): you do not need to send them again. "
+            "Deliver block by block in the order above. "
+            "When nothing is missing, call submit_forecast ONCE"
             + (", with the scenario probabilities" if call["probabilities"] else "")
-            + ", a short overall rationale, the key sources you used, and any cells not yet delivered."]
+            + ", a short overall rationale and the key sources you used."]
     return "\n".join(out), list(want) + [g for g, _ in why]
 
 
@@ -218,11 +242,15 @@ def cell_schema(spec):
 
 
 def tools(spec, call):
-    cells = {"type": "array", "items": cell_schema(spec)}
+    # The bound is in the schema, so a call past it is refused with a short
+    # message (and the model reads the bound before it writes one).
+    cells = {"type": "array", "items": cell_schema(spec), "maxItems": MAX_CELLS_PER_CALL,
+             "description": f"at most {MAX_CELLS_PER_CALL} cells per call"}
     submit_cells = {
-        "description": "Deliver forecasts in pieces: any subset of the components (and rationales), each with every "
-                       "year and scenario it asks for. Call it as often as you like; a later cell for a component "
-                       "replaces the earlier one. Returns how many have been received and which are still missing.",
+        "description": "Deliver forecasts in small pieces: a few components (and rationales) per call, at most "
+                       f"{MAX_CELLS_PER_CALL}, each with every year and scenario it asks for. Call it as often as "
+                       "you like; a later cell for a component replaces the earlier one. Returns how many have "
+                       "been received and which are still missing.",
         "parameters": {"type": "object", "properties": {"forecasts": cells}, "required": ["forecasts"]}}
     props = {"rationale": {"type": "string"}, "key_sources": {"type": "array", "items": {"type": "string"}},
              "forecasts": cells}
@@ -235,7 +263,8 @@ def tools(spec, call):
         required.insert(0, "scenario_probabilities")
     submit_forecast = {
         "description": "Submit your final answer: " + ("the scenario probabilities, " if call["probabilities"] else "")
-                       + "a short rationale, the key sources you read, and any cells not yet delivered with submit_cells.",
+                       + "a short rationale and the key sources you read. Deliver the cells with submit_cells first; "
+                         f"at most {MAX_CELLS_PER_CALL} last cells can come with it.",
         "parameters": {"type": "object", "properties": props, "required": required}}
     return submit_cells, submit_forecast
 
@@ -283,6 +312,7 @@ def clean_probabilities(spec, answer):
 
 
 def estimate(spec, call, prompt):
-    """Rough token counts for one call: the prompt (input, before research) and the answer (output)."""
+    """Rough token counts for one call: the prompt (input, before research) and the answer (output:
+    the cells, and the reasoning between them, which is billed as output)."""
     return {"prompt_chars": len(prompt), "input_tokens": len(prompt) // 4,
-            "output_tokens": n_sets(spec, call) * TOKENS_PER_SET + len(rationales(spec, call)) * 120}
+            "output_tokens": n_sets(spec, call) * (TOKENS_PER_SET + REASONING_PER_SET) + len(rationales(spec, call)) * 120}

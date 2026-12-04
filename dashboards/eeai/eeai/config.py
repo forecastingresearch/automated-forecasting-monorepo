@@ -52,8 +52,10 @@ MODEL_RUNS = MODEL_RESULTS / "runs"
 MODEL_SIMS = MODEL_RESULTS / "sims"
 MODEL_EXPERIMENT = "eeai-model"
 # One call per model delivers all 21,231 quantile sets, far more than any
-# other call (pi compacts the context as it fills; submit_cells keeps what was
-# delivered on disk), so it gets more turns and time than the Baseline
-# condition's 100 turns and 3 hours. Nothing else about the condition changes.
+# other call, in pieces of at most 24 cells (a hundred calls or more; submit_cells
+# keeps what was delivered on disk and the harness keeps it out of the
+# context: model/run.py FLAT_CONTEXT), so it gets more turns and time than the
+# Baseline condition's 100 turns and 3 hours. Nothing else about the condition
+# changes.
 MODEL_MAX_TURNS = 500
 MODEL_TIMEOUT = 12 * 3600
