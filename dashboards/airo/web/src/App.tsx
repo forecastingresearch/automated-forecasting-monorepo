@@ -57,7 +57,7 @@ export function App({ data }: { data: AiroData }) {
             (redlines/export.py) and published with it: forecasts.csv (every
             forecast from every model in every run, unconditional and
             conditional, one line each), rationales.csv (the model's written
-            rationale and sources per call x question x condition), the raw
+            rationale and sources per call), the raw
             JSONL logs with every search and page read, the retired
             per-question archive, the question and condition sets, and a
             README. */}

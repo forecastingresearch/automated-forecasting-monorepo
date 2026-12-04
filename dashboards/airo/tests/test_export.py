@@ -4,9 +4,8 @@ bundle results/redlines-data.zip.
 The CSVs are built from the same rows (redlines.export._published_rows:
 EVERY run-log row, stamped or not, plus every instrument log's conditional
 rows), so every forecast line has a rationale line to join to on call_id,
-question_id and the scenario (its `condition` column), and every model
-that ever ran is in both (project lead, 2026-09-08: include everything,
-even if it requires a .zip). The
+and every model that ever ran is in both (project lead, 2026-09-08: include
+everything, even if it requires a .zip). The
 panel_set column carries the dashboard's own filter.
 
 Run with:  python3 -m unittest tests.test_export -v
@@ -36,11 +35,10 @@ class TestDownloads(unittest.TestCase):
         self.assertEqual(len(f), n)
         self.assertEqual(len(r), m)
         self.assertEqual(list(r[0]), export.RATIONALE_COLUMNS)
-        key = lambda d: (d["call_id"], d["question_id"], d["scenario"])  # noqa: E731
-        rkeys = {key(d) for d in r}
-        self.assertEqual(len(rkeys), len(r), "one rationale line per call x question x scenario")
-        missing = {key(d) for d in f} - rkeys
-        self.assertEqual(missing, set(), f"{len(missing)} forecast keys without a rationale line")
+        rkeys = {d["call_id"] for d in r}
+        self.assertEqual(len(rkeys), len(r), "one rationale line per call")
+        missing = {d["call_id"] for d in f} - rkeys
+        self.assertEqual(missing, set(), f"{len(missing)} forecast calls without a rationale line")
         # Every model with a run-log row -- the current panel, the departed,
         # and the pre-panel frontier five (panel_set empty on their rows).
         labels = {row["label"] for row in load_runlog(panel_only=False)}
@@ -52,6 +50,17 @@ class TestDownloads(unittest.TestCase):
         # The rationale is the text the model wrote; the grounded runs have one.
         with_text = sum(1 for d in r if d["rationale"].strip())
         self.assertGreater(with_text, 0.9 * len(r))
+
+    def test_rationale_lines_reject_a_missing_call_id_and_rows_that_disagree(self):
+        row = {"call_id": "c1", "rationale": "a", "key_sources": ["s"]}
+        self.assertEqual(len(list(export._rationale_lines([row, dict(row, question_id="q2")]))), 1)
+        for field, changes in (("rationale", {"rationale": "b"}), ("sources", {"key_sources": ["t"]}),
+                               ("search_hits", {"search_hits": 0}), ("panel_snapshot", {"panel": {"snapshot": "p"}})):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, f"call c1: rows disagree on {field}"):
+                list(export._rationale_lines([row, dict(row, **changes)]))
+        for bad in ({}, {"call_id": ""}):
+            with self.subTest(row=bad), self.assertRaisesRegex(ValueError, "without call_id"):
+                list(export._rationale_lines([bad]))
 
     def test_bundle_carries_the_csvs_the_raw_logs_the_questions_and_a_readme(self):
         import zipfile
