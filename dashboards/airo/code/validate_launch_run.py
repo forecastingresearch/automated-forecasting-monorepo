@@ -142,12 +142,16 @@ def historical_inputs(rows, policies, conditions, run_day, exp=None, scopes=None
         if len(hashes) != 1 or None in hashes:
             raise ValueError(f'Missing or mixed condition hashes for {cid}')
         matches = []
+        # A date keeps the settings it ran under: any search backend, and the
+        # URL guard of today or none (the pooled prompts ran without one
+        # until the self-lookup guard of 2026-12, experiments/airo.toml).
         for search in experiments.SEARCHES:
-            candidate = {**current, 'search': search}
-            candidate['sha256'] = experiments.condition_sha256(candidate)
-            candidate = asking(candidate)
-            if candidate['sha256'] in hashes:
-                matches.append(candidate)
+            for guard in dict.fromkeys((current['url_block_patterns'], None)):
+                candidate = {**current, 'search': search, 'url_block_patterns': guard}
+                candidate['sha256'] = experiments.condition_sha256(candidate)
+                candidate = asking(candidate)
+                if candidate['sha256'] in hashes:
+                    matches.append(candidate)
         if len(matches) != 1:
             raise ValueError(f'Unknown historical condition settings for {cid}')
         recovered[cid] = matches[0]

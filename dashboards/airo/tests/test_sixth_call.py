@@ -198,6 +198,32 @@ class TestSixthCallLaunch(unittest.TestCase):
                          ru.load_policies(ru.COMBINED)['conditioning']['definitions'])
         self.assertEqual(labels, set(self.labels))
 
+    def test_a_date_from_before_the_self_lookup_guard_replays_and_validates(self):
+        # Until 2026-12 the five ran without a URL guard: their rows carry the
+        # unguarded hash and no `url_block_patterns`, and still pass as recorded.
+        def before(r):
+            if r['condition'] not in POOLED:
+                return r
+            c = {**AIRO['conditions'][r['condition']], 'url_block_patterns': None}
+            return {**{k: v for k, v in r.items() if k != 'url_block_patterns'},
+                    'condition_sha256': experiments.condition_sha256(c)}
+        old = [before(r) for r in self.rows]
+        self.assertFalse(any('url_block_patterns' in r for r in old if r['condition'] in POOLED))
+        _, recovered, _, _ = self.replay([r for r in old if r.get('prompt')])
+        self.assertEqual({recovered[c]['url_block_patterns'] for c in POOLED}, {None})
+        self.assertTrue(recovered['ai-banned']['url_block_patterns'])
+        self.assertTrue(all(AIRO['conditions'][c]['url_block_patterns'] for c in POOLED))   # today's config is untouched
+        results = Path(self.tmp.name) / 'before-guard'
+        write_run(results, old)
+        rc, report, log = validate(results)
+        self.assertEqual((rc, report['errors']), (0, []), log)
+        # A guard the condition never had is still refused.
+        other = [{**r, 'condition_sha256': experiments.condition_sha256(
+            {**AIRO['conditions'][r['condition']], 'url_block_patterns': 'example'})}
+            for r in self.rows if r.get('prompt')]
+        with self.assertRaisesRegex(ValueError, 'Unknown historical condition'):
+            self.replay(other)
+
     def test_unknown_condition_or_missing_snapshot_still_fail(self):
         retained = [r for r in self.rows if r.get('prompt')]
         bad = [{**r, 'condition_sha256': '0' * 64} for r in retained]
@@ -234,7 +260,10 @@ class TestSixthCallLaunch(unittest.TestCase):
         five = [r for r in self.rows if r["condition"] != "ai-banned"]
         self.assertEqual(len({r["call_id"] for r in sixth}), 4)
         self.assertTrue(all(r["pooled"] is False and r["url_block_patterns"] for r in sixth))
-        self.assertFalse(any("pooled" in r or "url_block_patterns" in r for r in five))
+        self.assertFalse(any("pooled" in r for r in five))
+        # Since 2026-12 the five carry the self-lookup guard, each row saying so.
+        self.assertEqual({r.get("url_block_patterns") for r in five},
+                         {AIRO["conditions"]["none"]["url_block_patterns"]})
         self.assertEqual({r["protocol"] for r in self.rows}, {"unified-joint-combined-v12"})
 
     def test_the_validator_passes_the_full_day(self):

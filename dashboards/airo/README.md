@@ -172,6 +172,13 @@ into `results/experiments/`. A condition's `cadence` says when the cron runs it
 (weekdays, UTC, "1st wed" for monthly, or "manual"):
 `python -m redlines.experiments due` prints what is due today, one group a line.
 
+Since 2026-12 the published conditions carry a URL guard (`url_block_patterns`
+at the top of `experiments/airo.toml`): the search tools drop, and refuse to
+read, the pages that publish answers to the survey's own questions (LEAP's
+results, AIRO's forecasts). `python code/audit_self_lookup.py <run log>` counts,
+per model and condition, the calls that were shown or read such a page; on a
+guarded run both counts are zero.
+
 Every call goes through pi (redlines/pi_loop.py) by way of the FRI
 Forecaster harness in `packages/forecaster/` (its README, "Requirements"):
 node 22 and pi 0.99.2, whose `cli.js` `FORECASTER_PI` names. The harness hands
@@ -390,6 +397,7 @@ code/                       acquisition scripts, generators and thin shims (see 
   make_*_conditions.py      the scenario sets (LEAP policies, ECI levels, self-elicited, axes, combined)
   make_eci_trend*.py, eci_projection_metrgraph.py   the ECI trend / projection inputs
   validate_launch_run.py, audit_cyber.py   launch-run audits
+  audit_self_lookup.py      which calls were shown or read LEAP's or AIRO's own published answers
   mine_lowprob_corpus.py, pandemic_build_corpus.py   the Graph 4 corpus (needs forecastbench-sim)
   graph3_comparability.py   the Graph 3 methodology decomposition (needs FB_DATASETS_ROOT)
   observational/            Graph 5: the observational bench, vendored (spec.md, mining, scoring)

@@ -55,6 +55,27 @@ cadence = ["tue", "fri"]
 # `python -m redlines.experiments schedule` prints what each coming day asks.
 scope = "headline"
 
+# THE SELF-LOOKUP GUARD (2026-12). Every call's search tools refuse the pages
+# that publish answers to this survey's own questions: LEAP's results (the
+# policy scenarios and the headline question are LEAP's, and its site gives
+# the expert panels' numbers for them) and AIRO's own published forecasts.
+# Until now only the unpooled sixth carried a guard, and only against AIRO's
+# pages; in the runs of 2026-11-13..12-04 the panel models were shown or read
+# these pages in most calls of four of the five prompts
+# (code/audit_self_lookup.py prints the count for any run). The guard is
+# agent-box's (fri_forecaster.tools: regexes separated by commas, searched in
+# each URL; a matching search result is dropped, a matching page is not
+# read), and every model reaches the web through those tools alone, so it
+# holds for all of them alike. It names LEAP's and AIRO's sites, their papers
+# and repositories, FRI's Substack (where both are announced with their
+# numbers), FRI's X and LinkedIn posts, and the cross-posts of the two
+# launches. FRI's other research (the XPT, the biorisk and cyber studies)
+# stays readable. It does not stop a third party's page that quotes the
+# numbers; the audit counts those too (`quoted`). Each row carries the guard
+# (`url_block_patterns`), and it is in each condition's hash: a date from
+# before it validates as it ran (code/validate_launch_run.py).
+url_block_patterns = 'leap\.forecastingresearch\.org,airo\.forecastingresearch\.org,forecastingresearch\.org\S*airo,forecastingresearch\.org\S*(longitudinal-expert|leap),forecastingresearch\.substack\.com,github(usercontent)?\.com/forecastingresearch/,github(usercontent)?\.com/[^/]+/airo\b,/posts/[^/]+/(airo-|introducing-leap),airo-automat,introducing-airo,(x|twitter)\.com/Research_FRI,linkedin\.com/posts/forecasting-research-institute'
+
 # Jason's five prompts (2026-10-14). They run together: a model's published
 # number is the mean of its five calls on one day (redlines.runlog.pool).
 pooled = ["none", "independent", "recent", "critical", "two-step"]

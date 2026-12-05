@@ -215,7 +215,12 @@ class TestTheSchedule(unittest.TestCase):
                 self.assertEqual(experiments.asking(old, old["conditions"][cid], scope)["sha256"],
                                  experiments.asking(AIRO, c, scope)["sha256"], (cid, scope))
         # The five's hashes as main carried them before the run day moved (6fd65ef).
-        self.assertEqual({c: AIRO["conditions"][c]["sha256"][:12] for c in POOLED}, PINNED)
+        # They ran without a URL guard then; the self-lookup guard of 2026-12 is in
+        # today's hash, and without it each is what the stored rows carry.
+        def unguarded(c):
+            return experiments.condition_sha256({**{k: c[k] for k in experiments.DEFAULTS}, "url_block_patterns": None})
+        self.assertEqual({c: unguarded(AIRO["conditions"][c])[:12] for c in POOLED}, PINNED)
+        self.assertTrue(all(AIRO["conditions"][c]["sha256"][:12] != PINNED[c] for c in POOLED))
 
     def test_the_scopes_are_the_front_page_s_two_graphs(self):
         self.assertEqual(experiments.scope_questions(AIRO, "headline", EVERY), [HEADLINE])
