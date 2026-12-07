@@ -1,0 +1,20 @@
+# Cloudflare Tunnel ingress template for forecast-prod -> fri-forecastd.
+# Install to /etc/cloudflared/config.yml (mode 0600, owned by cloudflared).
+#
+# Phase 1: route forecast.<utility-domain> to 127.0.0.1:8787.
+# Phase 3: add forecast.forecastingresearch.org as an additional ingress rule
+#          pointing to the same http://127.0.0.1:8787 service (zero code change).
+
+tunnel: <tunnel-uuid>
+credentials-file: /etc/cloudflared/<tunnel-uuid>.json
+
+ingress:
+  - hostname: forecast.<utility-domain>
+    service: http://127.0.0.1:8787
+    originRequest:
+      noTLSVerify: false
+      connectTimeout: 10s
+  # Phase 3 optional second hostname (same Cloudflare Access app & backend):
+  # - hostname: forecast.forecastingresearch.org
+  #   service: http://127.0.0.1:8787
+  - service: http_status:404

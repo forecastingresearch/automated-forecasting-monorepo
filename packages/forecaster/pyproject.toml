@@ -13,8 +13,13 @@ dependencies = []            # stdlib only; the agent loop is pi (node), pinned 
 [project.optional-dependencies]
 dev = ["pytest"]
 
+[project.scripts]
+fri-forecastd = "fri_forecaster.service.server:main"
+fri-forecast-worker = "fri_forecaster.service.worker:main"
+fri-forecast = "fri_forecaster.service.client:main"
+
 [tool.setuptools]
-packages = ["fri_forecaster"]
+packages = ["fri_forecaster", "fri_forecaster.service"]
 
 [tool.setuptools.package-data]
 fri_forecaster = ["pi_tools.ts"]
