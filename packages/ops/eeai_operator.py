@@ -18,6 +18,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, proxy_byp
 FRED_HOST = 'api.stlouisfed.org'
 FRED_URL = f'https://{FRED_HOST}/fred/series/observations?series_id=UNRATE&file_type=json'
 ARCHIVE = 'eeai-data.zip'
+USER_AGENT = 'fri-eeai-operator/1.0'
 ROUTE_VARS = {'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR'}
 SCHEDULER_VARS = ROUTE_VARS | {'DASHBOARD_CONFIG_DIR'}
 UNIT_PROPERTIES = ('LoadState', 'ExecStart', 'Environment', 'EnvironmentFiles',
@@ -231,7 +232,7 @@ def network_error(error):
 
 def fred_probe():
     try:
-        with build_opener(NoRedirect()).open(FRED_URL, timeout=8):
+        with build_opener(NoRedirect()).open(Request(FRED_URL, headers={'User-Agent': USER_AGENT}), timeout=8):
             return 'unverifiable'
     except HTTPError as error:
         try:
@@ -318,11 +319,12 @@ def http_error(error):
 
 def public_probe(expected, headers=None):
     opener = build_opener(NoRedirect())
+    request_headers = {'User-Agent': USER_AGENT, **(headers or {})}
     checks = {}
     for name in ('release.json', *expected['files']):
         request_url = expected['url'] + ('' if name == 'index.html' else name)
         try:
-            with opener.open(Request(request_url, headers=headers or {}), timeout=8) as response:
+            with opener.open(Request(request_url, headers=request_headers), timeout=8) as response:
                 if response.status != 200:
                     checks[name] = 'unverifiable'
                     continue
