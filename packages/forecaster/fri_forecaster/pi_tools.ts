@@ -75,6 +75,14 @@
 //                      answer, one more user turn offering only the debrief
 //                      tool; deliveries merge, the validator's problems go back
 //                      for up to `retries` more tries; written to debrief.json
+//   extra_tools        [{name, description, parameters, handler: {module|file,
+//                      function, kwargs?}, prune_result?, timeout_seconds?}]:
+//                      declarative dashboard-defined tools executed via async
+//                      `tool_cli.py call` (with timeout + AbortSignal). Active
+//                      during normal forecast turns only (dropped on forcing
+//                      and debrief); do not count toward min_research/coverage
+//                      or pollute evidence. Under flat_context, prune_result:
+//                      true delays toolResult pruning by 1 turn.
 //
 // Whatever the options, when pi's own compaction fails the conversation is
 // compacted to that ledger instead (at the next turn's end, or once at the
@@ -94,7 +102,7 @@
 // final.json. The driver merges them.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 
 const OUT = process.env.FORECASTER_OUT;
@@ -110,6 +118,18 @@ const withholdFinal = !!spec.withhold_final;
 const warnMissing = spec.warn_missing_keys !== false;
 const maxTurns: number = spec.max_turns || 0;
 const debrief = spec.debrief || null;
+type ExtraToolSpec = {
+  name: string;
+  description: string;
+  parameters: any;
+  handler: { module?: string; file?: string; function: string; kwargs?: Record<string, any> };
+  prune_result?: boolean;
+  timeout_seconds?: number;
+};
+const extraTools: ExtraToolSpec[] = Array.isArray(spec.extra_tools) ? spec.extra_tools : [];
+const extraToolNames: string[] = extraTools.map((t) => t.name);
+const DEFAULT_EXTRA_TIMEOUT_SECONDS = 60;
+const EXTRA_TOOL_MAX_CHARS = 128 * 1024;
 const flat: {
   carry?: string[];
   carry_chars?: number;
@@ -171,6 +191,47 @@ const unlocked = () => forcing || (counted() >= minResearch && uncovered().lengt
 function runPy(args: string[], input?: string) {
   return JSON.parse(execFileSync(PY, [spec.tool_cli, ...args],
     { input, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: process.env }));
+}
+function runPyAsync(
+  args: string[],
+  input: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const err: any = new Error("Aborted");
+      err.name = "AbortError";
+      err.code = "ABORT_ERR";
+      reject(err);
+      return;
+    }
+    const child = execFile(
+      PY,
+      [spec.tool_cli, ...args],
+      {
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+        env: process.env,
+        timeout: timeoutMs,
+        killSignal: "SIGKILL",
+        signal,
+      },
+      (err, stdout, stderr) => {
+        if (err) {
+          (err as any).stdout = stdout;
+          (err as any).stderr = stderr;
+          reject(err);
+        } else {
+          resolve({ stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
+        }
+      },
+    );
+    if (child.stdin) {
+      child.stdin.on("error", () => { /* ignore EPIPE if child exits before consuming stdin */ });
+      child.stdin.end(input);
+    }
+  });
 }
 const py = (tool: string, args: any) => runPy([tool, JSON.stringify(args)]);
 // A debrief can outgrow one argv string (128 KB on Linux): it goes on stdin.
@@ -476,7 +537,12 @@ export default function (pi: ExtensionAPI) {
   const research_tools: string[] = spec.research_tools;
   const submitTools = [...(spec.tools.submit_cells ? ["submit_cells"] : []), "submit_forecast"];
   const unlockedTools = [...submitTools, ...(readbackEnabled ? ["get_cells"] : [])];
-  const offer = () => pi.setActiveTools(unlocked() || !withholdFinal ? [...research_tools, ...unlockedTools] : research_tools);
+  let phase: "forecast" | "debrief" | "done" = "forecast";
+  const offer = () => pi.setActiveTools(
+    unlocked() || !withholdFinal
+      ? [...research_tools, ...extraToolNames, ...unlockedTools]
+      : [...research_tools, ...extraToolNames],
+  );
 
   function researched(params: any, r: any, isSearch: boolean) {
     const ok = r && !r.error;
@@ -509,6 +575,64 @@ export default function (pi: ExtensionAPI) {
       return { content: [{ type: "text", text: cap(JSON.stringify(r)) }], details: r };
     },
   });
+  for (const t of extraTools) {
+    const timeoutSec = Number(t.timeout_seconds) > 0 ? Number(t.timeout_seconds) : DEFAULT_EXTRA_TIMEOUT_SECONDS;
+    const timeoutMs = Math.max(1, Math.round(timeoutSec * 1000));
+    pi.registerTool({
+      name: t.name,
+      label: t.name,
+      description: t.description,
+      parameters: Type.Unsafe<any>(t.parameters),
+      async execute(id, params: any, signal) {
+        if (phase !== "forecast" || forcing) {
+          return refuse({ error: `${t.name} is only available during normal forecast turns` });
+        }
+        const payload = JSON.stringify({ handler: t.handler, params: params ?? {}, workdir: OUT });
+        let stdout: string;
+        try {
+          ({ stdout } = await runPyAsync(["call"], payload, timeoutMs, signal));
+        } catch (err: any) {
+          if (signal?.aborted || err?.name === "AbortError" || err?.code === "ABORT_ERR") {
+            return refuse({ error: `${t.name} aborted` });
+          }
+          if (err?.killed && err?.signal === "SIGKILL") {
+            return refuse({ error: `${t.name} timed out after ${timeoutSec}s` });
+          }
+          if (typeof err?.stdout === "string" && err.stdout.trim()) {
+            try {
+              const parsed = JSON.parse(err.stdout);
+              if (parsed && typeof parsed === "object" && parsed.error) {
+                return refuse({ error: String(parsed.error) });
+              }
+            } catch { /* fall through to generic failure message */ }
+          }
+          const detail = cap(String(err?.stderr || err?.message || err).trim() || "subprocess failed", 1000);
+          return refuse({ error: `${t.name} failed: ${detail}` });
+        }
+        let envelope: any;
+        try {
+          envelope = JSON.parse(stdout);
+        } catch {
+          return refuse({ error: `${t.name} returned invalid JSON: ${cap(stdout.trim() || "(empty stdout)", 500)}` });
+        }
+        if (!envelope || typeof envelope !== "object" || typeof envelope.ok !== "boolean") {
+          return refuse({ error: `${t.name} returned malformed response` });
+        }
+        if (!envelope.ok) {
+          return refuse({ error: String(envelope.error || `${t.name} failed`) });
+        }
+        const value = envelope.result === undefined ? null : envelope.result;
+        const rawText = typeof value === "string" ? value : JSON.stringify(value);
+        const text = rawText.length > EXTRA_TOOL_MAX_CHARS
+          ? `${rawText.slice(0, EXTRA_TOOL_MAX_CHARS)}... [truncated; ${rawText.length} chars total]`
+          : rawText;
+        if (flat && t.prune_result) {
+          pruneResults.set(id, `[${t.name} result (${rawText.length} chars) omitted after reading; call ${t.name} again if needed]`);
+        }
+        return { content: [{ type: "text" as const, text }], details: value };
+      },
+    });
+  }
   if (spec.tools.submit_cells) pi.registerTool({
     name: "submit_cells", label: "submit_cells",
     description: spec.tools.submit_cells.description,
@@ -771,7 +895,6 @@ export default function (pi: ExtensionAPI) {
 
   // The debrief: deliveries merge; the merged whole is validated.
   const d = { result: null as any, complete: false, attempts: 0, problems: [] as string[], error: null as string | null };
-  let phase: "forecast" | "debrief" | "done" = "forecast";
   let debriefCalled = false;
   const saveDebrief = () => writeFileSync(`${OUT}/debrief.json`, JSON.stringify(d, null, 1));
   const parsed = (args: any) => {

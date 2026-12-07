@@ -13,7 +13,9 @@ usage and merges the submitted pieces with the final answer.
 
 Nothing here knows about any one caller's questions or rows.
 """
+import copy
 import json
+import math
 import os
 import re
 import subprocess
@@ -102,23 +104,140 @@ def key_of(cell, key_fields):
 LOOP_OPTIONS = ("floor_counts", "coverage", "withhold_final", "warn_missing_keys", "max_turns", "debrief",
                 "flat_context")
 
+RESERVED_TOOL_NAMES = frozenset({"web_search", "read_page", "submit_cells", "submit_forecast", "get_cells"})
+EXTRA_TOOL_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
+EXTRA_TOOL_KEYS = frozenset({"name", "description", "parameters", "handler", "prune_result", "timeout_seconds"})
+EXTRA_TOOL_HANDLER_KEYS = frozenset({"module", "file", "function", "kwargs"})
+RESERVED_HANDLER_KWARGS = frozenset({"params", "workdir"})
+DEFAULT_EXTRA_TOOL_TIMEOUT = 60.0
+
+
+def validate_extra_tools(extra_tools, *, research_tools=RESEARCH_TOOLS, debrief=None):
+    """Validate and normalize declarative `extra_tools` entries on startup.
+    Fails fast with ValueError on invalid schemas, duplicate or reserved tool
+    names, or malformed handler configurations. Returns a normalized list."""
+    if extra_tools is None:
+        return []
+    if not isinstance(extra_tools, (list, tuple)):
+        raise ValueError("extra_tools must be a list of tool definitions")
+    reserved = set(RESERVED_TOOL_NAMES) | set(research_tools or ())
+    if isinstance(debrief, dict) and isinstance(debrief.get("tool"), dict) and debrief["tool"].get("name"):
+        reserved.add(debrief["tool"]["name"])
+    seen = set()
+    normalized = []
+    for i, tool in enumerate(extra_tools):
+        if not isinstance(tool, dict):
+            raise ValueError(f"extra_tools[{i}] must be a dict")
+        unknown_keys = set(tool) - EXTRA_TOOL_KEYS
+        if unknown_keys:
+            raise ValueError(f"extra_tools[{i}] has unknown keys: {sorted(unknown_keys)}")
+        name = tool.get("name")
+        if not isinstance(name, str) or not EXTRA_TOOL_NAME_RE.match(name):
+            raise ValueError(f"extra_tools[{i}].name must match {EXTRA_TOOL_NAME_RE.pattern}: {name!r}")
+        if name in reserved:
+            raise ValueError(f"extra_tools[{i}].name {name!r} conflicts with a reserved tool name")
+        if name in seen:
+            raise ValueError(f"duplicate extra_tools name {name!r}")
+        seen.add(name)
+
+        description = tool.get("description")
+        if not isinstance(description, str) or not description.strip():
+            raise ValueError(f"extra_tools[{i}] ({name!r}): description must be a non-empty string")
+
+        parameters = tool.get("parameters")
+        if not isinstance(parameters, dict) or parameters.get("type") != "object":
+            raise ValueError(f"extra_tools[{i}] ({name!r}): parameters must be a JSON Schema object with type='object'")
+        if "properties" in parameters and not isinstance(parameters["properties"], dict):
+            raise ValueError(f"extra_tools[{i}] ({name!r}): parameters.properties must be a dict")
+        if "required" in parameters and (not isinstance(parameters["required"], list)
+                                        or not all(isinstance(r, str) for r in parameters["required"])):
+            raise ValueError(f"extra_tools[{i}] ({name!r}): parameters.required must be a list of strings")
+        try:
+            json.dumps(parameters, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"extra_tools[{i}] ({name!r}): parameters must be JSON-serializable: {exc}") from exc
+
+        handler = tool.get("handler")
+        if not isinstance(handler, dict):
+            raise ValueError(f"extra_tools[{i}] ({name!r}): handler must be a dict")
+        unknown_hkeys = set(handler) - EXTRA_TOOL_HANDLER_KEYS
+        if unknown_hkeys:
+            raise ValueError(f"extra_tools[{i}] ({name!r}): handler has unknown keys: {sorted(unknown_hkeys)}")
+        has_module = "module" in handler and handler["module"] is not None
+        has_file = "file" in handler and handler["file"] is not None
+        if has_module == has_file:
+            raise ValueError(f"extra_tools[{i}] ({name!r}): handler must specify exactly one of 'module' or 'file'")
+        if has_module:
+            mod = handler["module"]
+            if not isinstance(mod, str) or not mod or not all(part.isidentifier() for part in mod.split(".")):
+                raise ValueError(f"extra_tools[{i}] ({name!r}): handler.module must be a valid Python module path: {mod!r}")
+            norm_handler = {"module": mod}
+        else:
+            fpath = handler["file"]
+            if not isinstance(fpath, str) or not fpath.strip():
+                raise ValueError(f"extra_tools[{i}] ({name!r}): handler.file must be a non-empty file path string")
+            norm_handler = {"file": os.path.abspath(fpath)}
+
+        fn_name = handler.get("function")
+        if not isinstance(fn_name, str) or not fn_name.isidentifier():
+            raise ValueError(f"extra_tools[{i}] ({name!r}): handler.function must be a valid Python identifier: {fn_name!r}")
+        norm_handler["function"] = fn_name
+
+        hkwargs = handler.get("kwargs")
+        if hkwargs is not None:
+            if not isinstance(hkwargs, dict) or not all(isinstance(k, str) for k in hkwargs):
+                raise ValueError(f"extra_tools[{i}] ({name!r}): handler.kwargs must be a dict with string keys")
+            bad_kw = RESERVED_HANDLER_KWARGS & set(hkwargs)
+            if bad_kw:
+                raise ValueError(f"extra_tools[{i}] ({name!r}): handler.kwargs cannot contain reserved keys {sorted(bad_kw)}")
+            try:
+                json.dumps(hkwargs, allow_nan=False)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"extra_tools[{i}] ({name!r}): handler.kwargs must be JSON-serializable: {exc}") from exc
+            if hkwargs:
+                norm_handler["kwargs"] = copy.deepcopy(hkwargs)
+
+        prune_result = tool.get("prune_result", False)
+        if not isinstance(prune_result, bool):
+            raise ValueError(f"extra_tools[{i}] ({name!r}): prune_result must be a bool")
+
+        timeout_seconds = tool.get("timeout_seconds", DEFAULT_EXTRA_TOOL_TIMEOUT)
+        if timeout_seconds is None:
+            timeout_seconds = DEFAULT_EXTRA_TOOL_TIMEOUT
+        if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
+                or not math.isfinite(timeout_seconds) or timeout_seconds <= 0):
+            raise ValueError(f"extra_tools[{i}] ({name!r}): timeout_seconds must be a positive finite number")
+
+        normalized.append({
+            "name": name,
+            "description": description,
+            "parameters": copy.deepcopy(parameters),
+            "handler": norm_handler,
+            "prune_result": prune_result,
+            "timeout_seconds": float(timeout_seconds),
+        })
+    return normalized
+
 
 def write_spec(workdir, *, cell_schema, key_fields, allowed_keys, tool_descriptions,
                min_research=0, research_tools=RESEARCH_TOOLS, final_extra=None, cells_tool=True,
-               tool_parameters=None, **loop):
+               tool_parameters=None, extra_tools=None, **loop):
     """spec.json for pi_tools.ts. tool_descriptions: {tool name: description}
     for every tool offered (research tools, submit_forecast, and submit_cells
     unless cells_tool is False); tool_parameters: {tool name: JSON schema} to
-    replace a tool's built-in parameters; `loop`: LOOP_OPTIONS."""
+    replace a tool's built-in parameters; extra_tools: optional list of
+    declarative custom tools validated by validate_extra_tools; `loop`: LOOP_OPTIONS."""
     unknown = set(loop) - set(LOOP_OPTIONS)
     if unknown:
         raise TypeError(f"unknown loop options {sorted(unknown)}; have {LOOP_OPTIONS}")
+    normalized_extra = validate_extra_tools(extra_tools, research_tools=research_tools, debrief=loop.get("debrief"))
     tools = {name: {"description": tool_descriptions[name],
                     **({"parameters": tool_parameters[name]} if name in (tool_parameters or {}) else {})}
              for name in list(research_tools) + (["submit_cells"] if cells_tool else []) + ["submit_forecast"]}
     spec = {"tool_cli": TOOL_CLI, "research_tools": list(research_tools), "min_research": min_research,
             "tools": tools, "cell_schema": cell_schema, "key_fields": list(key_fields),
             "allowed_keys": list(allowed_keys), "final_extra": final_extra or {},
+            **({"extra_tools": normalized_extra} if normalized_extra else {}),
             **{k: v for k, v in loop.items() if v is not None}}
     os.makedirs(workdir, exist_ok=True)
     with open(os.path.join(workdir, "spec.json"), "w") as f:
@@ -263,7 +382,7 @@ def pi_env(model, env=None):
 def run(*, model, system, prompt, workdir, cell_schema, key_fields, allowed_keys, tool_descriptions,
         min_research=0, research_tools=RESEARCH_TOOLS, final_extra=None, cells_tool=True,
         thinking="high", pi=DEFAULT_PI, cwd=None, env=None, timeout=None, tool_parameters=None,
-        retries=0, **loop):
+        extra_tools=None, retries=0, **loop):
     """One pi call, in a fresh workdir/attempt-N (returned as "workdir").
     Writes spec.json, prompt.txt, system.txt, events.jsonl, stderr.txt there
     (and pi_tools.ts writes pieces.jsonl, final.json, debrief.json, flat.json
@@ -274,13 +393,14 @@ def run(*, model, system, prompt, workdir, cell_schema, key_fields, allowed_keys
     provider error with no cells (usage["api_error"]) is made again, up to
     `retries` times, each in its own attempt folder, RETRY_BACKOFF seconds
     times the attempt number apart; a refused API key (auth_error) is not."""
+    normalized_extra = validate_extra_tools(extra_tools, research_tools=research_tools, debrief=loop.get("debrief"))
     full_env = pi_env(model, env)
     for attempt in range(retries + 1):
         res = _call(model=model, system=system, prompt=prompt, workdir=workdir, cell_schema=cell_schema,
                     key_fields=key_fields, allowed_keys=allowed_keys, tool_descriptions=tool_descriptions,
                     min_research=min_research, research_tools=research_tools, final_extra=final_extra,
                     cells_tool=cells_tool, thinking=thinking, pi=pi, cwd=cwd, env=full_env, timeout=timeout,
-                    tool_parameters=tool_parameters, **loop)
+                    tool_parameters=tool_parameters, extra_tools=normalized_extra or None, **loop)
         if res["cells"] or not res["usage"]["api_error"] or auth_error(res["usage"]) or attempt == retries:
             return res
         time.sleep(RETRY_BACKOFF * (attempt + 1))
@@ -288,12 +408,12 @@ def run(*, model, system, prompt, workdir, cell_schema, key_fields, allowed_keys
 
 def _call(*, model, system, prompt, workdir, cell_schema, key_fields, allowed_keys, tool_descriptions,
           min_research, research_tools, final_extra, cells_tool, thinking, pi, cwd, env, timeout,
-          tool_parameters, **loop):
+          tool_parameters, extra_tools, **loop):
     workdir = new_attempt_dir(workdir)
     write_spec(workdir, cell_schema=cell_schema, key_fields=key_fields, allowed_keys=allowed_keys,
                tool_descriptions=tool_descriptions, min_research=min_research,
                research_tools=research_tools, final_extra=final_extra, cells_tool=cells_tool,
-               tool_parameters=tool_parameters, **loop)
+               tool_parameters=tool_parameters, extra_tools=extra_tools, **loop)
     open(os.path.join(workdir, "prompt.txt"), "w").write(prompt)
     system_file = os.path.abspath(os.path.join(workdir, "system.txt"))  # pi may run in another cwd
     open(system_file, "w").write(system)
