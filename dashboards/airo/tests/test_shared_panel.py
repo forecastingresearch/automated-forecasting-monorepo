@@ -20,6 +20,25 @@ class TestSharedWithAiro(unittest.TestCase):
                          [tuple(m[f] for f in panel._FIELDS) for m in panel.MODELS])
         self.assertEqual(registry.PANEL_K, panel.PANEL_K)
 
+    def test_airo_remains_untouched_while_default_panel_uses_rule_b(self):
+        from redlines import eci as airo_eci, registry
+        # AIRO explicitly retains legacy eci_topk (one seat per family) and is untouched by Rule B default.
+        self.assertEqual(registry.PANEL_SET, "eci_topk")
+        self.assertEqual(panel.DEFAULT_RULE, panel.RULE_LAB)
+        snap = airo_eci.latest()
+        airo_members = registry.panel(snapshot=snap)
+        self.assertEqual([m["label"] for m, _ in airo_members],
+                         ["Opus 5.5", "GPT-6 Astra", "Sonnet 5.5", "Fable 5.1"])
+        # Same snapshot through fri_forecaster.panel.panel() uses Rule B (<=1 model per lab + H=5 weights).
+        rule_b_members, prov = panel.panel(snapshot=snap, snapshot_dir=airo_eci.SNAPSHOT_DIR, warn=False)
+        self.assertEqual(prov["rule"], panel.RULE_LAB)
+        self.assertEqual(prov["set"], panel.PANEL_SET_RULE_B)
+        self.assertEqual(prov["weighting"], {"method": "eci_gap_exp", "half_life": 5.0})
+        labs = [m["lab"] for m in rule_b_members]
+        self.assertEqual(len(labs), len(set(labs)))
+        self.assertEqual(labs.count("Anthropic"), 1)
+        self.assertAlmostEqual(sum(m["weight"] for m in rule_b_members), 1.0, places=9)
+
     def test_airo_minimal_instrument_is_the_baseline_condition(self):
         sys.path.insert(0, str(REPO / "code"))
         import run_unified as ru

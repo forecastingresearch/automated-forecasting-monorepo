@@ -4,6 +4,8 @@ import json
 from datetime import date
 from statistics import median
 
+from fri_forecaster import panel as forecaster_panel
+
 from .conditions import DOMAINS
 from .instrument import fields, original_survey, parse, selected_sections, survey_prompt, validate
 
@@ -52,8 +54,15 @@ def load_run(folder, source, sections):
         validate(sections, response)
         models.append({"id": member["model"], "label": member.get("label", member["model"]),
                        "answers": response["answers"], "rationales": response["rationales"]})
-    answers = {q["id"]: {f: median(m["answers"][q["id"]][f] for m in models) for f in fields(q)}
-               for s in sections for q in s["questions"]}
+    aggregation = ensemble.get("aggregation") or plan.get("aggregation") or "median"
+    if aggregation == "eci_weighted_mean":
+        weights = forecaster_panel.member_weights(members, plan.get("panel"))
+        answers = {q["id"]: {f: round(forecaster_panel.weighted_mean(
+            [m["answers"][q["id"]][f] for m in models], weights=weights), 4) for f in fields(q)}
+            for s in sections for q in s["questions"]}
+    else:
+        answers = {q["id"]: {f: median(m["answers"][q["id"]][f] for m in models) for f in fields(q)}
+                   for s in sections for q in s["questions"]}
     if answers != ensemble["answers"]:
         raise ValueError(f"{folder}: ensemble disagrees with model receipts")
     return {"id": folder.parent.name if plan.get("conditions") else folder.name,

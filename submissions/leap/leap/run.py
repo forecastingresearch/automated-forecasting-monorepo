@@ -73,9 +73,10 @@ def ask(member, question_set, today, run_id, *, panel=None, retries=1, harness_r
     return rows
 
 
-def select_members(args):
+def select_members(args, *, require_keys=True, alert_deployment="leap"):
     from fri_forecaster import panel
-    members, provenance = panel.panel(snapshot_dir=config.ECI_DIR, require_today=True)
+    members, provenance = panel.panel(snapshot_dir=config.ECI_DIR, require_today=True,
+                                      require_keys=require_keys, alert_deployment=alert_deployment)
     if args.models:
         want = [m.strip() for m in args.models.split(",")]
         by = {m["key"]: m for m in members} | {m["label"]: m for m in members}
@@ -101,7 +102,8 @@ def main(args, harness_run=None):
         print("No open forecast targets.")
         return 0
     today = date.fromisoformat(args.today) if args.today else datetime.now(timezone.utc).date()
-    members, provenance = select_members(args)
+    members, provenance = select_members(args, require_keys=harness_run is None,
+                                         alert_deployment="leap" if harness_run is None else None)
     from fri_forecaster import keys
     from fri_forecaster.tool_cli import SEARCH_ENV, SEARCH_KEYS, search_name
 

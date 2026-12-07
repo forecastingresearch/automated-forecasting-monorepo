@@ -92,10 +92,14 @@ class TestPanel(unittest.TestCase):
                 _snapshot(tmp, day, rows)
                 if offset:
                     with self.assertRaisesRegex(panel.PanelError, "Refresh the snapshot"):
-                        panel.panel(1, snapshot_dir=tmp, require_today=True)
+                        panel.panel(1, snapshot_dir=tmp, require_today=True, env={"ANTHROPIC_API_KEY": "k"})
                 else:
-                    _, provenance = panel.panel(1, snapshot_dir=tmp, require_today=True)
+                    # Without the required key, live Rule B panel refuses cleanly.
+                    with self.assertRaises(panel.MissingKeyError):
+                        panel.panel(1, snapshot_dir=tmp, require_today=True, env={})
+                    _, provenance = panel.panel(1, snapshot_dir=tmp, require_today=True, env={"ANTHROPIC_API_KEY": "k"})
                     self.assertEqual(provenance["snapshot"], day)
+                    self.assertEqual(provenance["rule"], panel.RULE_LAB)
 
     def test_table_is_well_formed(self):
         keys = [m["key"] for m in panel.MODELS]
@@ -108,22 +112,34 @@ class TestPanel(unittest.TestCase):
     def test_panel_from_a_snapshot_directory_with_an_automatic_row(self):
         with tempfile.TemporaryDirectory() as tmp:
             snap = _snapshot(tmp, "2026-11-01", [("Nova 9", 180), ("Claude Opus 5.5", 167), ("Claude Opus 5", 163),
-                                                 ("GPT-6 Astra", 166), ("Claude Fable 5.1", 164)])
+                                                 ("GPT-6 Astra", 166), ("Claude Fable 5.1", 164),
+                                                 ("Gemini 3.1 Pro", 160)])
+            # Default rule is Rule B (one per lab): Fable 5.1 is passed over because Anthropic holds a seat.
             members, prov = panel.panel(3, snapshot=snap, snapshot_dir=tmp, warn=False)
-            self.assertEqual([m["key"] for m in members], ["claude-opus-5-5", "gpt-6-astra", "claude-fable-5-1"])
+            self.assertEqual([m["key"] for m in members], ["claude-opus-5-5", "gpt-6-astra", "gemini-3.1-pro"])
+            self.assertEqual(prov["rule"], panel.RULE_LAB)
+            self.assertEqual(prov["set"], panel.PANEL_SET_RULE_B)
             self.assertTrue(any("Nova 9" in w for w in prov["warnings"]))
+            # Legacy one-per-family rule (used by AIRO) seats Fable 5.1 beside Opus 5.5.
+            legacy, legacy_prov = panel.panel(3, snapshot=snap, snapshot_dir=tmp, warn=False, rule=panel.RULE_FAMILY)
+            self.assertEqual([m["key"] for m in legacy], ["claude-opus-5-5", "gpt-6-astra", "claude-fable-5-1"])
+            self.assertEqual(legacy_prov["set"], panel.PANEL_SET)
             # A box's automatic row (AIRO's autoreg spells `model` litellm_id) makes Nova runnable.
             (Path(tmp) / panel.AUTO_MODELS).write_text(json.dumps([
                 {"key": "nova-9", "family": "nova", "label": "Nova 9", "litellm_id": "openai/responses/nova-9",
                  "epoch_name": "Nova 9", "color": "#000000"},
                 {"key": "claude-opus-5-5", "family": "x", "label": "x", "litellm_id": "x/x", "epoch_name": "Claude Opus 5.5"}]))
             members, prov = panel.panel(3, snapshot=snap, snapshot_dir=tmp, warn=False)
-            self.assertEqual([m["key"] for m in members], ["nova-9", "claude-opus-5-5", "gpt-6-astra"])
+            # Nova 9 takes OpenAI's lab seat (so GPT-6 Astra is passed over under Rule B).
+            self.assertEqual([m["key"] for m in members], ["nova-9", "claude-opus-5-5", "gemini-3.1-pro"])
             self.assertEqual(members[0]["pi_model"], "openai/nova-9")
             self.assertEqual(members[0]["reasoning"], "xhigh")
             self.assertEqual(members[1]["family"], "claude-opus")     # the hand row wins
             self.assertEqual(prov["snapshot"], "2026-11-01")
-            self.assertEqual([m["label"] for m in prov["members"]], ["Nova 9", "Opus 5.5", "GPT-6 Astra"])
+            self.assertEqual([m["label"] for m in prov["members"]], ["Nova 9", "Opus 5.5", "Gemini 3.1 Pro"])
+            # Under RULE_FAMILY, Nova 9 and GPT-6 Astra both sit beside Opus 5.5.
+            legacy, _ = panel.panel(3, snapshot=snap, snapshot_dir=tmp, warn=False, rule=panel.RULE_FAMILY)
+            self.assertEqual([m["key"] for m in legacy], ["nova-9", "claude-opus-5-5", "gpt-6-astra"])
 
     def test_ids_and_reasoning(self):
         self.assertEqual(panel.pi_model("openai/responses/gpt-6-astra"), "openai/gpt-6-astra")
@@ -175,6 +191,305 @@ class TestBaseline(unittest.TestCase):
                          key_fields=["question_id"], allowed_keys=["a"], submit_forecast=tool,
                          cwd=tmp, harness_run=fake, extra_tools=extra)
         self.assertEqual(seen["extra_tools"], extra)
+
+
+def _published_snapshot(tmp, day, rows):
+    """Epoch published-format snapshot: rows are (model, eci, organization)."""
+    p = Path(tmp) / f"{eci.SNAPSHOT_PREFIX}{day}.csv"
+    with open(p, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["Model", "Display name", "eci", "eci_ci_low", "eci_ci_high", "date",
+                    "Organization", "Country (of organization)", "Model accessibility",
+                    "Accessibility group", "model_versions"])
+        for model, score, org in rows:
+            w.writerow([model, model, score, score - 3, score + 3, day, org, "United States of America",
+                        "API access", "Closed weights", ""])
+    return date.fromisoformat(day), p
+
+
+class TestRuleBAndMissingKeyAlerting(unittest.TestCase):
+    def test_canonical_lab_groups_org_variants(self):
+        from fri_forecaster import keys
+        self.assertEqual(keys.canonical_lab("Google DeepMind"), "Google DeepMind")
+        self.assertEqual(keys.canonical_lab("Google"), "Google DeepMind")
+        self.assertEqual(keys.canonical_lab("Google DeepMind,Google"), "Google DeepMind")
+        self.assertEqual(keys.canonical_lab("Meta AI"), "Meta")
+        self.assertEqual(keys.canonical_lab("Z.ai (Zhipu AI)"), "Z.ai")
+        self.assertEqual(keys.canonical_lab("DeepSeek,Peking University"), "DeepSeek")
+        self.assertEqual(keys.canonical_lab("Anthropic"), "Anthropic")
+        self.assertEqual(keys.canonical_lab("OpenAI"), "OpenAI")
+        self.assertEqual(keys.canonical_lab("xAI"), "xAI")
+        self.assertEqual(keys.canonical_lab("Moonshot"), "Moonshot")
+        self.assertEqual(keys.canonical_lab(model="openrouter/meta-llama/llama-4-maverick"), "Meta")
+        self.assertEqual(keys.canonical_lab(model="deepinfra/deepseek-ai/DeepSeek-V3"), "DeepSeek")
+
+    def test_rule_b_selection_top4_one_per_lab_and_tie_breaking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = [
+                ("Claude Fable 5.2", 172.87, "Anthropic"),
+                ("Gemini 4 Neon", 171.58, "Google DeepMind"),
+                ("GPT-6.2 Astra", 171.38, "OpenAI"),
+                ("Gemini 4 Carbon", 168.89, "Google"),
+                ("GPT-6 Astra", 168.87, "OpenAI"),
+                ("Claude Opus 5.5", 168.27, "Anthropic"),
+                ("Muse Wonder", 161.66, "Meta AI"),
+                ("Kimi K3.1 Pro", 160.92, "Moonshot"),
+                ("Grok 4.6", 157.63, "xAI"),
+            ]
+            _, path = _published_snapshot(tmp, "2026-12-04", rows)
+            ranked = eci.ranked(path)
+            roster = panel.rule_b_roster(ranked, 4)
+            self.assertEqual(
+                [(r["model"], lab) for r, lab in roster],
+                [("Claude Fable 5.2", "Anthropic"),
+                 ("Gemini 4 Neon", "Google DeepMind"),
+                 ("GPT-6.2 Astra", "OpenAI"),
+                 ("Muse Wonder", "Meta")],
+            )
+            # Tie at the cut between two distinct labs breaks deterministically by Epoch rank (model name).
+            tied_rows = [
+                ("Claude Opus 5.5", 170.0, "Anthropic"),
+                ("GPT-6 Astra", 168.0, "OpenAI"),
+                ("Gemini 3.1 Pro", 160.0, "Google DeepMind"),
+                ("Grok 4.20", 160.0, "xAI"),
+                ("Claude Sonnet 5.5", 160.0, "Anthropic"),  # same ECI but lab already seated
+            ]
+            _, tpath = _published_snapshot(tmp, "2026-12-04", tied_rows)
+            tranked = eci.ranked(tpath)
+            chosen, warnings = panel.select(tranked, panel.MODELS, 3, tpath.name, rule=panel.RULE_LAB)
+            self.assertEqual([m["epoch_name"] for m, _ in chosen],
+                             ["Claude Opus 5.5", "GPT-6 Astra", "Gemini 3.1 Pro"])
+            tie_warns = [w for w in warnings if w.startswith("tie at the cut")]
+            self.assertEqual(len(tie_warns), 1)
+            self.assertIn("Grok 4.20", tie_warns[0])
+            self.assertNotIn("Claude Sonnet 5.5", tie_warns[0])
+
+    def test_eci_gap_h5_weighting_math_and_renormalization(self):
+        # Equal scores -> exact equal weights.
+        self.assertEqual(panel.eci_weights([170, 170, 170, 170]), [0.25, 0.25, 0.25, 0.25])
+        # Gap of 5 points = exact half-life (2:1 ratio -> 2/3, 1/3).
+        w2 = panel.eci_weights([170.0, 165.0], half_life=5.0)
+        self.assertAlmostEqual(w2[0], 2.0 / 3.0, places=9)
+        self.assertAlmostEqual(w2[1], 1.0 / 3.0, places=9)
+        # Gap of 10 points = 4:1 ratio -> 4/5, 1/5.
+        w10 = panel.eci_weights([170.0, 160.0], half_life=5.0)
+        self.assertAlmostEqual(w10[0], 0.8, places=9)
+        self.assertAlmostEqual(w10[1], 0.2, places=9)
+        # Current 2026-12-04 Rule B top-4 exact values.
+        scores = [172.87, 171.58, 171.38, 161.66]
+        ws = panel.eci_weights(scores, half_life=5.0)
+        raw = [2.0 ** (-(172.87 - s) / 5.0) for s in scores]
+        expected = [r / sum(raw) for r in raw]
+        for got, exp in zip(ws, expected):
+            self.assertAlmostEqual(got, exp, places=9)
+        self.assertAlmostEqual(sum(ws), 1.0, places=9)
+        # Weighted mean matches direct dot product and renormalizes cleanly over missing values.
+        vals = [0.80, 0.60, 0.40, 0.20]
+        self.assertAlmostEqual(panel.weighted_mean(vals, weights=ws), sum(v * w for v, w in zip(vals, ws)), places=9)
+        sub_mean = panel.weighted_mean([0.80, None, 0.40, 0.20], weights=ws)
+        sub_exp = (0.80 * ws[0] + 0.40 * ws[2] + 0.20 * ws[3]) / (ws[0] + ws[2] + ws[3])
+        self.assertAlmostEqual(sub_mean, sub_exp, places=9)
+        # Renormalizing precomputed weights equals recomputing ECI-gap weights on the subset!
+        self.assertAlmostEqual(sub_mean, panel.weighted_mean([0.80, None, 0.40, 0.20], eci_scores=scores), places=9)
+        # baseline.aggregate defaults to H=5 ECI-weighted mean.
+        self.assertAlmostEqual(baseline.aggregate(vals, eci_scores=scores), sum(v * w for v, w in zip(vals, ws)), places=9)
+
+    def test_missing_key_validation_direct_only_and_alert_payload(self):
+        import io
+        import os
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        today = datetime.now(timezone.utc).date().isoformat()
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = [
+                ("Claude Opus 5.5", 172.0, "Anthropic"),
+                ("GPT-6 Astra", 171.0, "OpenAI"),
+                ("Gemini 3.1 Pro", 168.0, "Google DeepMind"),
+                ("Muse Wonder", 162.0, "Meta AI"),
+                ("Grok 4.20", 158.0, "xAI"),
+            ]
+            _, path = _published_snapshot(tmp, today, rows)
+            ranked = eci.ranked(path)
+            table = panel.models(snapshot_dir=tmp)
+            self.assertTrue(any(m["model"] == "meta/muse-wonder-1.0" and m["epoch_name"] == "Muse Wonder" for m in table))
+            base_env = {"ANTHROPIC_API_KEY": "a", "OPENAI_API_KEY": "o", "GEMINI_API_KEY": "g"}
+
+            # New lab (Meta / Muse Wonder) enters top-4 without META_API_KEY;
+            # OPENROUTER_API_KEY must NEVER satisfy it or be recommended.
+            check = panel.validate_ensemble_keys(
+                ranked, table, 4, path.name,
+                env={**base_env, "OPENROUTER_API_KEY": "sk-or-must-not-satisfy"},
+            )
+            self.assertFalse(check["ok"])
+            self.assertEqual(len(check["missing_keys"]), 1)
+            mk = check["missing_keys"][0]
+            self.assertEqual(mk["model"], "Muse Wonder")
+            self.assertEqual(mk["lab"], "Meta")
+            self.assertEqual(mk["eci"], 162.0)
+            self.assertEqual(mk["seat"], 4)
+            self.assertEqual(mk["route"], "meta/muse-wonder-1.0")
+            self.assertEqual(mk["env_vars"], ["META_API_KEY"])
+            self.assertEqual(mk["routing"], "direct")
+            self.assertIn("Muse Wonder", mk["message"])
+            self.assertIn("Meta", mk["message"])
+            self.assertIn("162.00", mk["message"])
+            self.assertIn("META_API_KEY", mk["message"])
+            self.assertNotIn("OPENROUTER", mk["message"])
+
+            # Providing direct META_API_KEY makes the Rule B ensemble ready.
+            ok_check = panel.validate_ensemble_keys(
+                ranked, table, 4, path.name,
+                env={**base_env, "META_API_KEY": "m"},
+            )
+            self.assertTrue(ok_check["ok"])
+            self.assertEqual(ok_check["missing_keys"], [])
+            self.assertEqual(ok_check["unrunnable_with_key"], [])
+
+            # Explicit openrouter/... routes are disallowed even when OPENROUTER_API_KEY is set.
+            or_table = [*panel.MODELS, {"key": "muse-wonder", "family": "muse", "label": "Muse Wonder",
+                                        "model": "openrouter/meta/muse-wonder", "epoch_name": "Muse Wonder"}]
+            or_check = panel.validate_ensemble_keys(
+                ranked, or_table, 4, path.name,
+                env={**base_env, "OPENROUTER_API_KEY": "or"},
+            )
+            self.assertFalse(or_check["ok"])
+            self.assertEqual(or_check["missing_keys"][0]["routing"], "disallowed_openrouter")
+            self.assertEqual(or_check["missing_keys"][0]["env_vars"], [])
+
+            # Direct xai/grok-4.20 requires XAI_API_KEY even if OPENROUTER_API_KEY is set.
+            xai_rows = rows[:3] + [("Grok 4.20", 162.0, "xAI")]
+            _, xpath = _published_snapshot(tmp, "2026-12-03", xai_rows)
+            xcheck = panel.validate_ensemble_keys(
+                eci.ranked(xpath), table, 4, xpath.name,
+                env={**base_env, "OPENROUTER_API_KEY": "or"},
+            )
+            self.assertFalse(xcheck["ok"])
+            self.assertEqual(xcheck["missing_keys"][0]["env_vars"], ["XAI_API_KEY"])
+            self.assertEqual(xcheck["missing_keys"][0]["routing"], "direct")
+
+            # Rank-format snapshot lacking `organization` still resolves direct lab key via model_name.
+            _, rpath = _snapshot(tmp, "2026-12-02", [("Claude Opus 5.5", 172), ("GPT-6 Astra", 171),
+                                                     ("Gemini 3.1 Pro", 168), ("Kimi K3.1 Pro", 161)])
+            rcheck = panel.validate_ensemble_keys(eci.ranked(rpath), table, 4, rpath.name, env=base_env)
+            self.assertFalse(rcheck["ok"])
+            self.assertEqual(rcheck["missing_keys"][0]["model"], "Kimi K3.1 Pro")
+            self.assertEqual(rcheck["missing_keys"][0]["lab"], "Moonshot")
+            self.assertEqual(rcheck["missing_keys"][0]["env_vars"], ["MOONSHOT_API_KEY"])
+
+            # Isolate FRI_ALERTS_FILE, FORECASTER_ENV_FILE, and provider key env vars
+            # so pytest never leaks live env or dispatches real alerts.
+            ledger = Path(tmp) / "alerts.jsonl"
+            empty_env_file = Path(tmp) / "empty.env"
+            empty_env_file.write_text("", encoding="utf-8")
+            isolated_env = {
+                "FRI_ALERT_LEDGER": str(ledger),
+                "FRI_ALERTS_FILE": str(Path(tmp) / "nonexistent-alerts.json"),
+                "FORECASTER_ENV_FILE": str(empty_env_file),
+            }
+            cleared_keys = {
+                k: "" for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY",
+                                "XAI_API_KEY", "META_API_KEY", "OPENROUTER_API_KEY")
+            }
+            with patch.dict(os.environ, {**cleared_keys, **isolated_env}):
+                for k in cleared_keys:
+                    os.environ.pop(k, None)
+
+                # 1) 3 of 4 keyed labs (missing META_API_KEY): runs on the 3 keyed labs
+                #    with renormalized H=5 ECI weights summing to 1.0, NEVER backfills
+                #    with a 5th lab (even when XAI_API_KEY is set!), and alerts on Meta.
+                big3_plus_xai = {**base_env, "XAI_API_KEY": "x-must-not-backfill"}
+                members3, prov3 = panel.panel(
+                    4, snapshot_dir=tmp, require_today=True, env=big3_plus_xai,
+                    warn=False, alert_deployment="rsi",
+                )
+                self.assertEqual([m["epoch_name"] for m in members3],
+                                 ["Claude Opus 5.5", "GPT-6 Astra", "Gemini 3.1 Pro"])
+                self.assertNotIn("Grok 4.20", [m["epoch_name"] for m in members3])
+                exp_w3 = panel.eci_weights([172.0, 171.0, 168.0], half_life=5.0)
+                for m, ew in zip(members3, exp_w3):
+                    self.assertAlmostEqual(m["weight"], ew, places=9)
+                self.assertAlmostEqual(sum(m["weight"] for m in members3), 1.0, places=9)
+                self.assertEqual(len(prov3["missing_keys"]), 1)
+                self.assertEqual(prov3["missing_keys"][0]["model"], "Muse Wonder")
+                self.assertEqual(prov3["missing_keys"][0]["env_vars"], ["META_API_KEY"])
+                entries = [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
+                self.assertEqual(len(entries), 1)
+                self.assertEqual(entries[0]["deployment"], "rsi")
+                self.assertEqual(entries[0]["severity"], "page")
+                self.assertIn("missing API key", entries[0]["title"])
+
+                # 2) Strict opt-in require_all_keys=True still raises MissingKeyError.
+                ledger.unlink()
+                with self.assertRaises(panel.MissingKeyError) as exc:
+                    panel.panel(4, snapshot_dir=tmp, require_today=True, env=base_env,
+                                require_all_keys=True, warn=False, alert_deployment="rsi")
+                self.assertEqual(len(exc.exception.missing_keys), 1)
+                self.assertIn("Muse Wonder", str(exc.exception))
+                self.assertIn("META_API_KEY", str(exc.exception))
+                self.assertNotIn("OPENROUTER", str(exc.exception))
+                self.assertEqual(len(ledger.read_text().splitlines()), 1)
+
+                # 3) All 4 keys present (+ META_API_KEY): automatically includes Muse Wonder
+                #    with full 4-lab weights and NO missing-key alert.
+                ledger.unlink()
+                members4, prov4 = panel.panel(
+                    4, snapshot_dir=tmp, require_today=True,
+                    env={**base_env, "META_API_KEY": "m"},
+                    warn=False, alert_deployment="rsi",
+                )
+                self.assertEqual([m["epoch_name"] for m in members4],
+                                 ["Claude Opus 5.5", "GPT-6 Astra", "Gemini 3.1 Pro", "Muse Wonder"])
+                exp_w4 = panel.eci_weights([172.0, 171.0, 168.0, 162.0], half_life=5.0)
+                for m, ew in zip(members4, exp_w4):
+                    self.assertAlmostEqual(m["weight"], ew, places=9)
+                self.assertAlmostEqual(sum(m["weight"] for m in members4), 1.0, places=9)
+                self.assertEqual(prov4["missing_keys"], [])
+                self.assertFalse(ledger.exists())
+
+                # 4) 0 keyed labs: hard error (MissingKeyError) + alert.
+                with self.assertRaises(panel.MissingKeyError) as exc0:
+                    panel.panel(4, snapshot_dir=tmp, require_today=True, env={},
+                                warn=False, alert_deployment="rsi")
+                self.assertEqual(len(exc0.exception.missing_keys), 4)
+                self.assertTrue(ledger.exists())
+
+                # 5) Exact live 2026-12-07 Big-3 shares renormalize cleanly (~37.74% / 31.56% / 30.70%).
+                with tempfile.TemporaryDirectory() as live_tmp:
+                    _published_snapshot(live_tmp, today, [
+                        ("Claude Fable 5.2", 172.87, "Anthropic"),
+                        ("Gemini 4 Neon", 171.58, "Google DeepMind"),
+                        ("GPT-6.2 Astra", 171.38, "OpenAI"),
+                        ("Muse Wonder", 161.66, "Meta AI"),
+                        ("Grok 4.20", 157.63, "xAI"),
+                    ])
+                    (Path(live_tmp) / panel.AUTO_MODELS).write_text(json.dumps([
+                        {"key": "claude-fable-5-2", "family": "claude-fable", "label": "Fable 5.2",
+                         "litellm_id": "anthropic/claude-fable-5-2", "epoch_name": "Claude Fable 5.2"},
+                        {"key": "gemini-4-neon", "family": "gemini-neon", "label": "Gemini 4 Neon",
+                         "litellm_id": "gemini/gemini-4-neon", "epoch_name": "Gemini 4 Neon"},
+                        {"key": "gpt-6.2-astra", "family": "gpt-astra", "label": "GPT-6.2 Astra",
+                         "litellm_id": "openai/responses/gpt-6.2-astra", "epoch_name": "GPT-6.2 Astra"},
+                    ]))
+                    live3, live_prov3 = panel.panel(4, snapshot_dir=live_tmp, require_today=True,
+                                                    env=big3_plus_xai, warn=False)
+                    self.assertEqual([m["epoch_name"] for m in live3],
+                                     ["Claude Fable 5.2", "Gemini 4 Neon", "GPT-6.2 Astra"])
+                    self.assertAlmostEqual(live3[0]["weight"], 0.3774, places=3)
+                    self.assertAlmostEqual(live3[1]["weight"], 0.3156, places=3)
+                    self.assertAlmostEqual(live3[2]["weight"], 0.3070, places=3)
+                    self.assertAlmostEqual(sum(m["weight"] for m in live3), 1.0, places=9)
+                    self.assertEqual([m["model"] for m in live_prov3["missing_keys"]], ["Muse Wonder"])
+
+                # CLI --check-keys returns exit 1 + structured JSON when keys are missing.
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = panel.main(["--dir", tmp, "--check-keys", "--no-require-today"])
+                self.assertEqual(rc, 1)
+                payload = json.loads(buf.getvalue())
+                self.assertFalse(payload["ok"])
+                self.assertEqual(payload["rule"], panel.RULE_LAB)
+                self.assertTrue(any(m["model"] == "Muse Wonder" and m["env_vars"] == ["META_API_KEY"]
+                                    for m in payload["missing_keys"]))
 
 
 if __name__ == "__main__":

@@ -19,7 +19,19 @@ import statistics
 import sys
 from pathlib import Path
 
+from fri_forecaster import panel as forecaster_panel
+
 from . import instrument, run, validate_submission
+
+
+def _rule_b_weights(rows, members):
+    panel_meta = next((r.get("panel") for r in rows if isinstance(r.get("panel"), dict)), None)
+    if not panel_meta or not (panel_meta.get("rule") == forecaster_panel.RULE_LAB
+                              or panel_meta.get("set") == forecaster_panel.PANEL_SET_RULE_B
+                              or panel_meta.get("weighting")):
+        return None
+    weights = forecaster_panel.member_weights([{"label": m} for m in members], panel_meta)
+    return dict(zip(members, weights))
 
 
 def pool(question_set, rows):
@@ -27,6 +39,7 @@ def pool(question_set, rows):
     [(question id, entry, members that have it, members)] for each entry some
     member lacks."""
     members = list(dict.fromkeys(r["label"] for r in rows))
+    wmap = _rule_b_weights(rows, members)
     by_question = {}
     for r in rows:
         by_question.setdefault(r["question_id"], {})[r["label"]] = r["values"]
@@ -40,7 +53,13 @@ def pool(question_set, rows):
             entry = {"id": q["id"], "dimension": e["dimension"], "scenario": e["scenario"],
                      "resolution_date": e["resolution_date"]}
             for k in keys:
-                entry[k] = round(statistics.fmean(v[k] for v in have.values()), 6) if have else None
+                if not have:
+                    entry[k] = None
+                elif wmap is not None:
+                    entry[k] = round(forecaster_panel.weighted_mean(
+                        [v[k] for v in have.values()], weights=[wmap[m] for m in have]), 6)
+                else:
+                    entry[k] = round(statistics.fmean(v[k] for v in have.values()), 6)
             forecasts.append(entry)
     return forecasts, short
 

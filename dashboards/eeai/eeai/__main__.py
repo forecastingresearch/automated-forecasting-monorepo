@@ -19,8 +19,10 @@ def cmd_prompt(args):
     print("##### TOOLS: " + ", ".join(t["name"] for t in baseline.research_tools())
           + ", submit_cells, submit_forecast; no system prompt; turn limit "
           + f"{baseline.MAX_TURNS} #####")
-    print("##### PANEL: " + ", ".join(f"{m['label']} ({m['pi_model']}, thinking {m['reasoning']})" for m in members)
-          + " #####")
+    print("##### PANEL: " + ", ".join(
+        f"{m['label']} ({m['pi_model']}, lab {m.get('lab') or '?'}, ECI {m['eci']:.1f}, "
+        f"w={m['weight']:.1%}, thinking {m['reasoning']})" for m in members
+    ) + " #####")
     return 0
 
 

@@ -354,3 +354,27 @@ def test_soft_alerts_suppress_recovered_retry_and_deduplicate_reported_bad_runs(
     assert '- airo: airo failed at 2026-12-01 12:15 UTC (run FAILED)' in text
     assert 'alert [page] run FAILED' not in text
     assert '- airo: alert [page] missing API key at 2026-12-01 12:14 UTC' in text
+
+
+def test_missing_ensemble_api_keys_alert_and_sanitize(tmp_path):
+    alert = tmp_path / 'alert.json'
+    rsi = healthy(ensemble_keys={
+        'ok': False, 'rule': 'one_per_lab', 'snapshot': '2026-12-07',
+        'missing': [
+            {'model': 'Muse Wonder', 'lab': 'Meta', 'eci': 161.66,
+             'env_vars': ['META_API_KEY']},
+            {'model': 'bad/path\nsecret', 'lab': 'bad/lab', 'eci': 155.0,
+             'env_vars': ['not_a_key', 'XAI_API_KEY']},
+        ],
+    })
+    code, text = run({'airo': healthy(), 'rsi': rsi}, '--alert', str(alert), '--link', 'https://example.invalid/run/9')
+    assert code == 1 and 'Needs attention' in text
+    assert '- rsi: missing API key for Muse Wonder (lab Meta, ECI 161.66; need META_API_KEY)' in text
+    assert 'missing key **Muse Wonder** (Meta)' in text
+    assert 'secret' not in text and 'not_a_key' not in text
+    assert '(unnamed)' in text and 'XAI_API_KEY' in text
+    payload = json.loads(alert.read_text())['text']
+    assert 'missing API key for Muse Wonder' in payload
+    # Deploy --verify-only lists missing keys without blocking release commit verification.
+    code_verify, _ = run(rsi, '--dashboard', 'rsi', '--verify-only', '--expect-commit', 'a' * 40)
+    assert code_verify == 0

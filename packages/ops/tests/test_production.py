@@ -1536,3 +1536,46 @@ def test_read_only_secondary_dashboard_status_reads_primary_alert_log(tmp_path, 
     eeai_rt.status()
     out = json.loads(capsys.readouterr().out)
     assert [(item['deployment'], item['title']) for item in out['recent_alerts']] == [('eeai', 'missing API key')]
+
+
+def test_status_reports_missing_rule_b_keys_for_rsi_and_leaves_airo_untouched(runtime, tmp_path, capsys):
+    # Put a realistic published ECI snapshot in the primary (AIRO) state/data dir,
+    # and only 3 of the 4 Rule B lab keys in the installation's env file.
+    panel_dir = runtime.state / 'data'
+    panel_dir.mkdir(parents=True)
+    (panel_dir / 'epoch_capabilities_index_2026-12-07.csv').write_text(
+        'Model,Display name,eci,eci_ci_low,eci_ci_high,date,Organization,Country (of organization),Model accessibility,Accessibility group,model_versions\n'
+        'Claude Fable 5.2,Claude Fable 5.2,172.87,169,176,2026-11-09,Anthropic,United States of America,API access,Closed weights,\n'
+        'Gemini 4 Neon,Gemini 4 Neon,171.58,168,175,2026-11-18,Google DeepMind,United States of America,API access,Closed weights,\n'
+        'GPT-6.2 Astra,GPT-6.2 Astra,171.38,168,175,2026-11-17,OpenAI,United States of America,API access,Closed weights,\n'
+        'Muse Wonder,Muse Wonder,161.66,159,164,2026-10-12,Meta AI,United States of America,API access,Closed weights,\n',
+        encoding='utf-8',
+    )
+    env_file = runtime.home / '.config' / 'fri-forecaster' / 'env'
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text('ANTHROPIC_API_KEY=sk-ant-secret\nOPENAI_API_KEY=sk-oai-secret\nGEMINI_API_KEY=sk-gem-secret\n')
+
+    # AIRO status must NOT report Rule B key checks (AIRO untouched).
+    assert runtime.ensemble_key_status() is None
+
+    # RSI status (read-only, via panel_runtime_config) reports the missing Meta key and never leaks secret values.
+    airo_cfg = tmp_path / 'airo.json'
+    p.write_json(airo_cfg, runtime.config)
+    rsi = p.Runtime({'root': str(tmp_path / 'rsi'), 'path': '/usr/bin:/bin', 'socket': str(tmp_path / 'rsi.sock'),
+                     'dashboard': 'rsi', 'panel_runtime_config': str(airo_cfg)}, read_only=True)
+    ek = rsi.ensemble_key_status()
+    assert ek == {
+        'ok': False,
+        'rule': 'one_per_lab',
+        'snapshot': '2026-12-07',
+        'missing': [{'model': 'Muse Wonder', 'lab': 'Meta', 'eci': 161.66,
+                     'env_vars': ['META_API_KEY']}],
+    }
+    assert 'secret' not in json.dumps(ek)
+    assert 'OPENROUTER' not in json.dumps(ek)
+
+    # OPENROUTER_API_KEY must NOT satisfy direct-only key check; adding META_API_KEY clears it.
+    env_file.write_text(env_file.read_text() + 'OPENROUTER_API_KEY=sk-or-secret\n')
+    assert rsi.ensemble_key_status()['ok'] is False
+    env_file.write_text(env_file.read_text() + 'META_API_KEY=sk-meta-secret\n')
+    assert rsi.ensemble_key_status()['ok'] is True

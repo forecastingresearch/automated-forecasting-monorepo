@@ -162,3 +162,63 @@ def test_original_run_publishes_alongside_new_instrument(tmp_path):
     run.save(tmp_path / "plan.json", dict(plan, survey=original + "unrecognized revision"))
     with pytest.raises(ValueError, match="unrecognized frozen survey"):
         load_run(tmp_path, source, parse(source))
+
+
+def test_rsi_uses_rule_b_eci_weighted_mean_by_default(tmp_path, monkeypatch):
+    from fri_forecaster import panel as forecaster_panel
+    from rsi_dashboard.results import load_run
+
+    source = run.SOURCE.read_text()
+    response = synthetic(parse(source))
+    # Three models with distinct ECI scores (gap 5.0 and 10.0 -> weights 4/7, 2/7, 1/7).
+    ecis = [170.0, 165.0, 160.0]
+    ws = forecaster_panel.eci_weights(ecis, half_life=5.0)
+    members = [
+        {"key": "m1", "model": "anthropic/m1", "label": "M1", "lab": "Anthropic", "eci": ecis[0], "weight": ws[0]},
+        {"key": "m2", "model": "openai/m2", "label": "M2", "lab": "OpenAI", "eci": ecis[1], "weight": ws[1]},
+        {"key": "m3", "model": "google/m3", "label": "M3", "lab": "Google DeepMind", "eci": ecis[2], "weight": ws[2]},
+    ]
+    provenance = {
+        "set": forecaster_panel.PANEL_SET_RULE_B,
+        "rule": forecaster_panel.RULE_LAB,
+        "k": 3,
+        "snapshot": datetime.now(timezone.utc).date().isoformat(),
+        "weighting": {"method": "eci_gap_exp", "half_life": 5.0},
+        "members": [{"label": m["label"], "model": m["model"], "eci": m["eci"], "weight": m["weight"]} for m in members],
+    }
+    seen_panel_kwargs = {}
+
+    def fake_panel(**kwargs):
+        seen_panel_kwargs.update(kwargs)
+        return members, provenance
+
+    monkeypatch.setattr(run, "PROJECT", tmp_path)
+    monkeypatch.setattr(run.panel, "panel", fake_panel)
+    monkeypatch.setattr(run.keys, "load_keys", lambda: ["EXA_API_KEY"])
+    probs = {"anthropic/m1": 80, "openai/m2": 50, "google/m3": 10}
+
+    def scripted(**kwargs):
+        ans = json.loads(json.dumps(response))
+        ans["answers"]["Q5.1"]["probability"] = probs[kwargs["model"]]
+        return {"answer": ans, "evidence": [], "usage": {}}
+
+    monkeypatch.setattr(harness, "run", scripted)
+    monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run"])
+    run.main()
+
+    assert seen_panel_kwargs["require_keys"] is True
+    assert seen_panel_kwargs["alert_deployment"] == "rsi"
+    out, = (tmp_path / "results").iterdir()
+    ensemble = json.loads((out / "ensemble.json").read_text())
+    expected_q51 = round((80 * 4 + 50 * 2 + 10 * 1) / 7, 4)
+    assert ensemble["aggregation"] == "eci_weighted_mean"
+    assert ensemble["half_life"] == 5.0
+    assert ensemble["answers"]["Q5.1"]["probability"] == expected_q51
+    assert expected_q51 != 50  # unweighted median would be 50
+
+    published = load_run(out, source, parse(source))
+    assert published["answers"]["Q5.1"]["probability"] == expected_q51
+    ensemble["answers"]["Q5.1"]["probability"] = 50
+    (out / "ensemble.json").write_text(json.dumps(ensemble))
+    with pytest.raises(ValueError, match="ensemble disagrees"):
+        load_run(out, source, parse(source))

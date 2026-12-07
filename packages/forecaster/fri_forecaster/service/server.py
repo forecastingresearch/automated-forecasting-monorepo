@@ -365,7 +365,6 @@ class ForecastApp:
 
         if not panel_info.get("members"):
             if panel_info.get("missing_keys"):
-                notify_missing_keys(self.alert_deployment, panel_info["missing_keys"], panel_info.get("snapshot"))
                 return 503, {
                     "error": "missing_api_key",
                     "message": "No runnable panel members available with configured direct API keys.",

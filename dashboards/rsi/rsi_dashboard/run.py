@@ -85,15 +85,27 @@ def execute(out, plan, harness_run=None):
 
     with ThreadPoolExecutor(max_workers=len(plan["members"])) as pool:
         records = list(pool.map(one, plan["members"]))
+    aggregation = plan.get("aggregation") or ("eci_weighted_mean" if (plan.get("panel") or {}).get("rule") == panel.RULE_LAB else "median")
+    weights = panel.member_weights(plan["members"], plan.get("panel")) if aggregation == "eci_weighted_mean" else None
     ensemble = {}
     for section in sections:
         for q in section["questions"]:
             qid = q["id"]
-            ensemble[qid] = {field: median(r["response"]["answers"][qid][field] for r in records)
-                             for field in fields(q)}
-    save(out / "ensemble.json", {"condition": "baseline", "search": search, "web_access": plan.get("web_access"), "blocked_domains": domains, "date": plan["date"],
-                                 "prompt_sha256": plan["prompt_sha256"],
-                                 "models": [r["model"] for r in records], "answers": ensemble})
+            if aggregation == "eci_weighted_mean":
+                ensemble[qid] = {field: round(panel.weighted_mean([r["response"]["answers"][qid][field] for r in records],
+                                                                  weights=weights), 4)
+                                 for field in fields(q)}
+            else:
+                ensemble[qid] = {field: median(r["response"]["answers"][qid][field] for r in records)
+                                 for field in fields(q)}
+    record = {"condition": "baseline", "search": search, "web_access": plan.get("web_access"),
+              "blocked_domains": domains, "date": plan["date"], "prompt_sha256": plan["prompt_sha256"],
+              "models": [r["model"] for r in records], "answers": ensemble}
+    if aggregation == "eci_weighted_mean":
+        half_life = ((plan.get("panel") or {}).get("weighting") or {}).get("half_life", panel.ECI_WEIGHT_HALF_LIFE)
+        record.update(aggregation=aggregation, half_life=half_life,
+                      weights={m["model"]: round(w, 6) for m, w in zip(plan["members"], weights)})
+    save(out / "ensemble.json", record)
 
 
 def main():
@@ -126,12 +138,13 @@ def main():
             if plan.get("conditions") and plan.get("web_access"):
                 parser.error(f"resume a paired run from {out.parent}")
         else:
-            members, provenance = panel.panel(snapshot_dir=args.eci_dir, require_today=True)
+            members, provenance = panel.panel(snapshot_dir=args.eci_dir, require_today=True,
+                                              require_keys=True, alert_deployment="rsi")
             today = now.date().isoformat()
             prompt = f"Today is {today}.\n\n{survey_prompt(survey, excluded)}\n\nSubmit your answers using submit_forecast."
             plan = {"condition": "baseline", "search": search_name(), "date": today, "survey": survey, "prompt": prompt,
                     "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(), "system_prompt": baseline.SYSTEM,
-                    "members": members, "panel": provenance}
+                    "aggregation": "eci_weighted_mean", "members": members, "panel": provenance}
             if excluded:
                 plan["excluded_questions"] = excluded
             conditions = list(DOMAINS) if args.condition == "both" else [args.condition or "full-web"]

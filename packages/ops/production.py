@@ -2000,6 +2000,50 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                 break
         return deduped
 
+    def ensemble_key_status(self):
+        """Read-only Rule B API-key preflight for non-AIRO dashboards.
+
+        Returns public-safe metadata (model/lab/ECI/env var names, never key
+        values or paths), or None for AIRO or when no ECI snapshot is present.
+        """
+        if self.name == 'airo':
+            return None
+        authority = self.queue_authority()
+        panel_dir = authority / 'state' / 'data'
+        if not panel_dir.is_dir():
+            return None
+        forecaster_dir = str(Path(__file__).resolve().parents[1] / 'forecaster')
+        if forecaster_dir not in sys.path:
+            sys.path.insert(0, forecaster_dir)
+        from fri_forecaster import eci as eci_mod, keys as keys_mod, panel as panel_mod
+        snaps = eci_mod.snapshots(panel_dir)
+        if not snaps:
+            return None
+        day, path = snaps[-1]
+        env_file = authority / 'home' / '.config' / 'fri-forecaster' / 'env'
+        present = {k: bool(v) for k, v in keys_mod.parse_env(env_file).items() if v}
+        check = panel_mod.validate_ensemble_keys(
+            eci_mod.ranked(path),
+            panel_mod.models(snapshot_dir=panel_dir),
+            snapshot_name=path.name,
+            rule=panel_mod.RULE_LAB,
+            env=present,
+        )
+        return {
+            'ok': check['ok'],
+            'rule': check['rule'],
+            'snapshot': day.isoformat(),
+            'missing': [
+                {
+                    'model': item['model'],
+                    'lab': item['lab'],
+                    'eci': round(float(item['eci']), 2),
+                    'env_vars': list(item['env_vars']),
+                }
+                for item in check['missing_keys']
+            ],
+        }
+
     def status(self):
         active = self.current.resolve() if self.current.exists() else None
         site = (active / 'site').resolve() if active else None
@@ -2027,6 +2071,9 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                   'jobs_enabled': enabled, 'jobs': jobs, 'recent_runs': receipts[:10],
                   'scheduled_runs': scheduled_runs,
                   'recent_alerts': self.recent_alerts(receipts=receipts, scheduled_runs=scheduled_runs, now=now)}
+        ensemble_keys = self.ensemble_key_status()
+        if ensemble_keys is not None:
+            status['ensemble_keys'] = ensemble_keys
         if self.name == 'eeai':
             status.update(self.economic_status(release, site, jobs, enabled, receipts, now))
         print(json.dumps(status, indent=2))

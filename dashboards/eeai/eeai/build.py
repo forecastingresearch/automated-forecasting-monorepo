@@ -22,6 +22,8 @@ import json
 import statistics
 from pathlib import Path
 
+from fri_forecaster import panel as forecaster_panel
+
 from . import config, export, survey as S
 
 
@@ -52,27 +54,73 @@ def _median(values):
     return round(statistics.median(values), 4) if values else None
 
 
-def ensemble(survey, question, rows):
-    """{horizon: {scenario: {percentile: median across the models}}} for one run's rows of one question."""
+def _is_eci_weighted(panel_meta):
+    if not isinstance(panel_meta, dict):
+        return False
+    return (panel_meta.get("rule") == forecaster_panel.RULE_LAB
+            or panel_meta.get("set") == forecaster_panel.PANEL_SET_RULE_B
+            or bool(panel_meta.get("weighting")))
+
+
+def _weights_by_label(panel_meta, labels):
+    ordered = list(dict.fromkeys(labels))
+    weights = forecaster_panel.member_weights([{"label": lbl} for lbl in ordered], panel_meta)
+    return dict(zip(ordered, weights))
+
+
+def ensemble(survey, question, rows, panel_meta=None):
+    """{horizon: {scenario: {percentile: ensemble value}}} for one run's rows of one question.
+
+    Rule B runs aggregate via H=5 ECI-gap weighted mean; legacy pre-Rule-B runs
+    retain their historical unweighted median.
+    """
+    if panel_meta is None and rows:
+        panel_meta = next((r.get("panel") for r in rows if r.get("panel")), None)
+    weighted = _is_eci_weighted(panel_meta)
+    wmap = _weights_by_label(panel_meta, [r["label"] for r in rows]) if weighted and rows else None
     out = {}
     for h, s, p in S.asked(survey, question):
-        v = _median([((r["forecasts"].get(h) or {}).get(s) or {}).get(p) for r in rows])
+        vals = [((r["forecasts"].get(h) or {}).get(s) or {}).get(p) for r in rows]
+        if weighted and wmap is not None:
+            raw = forecaster_panel.weighted_mean(vals, weights=[wmap[r["label"]] for r in rows])
+            v = round(raw, 4) if raw is not None else None
+        else:
+            v = _median(vals)
         if v is not None:
             out.setdefault(h, {}).setdefault(s, {})[p] = v
     return out
 
 
-def _part1(survey, calls):
+def _part1(survey, calls, panel_meta=None):
+    weighted = _is_eci_weighted(panel_meta)
+    wmap = _weights_by_label(panel_meta, [label for label, _ in calls]) if weighted and calls else None
     out = {}
     for p in survey["part1"]:
         answers = {label: c["part1"][p["id"]] for label, c in calls if p["id"] in c["part1"]}
         if p["kind"] in ("probabilities", "allocation"):
-            ens = {f: _median([a[f] for a in answers.values()]) for f in p["fields"]} if answers else None
-            # The medians of shares need not sum to 100: rescaled so they do.
-            if ens and sum(ens.values()):
-                ens = {f: round(v * p["sum"] / sum(ens.values()), 2) for f, v in ens.items()}
+            if answers:
+                if weighted and wmap is not None:
+                    ws = [wmap[lbl] for lbl in answers]
+                    ens = {}
+                    for f in p["fields"]:
+                        raw = forecaster_panel.weighted_mean([a.get(f) for a in answers.values()], weights=ws)
+                        ens[f] = round(raw, 4) if raw is not None else None
+                else:
+                    ens = {f: _median([a.get(f) for a in answers.values()]) for f in p["fields"]}
+            else:
+                ens = None
+            # Rescale shares so rounding preserves the exact target sum (100).
+            if ens:
+                total = sum(v for v in ens.values() if v is not None)
+                if total:
+                    ens = {f: (round(v * p["sum"] / total, 2) if v is not None else None) for f, v in ens.items()}
         else:
-            ens = _median(list(answers.values()))
+            if weighted and wmap is not None and answers:
+                raw = forecaster_panel.weighted_mean(list(answers.values()),
+                                                     weights=[wmap[lbl] for lbl in answers])
+                ens = round(raw, 4) if raw is not None else None
+            else:
+                ens = _median(list(answers.values()))
         out[p["id"]] = {"title": p["title"], "kind": p["kind"], "ensemble": ens, "models": answers}
     return out
 
@@ -112,7 +160,7 @@ def build(survey=None, history=None, runs=None, outcomes=None):
         blob["latest"] = {"run_id": run_id, "date": run_date, "models": labels,
                           "panel_snapshot": panel.get("snapshot"),
                           "grounded": all(c.get("grounded") for _, c in calls) if calls else None}
-        blob["part1"] = _part1(survey, calls)
+        blob["part1"] = _part1(survey, calls, panel_meta=panel)
     for q in survey["questions"]:
         item = {k: q[k] for k in ("id", "title", "short", "category", "unit", "decimals", "uncertainty", "stem", "details")}
         item["preamble"] = q.get("preamble")
@@ -176,6 +224,21 @@ def page(blob):
     return kit.render(config.PAGE_DIR, {"EEAI": blob})
 
 
+def _panel_size_complete(panel_meta):
+    """True when the panel has all k members, or (for Rule B) all keyed labs
+    from the ideal top-k roster with unkeyed seats explicitly recorded."""
+    members = panel_meta.get("members") or []
+    k = panel_meta.get("k")
+    if not members:
+        return False
+    if len(members) == k:
+        return True
+    if _is_eci_weighted(panel_meta):
+        missing = panel_meta.get("missing_keys") or []
+        return bool(missing) and len(members) + len(missing) == k
+    return False
+
+
 def main(args):
     survey = S.load()
     runs = load_runs(args.runs, S.instruments(survey))
@@ -188,7 +251,7 @@ def main(args):
             expected = {(member["label"], q) for member in panel["members"] for q in questions}
             actual = {(row["label"], row["question_id"]) for row in rows}
             if (actual != expected or len(rows) != len(expected)
-                    or len(panel["members"]) != panel["k"]
+                    or not _panel_size_complete(panel)
                     or any(row.get("synthetic") or row["run_id"] != run_id for row in rows)):
                 raise ValueError(f"EEAI publication requires a complete real panel for {run_id}")
     from dashboard import resolutions

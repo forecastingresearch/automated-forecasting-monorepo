@@ -439,6 +439,33 @@ class TestRuleBAndSchema(unittest.TestCase):
             self.assertEqual(entry["deployment"], "forecast-service")
             self.assertEqual(entry["severity"], "page")
 
+            # Graceful keyed-subset degradation (default require_all_keys=False):
+            # runs on the 3 keyed labs with renormalized H=5 weights summing to 1.0 + alerts on Meta.
+            ledger.unlink()
+            try:
+                os.environ["FRI_ALERTS_FILE"] = str(Path(tmp) / "nonexistent-alerts.json")
+                os.environ["FRI_ALERT_LEDGER"] = str(ledger)
+                degraded = resolve_rule_b_panel(
+                    snapshot_dir=eci_dir,
+                    env=partial_env,
+                    alert_deployment="forecast-service",
+                )
+            finally:
+                if old_alerts_file is None:
+                    os.environ.pop("FRI_ALERTS_FILE", None)
+                else:
+                    os.environ["FRI_ALERTS_FILE"] = old_alerts_file
+                if old_ledger is None:
+                    os.environ.pop("FRI_ALERT_LEDGER", None)
+                else:
+                    os.environ["FRI_ALERT_LEDGER"] = old_ledger
+
+            self.assertEqual([m["lab"] for m in degraded["members"]], ["Anthropic", "OpenAI", "Google DeepMind"])
+            self.assertAlmostEqual(sum(m["weight"] for m in degraded["members"]), 1.0, places=5)
+            self.assertEqual(len(degraded["missing_keys"]), 1)
+            self.assertEqual(degraded["missing_keys"][0]["env_var"], "META_API_KEY")
+            self.assertTrue(ledger.is_file())
+
     def test_schema_validation_accepts_long_timeouts_and_rejects_openrouter(self):
         spec = _sample_questions_spec()
         spec["execution"]["per_call_timeout_sec"] = 21600  # 6 hours allowed

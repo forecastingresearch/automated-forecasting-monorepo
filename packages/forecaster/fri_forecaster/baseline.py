@@ -83,3 +83,16 @@ def run(model, prompt, *, workdir, cell_schema, key_fields, allowed_keys, submit
                        **({"pi": pi} if pi else {}), **dict(LOOP, max_turns=max_turns),
                        **({"flat_context": flat_context} if flat_context else {}),
                        **({"extra_tools": extra_tools} if extra_tools is not None else {}))
+
+
+def default_panel(**kwargs):
+    """Resolve the default forecasting panel (Rule B: top 4 by ECI, <=1/lab, H=5 weights)."""
+    return panel.panel(**kwargs)
+
+
+def aggregate(values, members=None, *, weights=None, eci_scores=None,
+              half_life=panel.ECI_WEIGHT_HALF_LIFE, method="eci_weighted_mean"):
+    """Aggregate panel forecasts under the default Rule B H=5 ECI-gap weighting."""
+    if weights is None and eci_scores is None and members is not None:
+        weights = panel.member_weights(members, half_life=half_life)
+    return panel.aggregate(values, weights=weights, eci_scores=eci_scores, half_life=half_life, method=method)
