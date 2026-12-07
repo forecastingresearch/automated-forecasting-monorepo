@@ -34,6 +34,8 @@ To verify the served content of an Access-protected dashboard (EEAI), one of:
 from __future__ import annotations
 
 import argparse
+import base64
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime
 import hashlib
@@ -241,10 +243,61 @@ def _sigv4_headers(
     return headers
 
 
+_PROXY_ENV_KEYS = ("https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY")
+
+
+def _parse_https_proxy(proxy_url: str) -> tuple[str, int, dict[str, str]]:
+    """Parse an HTTP CONNECT proxy URL into (host, port, tunnel_headers)."""
+    spec = proxy_url.strip()
+    if not spec:
+        raise ValueError("Invalid HTTPS proxy URL: empty")
+    if "://" not in spec:
+        spec = f"http://{spec}"
+    parsed = urllib.parse.urlsplit(spec)
+    if parsed.scheme.lower() != "http":
+        raise ValueError(f"Unsupported HTTPS proxy scheme {parsed.scheme!r}; expected http://")
+    proxy_host = parsed.hostname
+    if not proxy_host or parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        raise ValueError("Invalid HTTPS proxy URL")
+    proxy_port = parsed.port if parsed.port is not None else 80
+    tunnel_headers: dict[str, str] = {}
+    if parsed.username is not None or parsed.password is not None:
+        user = urllib.parse.unquote(parsed.username or "")
+        password = urllib.parse.unquote(parsed.password or "")
+        token = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+        tunnel_headers["Proxy-Authorization"] = f"Basic {token}"
+    return proxy_host, proxy_port, tunnel_headers
+
+
+def _https_proxy_for_host(host: str, env: Mapping[str, str] | None = None) -> tuple[str, int, dict[str, str]] | None:
+    """Resolve HTTPS_PROXY / https_proxy for `host`, honoring NO_PROXY / no_proxy."""
+    source: Mapping[str, str] = os.environ if env is None else env
+    # Match urllib's precedence: lowercase overrides uppercase, including an empty override.
+    raw_proxy = (source.get("https_proxy", source.get("HTTPS_PROXY")) or "").strip()
+    if not raw_proxy:
+        return None
+    no_proxy = (source.get("no_proxy", source.get("NO_PROXY")) or "").strip()
+    if no_proxy:
+        bypass_map = {"no": no_proxy}
+        if urllib.request.proxy_bypass_environment(host, bypass_map) or (
+            ":" not in host and urllib.request.proxy_bypass_environment(f"{host}:443", bypass_map)
+        ):
+            return None
+    return _parse_https_proxy(raw_proxy)
+
+
 class R2Client:
     """Minimal stdlib S3-compatible client for Cloudflare R2."""
 
-    def __init__(self, account_id: str, access_key: str, secret_key: str, bucket: str, timeout: int = 120):
+    def __init__(
+        self,
+        account_id: str,
+        access_key: str,
+        secret_key: str,
+        bucket: str,
+        timeout: int = 120,
+        env: Mapping[str, str] | None = None,
+    ):
         self.account_id = account_id
         self.access_key = access_key
         self.secret_key = secret_key
@@ -252,6 +305,7 @@ class R2Client:
         self.host = f"{account_id}.r2.cloudflarestorage.com"
         self.timeout = timeout
         self._ssl_ctx = ssl.create_default_context()
+        self._env = env
 
     def _request_once(
         self,
@@ -288,7 +342,18 @@ class R2Client:
 
     def _send(self, method: str, path: str, body: bytes, headers: dict[str, str]) -> tuple[int, dict[str, str], bytes]:
         """One HTTPS exchange, no retry. Tests replace this."""
-        conn = http.client.HTTPSConnection(self.host, timeout=self.timeout, context=self._ssl_ctx)
+        proxy = _https_proxy_for_host(self.host, self._env)
+        if proxy is not None:
+            proxy_host, proxy_port, tunnel_headers = proxy
+            conn = http.client.HTTPSConnection(
+                proxy_host,
+                proxy_port,
+                timeout=self.timeout,
+                context=self._ssl_ctx,
+            )
+            conn.set_tunnel(self.host, 443, headers=tunnel_headers or None)
+        else:
+            conn = http.client.HTTPSConnection(self.host, timeout=self.timeout, context=self._ssl_ctx)
         try:
             conn.request(method, path, body=body if body else None, headers=headers)
             resp = conn.getresponse()
@@ -501,9 +566,6 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_OPENER = urllib.request.build_opener(_NoRedirect)
-
-
 def _utcnow() -> datetime.datetime:
     return datetime.datetime.now(datetime.timezone.utc)
 
@@ -560,12 +622,13 @@ def verify_live(
     """
     base = verify_url.rstrip("/")
     auth_headers = dict(auth_headers or {})
+    opener = urllib.request.build_opener(_NoRedirect)
 
     def fetch(url: str, headers: dict[str, str]) -> tuple[int, bytes, dict[str, str]]:
         req_headers = {"User-Agent": "fri-dashboard-publisher/1.0", "Cache-Control": "no-cache", **headers}
         req = urllib.request.Request(url, headers=req_headers, method="GET")
         try:
-            with _OPENER.open(req, timeout=timeout) as resp:
+            with opener.open(req, timeout=timeout) as resp:
                 return resp.status, resp.read(), {k.lower(): v for k, v in resp.headers.items()}
         except urllib.error.HTTPError as e:
             return e.code, e.read(), {k.lower(): v for k, v in e.headers.items()}
@@ -952,7 +1015,8 @@ def client_from_env(env: dict[str, str], dashboard: str, bucket_override: str | 
     ]
     if missing:
         raise ValueError(f"Missing R2 credentials: {', '.join(missing)}")
-    return R2Client(account_id, access_key, secret_key, bucket)
+    proxy_env = {**os.environ, **env} if any(k in env for k in _PROXY_ENV_KEYS) else None
+    return R2Client(account_id, access_key, secret_key, bucket, env=proxy_env)
 
 
 def main(argv: list[str] | None = None) -> int:
