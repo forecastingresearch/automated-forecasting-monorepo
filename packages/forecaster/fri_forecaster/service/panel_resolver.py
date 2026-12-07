@@ -360,6 +360,14 @@ def validate_ensemble_keys(
                 "routing": routing,
             })
 
+    # Renormalize H=5 ECI weights across the keyed runnable subset so active
+    # member weights always sum to 1.0 (while `roster` preserves the ideal
+    # top-k weights).
+    if members:
+        active_weights = eci_weights([m["eci"] for m in members], half_life=half_life)
+        for m, aw in zip(members, active_weights):
+            m["weight"] = round(aw, 6)
+
     research_info = None
     if research_backend:
         rkey = RESEARCH_BACKEND_KEYS.get(research_backend)
@@ -403,11 +411,17 @@ def resolve_rule_b_panel(
     half_life: float = ECI_WEIGHT_HALF_LIFE,
     env: dict[str, str] | None = None,
     env_file: str | Path | None = None,
-    require_all_keys: bool = True,
+    require_all_keys: bool = False,
     research_backend: str | None = "exa",
     alert_deployment: str | None = None,
 ) -> dict:
-    """Resolve the active Rule B panel from the newest ECI snapshot and validate direct lab keys."""
+    """Resolve the active Rule B panel from the newest ECI snapshot and validate direct lab keys.
+
+    By default (`require_all_keys=False`), alerts on any missing direct lab keys
+    and returns the available keyed labs from the top-k Rule B roster with
+    renormalized H=5 ECI weights summing to 1.0 (never backfilling with a 5th
+    lab). Pass `require_all_keys=True` to refuse any missing key.
+    """
     day, snap_path = eci.latest(snapshot_dir)
     ranked = eci.ranked(snap_path)
     table = panel.models(auto, snapshot_dir)
@@ -426,14 +440,15 @@ def resolve_rule_b_panel(
     check["snapshot_age_days"] = eci.age_days(snapshot_dir=snapshot_dir)
     check["warnings"] = [stale] if stale else []
 
-    if require_all_keys and check["missing_keys"]:
+    if check["missing_keys"] and alert_deployment:
         notify_missing_keys(alert_deployment, check["missing_keys"], snap_path.name)
+    if require_all_keys and check["missing_keys"]:
         raise MissingKeyError(
             format_missing_keys(check["missing_keys"], snap_path.name),
             check["missing_keys"],
             check_result=check,
         )
-    if require_all_keys and check["unrunnable_with_key"]:
+    if check["unrunnable_with_key"] and (require_all_keys or alert_deployment):
         msg = "; ".join(item["message"] for item in check["unrunnable_with_key"])
         raise panel.PanelError(f"Rule B ensemble cannot be seated: {msg}")
     if require_all_keys and len(check["members"]) < k:

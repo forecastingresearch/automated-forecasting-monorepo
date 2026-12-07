@@ -96,7 +96,7 @@ def validate_job_spec(raw: Any) -> dict:
     rule = ens_raw.get("rule", "rule_b")
     if rule not in ALLOWED_ENSEMBLE_RULES:
         errors.append(f"ensemble.rule must be one of {sorted(ALLOWED_ENSEMBLE_RULES)}")
-    require_all_keys = ens_raw.get("require_all_keys", True)
+    require_all_keys = ens_raw.get("require_all_keys", False)
     if not isinstance(require_all_keys, bool):
         errors.append("ensemble.require_all_keys must be a boolean")
     k = ens_raw.get("k", PANEL_K)

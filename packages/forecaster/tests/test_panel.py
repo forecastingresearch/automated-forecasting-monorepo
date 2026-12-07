@@ -393,18 +393,92 @@ class TestRuleBAndMissingKeyAlerting(unittest.TestCase):
             with patch.dict(os.environ, {**cleared_keys, **isolated_env}):
                 for k in cleared_keys:
                     os.environ.pop(k, None)
-                with self.assertRaises(panel.MissingKeyError) as exc:
-                    panel.panel(4, snapshot_dir=tmp, require_today=True, env=base_env,
-                                warn=False, alert_deployment="rsi")
-                self.assertEqual(len(exc.exception.missing_keys), 1)
-                self.assertIn("Muse Wonder", str(exc.exception))
-                self.assertIn("META_API_KEY", str(exc.exception))
-                self.assertNotIn("OPENROUTER", str(exc.exception))
+
+                # 1) 3 of 4 keyed labs (missing META_API_KEY): runs on the 3 keyed labs
+                #    with renormalized H=5 ECI weights summing to 1.0, NEVER backfills
+                #    with a 5th lab (even when XAI_API_KEY is set!), and alerts on Meta.
+                big3_plus_xai = {**base_env, "XAI_API_KEY": "x-must-not-backfill"}
+                members3, prov3 = panel.panel(
+                    4, snapshot_dir=tmp, require_today=True, env=big3_plus_xai,
+                    warn=False, alert_deployment="rsi",
+                )
+                self.assertEqual([m["epoch_name"] for m in members3],
+                                 ["Claude Opus 5.5", "GPT-6 Astra", "Gemini 3.1 Pro"])
+                self.assertNotIn("Grok 4.20", [m["epoch_name"] for m in members3])
+                exp_w3 = panel.eci_weights([172.0, 171.0, 168.0], half_life=5.0)
+                for m, ew in zip(members3, exp_w3):
+                    self.assertAlmostEqual(m["weight"], ew, places=9)
+                self.assertAlmostEqual(sum(m["weight"] for m in members3), 1.0, places=9)
+                self.assertEqual(len(prov3["missing_keys"]), 1)
+                self.assertEqual(prov3["missing_keys"][0]["model"], "Muse Wonder")
+                self.assertEqual(prov3["missing_keys"][0]["env_vars"], ["META_API_KEY"])
                 entries = [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
                 self.assertEqual(len(entries), 1)
                 self.assertEqual(entries[0]["deployment"], "rsi")
                 self.assertEqual(entries[0]["severity"], "page")
                 self.assertIn("missing API key", entries[0]["title"])
+
+                # 2) Strict opt-in require_all_keys=True still raises MissingKeyError.
+                ledger.unlink()
+                with self.assertRaises(panel.MissingKeyError) as exc:
+                    panel.panel(4, snapshot_dir=tmp, require_today=True, env=base_env,
+                                require_all_keys=True, warn=False, alert_deployment="rsi")
+                self.assertEqual(len(exc.exception.missing_keys), 1)
+                self.assertIn("Muse Wonder", str(exc.exception))
+                self.assertIn("META_API_KEY", str(exc.exception))
+                self.assertNotIn("OPENROUTER", str(exc.exception))
+                self.assertEqual(len(ledger.read_text().splitlines()), 1)
+
+                # 3) All 4 keys present (+ META_API_KEY): automatically includes Muse Wonder
+                #    with full 4-lab weights and NO missing-key alert.
+                ledger.unlink()
+                members4, prov4 = panel.panel(
+                    4, snapshot_dir=tmp, require_today=True,
+                    env={**base_env, "META_API_KEY": "m"},
+                    warn=False, alert_deployment="rsi",
+                )
+                self.assertEqual([m["epoch_name"] for m in members4],
+                                 ["Claude Opus 5.5", "GPT-6 Astra", "Gemini 3.1 Pro", "Muse Wonder"])
+                exp_w4 = panel.eci_weights([172.0, 171.0, 168.0, 162.0], half_life=5.0)
+                for m, ew in zip(members4, exp_w4):
+                    self.assertAlmostEqual(m["weight"], ew, places=9)
+                self.assertAlmostEqual(sum(m["weight"] for m in members4), 1.0, places=9)
+                self.assertEqual(prov4["missing_keys"], [])
+                self.assertFalse(ledger.exists())
+
+                # 4) 0 keyed labs: hard error (MissingKeyError) + alert.
+                with self.assertRaises(panel.MissingKeyError) as exc0:
+                    panel.panel(4, snapshot_dir=tmp, require_today=True, env={},
+                                warn=False, alert_deployment="rsi")
+                self.assertEqual(len(exc0.exception.missing_keys), 4)
+                self.assertTrue(ledger.exists())
+
+                # 5) Exact live 2026-12-07 Big-3 shares renormalize cleanly (~37.74% / 31.56% / 30.70%).
+                with tempfile.TemporaryDirectory() as live_tmp:
+                    _published_snapshot(live_tmp, today, [
+                        ("Claude Fable 5.2", 172.87, "Anthropic"),
+                        ("Gemini 4 Neon", 171.58, "Google DeepMind"),
+                        ("GPT-6.2 Astra", 171.38, "OpenAI"),
+                        ("Muse Wonder", 161.66, "Meta AI"),
+                        ("Grok 4.20", 157.63, "xAI"),
+                    ])
+                    (Path(live_tmp) / panel.AUTO_MODELS).write_text(json.dumps([
+                        {"key": "claude-fable-5-2", "family": "claude-fable", "label": "Fable 5.2",
+                         "litellm_id": "anthropic/claude-fable-5-2", "epoch_name": "Claude Fable 5.2"},
+                        {"key": "gemini-4-neon", "family": "gemini-neon", "label": "Gemini 4 Neon",
+                         "litellm_id": "gemini/gemini-4-neon", "epoch_name": "Gemini 4 Neon"},
+                        {"key": "gpt-6.2-astra", "family": "gpt-astra", "label": "GPT-6.2 Astra",
+                         "litellm_id": "openai/responses/gpt-6.2-astra", "epoch_name": "GPT-6.2 Astra"},
+                    ]))
+                    live3, live_prov3 = panel.panel(4, snapshot_dir=live_tmp, require_today=True,
+                                                    env=big3_plus_xai, warn=False)
+                    self.assertEqual([m["epoch_name"] for m in live3],
+                                     ["Claude Fable 5.2", "Gemini 4 Neon", "GPT-6.2 Astra"])
+                    self.assertAlmostEqual(live3[0]["weight"], 0.3774, places=3)
+                    self.assertAlmostEqual(live3[1]["weight"], 0.3156, places=3)
+                    self.assertAlmostEqual(live3[2]["weight"], 0.3070, places=3)
+                    self.assertAlmostEqual(sum(m["weight"] for m in live3), 1.0, places=9)
+                    self.assertEqual([m["model"] for m in live_prov3["missing_keys"]], ["Muse Wonder"])
 
                 # CLI --check-keys returns exit 1 + structured JSON when keys are missing.
                 buf = io.StringIO()

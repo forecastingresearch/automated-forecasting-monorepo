@@ -11,11 +11,12 @@ THIS panel under Rule B:
                    w_i = 2^(-(ECI_max - ECI_i) / 5) / sum_j 2^(-(ECI_max - ECI_j) / 5).
   key validation   preflight checks that a direct lab API key is available for
                    every model selected by the ECI rule (direct lab APIs only;
-                   OpenRouter is never recommended or used). A missing key
-                   surfaces a structured MissingKeyError / alert naming the
-                   model, lab, ECI score, and direct env var needed — never
-                   silently dropping a model or crashing mid-run with an opaque
-                   auth trace.
+                   OpenRouter is never recommended or used). When 1+ top-k
+                   labs lack a key, Rule B alerts on every missing key and runs
+                   on the remaining keyed labs from the top-k roster (never
+                   backfilling with a 5th lab) with renormalized H=5 ECI
+                   weights summing to 1.0, failing hard only if 0 keyed labs
+                   remain or a keyed top-k model is unrunnable.
 
 AIRO retains its legacy one-seat-per-family rule (`RULE_FAMILY`, `PANEL_SET =
 "eci_topk"`) explicitly through redlines.registry; passing `rule=RULE_FAMILY`
@@ -400,17 +401,23 @@ def validate_ensemble_keys(ranked, table, k=PANEL_K, snapshot_name="the snapshot
 def unseated(ranked, table, k=PANEL_K, snapshot_name="the snapshot", held=None, rule=RULE_FAMILY):
     """Why a new run may not use select()'s panel. -> (problems, omitted):
     `problems` are the models above the cut that cannot be run though their
-    lab's key is held (and a short panel); `omitted`, the ones left out for
-    want of a key. `held(provider)` defaults to keys.held."""
+    lab's key is held (and a short panel for RULE_FAMILY, or zero keyed labs
+    for RULE_LAB); `omitted`, the ones left out for want of a key.
+    `held(provider)` defaults to keys.held."""
     held = held or keys.held
+    if rule == RULE_LAB:
+        check = validate_ensemble_keys(ranked, table, k, snapshot_name, rule=RULE_LAB, held=held)
+        problems = [item["message"] for item in check["unrunnable_with_key"]]
+        omitted = [item["message"] for item in check["missing_keys"]]
+        keyed_runnable = [e for e in check["roster"] if e["has_key"] and e["runnable"]]
+        if not keyed_runnable:
+            problems.append(f"no keyed runnable models in the top {k} of {snapshot_name}; the panel is empty")
+        elif len(check["roster"]) < k:
+            problems.append(f"only {len(check['roster'])} distinct labs in {snapshot_name}; the panel is short")
+        return problems, omitted
     chosen, warnings = select(ranked, table, k, snapshot_name, rule=rule)
     problems = [w for w in warnings if "panel is short" in w]
     omitted = []
-    if rule == RULE_LAB:
-        check = validate_ensemble_keys(ranked, table, k, snapshot_name, rule=RULE_LAB, held=held)
-        problems.extend(item["message"] for item in check["unrunnable_with_key"])
-        omitted.extend(item["message"] for item in check["missing_keys"])
-        return problems, omitted
     if chosen:
         cut, rows = chosen[-1][1], {m["epoch_name"] for m in table}
         for r in ranked:
@@ -501,14 +508,19 @@ def select(ranked, table, k=PANEL_K, snapshot_name="the snapshot", stale=None, r
 
 def panel(k=PANEL_K, snapshot=None, snapshot_dir=None, auto=None, warn=True, require_today=False,
           *, rule=DEFAULT_RULE, half_life=ECI_WEIGHT_HALF_LIFE, require_keys=None,
-          held=None, env=None, alert_deployment=None):
+          require_all_keys=False, held=None, env=None, alert_deployment=None):
     """The default panel (Rule B: top k by Epoch ECI, <=1 model per lab,
     ECI-weighted with half-life H=5).
 
-    Raises MissingKeyError when `require_keys` is True (default whenever
-    `require_today=True` on a live run) and any model in the ECI-selected
-    roster lacks its required direct lab API key; never silently drops a model
-    and never recommends OpenRouter.
+    On live runs (`enforce_keys`), validates direct lab API keys for the ideal
+    Rule B top-k roster and emits a warning + `fri_forecaster.alert` page for
+    every missing key. When 1+ top-k labs lack a key (and `require_all_keys`
+    is False), runs on the available keyed labs from the top-k roster (never
+    backfilling with a 5th lab) with renormalized H=5 ECI weights summing to
+    1.0. Raises MissingKeyError if 0 keyed labs remain (or if
+    `require_all_keys=True` and any key is missing), and raises PanelError if
+    a keyed top-k model is unrunnable.
+
     -> (members, provenance). Each member carries `pi_model`, `reasoning`,
     `eci`, `rank`, `organization`, `lab`, and `weight`; `provenance` records
     the rule, weighting parameters, snapshot, member weights, warnings, and
@@ -522,39 +534,76 @@ def panel(k=PANEL_K, snapshot=None, snapshot_dir=None, auto=None, warn=True, req
                              "Refresh the snapshot and automatic model rows before running.")
     stale = None if snapshot else eci.stale_message(snapshot_dir=snapshot_dir)
     ranked, table = eci.ranked(path), models(auto, snapshot_dir)
-    chosen, warnings = select(ranked, table, k, Path(path).name, stale, rule=rule)
     key_check = validate_ensemble_keys(
         ranked, table, k, Path(path).name, rule=rule, half_life=half_life,
         held=held, env=env,
     )
     enforce_keys = bool(require_today) if require_keys is None else bool(require_keys)
-    if not snapshot:
-        if enforce_keys:
-            if key_check["missing_keys"]:
-                if alert_deployment:
-                    notify_missing_keys(alert_deployment, key_check["missing_keys"], Path(path).name)
+    if rule == RULE_LAB and not snapshot and enforce_keys:
+        warnings = [stale] if stale else []
+        if key_check["missing_keys"]:
+            for item in key_check["missing_keys"]:
+                warnings.append(f"missing API key: {item['message']}")
+            if alert_deployment:
+                notify_missing_keys(alert_deployment, key_check["missing_keys"], Path(path).name)
+            if require_all_keys:
                 raise MissingKeyError(
                     format_missing_keys(key_check["missing_keys"], Path(path).name),
                     key_check["missing_keys"],
                     key_check,
                 )
-            if rule == RULE_LAB:
-                problems = [w for w in warnings if "panel is short" in w] + [
-                    item["message"] for item in key_check["unrunnable_with_key"]
-                ]
-                if problems:
-                    raise PanelError("the ensemble cannot be seated, and no other model stands in: "
-                                     + "; ".join(problems))
-            else:
+        if key_check["unrunnable_with_key"]:
+            problems = [item["message"] for item in key_check["unrunnable_with_key"]]
+            raise PanelError("the ensemble cannot be seated, and no other model stands in: "
+                             + "; ".join(problems))
+        by_epoch = {m["epoch_name"]: m for m in table}
+        by_name = {r["model"]: r for r in ranked}
+        # Seat ONLY keyed runnable models from the ideal Rule B top-k roster
+        # (never backfill an unkeyed top-k seat with a 5th unranked lab).
+        chosen = [
+            (by_epoch[entry["model"]], by_name[entry["model"]])
+            for entry in key_check["roster"]
+            if entry["has_key"] and entry["runnable"] and entry["model"] in by_epoch
+        ]
+        if not chosen:
+            if key_check["missing_keys"]:
+                raise MissingKeyError(
+                    format_missing_keys(key_check["missing_keys"], Path(path).name),
+                    key_check["missing_keys"],
+                    key_check,
+                )
+            raise PanelError(f"only 0 of the top {k} in {Path(path).name} are models the "
+                             f"registry can run; the panel is empty")
+        if len(key_check["roster"]) < k:
+            raise PanelError(f"only {len(key_check['roster'])} of the top {k} in {Path(path).name} "
+                             f"are distinct labs; the panel is short")
+        if key_check["missing_keys"]:
+            omitted_names = ", ".join(item["model"] for item in key_check["missing_keys"])
+            warnings.append(
+                f"running Rule B on {len(chosen)} of {k} keyed labs with renormalized "
+                f"H={half_life:g} ECI weights (omitted unkeyed: {omitted_names})"
+            )
+    else:
+        chosen, warnings = select(ranked, table, k, Path(path).name, stale, rule=rule)
+        if not snapshot:
+            if enforce_keys:
+                if key_check["missing_keys"]:
+                    if alert_deployment:
+                        notify_missing_keys(alert_deployment, key_check["missing_keys"], Path(path).name)
+                    raise MissingKeyError(
+                        format_missing_keys(key_check["missing_keys"], Path(path).name),
+                        key_check["missing_keys"],
+                        key_check,
+                    )
                 warnings = warnings + require(ranked, table, k, Path(path).name, held=held, rule=rule)
-        else:
-            for item in key_check["missing_keys"]:
-                warnings.append(f"missing API key: {item['message']}")
-            if rule == RULE_FAMILY:
-                warnings = warnings + require(ranked, table, k, Path(path).name, held=held, rule=rule)
             else:
-                for item in key_check["unrunnable_with_key"]:
-                    warnings.append(f"unrunnable model with key held: {item['message']}")
+                for item in key_check["missing_keys"]:
+                    warnings.append(f"missing API key: {item['message']}")
+                if rule == RULE_FAMILY:
+                    warnings = warnings + require(ranked, table, k, Path(path).name, held=held, rule=rule)
+                else:
+                    for item in key_check["unrunnable_with_key"]:
+                        warnings.append(f"unrunnable model with key held: {item['message']}")
     if warn:
         for w in warnings:
             print(f"WARN: {w}", file=sys.stderr)
@@ -593,7 +642,9 @@ def main(argv=None):
                     help="validate API keys for the ECI-selected ensemble, print JSON, and exit 1 if any key is missing")
     ap.add_argument("--json", action="store_true", help="print full members and provenance as JSON")
     ap.add_argument("--allow-missing-keys", action="store_true",
-                    help="do not fail when a selected model lacks an API key (still warns)")
+                    help="do not fail when no keys are held (inspection mode; still warns)")
+    ap.add_argument("--require-all-keys", action="store_true",
+                    help="fail unless every top-k Rule B lab has its direct API key (no keyed-subset degradation)")
     ap.add_argument("--no-require-today", action="store_true",
                     help="allow a snapshot older than today UTC")
     ap.add_argument("--alert-deployment", help="send a fri_forecaster.alert page under this deployment if keys are missing")
@@ -626,6 +677,7 @@ def main(argv=None):
             rule=args.rule,
             half_life=args.half_life,
             require_keys=not args.allow_missing_keys,
+            require_all_keys=args.require_all_keys,
             alert_deployment=args.alert_deployment,
         )
     except (FileNotFoundError, PanelError) as e:

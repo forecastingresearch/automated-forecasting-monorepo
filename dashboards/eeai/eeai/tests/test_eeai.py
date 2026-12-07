@@ -470,6 +470,62 @@ class TestRunAndBuild(unittest.TestCase):
         self.assertAlmostEqual(sp["moderate"], 50.0, places=2)
         self.assertAlmostEqual(sp["rapid"], 50.0, places=2)
 
+    def test_publication_accepts_keyed_subset_rule_b_run_and_rejects_unexplained_short_run(self):
+        import contextlib, io
+        ecis = [172.87, 171.58, 171.38]
+        ws = panel.eci_weights(ecis, half_life=5.0)
+        rule_b_3_of_4 = {
+            "set": panel.PANEL_SET_RULE_B,
+            "rule": panel.RULE_LAB,
+            "k": 4,
+            "snapshot": TODAY.isoformat(),
+            "weighting": {"method": "eci_gap_exp", "half_life": 5.0},
+            "members": [{"label": m["label"], "model": m["model"], "eci": e, "weight": w}
+                        for m, e, w in zip(MEMBERS, ecis, ws)],
+            "missing_keys": [{"seat": 4, "model": "Muse Wonder", "lab": "Meta",
+                              "eci": 161.66, "env_vars": ["META_API_KEY"]}],
+        }
+        fake = synthetic.harness_run(self.survey, self.history, TODAY)
+        rows = []
+        for m in MEMBERS:
+            rows += run.ask(m, self.survey, self.history, TODAY, f"{TODAY}T0000Z",
+                            panel=rule_b_3_of_4, harness_run=fake, synthetic=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "runs"
+            runs_dir.mkdir()
+            (runs_dir / f"{TODAY}T0000Z.jsonl").write_text(
+                "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8",
+            )
+            site = Path(tmp) / "site"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = build.main(SimpleNamespace(runs=str(runs_dir), out=None, json=None,
+                                                site=str(site), publication=True))
+            self.assertEqual(rc, 0)
+            self.assertTrue((site / "index.html").exists())
+
+            # Without missing_keys explaining seat #4, a 3-of-4 Rule B run is still refused.
+            unexplained = copy.deepcopy(rows)
+            for r in unexplained:
+                r["panel"] = dict(rule_b_3_of_4, missing_keys=[])
+            (runs_dir / f"{TODAY}T0000Z.jsonl").write_text(
+                "".join(json.dumps(r) + "\n" for r in unexplained), encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "complete real panel"):
+                build.main(SimpleNamespace(runs=str(runs_dir), out=None, json=None,
+                                           site=str(site), publication=True))
+
+            # A legacy non-Rule-B run with 3 of 4 members is still refused.
+            legacy_short = copy.deepcopy(rows)
+            for r in legacy_short:
+                r["panel"] = {"set": panel.PANEL_SET, "k": 4,
+                              "members": [{"label": m["label"]} for m in MEMBERS]}
+            (runs_dir / f"{TODAY}T0000Z.jsonl").write_text(
+                "".join(json.dumps(r) + "\n" for r in legacy_short), encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "complete real panel"):
+                build.main(SimpleNamespace(runs=str(runs_dir), out=None, json=None,
+                                           site=str(site), publication=True))
+
 
 if __name__ == "__main__":
     unittest.main()

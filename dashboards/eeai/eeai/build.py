@@ -224,6 +224,21 @@ def page(blob):
     return kit.render(config.PAGE_DIR, {"EEAI": blob})
 
 
+def _panel_size_complete(panel_meta):
+    """True when the panel has all k members, or (for Rule B) all keyed labs
+    from the ideal top-k roster with unkeyed seats explicitly recorded."""
+    members = panel_meta.get("members") or []
+    k = panel_meta.get("k")
+    if not members:
+        return False
+    if len(members) == k:
+        return True
+    if _is_eci_weighted(panel_meta):
+        missing = panel_meta.get("missing_keys") or []
+        return bool(missing) and len(members) + len(missing) == k
+    return False
+
+
 def main(args):
     survey = S.load()
     runs = load_runs(args.runs, S.instruments(survey))
@@ -236,7 +251,7 @@ def main(args):
             expected = {(member["label"], q) for member in panel["members"] for q in questions}
             actual = {(row["label"], row["question_id"]) for row in rows}
             if (actual != expected or len(rows) != len(expected)
-                    or len(panel["members"]) != panel["k"]
+                    or not _panel_size_complete(panel)
                     or any(row.get("synthetic") or row["run_id"] != run_id for row in rows)):
                 raise ValueError(f"EEAI publication requires a complete real panel for {run_id}")
     from dashboard import resolutions
