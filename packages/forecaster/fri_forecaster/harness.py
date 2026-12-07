@@ -358,11 +358,19 @@ def collect(workdir, key_fields, allowed_keys):
     return received, answer, delivery
 
 
+class IsolatedEnv(dict):
+    """Complete environment passed to pi_env() without merging os.environ."""
+
+
 def pi_env(model, env=None):
-    """pi's environment: the process's, the caller's `env` over it, then the
-    billing rules above: no login token, the model's provider key present
-    (keys.KEY_FOR), an agent directory without a login."""
-    full = dict(os.environ, **(env or {}))
+    """pi's environment: the process's, the caller's `env` over it (or `env`
+    alone when it is an IsolatedEnv), then the billing rules above: no login
+    token, the model's provider key present (keys.KEY_FOR), an agent directory
+    without a login."""
+    if isinstance(env, IsolatedEnv):
+        full = dict(env)
+    else:
+        full = dict(os.environ, **(env or {}))
     for k in LOGIN_TOKENS:
         full.pop(k, None)
     key = KEY_FOR.get(model.partition("/")[0])
