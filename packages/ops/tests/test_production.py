@@ -1194,3 +1194,232 @@ def test_probe_is_a_launcher_command_and_dry_run_belongs_to_it_alone(runtime, mo
     with pytest.raises(SystemExit) as stop:
         p.main()
     assert stop.value.code == 2 and '--dry-run applies to probe' in capsys.readouterr().err
+
+
+def test_r2_publish_is_safe_noop_until_configured(runtime, tmp_path, monkeypatch):
+    for key in ('R2_ENV_FILE', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY',
+                'R2_VERIFY_URL', 'R2_VERIFY_URL_AIRO', 'R2_VERIFY_ANON_REJECTED'):
+        monkeypatch.delenv(key, raising=False)
+    site = tmp_path / 'site'
+    site.mkdir()
+    calls = []
+    monkeypatch.setattr(p, 'run', lambda argv, **kw: calls.append((argv, kw)))
+    assert runtime.r2_publish_command() is None
+    assert runtime.has_public_publisher() is False
+    runtime.publish_public(site)
+    assert calls == []
+
+
+def test_r2_publish_config_invokes_publish_r2_and_supports_dual_publish(runtime, tmp_path, monkeypatch):
+    for key in ('R2_ENV_FILE', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'):
+        monkeypatch.delenv(key, raising=False)
+    env_file = tmp_path / 'r2-public.env'
+    env_file.write_text('R2_ACCOUNT_ID=a\nR2_ACCESS_KEY_ID=k\nR2_SECRET_ACCESS_KEY=s\n')
+    site = tmp_path / 'site'
+    site.mkdir()
+    runtime.config['r2_publish'] = {
+        'env_file': str(env_file),
+        'verify_url': 'https://airo.forecastingresearch.org',
+        'verify_anon_rejected': False,
+        'bucket': 'fri-sites',
+        'keep_releases': 7,
+    }
+    runtime.config['public_publisher'] = ['/usr/bin/echo', 'legacy']
+    calls = []
+    monkeypatch.setattr(p, 'run', lambda argv, **kw: calls.append((argv, kw)))
+    assert runtime.has_public_publisher() is True
+    runtime.publish_public(site, quiet=True)
+    assert len(calls) == 2
+    r2_argv, r2_kw = calls[0]
+    assert r2_argv == [
+        sys.executable,
+        str(Path(p.__file__).resolve().parent / 'publish_r2.py'),
+        'publish', '--dashboard', 'airo',
+        '--env-file', str(env_file),
+        '--bucket', 'fri-sites',
+        '--verify-url', 'https://airo.forecastingresearch.org',
+        '--keep-releases', '7',
+        site.resolve(),
+    ]
+    assert r2_kw['timeout'] == 900
+    assert r2_kw['stdout'] == subprocess.DEVNULL and r2_kw['stderr'] == subprocess.DEVNULL
+    assert calls[1][0] == ['/usr/bin/echo', 'legacy', site.resolve()]
+
+
+def test_r2_publish_from_env_vars_and_explicit_disable(runtime, tmp_path, monkeypatch):
+    for key in ('R2_ENV_FILE', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY',
+                'R2_VERIFY_URL', 'R2_VERIFY_URL_AIRO', 'R2_VERIFY_ANON_REJECTED'):
+        monkeypatch.delenv(key, raising=False)
+    site = tmp_path / 'site'
+    site.mkdir()
+    monkeypatch.setenv('R2_ACCOUNT_ID', 'acct')
+    monkeypatch.setenv('R2_ACCESS_KEY_ID', 'key')
+    monkeypatch.setenv('R2_SECRET_ACCESS_KEY', 'secret')
+    monkeypatch.setenv('R2_VERIFY_URL_AIRO', 'https://fri-airo.example.workers.dev')
+    monkeypatch.setenv('R2_VERIFY_ANON_REJECTED', 'true')
+    calls = []
+    monkeypatch.setattr(p, 'run', lambda argv, **kw: calls.append(argv))
+    runtime.publish_public(site)
+    assert calls == [[
+        sys.executable,
+        str(Path(p.__file__).resolve().parent / 'publish_r2.py'),
+        'publish', '--dashboard', 'airo',
+        '--verify-url', 'https://fri-airo.example.workers.dev',
+        '--verify-anon-rejected',
+        site.resolve(),
+    ]]
+
+    # Explicit disable overrides process environment variables.
+    calls.clear()
+    runtime.config['r2_publish'] = False
+    assert runtime.r2_publish_command() is None
+    runtime.publish_public(site)
+    assert calls == []
+    runtime.config['r2_publish'] = {'enabled': False}
+    assert runtime.r2_publish_command() is None
+
+
+def test_r2_publish_fails_closed_on_invalid_or_incomplete_configuration(runtime, tmp_path, monkeypatch):
+    for key in ('R2_ENV_FILE', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'):
+        monkeypatch.delenv(key, raising=False)
+    site = tmp_path / 'site'
+    site.mkdir()
+
+    # Partial env vars fail loudly instead of silently skipping.
+    monkeypatch.setenv('R2_ACCOUNT_ID', 'acct')
+    with pytest.raises(ValueError, match='Incomplete R2 credentials'):
+        runtime.publish_public(site)
+    monkeypatch.delenv('R2_ACCOUNT_ID')
+
+    # Nonexistent R2_ENV_FILE fails loudly.
+    monkeypatch.setenv('R2_ENV_FILE', str(tmp_path / 'missing.env'))
+    with pytest.raises(ValueError, match='R2_ENV_FILE not found'):
+        runtime.publish_public(site)
+    monkeypatch.delenv('R2_ENV_FILE')
+
+    # Invalid runtime.json r2_publish values fail loudly.
+    for bad, pattern in (
+        ('yes', 'object or false'),
+        ({'envfile': '/tmp/x'}, 'Unknown r2_publish keys'),
+        ({'enabled': 'true'}, 'enabled must be a boolean'),
+        ({'env_file': str(tmp_path / 'missing.env')}, 'env_file not found'),
+        ({'keep_releases': -1}, 'keep_releases'),
+        ({'keep_releases': True}, 'keep_releases'),
+        ({'verify_anon_rejected': 'false'}, 'verify_anon_rejected'),
+        ({}, 'requires env_file'),
+    ):
+        runtime.config['r2_publish'] = bad
+        with pytest.raises(ValueError, match=pattern):
+            runtime.r2_publish_command()
+
+
+def test_activate_rollback_and_republish_invoke_r2_publish(runtime, tmp_path, monkeypatch):
+    env_file = tmp_path / 'r2.env'
+    env_file.write_text('R2_ACCOUNT_ID=a\nR2_ACCESS_KEY_ID=k\nR2_SECRET_ACCESS_KEY=s\n')
+    runtime.config['r2_publish'] = {'env_file': str(env_file)}
+    old = release(runtime, '20261101T000000-' + 'a' * 12)
+    new = release(runtime, '20261102T000000-' + 'b' * 12)
+    for rel in (old, new):
+        (rel / 'site').mkdir()
+        (rel / 'site/index.html').write_text('<h1>ok</h1>')
+        p.write_json(rel / 'site/release.json', {
+            'dashboard': 'airo', 'release': rel.name,
+            'data_snapshot': {'sha256': '0' * 64},
+        })
+    published = []
+    monkeypatch.setattr(runtime, 'probe', lambda rel: None)
+    monkeypatch.setattr(runtime, 'verify_site', lambda site: None)
+    monkeypatch.setattr(p, 'data_snapshot', lambda *args: {'sha256': '0' * 64})
+    monkeypatch.setattr(p, 'run', lambda argv, **kw: published.append(argv))
+
+    runtime.activate(old)
+    runtime.activate(new)
+    runtime.rollback()
+    runtime.republish()
+    assert [argv[-1] for argv in published] == [
+        (old / 'site').resolve(),
+        (new / 'site').resolve(),
+        (old / 'site').resolve(),
+        (old / 'site').resolve(),
+    ]
+    assert all(Path(argv[1]).name == 'publish_r2.py' and argv[2:5] == ['publish', '--dashboard', 'airo'] for argv in published)
+
+
+def test_eeai_verified_refresh_accepts_r2_publish_without_legacy_public_publisher(tmp_path, monkeypatch):
+    env_file = tmp_path / 'r2-private.env'
+    env_file.write_text('R2_ACCOUNT_ID=a\nR2_ACCESS_KEY_ID=k\nR2_SECRET_ACCESS_KEY=s\n')
+    rt = p.Runtime({
+        'dashboard': 'eeai', 'root': str(tmp_path / 'eeai'), 'path': '/usr/bin', 'socket': str(tmp_path / 'eeai.sock'),
+        'public_url': 'https://eeai.forecastingresearch.org',
+        'r2_publish': {'env_file': str(env_file), 'verify_url': 'https://eeai.forecastingresearch.org'},
+    })
+    rel = rt.root / 'releases/20261101T000000-aaaaaaaaaaaa'
+    old_site = rt.root / 'sites/old'
+    new_site = rt.root / 'sites/new'
+    rel.mkdir(parents=True)
+    for s in (old_site, new_site):
+        s.mkdir(parents=True)
+        (s / 'index.html').write_text('<h1>eeai</h1>')
+    meta = {'dashboard': 'eeai', 'release': rel.name, 'commit': 'a' * 40, 'frontend_commit': 'a' * 40,
+            'data_snapshot': {'sha256': '1' * 64}}
+    p.write_json(old_site / 'release.json', meta)
+    p.link(old_site, rel / 'site')
+    p.link(Path('site/release.json'), rel / 'release.json')
+    p.link(rel, rt.current)
+
+    calls = []
+    monkeypatch.setattr(rt, 'verify_site', lambda site: None)
+    monkeypatch.setattr(p, 'data_snapshot', lambda site, *_: {'sha256': '1' * 64 if site == old_site else '2' * 64})
+    monkeypatch.setattr(p, 'run', lambda argv, **kw: calls.append(argv))
+    monkeypatch.setattr(p.eeai_operator, 'check_public', lambda *a, **kw: {'url': 'https://eeai.forecastingresearch.org/', 'source': 'public_verifier', 'result': 'verified'})
+
+    receipt = {}
+    stages = []
+    rt.publish_economic_site(rel, new_site, receipt, stages.append)
+    assert len(calls) == 1
+    assert Path(calls[0][1]).name == 'publish_r2.py'
+    assert calls[0][2:8] == ['publish', '--dashboard', 'eeai', '--env-file', str(env_file), '--verify-url']
+    assert calls[0][-1] == new_site.resolve()
+    assert (rel / 'site').resolve() == new_site.resolve()
+
+
+def test_scheduled_forecast_job_publishes_to_r2_when_configured(tmp_path, monkeypatch):
+    env_file = tmp_path / 'r2-public.env'
+    env_file.write_text('R2_ACCOUNT_ID=a\nR2_ACCESS_KEY_ID=k\nR2_SECRET_ACCESS_KEY=s\n')
+    rt = p.Runtime({
+        'dashboard': 'rsi', 'root': str(tmp_path / 'rsi'), 'path': '/usr/bin', 'socket': str(tmp_path / 'rsi.sock'),
+        'min_free_bytes': 0,
+        'r2_publish': {'env_file': str(env_file), 'verify_url': 'https://rsi.forecastingresearch.org'},
+    })
+    active = release(rt, '20261101T000000-' + 'a' * 12)
+    prior_site = rt.root / 'sites/prior'
+    prior_site.mkdir(parents=True)
+    p.write_json(prior_site / 'release.json', {'dashboard': 'rsi', 'release': active.name, 'commit': 'a' * 40})
+    p.link(prior_site, active / 'site')
+    p.write_json(active / 'release.json', {'dashboard': 'rsi', 'release': active.name, 'commit': 'a' * 40})
+    p.link(active, rt.current)
+
+    r2_calls = []
+
+    def scripted(argv, **kw):
+        if len(argv) > 1 and Path(argv[1]).name == 'publish_r2.py':
+            r2_calls.append(argv)
+            return
+        out = rt.state / 'attempts/rsi-sched-r2'
+        (out / '2026-11-01').mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(p, 'run', scripted)
+    monkeypatch.setattr(rt, 'build_data', lambda code, site, env, **kw: (site / 'index.html').write_text('<h1>rsi</h1>'))
+    monkeypatch.setattr(rt, 'verify_site', lambda site: None)
+    monkeypatch.setattr(p, 'data_snapshot', lambda *args: {'sha256': '3' * 64})
+    assert rt.execute_job('rsi-sched-r2', {'id': 'rsi-weekly', 'kind': 'forecast'})
+    assert len(r2_calls) == 1
+    assert r2_calls[0] == [
+        sys.executable,
+        str(Path(p.__file__).resolve().parent / 'publish_r2.py'),
+        'publish', '--dashboard', 'rsi',
+        '--env-file', str(env_file),
+        '--verify-url', 'https://rsi.forecastingresearch.org',
+        (rt.root / 'sites/job-rsi-sched-r2').resolve(),
+    ]
+    assert (active / 'site').resolve() == (rt.root / 'sites/job-rsi-sched-r2').resolve()

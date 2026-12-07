@@ -228,10 +228,14 @@ For a separate web host, set `public_publisher` in the private runtime JSON to a
 argument list such as `["/path/to/publish-site"]`. The runtime appends the
 absolute directory of the verified site. The publisher must return success only
 after the web host has installed that snapshot. Use atomic activation on the
-web host and keep its existing password gate. A socket-backed site omits this
-setting. Manual deployments, rollback, and scheduled publications use the same
-publisher. After a transfer failure, `dashboardctl NAME republish` verifies and
-resends the selected site without any forecast calls.
+web host and keep its existing password gate. For Cloudflare R2 hosting, set
+`r2_publish` (with `env_file` and optional `verify_url`; see
+[HANDOFF.md](HANDOFF.md#cloudflare-r2-hosting-and-deployment)); it can run
+alongside `public_publisher` during cutover or replace it afterward, and stays a
+no-op until configured. A socket-backed site omits both settings. Manual
+deployments, rollback, and scheduled publications use the same publishers. After
+a transfer failure, `dashboardctl NAME republish` verifies and resends the
+selected site without any forecast calls.
 
 AIRO, RSI and EEAI use `fri_forecaster.alert` and the production forecasting
 home’s private alert channels. A failed forecast job records the stage and

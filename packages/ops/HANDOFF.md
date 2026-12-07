@@ -1163,45 +1163,110 @@ once from the Actions page.
   (`sudo systemctl disable --now ssh`). Operators still have the provider
   gateway.
 
-## Cloudflare R2 copy of the sites (not yet part of deployment)
+## Cloudflare R2 hosting and deployment
 
-`publish_r2.py` and the Workers in `cloudflare/` can serve the three sites
-from Cloudflare R2. **Nothing calls them yet.** `airo deploy`,
-`airo rollback`, the workflows above and the scheduled publications do not
-run `publish_r2.py`, so the R2 copy is whatever was last published by hand
-and drifts from production until someone publishes again. That is intended
-for now: the R2 sites are a preview until a later change wires the publisher
-into deployment. Do not point a production hostname at a Worker before then.
+`publish_r2.py` and the Workers in `cloudflare/` serve the three sites from
+Cloudflare R2. `production.py` invokes `publish_r2.py` on every deploy,
+rollback, `republish`, EEAI verified refresh, and scheduled site build **only
+when R2 publishing is configured** for that dashboard (via `r2_publish` in the
+dashboard's runtime JSON, or `R2_ENV_FILE` / `R2_ACCOUNT_ID` +
+`R2_ACCESS_KEY_ID` + `R2_SECRET_ACCESS_KEY` in the process environment). Until
+credentials and config are provisioned on forecast-prod, R2 publishing is a
+safe no-op and existing deploys are unaffected.
 
+- **Buckets.** Create three buckets once in FRI's Cloudflare account:
+  - `fri-sites`: public dashboards (`airo`, `rsi`).
+  - `fri-sites-private`: private dashboard (`eeai` only; public Workers have no
+    binding to it, and `publish_r2.py` refuses to write `eeai` to `fri-sites`).
+  - `fri-backups`: encrypted restic backups from `backup_r2.sh`.
 - **One Worker per dashboard**, bound to it by `DASHBOARD` in
-  `cloudflare/wrangler.toml`. A Worker refuses any other dashboard's hostname,
-  so a custom domain attached to the wrong Worker serves an error, not another
-  dashboard.
+  `cloudflare/wrangler.toml` (`fri-airo`, `fri-rsi`, `fri-eeai`). A Worker
+  refuses any other dashboard's hostname (HTTP 421), so a custom domain
+  attached to the wrong Worker serves an error, not another dashboard.
+- **Thin Cloudflare-for-SaaS router Worker (`fri-router`).** Because
+  `forecastingresearch.org` stays on NS1 (outside Cloudflare), Cloudflare
+  Worker Routes reject external custom hostnames such as
+  `airo.forecastingresearch.org/*`. Instead, `cloudflare/router.js`
+  (`cloudflare/wrangler.router.toml`) sits on a `*/*` route on FRI's SaaS
+  utility zone and forwards each known hostname (`airo.`, `rsi.`,
+  `eeai.forecastingresearch.org`) via a zero-overhead Cloudflare **Service
+  Binding** (`FRI_AIRO`, `FRI_RSI`, `FRI_EEAI`) to its dedicated dashboard
+  Worker. `fri-router` holds **no R2 bucket bindings and no secrets**,
+  preserving strict 1-Worker-per-dashboard and separate-bucket isolation, and
+  returns `404` (`no-store`, `noindex`) for any unknown hostname.
+- **Deploying the Workers (order matters).** Deploy the three dashboard
+  Workers first so their Service Binding targets exist, then deploy the router:
+
+  ```sh
+  cd packages/ops/cloudflare
+  npx wrangler deploy --env airo
+  npx wrangler deploy --env rsi
+  npx wrangler deploy --env eeai
+  npx wrangler deploy -c wrangler.router.toml
+  ```
+
+  Then, in the Cloudflare Dashboard for the SaaS utility zone:
+  1. Add a proxied fallback origin record (e.g., originless
+     `AAAA proxy-fallback.<utility-domain> -> 100::`) and set it as the
+     **Cloudflare for SaaS → Custom Hostnames** Fallback Origin.
+  2. Attach a Worker Route `*/*` → `fri-router` on the utility zone.
+     `wrangler.router.toml` intentionally omits `routes` and sets
+     `workers_dev = false`, so the utility domain stays outside git and later
+     `wrangler deploy -c wrangler.router.toml` runs leave the dashboard route
+     intact.
+  3. Add `airo.forecastingresearch.org`, `rsi.forecastingresearch.org`, and
+     `eeai.forecastingresearch.org` under **Custom Hostnames** to generate DCV
+     TXT validation records for NS1.
 - **EEAI is private in code**, in the Worker and in the publisher. It always
   requires a Cloudflare Access login (or the preview token), whatever
   `REQUIRE_ACCESS` says, and is never served with a public cache header. It
   lives in its own bucket, `fri-sites-private`, which the public Workers are
-  not bound to; the publisher refuses to write it to `fri-sites`. Create the
-  bucket once (`npx wrangler r2 bucket create fri-sites-private`). An earlier
-  test publication of EEAI under `eeai/` in `fri-sites` should be deleted.
+  not bound to; the publisher refuses to write it to `fri-sites`.
 - **EEAI's Access settings are Worker secrets**, set once with
   `npx wrangler secret put ACCESS_TEAM_DOMAIN --env eeai` and
-  `... ACCESS_AUD --env eeai`. `wrangler deploy` replaces plain-text variables
-  with those in `wrangler.toml` but leaves secrets alone. Until both are set
-  the EEAI Worker answers 403 to everyone.
+  `... ACCESS_AUD --env eeai` (and optionally `PREVIEW_BEARER_TOKEN` for
+  `workers.dev` preview). `wrangler deploy` replaces plain-text variables with
+  those in `wrangler.toml` but leaves secrets alone. Until both are set the
+  EEAI Worker answers 403 to everyone.
+- **Wiring forecast-prod deploys to R2.** Provision scoped R2 S3 API tokens in
+  chmod-600 env files (for example `/etc/fri-dashboards/r2-public.env` scoped
+  to `fri-sites`, and `/etc/fri-dashboards/r2-private.env` scoped to
+  `fri-sites-private`) and add an `r2_publish` block to each dashboard's
+  private `/etc/fri-dashboards/<dashboard>.json`:
+
+  ```json
+  {
+    "r2_publish": {
+      "env_file": "/etc/fri-dashboards/r2-public.env",
+      "verify_url": "https://airo.forecastingresearch.org"
+    }
+  }
+  ```
+
+  During pre-cutover preview, keep `public_publisher` alongside `r2_publish`
+  and point `r2_publish.verify_url` at the dashboard's `workers.dev` URL (or
+  omit `verify_url` while seeding). Once NS1 CNAMEs are switched to the SaaS
+  fallback origin, point `verify_url` at the production `forecastingresearch.org`
+  hostname and remove the legacy `public_publisher`. Set `"r2_publish": false`
+  (or `{"enabled": false}`) to disable R2 publishing explicitly.
 - **Publishing EEAI needs a way to read it back.** After switching, the
   publisher checks that an anonymous request is refused (401, 403, or a
   redirect to the Access login, which it does not follow) and then reads the
   site with credentials and compares digests. Create an Access service token,
   allow it in the application with a **Service Auth** policy, and put it in
-  the publisher's env file as `R2_VERIFY_ACCESS_CLIENT_ID` and
+  the EEAI publisher's env file as `R2_VERIFY_ACCESS_CLIENT_ID` and
   `R2_VERIFY_ACCESS_CLIENT_SECRET`. Without credentials an EEAI publish or
-  rollback with `--verify-url` stops before changing anything.
-- **Rollback** (`publish_r2.py rollback --dashboard D`) goes to the
-  publication that was live before the current one, as recorded in the
-  manifest. Only publications that passed verification are recorded, so a
-  failed publish can never be rolled back to. `publish_r2.py list` shows
-  them; `--to <publication>` selects one.
+  rollback with `--verify-url` stops before changing anything. The same
+  `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers are accepted by
+  `eeai_operator.py public --headers-file` for `dashboardctl eeai doctor` and
+  verified refreshes.
+- **Rollback.** `dashboardctl NAME rollback` (and `dashboard-rollback.yml`)
+  re-publishes the previous release's site to R2 automatically, reusing its
+  content-addressed blobs. For standalone R2-only rollback,
+  `publish_r2.py rollback --dashboard D` goes to the publication that was live
+  before the current one, as recorded in the manifest. Only publications that
+  passed verification are recorded, so a failed publish can never be rolled
+  back to. `publish_r2.py list` shows them; `--to <publication>` selects one.
 - **Storage.** Publishing never deletes files. `publish_r2.py gc --dashboard D`
   reports the files no remaining manifest refers to in that dashboard's
   bucket, and deletes them with `--delete`. Run it only while no publish is
