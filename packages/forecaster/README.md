@@ -63,7 +63,7 @@ runner turns them on to match its own instrument. `harness.run(..., **options)`:
 | `warn_missing_keys=False` | the final answer is accepted as sent, with no warning about missing cells |
 | `max_turns=N` | from turn N only `submit_forecast` is offered and asked for, for up to two more turns; a reply in prose gets a nudge |
 | `debrief={...}` | after the answer, one more turn for a structured debrief, validated, with retries, saved to `debrief.json` |
-| `flat_context=True` or `{carry, carry_chars, compact_at}` | for a call that delivers more than a context holds: once a turn is over, each cell of its `submit_cells` calls is cut down in the conversation to its key fields, its `carry` fields (a rationale, say) and whatever else the cell schema requires, so the call is still one the tool's schema allows; each call's result says so and what was received (the cells are on disk, whole). Compaction is the harness's own, with no model call: the prompt again, a ledger of what is received and missing, and the `carry` fields of the received cells. More under [Long deliveries](#long-deliveries-flat_context) |
+| `flat_context=True` or `{carry, carry_chars, compact_at, keep_last, readback}` | for a call that delivers more than a context holds: keeps the latest `keep_last` (default `1`) accepted `submit_cells` delivery whole and cuts older calls down to each cell's key fields, `carry` fields, required fields, and an explicit `_omitted_by_harness` marker; returns per-cell delivery receipts (`new`/`updated`/`unchanged`), detects pure resends and stalled overwrites toward the 3-strike ledger reset, and offers a `get_cells` readback tool (unless `readback=False`) with 1-turn-delayed result pruning. Compaction is the harness's own, with no model call: the prompt again, a ledger of what is received and missing, and the `carry` fields of the received cells. More under [Long deliveries](#long-deliveries-flat_context) |
 | `tool_parameters={...}` | replace a tool's parameter schema, e.g. to require a `cause` on `web_search`, or to bound a `submit_cells` call with `maxItems` (a refused call is answered with the reasons, without pi's echo of its arguments) |
 
 Whatever the options, a context pi cannot compact is compacted by the harness:
@@ -84,27 +84,49 @@ are kept. A reply that ends in a provider error does not count toward
 `flat_context` is for one call that delivers more cells than a context holds
 (EEAI's economy model: 1,682). What it does, beyond the table's row:
 
-- **A delivered call keeps its keys.** At the end of a turn each accepted cell
-  is cut down to its key fields, the `carry` fields and anything else the cell
-  schema lists as `required`; cells that were not accepted are dropped from it.
-  Give the cells a schema that requires only their key fields (EEAI's does), or
-  the required values stay in the conversation too. The edit is made once per
-  reply, before the next request, and earlier turns are never touched, so a
-  provider's prompt cache stays valid. A call pi did not run (past the schema's
-  `maxItems`, or cut off) is emptied to `{forecasts: []}`, and its result says
-  so. Delivered calls are never emptied: a model that reads its own deliveries
-  as `{forecasts: []}` starts sending that (2026-12-04, 54 of 70 calls). A call
-  whose cells all have keys that were not asked for is an error, cut down to
-  the keys it sent.
-- **A call that delivers nothing is refused.** No cells, or only cells with
-  nothing but their key fields: the result is an error that says so, without
-  the sentence about what is saved, and the call stays in the conversation as
-  sent. A cell without values in a call that has others, or in the final
-  answer, is left out (`not_accepted_without_values`) and never replaces a cell
-  already received. A carried field counts as a value: a cell may be its
-  rationale alone. Three such calls in a row replace the conversation with the
-  ledger and the call goes on; three more, with no cell received since, stop
-  it (`fatal`).
+- **Delivered calls keep an intact example and mark pruned cells.** By default
+  (`keep_last=1`), the most recent accepted `submit_cells` delivery stays whole
+  in the conversation until a newer delivery arrives so an intact example stays
+  in context. Older accepted calls (or every call when `keep_last=0`, which
+  edits each reply once and never again for strict prefix caching) are cut down
+  to each cell's key fields, `carry` fields, anything else the cell schema
+  lists as `required`, and (when fields were omitted and the schema does not
+  set `additionalProperties: false`) an explicit `_omitted_by_harness` marker
+  recording that the full values are saved on disk; unaccepted cells are
+  dropped. Give the cells a schema that requires only their key fields (EEAI's
+  does), or the required values stay in the conversation too. Any echoed
+  `_omitted_by_harness` key is stripped on ingest and never counts as a value.
+  A call pi did not run (past the schema's `maxItems`, or cut off) is emptied
+  immediately to `{forecasts: []}`, and its result says so. Delivered calls are
+  never emptied: a model that reads its own deliveries as `{forecasts: []}`
+  starts sending that (2026-12-04, 54 of 70 calls). A call whose cells all have
+  keys that were not asked for is an error, cut down immediately with a
+  not-saved marker.
+- **Per-cell delivery receipts.** Every `submit_cells` result under
+  `flat_context` reports `new`, `updated`, and `unchanged` counts plus per-cell
+  `receipts` (`{key, status, stored}` with a generic summary of each stored
+  field, e.g. leaf sets and numbers or character count).
+- **Empty calls, pure resends, and stalled overwrites trigger resets.** A call
+  with no cells, or only cells with key/marker fields, is refused and stays as
+  sent. A pure identical resend (all accepted cells already saved identically
+  on disk) is refused without duplicating `pieces.jsonl`, pruned immediately,
+  and counts toward the same 3-in-a-row strike counter (`STRIKE_LIMIT = 3`).
+  Overwrites with changed values (`new == 0, updated > 0`) are always saved on
+  disk so intentional revisions work, but while cells are still missing they do
+  not reset the strike counter and trigger a stall reset if the same key set is
+  overwritten repeatedly (3 in a row) or 4 consecutive `submit_cells` calls add
+  no new cells. A cell without values in a call that has others, or in the
+  final answer, is left out (`not_accepted_without_values`) and never replaces
+  a cell already received. A carried field counts as a value: a cell may be its
+  rationale alone. Hitting the strike/stall limit replaces the conversation
+  with the ledger and the call goes on; hitting it again with no new cell
+  received since stops the call (`fatal`).
+- **On-demand readback (`get_cells`).** Offered automatically under
+  `flat_context` when `submit_cells` is active (disable with `readback: false`;
+  never offered when `flat_context` is off). Returns full saved cells by key
+  along with `missing` and `unknown` lists (capped at 16 keys and 64 KiB per
+  call). Its `toolResult` stays intact for the model's next turn and is pruned
+  one turn later to a short note so readbacks do not accumulate in context.
 - **A reply the provider refused resets the conversation.** Anthropic's
   `stop_reason: "refusal"` (which pi reports as an error carrying the refusal's
   explanation), OpenAI's `content_filter`, Gemini's `SAFETY`: the conversation
@@ -126,7 +148,8 @@ are kept. A reply that ends in a provider error does not count toward
 `usage["refusals"]` counts the replies a provider refused and `usage["refused"]`
 says whether the call's last reply was one, for any caller (`harness.is_refusal`);
 `usage["api_error"]` still carries the message. Under `flat_context` the
-result's `delivery` also has `empty_calls`, `empty_call_resets`, `refusals` (the
+result's `delivery` also has `empty_calls`, `empty_call_resets`, `resend_calls`,
+`stall_resets`, `refusals` (the
 refused replies that ended a run of pi's, each answered by a reset or a nudge)
 and `refusal_resets` once any of them is counted (`flat.json`), and `fatal.json`
 has `refusals` and `last_refused`.
