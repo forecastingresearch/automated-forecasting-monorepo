@@ -792,7 +792,7 @@ on any branch that someone with write access pushes.
 | Environment | Used by | Branches | Required reviewers | Secrets |
 |---|---|---|---|---|
 | `production` | `dashboard-deploy`, `dashboard-rollback` | `main` only | owner and one coworker, self-approval allowed | `DASHBOARD_DEPLOY_SSH_KEY`, `DASHBOARD_DEPLOY_HOST`, `DASHBOARD_DEPLOY_KNOWN_HOSTS`, `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET` |
-| `production-status` | `dashboard-status` | `main` only | none, so the four-hourly run is unattended | `DASHBOARD_STATUS_SSH_KEY`, `DASHBOARD_DEPLOY_HOST`, `DASHBOARD_DEPLOY_KNOWN_HOSTS`, `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`, `DASHBOARD_OPS_SLACK_WEBHOOK` (optional) |
+| `production-status` | `dashboard-status` | `main` only | none, so the four-hourly run is unattended | `DASHBOARD_STATUS_SSH_KEY`, `DASHBOARD_DEPLOY_HOST`, `DASHBOARD_DEPLOY_KNOWN_HOSTS`, `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`, `DASHBOARD_OPS_SLACK_WEBHOOK` (optional), `DASHBOARD_DEADMAN_NTFY_URL` (optional), `DASHBOARD_DEADMAN_NTFY_TOKEN` (optional) |
 
 On the IAP route (0e) each environment holds `GCP_WIF_PROVIDER`,
 `GCP_SERVICE_ACCOUNT`, `GCP_PROJECT`, `GCP_ZONE` and `GCP_INSTANCE` in place
@@ -978,6 +978,8 @@ gh secret set GCP_INSTANCE                 --repo "$R" --env production-status -
 gh secret set TS_OAUTH_CLIENT_ID           --repo "$R" --env production-status   # same client ID
 gh secret set TS_OAUTH_SECRET              --repo "$R" --env production-status   # same client secret
 gh secret set DASHBOARD_OPS_SLACK_WEBHOOK  --repo "$R" --env production-status   # optional; paste the webhook URL when prompted
+gh secret set DASHBOARD_DEADMAN_NTFY_URL   --repo "$R" --env production-status   # optional; raw dead-man ntfy URL for unreachable host or unhealthy storage
+gh secret set DASHBOARD_DEADMAN_NTFY_TOKEN --repo "$R" --env production-status   # optional; Bearer token if the ntfy topic requires auth
 
 # Check: no DASHBOARD_*, GCP_*, or TS_OAUTH_* secrets at repository level.
 gh secret list --repo "$R" --env production

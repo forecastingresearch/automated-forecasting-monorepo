@@ -295,3 +295,74 @@ def test_worker_maintenance_sends_notice_without_holding_lanes(runtime, monkeypa
     monkeypatch.setattr(runtime, 'alert', notify)
     runtime.worker('forecast', once=True)
     assert runtime.job_queue().pending_expirations() == []
+
+
+def test_news_poll_alerts_only_when_final_retry_fails_or_expires(runtime, monkeypatch):
+    """Transient attempt 1/2 failures scheduled for retry stay silent; final failure or expiry alerts once."""
+    now = datetime.now(timezone.utc)
+    queue = runtime.job_queue()
+    original_retry = queue.retry
+    monkeypatch.setattr(queue, 'retry', lambda key, when, reason: original_retry(key, when, reason, delay=timedelta(0)))
+    monkeypatch.setattr(runtime, 'job_queue', lambda: queue)
+    monkeypatch.setattr(runtime, 'require_space', lambda **kw: None)
+
+    sent = []
+    monkeypatch.setattr(runtime, 'alert', lambda job, message, log=None, title='run FAILED', **kw: (
+        sent.append((job['kind'], title, message)) or True
+    ))
+
+    # Case 1: attempts 1 and 2 fail, attempt 3 succeeds -> zero alerts.
+    job1 = {'id': 'news-recover', 'kind': 'news-poll', 'daily_utc': '11:45'}
+    (runtime.current.resolve() / 'code/packages/ops').mkdir(parents=True, exist_ok=True)
+    (runtime.current.resolve() / 'code/packages/ops/jobs.json').write_text(json.dumps([
+        job1,
+        {'id': 'news-exhaust', 'kind': 'news-poll', 'daily_utc': '11:46'},
+        {'id': 'news-expire', 'kind': 'news-poll', 'daily_utc': '11:47'},
+    ]))
+    (runtime.current.resolve() / 'site').mkdir(parents=True, exist_ok=True)
+    queue.enqueue('news-recover-20261207', job1, now, now + timedelta(hours=2))
+
+    attempts = []
+
+    def flaky_run(argv, **kw):
+        attempts.append(argv)
+        if len(attempts) < 3:
+            raise production.subprocess.CalledProcessError(1, 'news')
+
+    monkeypatch.setattr(production, 'run', flaky_run)
+    with runtime.lane_lock('refresh'):
+        assert runtime.work_once('refresh')
+        assert sent == []
+        assert runtime.work_once('refresh')
+        assert sent == []
+        assert runtime.work_once('refresh')
+        assert sent == []
+    assert queue.list()[0]['status'] == 'succeeded'
+
+    # Case 2: all 3 attempts fail -> silent on 1 & 2, exactly one alert on attempt 3.
+    job2 = {'id': 'news-exhaust', 'kind': 'news-poll', 'daily_utc': '11:46'}
+    queue.enqueue('news-exhaust-20261207', job2, now, now + timedelta(hours=2))
+    monkeypatch.setattr(production, 'run', lambda argv, **kw: (_ for _ in ()).throw(
+        production.subprocess.CalledProcessError(1, 'news')
+    ))
+    with runtime.lane_lock('refresh'):
+        assert runtime.work_once('refresh')
+        assert sent == []
+        assert runtime.work_once('refresh')
+        assert sent == []
+        assert runtime.work_once('refresh')
+    assert len(sent) == 1
+    assert sent[0][0] == 'news-poll' and sent[0][1] == 'run FAILED'
+    assert '3 attempt(s)' in sent[0][2]
+
+    # Case 3: attempt 1 fails (requeued silently), then retry window expires -> one expiry alert.
+    sent.clear()
+    job3 = {'id': 'news-expire', 'kind': 'news-poll', 'daily_utc': '11:47'}
+    queue.enqueue('news-expire-20261207', job3, now, now + timedelta(minutes=10))
+    with runtime.lane_lock('refresh'):
+        assert runtime.work_once('refresh')
+    assert sent == []
+    queue.expire(now + timedelta(minutes=20))
+    runtime.report_queue_notices(now + timedelta(minutes=20))
+    assert len(sent) == 1
+    assert sent[0][0] == 'news-poll' and sent[0][1] == 'scheduled retry expired'

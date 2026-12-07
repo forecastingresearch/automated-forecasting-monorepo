@@ -1423,3 +1423,116 @@ def test_scheduled_forecast_job_publishes_to_r2_when_configured(tmp_path, monkey
         (rt.root / 'sites/job-rsi-sched-r2').resolve(),
     ]
     assert (active / 'site').resolve() == (rt.root / 'sites/job-rsi-sched-r2').resolve()
+
+
+def test_status_reads_configured_file_alerts_and_filters_recovered_retries(runtime, capsys, monkeypatch):
+    monkeypatch.delenv('FRI_ALERTS_FILE', raising=False)
+    now = datetime.now(timezone.utc)
+    recent = (now - p.timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    earlier = (now - p.timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    stale = (now - p.timedelta(days=10)).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+    alerts_log = runtime.root / 'custom-alerts.jsonl'
+    p.write_json(runtime.home / '.config/fri-forecaster/alerts.json', {
+        'channels': [{'kind': 'file', 'path': str(alerts_log)}],
+    })
+    # Successful forecast run with soft alerts; failed news-poll attempt later recovered by retry-2.
+    p.write_json(runtime.root / 'runs/airo-20261207.json', {
+        'key': 'airo-20261207', 'job': 'airo', 'status': 'succeeded', 'started': earlier, 'finished': recent,
+    })
+    p.write_json(runtime.root / 'runs/recent-news-poll-20261207.json', {
+        'key': 'recent-news-poll-20261207', 'job': 'recent-news-poll', 'status': 'failed',
+        'started': earlier, 'finished': earlier,
+    })
+    p.write_json(runtime.root / 'runs/recent-news-poll-20261207-retry-2.json', {
+        'key': 'recent-news-poll-20261207-retry-2', 'job': 'recent-news-poll', 'status': 'succeeded',
+        'started': recent, 'finished': recent,
+    })
+
+    rows = [
+        {'at': recent, 'deployment': 'airo', 'severity': 'page', 'title': 'backup FAILED',
+         'message': 'airo-20261207: private secret path /srv/private/secret',
+         'log': '/srv/private/logs/airo-20261207.log'},
+        {'at': recent, 'deployment': 'airo', 'severity': 'page', 'title': 'publish FAILED',
+         'message': '2026-12-07: dashboard not republished',
+         'log': '/srv/private/logs/airo-20261207.log'},
+        {'at': recent, 'deployment': 'airo', 'severity': 'notice', 'title': 'ECI trend needs attention',
+         'message': 'slope drifted', 'log': None},
+        {'at': recent, 'deployment': 'airo', 'severity': 'notice', 'title': 'ensemble changed',
+         'message': 'Was: A\nNow: B', 'log': None},
+        {'at': recent, 'deployment': 'airo', 'severity': 'page', 'title': 'missing API key',
+         'message': 'ANTHROPIC_API_KEY missing', 'log': None},
+        # Recovered news-poll failure must be suppressed.
+        {'at': earlier, 'deployment': 'airo', 'severity': 'notice', 'title': 'news fetch failed',
+         'message': 'recent-news-poll-20261207: failed (CalledProcessError)',
+         'log': '/srv/private/logs/recent-news-poll-20261207.log'},
+        # ForecastBench page surfaces on AIRO, while its success notice does not.
+        {'at': recent, 'deployment': 'forecastbench', 'severity': 'page', 'title': 'upload FAILED',
+         'message': '403', 'log': None},
+        {'at': recent, 'deployment': 'forecastbench', 'severity': 'notice', 'title': 'submissions uploaded',
+         'message': 'ok', 'log': None},
+        # Test alerts, other dashboards, and stale entries are excluded.
+        {'at': recent, 'deployment': 'alerts', 'severity': 'notice', 'title': 'test', 'message': 'ok', 'log': None},
+        {'at': recent, 'deployment': 'eeai', 'severity': 'page', 'title': 'run FAILED', 'message': 'x', 'log': None},
+        {'at': stale, 'deployment': 'airo', 'severity': 'page', 'title': 'old failure', 'message': 'x', 'log': None},
+    ]
+    alerts_log.write_text('\n'.join(json.dumps(r) for r in rows) + '\nnot-valid-json\n', encoding='utf-8')
+
+    runtime.status()
+    out = json.loads(capsys.readouterr().out)
+    got = out['recent_alerts']
+    assert {(item['deployment'], item['severity'], item['title']) for item in got} == {
+        ('airo', 'page', 'backup FAILED'),
+        ('airo', 'page', 'publish FAILED'),
+        ('airo', 'notice', 'ECI trend needs attention'),
+        ('airo', 'notice', 'ensemble changed'),
+        ('airo', 'page', 'missing API key'),
+        ('forecastbench', 'page', 'upload FAILED'),
+    }
+    # Never leak private log paths or raw message bodies in status JSON.
+    dumped = json.dumps(got)
+    assert '/srv/private' not in dumped and 'private secret path' not in dumped
+
+
+def test_read_only_secondary_dashboard_status_reads_primary_alert_log(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv('FRI_ALERTS_FILE', raising=False)
+    now = datetime.now(timezone.utc)
+    recent = (now - p.timedelta(minutes=30)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    earlier = (now - p.timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+    airo_root = tmp_path / 'airo'
+    eeai_root = tmp_path / 'eeai'
+    (airo_root / 'home/.config/fri-forecaster').mkdir(parents=True)
+    (eeai_root / 'runs').mkdir(parents=True)
+    airo_cfg = tmp_path / 'airo.json'
+    p.write_json(airo_cfg, {'dashboard': 'airo', 'root': str(airo_root), 'path': '/usr/bin', 'socket': str(tmp_path / 'a.sock')})
+    alerts_log = airo_root / 'alerts.jsonl'
+    p.write_json(airo_root / 'home/.config/fri-forecaster/alerts.json', {
+        'channels': [{'kind': 'file', 'path': str(alerts_log)}],
+    })
+
+    # Manual retry succeeded for eeai-economic-data-20261207, so its transfer FAILED alert is suppressed.
+    p.write_json(eeai_root / 'runs/eeai-economic-data-20261207.json', {
+        'key': 'eeai-economic-data-20261207', 'job': 'eeai-economic-data', 'status': 'failed',
+        'stage': 'transfer', 'started': earlier, 'finished': earlier,
+    })
+    p.write_json(eeai_root / 'runs/manual-retry.json', {
+        'key': 'manual-retry', 'job': 'eeai-economic-data', 'status': 'succeeded',
+        'retry_of': 'eeai-economic-data-20261207', 'started': recent, 'finished': recent,
+    })
+    alerts_log.write_text('\n'.join(json.dumps(r) for r in [
+        {'at': earlier, 'deployment': 'eeai', 'severity': 'page', 'title': 'transfer FAILED',
+         'message': 'eeai-economic-data-20261207: failed', 'log': str(eeai_root / 'logs/eeai-economic-data-20261207.log')},
+        {'at': recent, 'deployment': 'eeai', 'severity': 'page', 'title': 'missing API key',
+         'message': 'OPENAI_API_KEY missing', 'log': None},
+        {'at': recent, 'deployment': 'airo', 'severity': 'page', 'title': 'backup FAILED',
+         'message': 'airo only', 'log': None},
+    ]) + '\n', encoding='utf-8')
+
+    eeai_rt = p.Runtime({
+        'dashboard': 'eeai', 'root': str(eeai_root), 'path': '/usr/bin',
+        'socket': str(tmp_path / 'e.sock'), 'panel_runtime_config': str(airo_cfg),
+    }, read_only=True)
+    eeai_rt.status()
+    out = json.loads(capsys.readouterr().out)
+    assert [(item['deployment'], item['title']) for item in out['recent_alerts']] == [('eeai', 'missing API key')]

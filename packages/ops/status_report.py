@@ -26,6 +26,20 @@ import re
 import sys
 
 BAD = ('failed', 'missed', 'interrupted', 'expired')
+SOFT_ALERT_TITLES = frozenset({
+    'backup FAILED',
+    'ECI trend needs attention',
+    'ensemble changed',
+    'condition failed',
+})
+GENERIC_FAILURE_TITLES = frozenset({
+    'run FAILED',
+    'news fetch failed',
+    'run interrupted',
+    'preflight FAILED',
+    'scheduled job expired',
+    'scheduled retry expired',
+})
 SHA = re.compile(r'[0-9a-f]{40}')
 RELEASE = re.compile(r'\d{8}T\d{6}-[0-9a-f]{12}')
 RETRY_SUFFIX = re.compile(r'-retry-\d+$')
@@ -84,10 +98,95 @@ def problems(status, since):
                 continue
             detail = run.get('stage') or run.get('reason') or run.get('error') or ''
             item = {'job': job_name(run, raw_key or occ_key), 'status': run['status'],
-                    'at': at, 'detail': short(detail)}
+                    'at': at, 'detail': short(detail), 'occ': occ_key}
             existing = found.get(occ_key)
             if existing is None or (at > existing['at'] and (source == 'recent_runs' or run['status'] == 'expired')):
                 found[occ_key] = item
+    return sorted(found.values(), key=lambda item: item['at'], reverse=True)
+
+
+def soft_alerts(status, since, bad_runs=None):
+    """Recent soft/exit-0 and unrecovered alerts from status['recent_alerts']."""
+    raw_alerts = status.get('recent_alerts')
+    if not isinstance(raw_alerts, list) or not raw_alerts:
+        return []
+    failed_keys = set()
+    succeeded_keys = set()
+    recovered = set()
+    retried_recovered = set()
+    for source in ('recent_runs', 'scheduled_runs'):
+        for run in status.get(source) or []:
+            if not isinstance(run, dict):
+                continue
+            key = run.get('key')
+            run_status = run.get('status')
+            if isinstance(key, str) and key:
+                occ = occurrence_key(key)
+                if run_status in BAD:
+                    failed_keys.add(key)
+                elif run_status == 'succeeded':
+                    succeeded_keys.add(key)
+                    recovered.add(occ)
+                    if key != occ or int(run.get('attempt') or 0) > 1:
+                        retried_recovered.add(occ)
+            retry_of = run.get('retry_of')
+            if isinstance(retry_of, str) and retry_of and run_status == 'succeeded':
+                occ = occurrence_key(retry_of)
+                recovered.add(occ)
+                retried_recovered.add(occ)
+    for key in failed_keys:
+        occ = occurrence_key(key)
+        if occ in recovered:
+            retried_recovered.add(occ)
+
+    bad_by_occ = {}
+    bad_times = []
+    for item in bad_runs or []:
+        if item.get('occ'):
+            bad_by_occ[item['occ']] = item
+        if item.get('at') is not None:
+            bad_times.append(item['at'])
+
+    found = {}
+    for entry in raw_alerts:
+        if not isinstance(entry, dict):
+            continue
+        at = moment(entry.get('at') or '')
+        if at is None or at < since:
+            continue
+        severity = entry.get('severity')
+        title = entry.get('title')
+        if severity not in ('page', 'notice') or not isinstance(title, str) or not title.strip():
+            continue
+        title = short(title, 120)
+        deployment = entry.get('deployment') if isinstance(entry.get('deployment'), str) else ''
+        run_key = entry.get('run_key') if isinstance(entry.get('run_key'), str) and entry.get('run_key') else None
+        occ = occurrence_key(run_key) if run_key else None
+
+        if occ and title not in SOFT_ALERT_TITLES:
+            if occ in retried_recovered and (run_key in failed_keys or run_key not in succeeded_keys):
+                continue
+
+        if title not in SOFT_ALERT_TITLES:
+            if occ and occ in bad_by_occ:
+                bad_detail = bad_by_occ[occ].get('detail') or ''
+                if (title in GENERIC_FAILURE_TITLES
+                        or title == bad_detail
+                        or (bad_detail and title == f'{bad_detail} FAILED')):
+                    continue
+            elif occ is None and title in GENERIC_FAILURE_TITLES:
+                if any(abs((at - bad_at).total_seconds()) <= 300 for bad_at in bad_times):
+                    continue
+
+        dedupe_key = (deployment, severity, title, occ)
+        existing = found.get(dedupe_key)
+        if existing is None or at > existing['at']:
+            found[dedupe_key] = {
+                'at': at,
+                'deployment': deployment,
+                'severity': severity,
+                'title': title,
+            }
     return sorted(found.values(), key=lambda item: item['at'], reverse=True)
 
 
@@ -144,7 +243,16 @@ def report(statuses, now, since_hours, expect_commit=None):
         for item in bad:
             alerts.append(f"{name}: {item['job']} {item['status']} at {item['at']:%Y-%m-%d %H:%M} UTC"
                           + (f" ({item['detail']})" if item['detail'] else ''))
-        cell = '<br>'.join(f"{item['job']} **{item['status']}** {item['at']:%m-%d %H:%M}" for item in bad) or 'none'
+        soft = soft_alerts(status, since, bad)
+        for item in soft:
+            prefix = f"{item['deployment']} " if item['deployment'] and item['deployment'] != name else ''
+            alerts.append(f"{name}: alert [{item['severity']}] {prefix}{item['title']} at {item['at']:%Y-%m-%d %H:%M} UTC")
+        cell_items = [f"{item['job']} **{item['status']}** {item['at']:%m-%d %H:%M}" for item in bad]
+        cell_items.extend(
+            f"**{item['severity']}** {short(item['title'], 60).replace('|', '/')} {item['at']:%m-%d %H:%M}"
+            for item in soft
+        )
+        cell = '<br>'.join(cell_items) or 'none'
         shown = [f'`{value[:12]}`' if value else '?' for value in (code, frontend)]
         lines.append(f"| {name} | {f'`{release}`' if release else '?'} | {shown[0]} | {shown[1]} | "
                      f"{'yes' if status.get('jobs_enabled') else 'no'} | {disk} | {cell} |")

@@ -103,6 +103,65 @@ class TestAlert(unittest.TestCase):
         self.assertEqual(self.quiet(alert.main, ["test"])[0], 0)
         self.assertEqual(len(self.posts), 2)
 
+    def test_file_channel_appends_jsonl_creates_dirs_and_passes_check(self):
+        dest = os.path.join(self.tmp.name, "nested", "dir", "alerts.jsonl")
+        self.channels({"kind": "file", "path": dest})
+        self.assertEqual(self.quiet(alert.main, ["check"])[0], 0)
+
+        sent1, err1 = self.quiet(alert.send, "airo", "backup FAILED", "copy failed", severity="page", log="/x/airo.log")
+        sent2, err2 = self.quiet(alert.send, "airo", "ensemble changed", "A -> B", severity="notice")
+        self.assertEqual((sent1, sent2, err1, err2), (1, 1, "", ""))
+        self.assertEqual(self.posts, [])
+
+        with open(dest, encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(
+            (rows[0]["deployment"], rows[0]["severity"], rows[0]["title"], rows[0]["message"], rows[0]["log"]),
+            ("airo", "page", "backup FAILED", "copy failed", "/x/airo.log"),
+        )
+        self.assertRegex(rows[0]["at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        self.assertEqual(
+            (rows[1]["deployment"], rows[1]["severity"], rows[1]["title"], rows[1]["message"], rows[1]["log"]),
+            ("airo", "notice", "ensemble changed", "A -> B", None),
+        )
+
+        self.assertEqual(self.quiet(alert.main, ["test"])[0], 0)
+        with open(dest, encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f]
+        self.assertEqual(len(rows), 3)
+        self.assertEqual((rows[2]["deployment"], rows[2]["severity"], rows[2]["title"]), ("alerts", "notice", "test"))
+
+    def test_file_channel_filtering_validation_and_error_isolation(self):
+        scoped = os.path.join(self.tmp.name, "scoped.jsonl")
+        self.channels({"kind": "file", "path": scoped, "deployments": ["airo"], "severities": ["page"]})
+        # Scoped channel is not a catch-all so deploy gate check fails.
+        self.assertEqual(self.quiet(alert.main, ["check"])[0], 1)
+        self.quiet(alert.send, "airo", "ensemble changed", "A -> B", severity="notice")
+        self.quiet(alert.send, "eeai", "run FAILED", "exit 1", severity="page")
+        self.quiet(alert.send, "airo", "publish FAILED", "site stale", severity="page")
+        with open(scoped, encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f]
+        self.assertEqual([(r["deployment"], r["title"]) for r in rows], [("airo", "publish FAILED")])
+
+        # Missing or blank path fails check and never crashes send().
+        for bad in ({"kind": "file"}, {"kind": "file", "path": "   "}):
+            self.channels(bad)
+            self.assertEqual(self.quiet(alert.main, ["check"])[0], 1)
+            sent, err = self.quiet(alert.send, "airo", "run FAILED", "exit 1")
+            self.assertEqual(sent, 0)
+            self.assertIn("ALERT NOT SENT", err)
+
+        # Unwritable destination (an existing directory) does not crash or block later channels.
+        good = os.path.join(self.tmp.name, "good.jsonl")
+        self.channels({"kind": "file", "path": self.tmp.name}, {"kind": "file", "path": good})
+        sent, err = self.quiet(alert.send, "airo", "backup FAILED", "disk")
+        self.assertEqual(sent, 1)
+        self.assertIn("not delivered by file", err)
+        with open(good, encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f]
+        self.assertEqual([r["title"] for r in rows], ["backup FAILED"])
+
 
 if __name__ == "__main__":
     unittest.main()

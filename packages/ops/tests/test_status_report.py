@@ -276,3 +276,81 @@ def test_empty_string_keys_fall_back_to_job_and_timestamp_without_colliding():
     assert code == 1
     assert '- airo: airo failed at 2026-12-01 12:30 UTC (publish FAILED)' in text
     assert '- airo: recent-news-poll failed at 2026-12-01 13:30 UTC (run FAILED)' in text
+
+
+def test_soft_alerts_surface_in_report_and_slack_payload(tmp_path):
+    alert = tmp_path / 'alert.json'
+    status = healthy(recent_alerts=[
+        {'at': '2026-12-01T14:30:00Z', 'deployment': 'airo', 'severity': 'page',
+         'title': 'backup FAILED', 'run_key': 'airo-1'},
+        {'at': '2026-12-01T14:20:00Z', 'deployment': 'airo', 'severity': 'page',
+         'title': 'publish FAILED', 'run_key': 'airo-1'},
+        {'at': '2026-12-01T14:10:00Z', 'deployment': 'airo', 'severity': 'notice',
+         'title': 'ECI trend needs attention'},
+        {'at': '2026-12-01T14:05:00Z', 'deployment': 'airo', 'severity': 'notice',
+         'title': 'ensemble changed'},
+        {'at': '2026-12-01T14:00:00Z', 'deployment': 'airo', 'severity': 'page',
+         'title': 'missing API key'},
+        {'at': '2026-12-01T13:50:00Z', 'deployment': 'forecastbench', 'severity': 'page',
+         'title': 'upload FAILED'},
+        # Outside 6h window: ignored.
+        {'at': '2026-11-30T12:00:00Z', 'deployment': 'airo', 'severity': 'page',
+         'title': 'stale page'},
+    ])
+    code, text = run({'airo': status}, '--alert', str(alert))
+    assert code == 1 and 'Needs attention' in text
+    assert '- airo: alert [page] backup FAILED at 2026-12-01 14:30 UTC' in text
+    assert '- airo: alert [page] publish FAILED at 2026-12-01 14:20 UTC' in text
+    assert '- airo: alert [notice] ECI trend needs attention at 2026-12-01 14:10 UTC' in text
+    assert '- airo: alert [notice] ensemble changed at 2026-12-01 14:05 UTC' in text
+    assert '- airo: alert [page] missing API key at 2026-12-01 14:00 UTC' in text
+    assert '- airo: alert [page] forecastbench upload FAILED at 2026-12-01 13:50 UTC' in text
+    assert 'stale page' not in text
+    payload = json.loads(alert.read_text())['text']
+    assert 'backup FAILED' in payload and 'ECI trend needs attention' in payload
+
+    # --verify-only lists soft alerts without failing deploy verification when commit matches.
+    vcode, vtext = run(status, '--dashboard', 'airo', '--verify-only', '--expect-commit', 'a' * 40)
+    assert vcode == 0 and 'backup FAILED' in vtext
+
+
+def test_soft_alerts_suppress_recovered_retry_and_deduplicate_reported_bad_runs():
+    recovered = healthy(
+        recent_runs=[
+            {'key': 'recent-news-poll-20261201-retry-2', 'job': 'recent-news-poll', 'status': 'succeeded',
+             'started': '2026-12-01T11:50:00+00:00', 'finished': '2026-12-01T11:50:12+00:00'},
+            {'key': 'recent-news-poll-20261201', 'job': 'recent-news-poll', 'status': 'failed',
+             'stage': 'run FAILED', 'started': '2026-12-01T11:45:00+00:00', 'finished': '2026-12-01T11:45:10+00:00'},
+        ],
+        scheduled_runs=[
+            {'key': 'recent-news-poll-20261201', 'job': {'id': 'recent-news-poll', 'kind': 'news-poll'},
+             'status': 'succeeded', 'attempt': 2, 'scheduled': '2026-12-01T11:45:00+00:00',
+             'finished': '2026-12-01T11:50:12+00:00'},
+        ],
+        recent_alerts=[
+            {'at': '2026-12-01T11:45:11Z', 'deployment': 'airo', 'severity': 'notice',
+             'title': 'news fetch failed', 'run_key': 'recent-news-poll-20261201'},
+        ],
+    )
+    code, text = run({'airo': recovered})
+    assert code == 0 and '| none |' in text
+
+    # Failed run already reported in problems() deduplicates generic run FAILED,
+    # while keeping specific page alerts like missing API key visible.
+    failed = healthy(
+        recent_runs=[
+            {'key': 'airo-20261201', 'job': 'airo', 'status': 'failed', 'stage': 'run FAILED',
+             'started': '2026-12-01T12:00:00+00:00', 'finished': '2026-12-01T12:15:00+00:00'},
+        ],
+        recent_alerts=[
+            {'at': '2026-12-01T12:15:01Z', 'deployment': 'airo', 'severity': 'page',
+             'title': 'run FAILED', 'run_key': 'airo-20261201'},
+            {'at': '2026-12-01T12:14:55Z', 'deployment': 'airo', 'severity': 'page',
+             'title': 'missing API key', 'run_key': 'airo-20261201'},
+        ],
+    )
+    code, text = run({'airo': failed})
+    assert code == 1
+    assert '- airo: airo failed at 2026-12-01 12:15 UTC (run FAILED)' in text
+    assert 'alert [page] run FAILED' not in text
+    assert '- airo: alert [page] missing API key at 2026-12-01 12:14 UTC' in text
