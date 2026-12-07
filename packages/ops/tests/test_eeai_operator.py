@@ -1,5 +1,6 @@
 """Exercise the installed dispatcher against a private, offline EEAI installation."""
 import hashlib
+import http.server
 import io
 import json
 import os
@@ -9,6 +10,7 @@ import shutil
 import ssl
 import subprocess
 import sys
+import threading
 import time
 from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
@@ -357,9 +359,10 @@ def test_refresh_failure_keeps_selection_and_records_recovery(installed, mode, s
 ])
 def test_keyless_fred_probe_classifies_transport_and_application_response(monkeypatch, error, state):
     class Opener:
-        def open(self, url, **kwargs):
-            assert url.startswith('https://api.stlouisfed.org/fred/series/observations?')
-            assert 'api_key' not in url
+        def open(self, request, **kwargs):
+            assert request.full_url.startswith('https://api.stlouisfed.org/fred/series/observations?')
+            assert 'api_key' not in request.full_url
+            assert request.get_header('User-agent') == operator.USER_AGENT
             raise error
     monkeypatch.setattr(operator, 'build_opener', lambda *handlers: Opener())
     assert operator.fred_probe() == state
@@ -373,6 +376,7 @@ def test_direct_public_probe_distinguishes_login_stale_and_bin_content(monkeypat
 
     class Opener:
         def open(self, request, **kwargs):
+            assert request.get_header('User-agent') == operator.USER_AGENT
             if request.full_url.endswith('release.json'):
                 raise HTTPError(request.full_url, 302, '', {'Location': '/sign-in'}, io.BytesIO())
             payload = io.BytesIO(b'abc' if request.full_url == base else b'xyzmore')
@@ -502,3 +506,69 @@ def test_private_headers_accepts_cloudflare_access_service_tokens(tmp_path):
     headers_file.write_text(json.dumps({'X-Unexpected': 'val'}))
     with pytest.raises(ValueError, match='Cloudflare Access'):
         operator.private_headers(headers_file)
+
+
+def test_public_probe_sends_custom_user_agent_and_preserves_access_headers(monkeypatch):
+    for var in ('HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy'):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv('NO_PROXY', '*')
+
+    release_body = json.dumps({
+        'frontend_commit': SHA,
+        'data_snapshot': {'sha256': 'b' * 64},
+    }).encode()
+    index_body = b'<html>eeai</html>'
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            uas = self.headers.get_all('User-Agent') or []
+            seen.append((
+                self.path,
+                uas,
+                self.headers.get('CF-Access-Client-Id'),
+                self.headers.get('CF-Access-Client-Secret'),
+            ))
+            # Simulate Cloudflare Browser Integrity Check (error 1010 on Python-urllib default UA).
+            if not uas or any('Python-urllib' in ua for ua in uas):
+                self.send_response(403)
+                self.end_headers()
+                self.wfile.write(b'error code: 1010')
+                return
+            body = release_body if self.path == '/release.json' else index_body
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
+    try:
+        expected = {
+            'url': f'http://127.0.0.1:{server.server_address[1]}/',
+            'frontend_commit': SHA,
+            'data_snapshot_sha256': 'b' * 64,
+            'files': {
+                'index.html': {
+                    'sha256': hashlib.sha256(index_body).hexdigest(),
+                    'size': len(index_body),
+                },
+            },
+        }
+        access_headers = {
+            'CF-Access-Client-Id': 'service-id.access',
+            'CF-Access-Client-Secret': 'service-secret',
+        }
+        result = operator.public_probe(expected, headers=access_headers)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result == {'release.json': 'verified', 'index.html': 'verified'}
+    assert seen == [
+        ('/release.json', [operator.USER_AGENT], 'service-id.access', 'service-secret'),
+        ('/', [operator.USER_AGENT], 'service-id.access', 'service-secret'),
+    ]
