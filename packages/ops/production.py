@@ -679,15 +679,118 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         finally:
             connection.close()
 
+    def r2_publish_command(self):
+        """Build the `publish_r2.py publish` argv when R2 publishing is configured, or None.
+
+        R2 publishing stays a safe no-op until configured via `r2_publish` in the
+        runtime JSON (preferred) or `R2_ENV_FILE` / `R2_ACCOUNT_ID` +
+        `R2_ACCESS_KEY_ID` + `R2_SECRET_ACCESS_KEY` in the process environment.
+        Setting `"r2_publish": false` or `{"enabled": false}` disables it even
+        when environment variables are present.
+        """
+        cfg = self.config.get('r2_publish')
+        if cfg is False:
+            return None
+        env_file = None
+        verify_url = None
+        verify_anon_rejected = False
+        bucket = None
+        keep_releases = None
+        r2_keys = ('R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY')
+        if cfg is not None:
+            if not isinstance(cfg, dict):
+                raise ValueError('r2_publish must be an object or false')
+            allowed = {'enabled', 'env_file', 'verify_url', 'verify_anon_rejected', 'bucket', 'keep_releases'}
+            unknown = sorted(set(cfg) - allowed)
+            if unknown:
+                raise ValueError(f"Unknown r2_publish keys: {', '.join(unknown)}")
+            enabled = cfg.get('enabled', True)
+            if not isinstance(enabled, bool):
+                raise ValueError('r2_publish.enabled must be a boolean')
+            if not enabled:
+                return None
+            env_file = cfg.get('env_file')
+            if env_file is not None:
+                if not isinstance(env_file, str) or not env_file.strip():
+                    raise ValueError('r2_publish.env_file must be a nonempty path string')
+                env_file = env_file.strip()
+            verify_url = cfg.get('verify_url')
+            if verify_url is not None:
+                if not isinstance(verify_url, str) or not verify_url.strip():
+                    raise ValueError('r2_publish.verify_url must be a nonempty URL string')
+                verify_url = verify_url.strip()
+            verify_anon_rejected = cfg.get('verify_anon_rejected', False)
+            if not isinstance(verify_anon_rejected, bool):
+                raise ValueError('r2_publish.verify_anon_rejected must be a boolean')
+            bucket = cfg.get('bucket')
+            if bucket is not None:
+                if not isinstance(bucket, str) or not bucket.strip():
+                    raise ValueError('r2_publish.bucket must be a nonempty bucket name')
+                bucket = bucket.strip()
+            keep_releases = cfg.get('keep_releases')
+            if keep_releases is not None:
+                if isinstance(keep_releases, bool) or not isinstance(keep_releases, int) or keep_releases < 0:
+                    raise ValueError('r2_publish.keep_releases must be a non-negative integer')
+            if env_file is None:
+                env_file = (os.environ.get('R2_ENV_FILE') or '').strip() or None
+                if env_file is None and not all((os.environ.get(k) or '').strip() for k in r2_keys):
+                    raise ValueError(
+                        'r2_publish requires env_file or R2_ACCOUNT_ID, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY'
+                    )
+            if env_file is not None and not Path(env_file).is_file():
+                raise ValueError(f'r2_publish.env_file not found: {env_file}')
+        else:
+            env_file = (os.environ.get('R2_ENV_FILE') or '').strip() or None
+            present = [k for k in r2_keys if (os.environ.get(k) or '').strip()]
+            if env_file is None and not present:
+                return None  # R2 not provisioned yet: safe no-op
+            if env_file is not None and not Path(env_file).is_file():
+                raise ValueError(f'R2_ENV_FILE not found: {env_file}')
+            if env_file is None and len(present) != len(r2_keys):
+                missing = [k for k in r2_keys if k not in present]
+                raise ValueError(f"Incomplete R2 credentials in environment; missing: {', '.join(missing)}")
+            verify_url = (
+                (os.environ.get(f'R2_VERIFY_URL_{self.name.upper()}') or '').strip()
+                or (os.environ.get('R2_VERIFY_URL') or '').strip()
+                or None
+            )
+            verify_anon_rejected = (os.environ.get('R2_VERIFY_ANON_REJECTED') or '').strip().lower() in (
+                '1', 'true', 'yes',
+            )
+
+        script = Path(__file__).resolve().parent / 'publish_r2.py'
+        argv = [sys.executable, str(script), 'publish', '--dashboard', self.name]
+        if env_file:
+            argv += ['--env-file', env_file]
+        if bucket:
+            argv += ['--bucket', bucket]
+        if verify_url:
+            argv += ['--verify-url', verify_url]
+        if verify_anon_rejected:
+            argv.append('--verify-anon-rejected')
+        if keep_releases is not None:
+            argv += ['--keep-releases', str(keep_releases)]
+        return argv
+
+    def has_public_publisher(self):
+        return bool(self.config.get('public_publisher') or self.r2_publish_command())
+
     def publish_public(self, site, *, quiet=False):
         """An installation may mirror the verified static site to a separate ingress."""
         command = self.config.get('public_publisher')
-        if command is None:
+        r2_command = self.r2_publish_command()
+        if command is None and r2_command is None:
             return  # ingress serves the runtime socket directly
-        if not isinstance(command, list) or not command or not all(isinstance(arg, str) and arg for arg in command):
+        if command is not None and (
+            not isinstance(command, list) or not command or not all(isinstance(arg, str) and arg for arg in command)
+        ):
             raise ValueError('public_publisher must be a nonempty argv list')
+        resolved = site.resolve(strict=True)
         streams = {'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL} if quiet else {}
-        run([*command, site.resolve(strict=True)], timeout=900, **streams)
+        if r2_command is not None:
+            run([*r2_command, resolved], timeout=900, **streams)
+        if command is not None:
+            run([*command, resolved], timeout=900, **streams)
 
     def backup(self, **streams):
         """Copy new and changed files to the bucket. This does not delete bucket files.
@@ -947,7 +1050,14 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         previous = self.release_metadata(release)
         current_snapshot = (previous.get('data_snapshot') or {}).get('sha256')
         url = eeai_operator.public_url(self.config)
-        if not self.config.get('public_publisher') or not url:
+        try:
+            has_publisher = self.has_public_publisher()
+        except ValueError:
+            set_stage('publish_preflight')
+            receipt['public_verification'] = {'url': url, 'result': 'unverifiable',
+                                              'reason': 'invalid publisher configuration'}
+            raise
+        if not has_publisher or not url:
             set_stage('publish_preflight')
             reason = ('HTTPS public_url required' if not url else 'external public_publisher required')
             receipt['public_verification'] = {'url': url, 'result': 'unverifiable', 'reason': reason}

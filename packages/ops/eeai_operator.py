@@ -355,15 +355,18 @@ def public_probe(expected, headers=None):
     return checks
 
 
+PRIVATE_HEADER_NAMES = ('Authorization', 'Cookie', 'CF-Access-Client-Id', 'CF-Access-Client-Secret')
+
+
 def private_headers(path):
     with Path(path).open() as f:
         if os.fstat(f.fileno()).st_mode & 0o077:
             raise ValueError('Expected a private header file')
         headers = json.load(f)
     if (not isinstance(headers, dict) or
-            not all(key in ('Authorization', 'Cookie') and isinstance(value, str)
+            not all(key in PRIVATE_HEADER_NAMES and isinstance(value, str)
                     and '\r' not in value and '\n' not in value for key, value in headers.items())):
-        raise ValueError('Expected private Authorization or Cookie headers')
+        raise ValueError('Expected private Authorization, Cookie, or Cloudflare Access headers')
     return headers
 
 

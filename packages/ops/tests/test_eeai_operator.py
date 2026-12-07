@@ -482,3 +482,23 @@ def test_two_workers_replay_november_22_while_forecast_process_is_running(instal
     assert paid.returncode == 0, err
     report = json.loads(command('15:15', 'airo', 'status').stdout)
     assert {row['status'] for row in report['scheduled_runs']} == {'succeeded'}
+
+
+def test_private_headers_accepts_cloudflare_access_service_tokens(tmp_path):
+    headers_file = tmp_path / 'cf-access.json'
+    headers_file.write_text(json.dumps({
+        'CF-Access-Client-Id': 'service-id.access',
+        'CF-Access-Client-Secret': 'service-secret',
+    }))
+    headers_file.chmod(0o600)
+    assert operator.private_headers(headers_file) == {
+        'CF-Access-Client-Id': 'service-id.access',
+        'CF-Access-Client-Secret': 'service-secret',
+    }
+    headers_file.chmod(0o644)
+    with pytest.raises(ValueError, match='private header file'):
+        operator.private_headers(headers_file)
+    headers_file.chmod(0o600)
+    headers_file.write_text(json.dumps({'X-Unexpected': 'val'}))
+    with pytest.raises(ValueError, match='Cloudflare Access'):
+        operator.private_headers(headers_file)

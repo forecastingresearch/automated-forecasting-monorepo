@@ -373,6 +373,32 @@ class PrivateDashboardTests(ClockedCase):
         self.assertEqual(buckets, {"airo": "fri-sites", "rsi": "fri-sites", "eeai": "fri-sites-private"})
         self.assertEqual(config["env"]["eeai"]["vars"]["REQUIRE_ACCESS"], "true")
 
+    def test_wrangler_router_uses_service_bindings_with_no_r2_buckets_or_routes(self) -> None:
+        import tomllib
+
+        workers = tomllib.loads((OPS_DIR / "cloudflare" / "wrangler.toml").read_text(encoding="utf-8"))
+        router = tomllib.loads((OPS_DIR / "cloudflare" / "wrangler.router.toml").read_text(encoding="utf-8"))
+        self.assertEqual(router["name"], "fri-router")
+        self.assertEqual(router["main"], "router.js")
+        self.assertIs(router["workers_dev"], False)
+        # Router must hold zero R2 buckets, zero vars, and omit routes (managed in Cloudflare Dashboard).
+        self.assertNotIn("r2_buckets", router)
+        self.assertNotIn("vars", router)
+        self.assertNotIn("route", router)
+        self.assertNotIn("routes", router)
+        services = {entry["binding"]: entry["service"] for entry in router["services"]}
+        expected = {f"FRI_{name.upper()}": env["name"] for name, env in workers["env"].items()}
+        self.assertEqual(services, expected)
+        self.assertEqual(services, {"FRI_AIRO": "fri-airo", "FRI_RSI": "fri-rsi", "FRI_EEAI": "fri-eeai"})
+
+    def test_handoff_and_backup_bucket_names_match_code(self) -> None:
+        handoff = (OPS_DIR / "HANDOFF.md").read_text(encoding="utf-8")
+        backup = (OPS_DIR / "backup_r2.sh").read_text(encoding="utf-8")
+        for bucket in (publish_r2.DEFAULT_BUCKET, publish_r2.DEFAULT_PRIVATE_BUCKET, "fri-backups"):
+            self.assertIn(bucket, handoff)
+        self.assertIn("fri-backups", backup)
+        self.assertIn("wrangler.router.toml", handoff)
+
     def test_eeai_without_verification_credentials_changes_nothing(self) -> None:
         site = make_site(self.tmp / "e", "r1", "<h1>private</h1>")
         with mock.patch.object(publish_r2, "verify_live") as verify:
