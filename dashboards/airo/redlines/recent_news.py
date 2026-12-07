@@ -6,9 +6,11 @@ extraction, or production integration. State and decision logs are private.
 import fcntl
 import hashlib
 import html
+import http.client
 import json
 import os
 import re
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -23,6 +25,9 @@ STATE_DIR = os.environ.get("AIRO_NEWS_DIR") or os.path.join(ROOT, ".local", "rec
 
 USER_AGENT = "Mozilla/5.0 (compatible; airo-news/0.1; +https://github.com/forecastingresearch/airo)"
 FETCH_TIMEOUT = 30
+# Seconds before the second to fourth attempt at one RSS/Atom feed fetch.
+FEED_RETRY_DELAYS = (2, 6, 18)
+TRANSIENT_HTTP = frozenset({429, 500, 502, 503, 504})
 SUMMARY_CHARS = 600   # what an item keeps of a feed's description, after HTML is stripped
 
 
@@ -41,8 +46,9 @@ def http_get(url, timeout=FETCH_TIMEOUT, data=None, headers=None):
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status, resp.read(), None
     except urllib.error.HTTPError as e:
+        e.close()
         return e.code, b"", f"HTTP {e.code}"
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
         return None, b"", f"{type(e).__name__}: {e}"
 
 
@@ -233,6 +239,21 @@ def poll(feeds=None, state_dir=STATE_DIR, get=http_get, resolve=resolve_google_n
         return _poll(feeds, state_dir, get, resolve, now)
 
 
+def _fetch_feed(feed, get, retry_delays=FEED_RETRY_DELAYS):
+    """Fetch one feed with bounded backoff on transient HTTP/network faults."""
+    for attempt, delay in enumerate((*retry_delays, None), 1):
+        status, body, err = get(feed["url"])
+        if not err:
+            return status, body, None, attempt
+        if status not in TRANSIENT_HTTP and status is not None:
+            return status, body, err, attempt
+        if delay is None:
+            return status, body, err, attempt
+        print(f"recent_news: {feed['id']} fetch failed ({err}); retrying in {delay}s",
+              file=sys.stderr, flush=True)
+        time.sleep(delay)
+
+
 def _poll(feeds, state_dir, get, resolve, now):
     feeds = feeds if feeds is not None else load_feeds()
     now = now or _now()
@@ -242,9 +263,11 @@ def _poll(feeds, state_dir, get, resolve, now):
     new_rows, fetch_rows = [], []
     for feed in feeds:
         t0 = time.time()
-        status, body, err = get(feed["url"])
+        status, body, err, attempts = _fetch_feed(feed, get)
         row = {"at": now, "feed": feed["id"], "status": status, "bytes": len(body),
                "entries": 0, "new": 0}
+        if attempts > 1:
+            row["attempts"] = attempts
         entries = []
         if not err:
             try:

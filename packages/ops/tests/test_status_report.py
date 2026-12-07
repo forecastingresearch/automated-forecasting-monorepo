@@ -139,3 +139,71 @@ def test_preserved_publication_without_a_frontend_commit_shows_unknown_not_the_c
                                 'publication': 'preserved', 'publication_commit': None, 'frontend_commit': None})
     code, text = run(imported, '--dashboard', 'eeai', '--verify-only', '--expect-commit', 'b' * 40)
     assert code == 0 and '| `bbbbbbbbbbbb` | ? | yes |' in text
+
+
+def test_recovered_news_poll_retry_does_not_alert(tmp_path):
+    """A failed attempt superseded by a succeeded retry for the same occurrence is healthy."""
+    alert = tmp_path / 'alert.json'
+    status = healthy(recent_runs=[
+        {'key': 'recent-news-poll-20261201-retry-2', 'job': 'recent-news-poll', 'status': 'succeeded',
+         'started': '2026-12-01T11:50:00+00:00', 'finished': '2026-12-01T11:50:12+00:00'},
+        {'key': 'recent-news-poll-20261201', 'job': 'recent-news-poll', 'status': 'failed',
+         'stage': 'run FAILED', 'started': '2026-12-01T11:45:00+00:00', 'finished': '2026-12-01T11:45:10+00:00'},
+    ], scheduled_runs=[
+        {'key': 'recent-news-poll-20261201', 'job': {'id': 'recent-news-poll', 'kind': 'news-poll'},
+         'status': 'succeeded', 'attempt': 2, 'scheduled': '2026-12-01T11:45:00+00:00',
+         'finished': '2026-12-01T11:50:12+00:00'},
+    ])
+    code, text = run({'airo': status}, '--alert', str(alert))
+    assert code == 0 and '| none |' in text and not alert.exists()
+
+    # Still healthy when only scheduled_runs carries the succeeded outcome (e.g. receipt rotated out).
+    status_queue_only = healthy(recent_runs=[status['recent_runs'][1]], scheduled_runs=status['scheduled_runs'])
+    assert run({'airo': status_queue_only})[0] == 0
+
+
+def test_exhausted_news_poll_retries_collapse_to_latest_failure_and_pending_retries_still_alert():
+    exhausted = healthy(recent_runs=[
+        {'key': 'recent-news-poll-20261201-retry-3', 'job': 'recent-news-poll', 'status': 'failed',
+         'stage': 'run FAILED', 'started': '2026-12-01T11:55:00+00:00', 'finished': '2026-12-01T11:55:10+00:00'},
+        {'key': 'recent-news-poll-20261201-retry-2', 'job': 'recent-news-poll', 'status': 'failed',
+         'stage': 'run FAILED', 'started': '2026-12-01T11:50:00+00:00', 'finished': '2026-12-01T11:50:10+00:00'},
+        {'key': 'recent-news-poll-20261201', 'job': 'recent-news-poll', 'status': 'failed',
+         'stage': 'run FAILED', 'started': '2026-12-01T11:45:00+00:00', 'finished': '2026-12-01T11:45:10+00:00'},
+    ], scheduled_runs=[
+        {'key': 'recent-news-poll-20261201', 'job': {'id': 'recent-news-poll', 'kind': 'news-poll'},
+         'status': 'failed', 'attempt': 3, 'scheduled': '2026-12-01T11:45:00+00:00',
+         'finished': '2026-12-01T11:55:10+00:00', 'reason': 'CalledProcessError'},
+    ])
+    code, text = run({'airo': exhausted})
+    assert code == 1
+    assert text.count('- airo: recent-news-poll failed') == 1
+    assert '2026-12-01 11:55 UTC (run FAILED)' in text
+
+    # A retry that is still queued has not recovered yet and must still alert.
+    pending = healthy(recent_runs=[exhausted['recent_runs'][2]], scheduled_runs=[
+        {'key': 'recent-news-poll-20261201', 'job': {'id': 'recent-news-poll', 'kind': 'news-poll'},
+         'status': 'queued', 'attempt': 1, 'scheduled': '2026-12-01T11:45:00+00:00'},
+    ])
+    code, text = run({'airo': pending})
+    assert code == 1 and 'recent-news-poll failed at 2026-12-01 11:45 UTC (run FAILED)' in text
+
+
+def test_manual_retry_of_and_scheduled_run_dict_job_name():
+    retried = healthy(recent_runs=[
+        {'key': 'manual-retry', 'job': 'eeai-economic-data', 'status': 'succeeded',
+         'retry_of': 'eeai-economic-data-20261201', 'finished': '2026-12-01T15:30:00+00:00'},
+        {'key': 'eeai-economic-data-20261201', 'job': 'eeai-economic-data', 'status': 'failed',
+         'stage': 'publish', 'finished': '2026-12-01T15:16:00+00:00'},
+    ])
+    assert run({'eeai': retried})[0] == 0
+
+    expired = healthy(scheduled_runs=[
+        {'key': 'recent-news-poll-20261201', 'job': {'id': 'recent-news-poll', 'kind': 'news-poll'},
+         'status': 'expired', 'scheduled': '2026-12-01T11:45:00+00:00',
+         'finished': '2026-12-01T13:45:00+00:00', 'reason': 'Latest start time passed'},
+    ])
+    code, text = run({'airo': expired})
+    assert code == 1
+    assert '- airo: recent-news-poll expired at 2026-12-01 13:45 UTC (Latest start time passed)' in text
+    assert "{'id':" not in text

@@ -28,6 +28,7 @@ import sys
 BAD = ('failed', 'missed', 'interrupted', 'expired')
 SHA = re.compile(r'[0-9a-f]{40}')
 RELEASE = re.compile(r'\d{8}T\d{6}-[0-9a-f]{12}')
+RETRY_SUFFIX = re.compile(r'-retry-\d+$')
 # Error texts this report may repeat; anything else is server output.
 KNOWN_ERROR = re.compile(r'status exited \d{1,3}|status output was not a JSON object')
 
@@ -45,8 +46,30 @@ def short(text, limit=120):
     return text if len(text) <= limit else text[:limit - 1] + '…'
 
 
+def occurrence_key(key):
+    return RETRY_SUFFIX.sub('', key) if isinstance(key, str) else key
+
+
+def job_name(run, fallback):
+    job = run.get('job')
+    if isinstance(job, dict):
+        return job.get('id') or fallback
+    return job or fallback
+
+
 def problems(status, since):
-    """Recent bad runs of one dashboard, newest first, one entry per run key."""
+    """Recent bad runs of one dashboard, newest first, one entry per occurrence."""
+    recovered = set()
+    for source in ('recent_runs', 'scheduled_runs'):
+        for run in status.get(source) or []:
+            if not isinstance(run, dict) or run.get('status') != 'succeeded':
+                continue
+            key = run.get('key')
+            if isinstance(key, str):
+                recovered.add(occurrence_key(key))
+            retry_of = run.get('retry_of')
+            if isinstance(retry_of, str):
+                recovered.add(occurrence_key(retry_of))
     found = {}
     for source in ('recent_runs', 'scheduled_runs'):
         for run in status.get(source) or []:
@@ -55,10 +78,16 @@ def problems(status, since):
             at = moment(run.get('finished') or run.get('started') or run.get('scheduled') or '')
             if at is None or at < since:
                 continue
-            key = run.get('key') or f"{run.get('job')}@{at.isoformat()}"
+            raw_key = run.get('key')
+            occ_key = occurrence_key(raw_key) if isinstance(raw_key, str) else f"{job_name(run, '')}@{at.isoformat()}"
+            if occ_key in recovered:
+                continue
             detail = run.get('stage') or run.get('reason') or run.get('error') or ''
-            found.setdefault(key, {'job': run.get('job') or key, 'status': run['status'],
-                                   'at': at, 'detail': short(detail)})
+            item = {'job': job_name(run, raw_key or occ_key), 'status': run['status'],
+                    'at': at, 'detail': short(detail)}
+            existing = found.get(occ_key)
+            if existing is None or at > existing['at']:
+                found[occ_key] = item
     return sorted(found.values(), key=lambda item: item['at'], reverse=True)
 
 
