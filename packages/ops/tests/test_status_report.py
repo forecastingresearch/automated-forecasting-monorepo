@@ -207,3 +207,72 @@ def test_manual_retry_of_and_scheduled_run_dict_job_name():
     assert code == 1
     assert '- airo: recent-news-poll expired at 2026-12-01 13:45 UTC (Latest start time passed)' in text
     assert "{'id':" not in text
+
+
+def test_recent_runs_stage_beats_later_scheduled_runs_timestamp_skew():
+    """finish_queued_job() stamps scheduled_runs['finished'] milliseconds after execute_job() writes the receipt."""
+    airo = healthy(recent_runs=[
+        {'key': 'airo-20261201', 'job': 'airo', 'status': 'failed', 'stage': 'publish FAILED',
+         'error': 'CalledProcessError', 'started': '2026-12-01T12:00:00.000000+00:00',
+         'finished': '2026-12-01T13:30:00.100000+00:00'},
+        {'key': 'recent-news-poll-20261201-retry-3', 'job': 'recent-news-poll', 'status': 'failed',
+         'stage': 'run FAILED', 'error': 'CalledProcessError',
+         'started': '2026-12-01T11:55:00.000000+00:00', 'finished': '2026-12-01T11:55:10.100000+00:00'},
+        {'key': 'recent-news-poll-20261201', 'job': 'recent-news-poll', 'status': 'failed',
+         'stage': 'run FAILED', 'error': 'CalledProcessError',
+         'started': '2026-12-01T11:45:00.000000+00:00', 'finished': '2026-12-01T11:45:10.100000+00:00'},
+    ], scheduled_runs=[
+        {'key': 'airo-20261201', 'job': {'id': 'airo', 'kind': 'forecast'}, 'status': 'failed',
+         'scheduled': '2026-12-01T12:00:00+00:00', 'finished': '2026-12-01T13:30:00.145000+00:00',
+         'reason': 'CalledProcessError'},
+        {'key': 'recent-news-poll-20261201', 'job': {'id': 'recent-news-poll', 'kind': 'news-poll'},
+         'status': 'failed', 'attempt': 3, 'scheduled': '2026-12-01T11:45:00+00:00',
+         'finished': '2026-12-01T11:55:10.135000+00:00', 'reason': 'CalledProcessError'},
+    ])
+    eeai = healthy(recent_runs=[
+        {'key': 'eeai-economic-data-20261201', 'job': 'eeai-economic-data', 'status': 'failed',
+         'stage': 'upstream', 'error': 'RuntimeError',
+         'started': '2026-12-01T15:15:00.000000+00:00', 'finished': '2026-12-01T15:16:00.200000+00:00'},
+    ], scheduled_runs=[
+        {'key': 'eeai-economic-data-20261201', 'job': {'id': 'eeai-economic-data', 'kind': 'refresh'},
+         'status': 'failed', 'scheduled': '2026-12-01T15:15:00+00:00',
+         'finished': '2026-12-01T15:16:00.240000+00:00', 'reason': 'RuntimeError'},
+    ])
+    code, text = run({'airo': airo, 'eeai': eeai})
+    assert code == 1
+    assert '- airo: airo failed at 2026-12-01 13:30 UTC (publish FAILED)' in text
+    assert '- airo: recent-news-poll failed at 2026-12-01 11:55 UTC (run FAILED)' in text
+    assert '- eeai: eeai-economic-data failed at 2026-12-01 15:16 UTC (upstream)' in text
+    assert 'CalledProcessError' not in text and 'RuntimeError' not in text
+
+
+def test_later_scheduled_expiry_supersedes_earlier_failed_attempt_receipt():
+    """A failed attempt whose queued retry later expires without a receipt reports the expiry."""
+    status = healthy(recent_runs=[
+        {'key': 'recent-news-poll-20261201', 'job': 'recent-news-poll', 'status': 'failed',
+         'stage': 'run FAILED', 'started': '2026-12-01T11:45:00+00:00',
+         'finished': '2026-12-01T11:45:10.100000+00:00'},
+    ], scheduled_runs=[
+        {'key': 'recent-news-poll-20261201', 'job': {'id': 'recent-news-poll', 'kind': 'news-poll'},
+         'status': 'expired', 'attempt': 1, 'scheduled': '2026-12-01T11:45:00+00:00',
+         'finished': '2026-12-01T13:45:00.050000+00:00', 'reason': 'Latest start time passed'},
+    ])
+    code, text = run({'airo': status})
+    assert code == 1
+    assert text.count('- airo: recent-news-poll') == 1
+    assert '- airo: recent-news-poll expired at 2026-12-01 13:45 UTC (Latest start time passed)' in text
+
+
+def test_empty_string_keys_fall_back_to_job_and_timestamp_without_colliding():
+    status = healthy(recent_runs=[
+        {'key': '', 'retry_of': '', 'job': 'airo', 'status': 'succeeded',
+         'finished': '2026-12-01T14:00:00+00:00'},
+        {'key': '', 'job': 'airo', 'status': 'failed', 'stage': 'publish FAILED',
+         'finished': '2026-12-01T12:30:00+00:00'},
+        {'key': '', 'job': 'recent-news-poll', 'status': 'failed', 'stage': 'run FAILED',
+         'finished': '2026-12-01T13:30:00+00:00'},
+    ])
+    code, text = run({'airo': status})
+    assert code == 1
+    assert '- airo: airo failed at 2026-12-01 12:30 UTC (publish FAILED)' in text
+    assert '- airo: recent-news-poll failed at 2026-12-01 13:30 UTC (run FAILED)' in text

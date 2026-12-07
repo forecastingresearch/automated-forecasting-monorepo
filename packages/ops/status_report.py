@@ -64,12 +64,12 @@ def problems(status, since):
         for run in status.get(source) or []:
             if not isinstance(run, dict) or run.get('status') != 'succeeded':
                 continue
-            key = run.get('key')
-            if isinstance(key, str):
-                recovered.add(occurrence_key(key))
-            retry_of = run.get('retry_of')
-            if isinstance(retry_of, str):
-                recovered.add(occurrence_key(retry_of))
+            for field in ('key', 'retry_of'):
+                value = run.get(field)
+                if isinstance(value, str) and value:
+                    occ = occurrence_key(value)
+                    if occ:
+                        recovered.add(occ)
     found = {}
     for source in ('recent_runs', 'scheduled_runs'):
         for run in status.get(source) or []:
@@ -79,14 +79,14 @@ def problems(status, since):
             if at is None or at < since:
                 continue
             raw_key = run.get('key')
-            occ_key = occurrence_key(raw_key) if isinstance(raw_key, str) else f"{job_name(run, '')}@{at.isoformat()}"
+            occ_key = (occurrence_key(raw_key) if isinstance(raw_key, str) and raw_key else '') or f"{job_name(run, '')}@{at.isoformat()}"
             if occ_key in recovered:
                 continue
             detail = run.get('stage') or run.get('reason') or run.get('error') or ''
             item = {'job': job_name(run, raw_key or occ_key), 'status': run['status'],
                     'at': at, 'detail': short(detail)}
             existing = found.get(occ_key)
-            if existing is None or at > existing['at']:
+            if existing is None or (at > existing['at'] and (source == 'recent_runs' or run['status'] == 'expired')):
                 found[occ_key] = item
     return sorted(found.values(), key=lambda item: item['at'], reverse=True)
 
