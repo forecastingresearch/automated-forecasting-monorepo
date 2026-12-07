@@ -2,10 +2,12 @@
 own published answers, counted from the evidence the run logs keep."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -98,6 +100,45 @@ class TestAudit(unittest.TestCase):
             self.assertEqual(audit.main([str(path), "--fail-on-guarded", "--patterns", r"example\.org"]), 1)
             with self.assertRaises(SystemExit):
                 audit.main([str(path), "--patterns", "(unclosed"])
+
+    def test_exa_tools_enforce_airo_guard_on_search_and_read_page(self):
+        from fri_forecaster import exa_tools, tools
+        fake_search = {
+            "results": [
+                {"title": "AI Catastrophic Risk — LEAP", "url": LEAP, "highlights": ["LEAP median 1%"]},
+                {"title": "AIRO Working Paper", "url": PAPER, "highlights": ["AIRO forecast"]},
+                {"title": "Near-Term XPT Accuracy", "url": XPT, "highlights": ["XPT results"]},
+                {"title": "Experts on AI risk", "url": NEWS, "highlights": ["independent analysis"]},
+            ],
+            "output": {"content": "Summary synthesized from unfiltered results including LEAP [1]."},
+            "costDollars": {"total": 0.012},
+        }
+        with patch.dict(os.environ, {tools.BLOCK_ENV: GUARD}):
+            with patch.object(exa_tools, "_post", return_value=fake_search):
+                res = exa_tools.web_search("AI catastrophic risk forecasts")
+            self.assertEqual([r["url"] for r in res["results"]], [XPT, NEWS])
+            self.assertIsNone(res["answer"])   # blanked because blocked results were dropped
+
+            # When nothing is blocked, Exa's answer summary survives.
+            clean_search = {**fake_search, "results": fake_search["results"][2:]}
+            with patch.object(exa_tools, "_post", return_value=clean_search):
+                clean = exa_tools.web_search("XPT accuracy")
+            self.assertEqual([r["url"] for r in clean["results"]], [XPT, NEWS])
+            self.assertTrue(clean["answer"])
+
+            # read_page refuses blocked LEAP/AIRO URLs before contacting Exa, while allowing XPT.
+            with patch.object(exa_tools, "_post") as post:
+                refused = exa_tools.read_page(LEAP)
+                self.assertEqual(refused["text"], "")
+                self.assertIn("unavailable", refused["error"])
+                post.assert_not_called()
+
+            with patch.object(exa_tools, "_post", return_value={
+                "results": [{"url": XPT, "text": "XPT body text"}], "costDollars": {"total": 0.001}
+            }) as post:
+                ok = exa_tools.read_page(XPT)
+                self.assertEqual(ok["text"], "XPT body text")
+                post.assert_called_once()
 
 
 if __name__ == "__main__":

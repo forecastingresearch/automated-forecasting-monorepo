@@ -199,17 +199,20 @@ class TestSixthCallLaunch(unittest.TestCase):
         self.assertEqual(labels, set(self.labels))
 
     def test_a_date_from_before_the_self_lookup_guard_replays_and_validates(self):
-        # Until 2026-12 the five ran without a URL guard: their rows carry the
-        # unguarded hash and no `url_block_patterns`, and still pass as recorded.
+        # Until 2026-12-08 (v12) the five ran without a URL guard: their rows
+        # carry the unguarded hash, no `url_block_patterns`, and protocol v12,
+        # and still pass as recorded.
         def before(r):
+            out = {**r, 'protocol': 'unified-joint-combined-v12'}
             if r['condition'] not in POOLED:
-                return r
+                return out
             c = {**AIRO['conditions'][r['condition']], 'url_block_patterns': None}
-            return {**{k: v for k, v in r.items() if k != 'url_block_patterns'},
+            return {**{k: v for k, v in out.items() if k != 'url_block_patterns'},
                     'condition_sha256': experiments.condition_sha256(c)}
         old = [before(r) for r in self.rows]
         self.assertFalse(any('url_block_patterns' in r for r in old if r['condition'] in POOLED))
-        _, recovered, _, _ = self.replay([r for r in old if r.get('prompt')])
+        policies, recovered, _, _ = self.replay([r for r in old if r.get('prompt')])
+        self.assertEqual(policies['protocol'], 'unified-joint-combined-v12')
         self.assertEqual({recovered[c]['url_block_patterns'] for c in POOLED}, {None})
         self.assertTrue(recovered['ai-banned']['url_block_patterns'])
         self.assertTrue(all(AIRO['conditions'][c]['url_block_patterns'] for c in POOLED))   # today's config is untouched
@@ -217,6 +220,31 @@ class TestSixthCallLaunch(unittest.TestCase):
         write_run(results, old)
         rc, report, log = validate(results)
         self.assertEqual((rc, report['errors']), (0, []), log)
+        # An unguarded run falsely tagged v13 fails protocol validation.
+        unguarded_v13 = [{**r, 'protocol': 'unified-joint-combined-v13'} for r in old]
+        results = Path(self.tmp.name) / 'unguarded-v13'
+        write_run(results, unguarded_v13)
+        rc, report, _ = validate(results)
+        self.assertEqual(rc, 1)
+        self.assertEqual({e['check'] for e in report['errors']}, {'protocol'})
+        # A guarded run falsely tagged v12 fails protocol validation.
+        guarded_v12 = [{**r, 'protocol': 'unified-joint-combined-v12'} for r in self.rows]
+        results = Path(self.tmp.name) / 'guarded-v12'
+        write_run(results, guarded_v12)
+        rc, report, _ = validate(results)
+        self.assertEqual(rc, 1)
+        self.assertEqual({e['check'] for e in report['errors']}, {'protocol'})
+        # Mixed guarded and unguarded pooled conditions on one day fail closed.
+        mixed = [before(r) if r['condition'] == 'none' else r for r in self.rows if r.get('prompt')]
+        with self.assertRaisesRegex(ValueError, 'Mixed self-lookup guard'):
+            self.replay(mixed)
+        # An unpooled condition that never ran unguarded cannot pass without its guard.
+        unguarded_sixth = [{**r, 'condition_sha256': experiments.condition_sha256(
+            {**AIRO['conditions']['ai-banned'], 'url_block_patterns': None})}
+            if r['condition'] == 'ai-banned' else r
+            for r in self.rows if r.get('prompt')]
+        with self.assertRaisesRegex(ValueError, 'Unknown historical condition'):
+            self.replay(unguarded_sixth)
         # A guard the condition never had is still refused.
         other = [{**r, 'condition_sha256': experiments.condition_sha256(
             {**AIRO['conditions'][r['condition']], 'url_block_patterns': 'example'})}
@@ -264,7 +292,7 @@ class TestSixthCallLaunch(unittest.TestCase):
         # Since 2026-12 the five carry the self-lookup guard, each row saying so.
         self.assertEqual({r.get("url_block_patterns") for r in five},
                          {AIRO["conditions"]["none"]["url_block_patterns"]})
-        self.assertEqual({r["protocol"] for r in self.rows}, {"unified-joint-combined-v12"})
+        self.assertEqual({r["protocol"] for r in self.rows}, {"unified-joint-combined-v13"})
 
     def test_the_validator_passes_the_full_day(self):
         rc, report, log = validate(self.results)

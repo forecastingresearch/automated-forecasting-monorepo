@@ -110,17 +110,19 @@ variant = "two-step"
 # THE SIXTH (2026-10-19 evening): the baseline prompt with the AI-forecast ban,
 # and agent-box's URL guard keeping AIRO's own published forecasts out of its
 # search -- the `both` arm of the anchor-guard experiment of 2026-10-16
-# (elsehow/airo#5). Its rows carry `pooled: false` and the guard; a failed
-# call does not fail the run (code/validate_launch_run.py).
+# (elsehow/airo#5). Off the schedule (`cadence = "manual"`): historical rows
+# stay in the logs and downloads as method evidence (hash and guard unchanged).
+# Its rows carry `pooled: false` and the guard; a failed call does not fail
+# the run (code/validate_launch_run.py).
 [conditions.ai-banned]
 cadence = "manual"
 scope = "full"
 variant = "ai-banned"
 url_block_patterns = 'forecastingresearch\.org/pdf/airo,forecastingresearch\.org/research/airo,airo\.forecastingresearch\.org'
 
-# Friday-only news shadow: the same panel, complete instrument and harness.
-# Private output, never pooled. No forced-turn submission; ordinary service
-# timeouts remain. cron prepares one current news snapshot shared by the panel.
+# News shadow: the same panel, complete instrument and harness, private output,
+# never pooled. Off the schedule (`cadence = "manual"`): historical rows stay
+# in results/experiments/ as method evidence (hash and guard unchanged).
 [conditions.recent-shadow-noairo]
 scope = "full"
 variant = "recent"

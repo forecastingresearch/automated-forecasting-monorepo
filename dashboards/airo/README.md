@@ -201,7 +201,7 @@ each selected condition before making model calls. `--allow-ungrounded` allows
 a run without the required search credentials.
 
 **The published protocol** (since 2026-08-27; rows are tagged with a protocol
-id, currently `unified-joint-combined-v12`, see `redlines/conditional.py`) is the
+id, currently `unified-joint-combined-v13`, see `redlines/conditional.py`) is the
 single instrument: one call per model that answers every question ×
 horizon cell unconditionally *and* under each scenario in one submission, with
 no coherence relation stated in the prompt (coherence is measured afterwards).

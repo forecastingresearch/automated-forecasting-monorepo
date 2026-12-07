@@ -41,6 +41,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from redlines import eci, experiments
+from redlines.conditional import PROTOCOL_LINEAGE, SELF_LOOKUP_GUARD_SINCE
 from redlines.instrument import CURRENT_INSTRUMENT, counting_windows
 from redlines.logs import iter_rows, log_files
 from redlines.registry import panel as select_panel
@@ -142,11 +143,14 @@ def historical_inputs(rows, policies, conditions, run_day, exp=None, scopes=None
         if len(hashes) != 1 or None in hashes:
             raise ValueError(f'Missing or mixed condition hashes for {cid}')
         matches = []
-        # A date keeps the settings it ran under: any search backend, and the
-        # URL guard of today or none (the pooled prompts ran without one
-        # until the self-lookup guard of 2026-12, experiments/airo.toml).
+        # A date keeps the settings it ran under: any search backend, and for
+        # pooled conditions the URL guard of today or none (the pooled prompts
+        # ran without one until the self-lookup guard of 2026-12,
+        # experiments/airo.toml).
+        guards = dict.fromkeys((current['url_block_patterns'], None)) if current['pooled'] else (
+            current['url_block_patterns'],)
         for search in experiments.SEARCHES:
-            for guard in dict.fromkeys((current['url_block_patterns'], None)):
+            for guard in guards:
                 candidate = {**current, 'search': search, 'url_block_patterns': guard}
                 candidate['sha256'] = experiments.condition_sha256(candidate)
                 candidate = asking(candidate)
@@ -155,6 +159,14 @@ def historical_inputs(rows, policies, conditions, run_day, exp=None, scopes=None
         if len(matches) != 1:
             raise ValueError(f'Unknown historical condition settings for {cid}')
         recovered[cid] = matches[0]
+    if policies.get('protocol') == SELF_LOOKUP_GUARD_SINCE:
+        pooled_guards = {bool(recovered[cid]['url_block_patterns'])
+                         for cid, c in conditions.items()
+                         if c['pooled'] and any((r.get('condition') or 'none') == cid for r in rows)}
+        if len(pooled_guards) > 1:
+            raise ValueError('Mixed self-lookup guard across pooled conditions')
+        if pooled_guards == {False}:
+            policies = {**policies, 'protocol': PROTOCOL_LINEAGE[SELF_LOOKUP_GUARD_SINCE][0]}
     provenance = {'snapshot': snapshot.name,
                   'snapshot_sha256': hashlib.sha256(snapshot.read_bytes()).hexdigest(),
                   'models': sorted(labels),

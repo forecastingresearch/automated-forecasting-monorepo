@@ -49,7 +49,7 @@ class TestTheAiroExperiment(unittest.TestCase):
             self.assertEqual((c["scenarios"], c["instrument"], c["harness"], c["model_set"], c["repeats"], c["publish"]),
                              ("data/combined_conditions.json", "minimal", "pi", "eci_topk", 1, True), c["id"])
             self.assertEqual(c["variant"], c["id"])               # the conditions are named for their prompts
-        self.assertEqual(ru.set_protocol(ru.load_policies(ru.COMBINED)), "unified-joint-combined-v12")
+        self.assertEqual(ru.set_protocol(ru.load_policies(ru.COMBINED)), "unified-joint-combined-v13")
         self.assertEqual({cid for cid, c in AIRO["conditions"].items() if c["publish"]}, set(ru.VARIANTS))
 
     def test_the_sixth_is_unpooled_with_its_guard(self):
@@ -140,6 +140,22 @@ class TestTheAiroExperiment(unittest.TestCase):
             (c,) = experiments.load(name)["conditions"].values()
             self.assertEqual((c["variant"], c["instrument"], c["harness"], c["pooled"], c["publish"]),
                              ("none", "standard", "pi", True, True))
+
+    def test_no_unpublished_or_unpooled_condition_is_scheduled(self):
+        """Only the five pooled published AIRO conditions run on a schedule;
+        ai-banned and all unpublished shadows stay manual with definitions intact."""
+        from datetime import timedelta
+        scheduled = set()
+        for offset in range(365):
+            day = date(2026, 12, 5) + timedelta(days=offset)
+            for exp_name, pub, conds in experiments.due(day):
+                scheduled.add((exp_name, pub, tuple(conds)))
+        self.assertEqual(scheduled, {("airo", True, tuple(AIRO["pooled"]))})
+        for cid in ("ai-banned", "recent-shadow-noairo"):
+            self.assertEqual(AIRO["conditions"][cid]["cadence"], "manual", cid)
+        for name in ("prior-baseline-shadow", "prior-recent-shadow", "recent-shadow-noairo"):
+            for cid, c in experiments.load(name)["conditions"].items():
+                self.assertEqual(c["cadence"], "manual", (name, cid))
 
 
 class TestConditions(unittest.TestCase):
@@ -346,7 +362,7 @@ class TestRunOneJoint(unittest.TestCase):
         self.assertEqual({(r["experiment"], r["condition"], r["condition_sha256"]) for r in rows},
                          {("airo", "independent", AIRO["conditions"]["independent"]["sha256"])})
         self.assertTrue(rows[0]["call_id"].endswith(":independent"))
-        self.assertEqual(rows[0]["protocol"], "unified-joint-combined-v12")   # the set's tag
+        self.assertEqual(rows[0]["protocol"], "unified-joint-combined-v13")   # the set's tag
         self.assertEqual(rows[0]["system_prompt"], ru.MINIMAL_SYSTEM)
         self.assertTrue(all(r["forecasts"] for r in rows))
         # A pooled call: the self-lookup guard to THIS call, stamped on its rows.
@@ -369,7 +385,7 @@ class TestRunOneJoint(unittest.TestCase):
         self.assertEqual({r["variant"] for r in rows}, {"ai-banned"})
         self.assertEqual({r["url_block_patterns"] for r in rows}, {guard})
         self.assertEqual({r["pooled"] for r in rows}, {False})
-        self.assertEqual({r["protocol"] for r in rows}, {"unified-joint-combined-v12"})
+        self.assertEqual({r["protocol"] for r in rows}, {"unified-joint-combined-v13"})
         self.assertTrue(rows[0]["call_id"].endswith(":ai-banned"))
         self.assertTrue(all(r["forecasts"] for r in rows))
 
