@@ -49,7 +49,7 @@ class TestTheAiroExperiment(unittest.TestCase):
             self.assertEqual((c["scenarios"], c["instrument"], c["harness"], c["model_set"], c["repeats"], c["publish"]),
                              ("data/combined_conditions.json", "minimal", "pi", "eci_topk", 1, True), c["id"])
             self.assertEqual(c["variant"], c["id"])               # the conditions are named for their prompts
-        self.assertEqual(ru.set_protocol(ru.load_policies(ru.COMBINED)), "unified-joint-combined-v12")
+        self.assertEqual(ru.set_protocol(ru.load_policies(ru.COMBINED)), "unified-joint-combined-v13")
         self.assertEqual({cid for cid, c in AIRO["conditions"].items() if c["publish"]}, set(ru.VARIANTS))
 
     def test_the_sixth_is_unpooled_with_its_guard(self):
@@ -67,7 +67,6 @@ class TestTheAiroExperiment(unittest.TestCase):
         ru.check_patterns(guard)                                        # compiles
         with self.assertRaises(ru.re.error):
             ru.check_patterns("ok,(unclosed")
-        self.assertFalse(any(c["url_block_patterns"] for c in AIRO["conditions"].values() if c["pooled"]))
         # The guard blocks AIRO's pages and nothing else, case-insensitively.
         from redlines.tools import blocked_patterns, is_blocked
         with patch.dict("os.environ", {ru.BLOCK_ENV: guard}):
@@ -76,6 +75,54 @@ class TestTheAiroExperiment(unittest.TestCase):
                     "https://forecastingresearch.org/research/airo", "https://AIRO.forecastingresearch.org/"):
             self.assertTrue(is_blocked(url, pats), url)
         for url in ("https://forecastingresearch.org/xpt", "https://www.lesswrong.com/posts/x/airo"):
+            self.assertFalse(is_blocked(url, pats), url)
+
+    def test_the_pooled_five_share_the_self_lookup_guard(self):
+        """Since 2026-12 the published prompts cannot read the pages that
+        publish answers to their own questions: LEAP's results and AIRO's
+        forecasts. FRI's other research stays readable."""
+        guards = {c["url_block_patterns"] for c in AIRO["conditions"].values() if c["pooled"]}
+        self.assertEqual(len(guards), 1)
+        guard = guards.pop()
+        self.assertTrue(guard)
+        ru.check_patterns(guard)
+        from redlines.tools import blocked_patterns, is_blocked
+        with patch.dict("os.environ", {ru.BLOCK_ENV: guard}):
+            pats = blocked_patterns()
+        # Every LEAP or AIRO address the panel was shown or read in the runs of 2026-11-13..12-04.
+        for url in ("https://leap.forecastingresearch.org/reports/wave12",
+                    "https://leap.forecastingresearch.org/forecasts/catastrophe-risk-by-safety-policy",
+                    "https://leap.forecastingresearch.org/forecasts/ai-catastrophic-risk",
+                    "https://LEAP.forecastingresearch.org",
+                    "https://airo.forecastingresearch.org/",
+                    "https://forecastingresearch.org/pdf/airo-working-paper.pdf",
+                    "https://www.forecastingresearch.org/research/airo",
+                    "https://forecastingresearch.org/research/longitudinal-expert-ai-panel-leap",
+                    "https://forecastingresearch.org/pdf/longitudinal-expert-ai-panel-leap-working-paper.pdf",
+                    "https://forecastingresearch.substack.com/p/automating-catastrophic-risk-forecasts",
+                    "https://forecastingresearch.substack.com/p/ai-risk-policy-forecasts",
+                    "https://github.com/forecastingresearch/airo",
+                    "https://github.com/forecastingresearch/ai-panel-of-experts-website",
+                    "https://raw.githubusercontent.com/forecastingresearch/airo/main/README.md",
+                    "https://github.com/elsehow/airo",
+                    "https://www.lesswrong.com/posts/sxsFWAbWHWt9bxbo2/airo-automated-forecasts-of-catastrophic-risks",
+                    "https://forum.effectivealtruism.org/posts/CPGYL5xcg4xxbcCWf/airo-automating-catastrophic-risk-forecasts",
+                    "https://normalscience.org/article/airo-automated-forecasts-of-catastrophic-risks",
+                    "https://wpnews.pro/news/automating-catastrophic-risk-forecasts-introducing-airo",
+                    "https://web.archive.org/web/2026/https://leap.forecastingresearch.org/reports/wave9",
+                    "https://forum.effectivealtruism.org/posts/PjGRFxXrGENQTTkWm/introducing-leap-the-longitudinal-expert-ai-panel",
+                    "https://x.com/Research_FRI/status/2071971375305097493",
+                    "https://www.linkedin.com/posts/forecasting-research-institute_introducing-leap-activity-1-QaGW",
+                    "https://forum.effectivealtruism.org/out?url=https%3A%2F%2Fforecastingresearch.org%2Fpdf%2Fairo-working-paper.pdf"):
+            self.assertTrue(is_blocked(url, pats), url)
+        for url in ("https://forecastingresearch.org/research/near-term-xpt-accuracy",
+                    "https://forecastingresearch.org/pdf/existential-risk-persuasion-tournament.pdf",
+                    "https://forecastingresearch.org/research/llm-enabled-biorisk",
+                    "https://forecastingresearch.org/research/recursive-self-improvement",
+                    "https://forecastingresearch.org", "https://github.com/openai/evals",
+                    "https://www.metaculus.com/questions/1/", "https://www.lesswrong.com/posts/x/fairo-is-a-word",
+                    "https://www.nature.com/articles/leap-forward", "https://x.com/OpenAI/status/1",
+                    "https://investor.theairogroup.com/news/AIRO-Reports-Third-Quarter-2026-Results"):
             self.assertFalse(is_blocked(url, pats), url)
 
     def test_the_set_says_what_is_asked_and_nothing_about_how(self):
@@ -93,6 +140,22 @@ class TestTheAiroExperiment(unittest.TestCase):
             (c,) = experiments.load(name)["conditions"].values()
             self.assertEqual((c["variant"], c["instrument"], c["harness"], c["pooled"], c["publish"]),
                              ("none", "standard", "pi", True, True))
+
+    def test_no_unpublished_or_unpooled_condition_is_scheduled(self):
+        """Only the five pooled published AIRO conditions run on a schedule;
+        ai-banned and all unpublished shadows stay manual with definitions intact."""
+        from datetime import timedelta
+        scheduled = set()
+        for offset in range(365):
+            day = date(2026, 12, 5) + timedelta(days=offset)
+            for exp_name, pub, conds in experiments.due(day):
+                scheduled.add((exp_name, pub, tuple(conds)))
+        self.assertEqual(scheduled, {("airo", True, tuple(AIRO["pooled"]))})
+        for cid in ("ai-banned", "recent-shadow-noairo"):
+            self.assertEqual(AIRO["conditions"][cid]["cadence"], "manual", cid)
+        for name in ("prior-baseline-shadow", "prior-recent-shadow", "recent-shadow-noairo"):
+            for cid, c in experiments.load(name)["conditions"].items():
+                self.assertEqual(c["cadence"], "manual", (name, cid))
 
 
 class TestConditions(unittest.TestCase):
@@ -299,12 +362,15 @@ class TestRunOneJoint(unittest.TestCase):
         self.assertEqual({(r["experiment"], r["condition"], r["condition_sha256"]) for r in rows},
                          {("airo", "independent", AIRO["conditions"]["independent"]["sha256"])})
         self.assertTrue(rows[0]["call_id"].endswith(":independent"))
-        self.assertEqual(rows[0]["protocol"], "unified-joint-combined-v12")   # the set's tag
+        self.assertEqual(rows[0]["protocol"], "unified-joint-combined-v13")   # the set's tag
         self.assertEqual(rows[0]["system_prompt"], ru.MINIMAL_SYSTEM)
         self.assertTrue(all(r["forecasts"] for r in rows))
-        # A pooled call: no guard reaches the loop, and the rows are as before.
-        self.assertEqual(seen["env"], {ru.SEARCH_ENV: "exa"})
-        self.assertFalse(any("url_block_patterns" in r or "pooled" in r for r in rows))
+        # A pooled call: the self-lookup guard to THIS call, stamped on its rows.
+        guard = AIRO["conditions"]["independent"]["url_block_patterns"]
+        self.assertEqual(seen["env"], {ru.BLOCK_ENV: guard, ru.SEARCH_ENV: "exa"})
+        self.assertNotIn(ru.BLOCK_ENV, ru.os.environ)
+        self.assertEqual({r["url_block_patterns"] for r in rows}, {guard})
+        self.assertFalse(any("pooled" in r for r in rows))
 
     def test_the_sixth_runs_guarded_and_its_rows_say_so(self):
         guard = AIRO["conditions"]["ai-banned"]["url_block_patterns"]
@@ -319,19 +385,20 @@ class TestRunOneJoint(unittest.TestCase):
         self.assertEqual({r["variant"] for r in rows}, {"ai-banned"})
         self.assertEqual({r["url_block_patterns"] for r in rows}, {guard})
         self.assertEqual({r["pooled"] for r in rows}, {False})
-        self.assertEqual({r["protocol"] for r in rows}, {"unified-joint-combined-v12"})
+        self.assertEqual({r["protocol"] for r in rows}, {"unified-joint-combined-v13"})
         self.assertTrue(rows[0]["call_id"].endswith(":ai-banned"))
         self.assertTrue(all(r["forecasts"] for r in rows))
 
     def test_a_condition_on_another_search_backend(self):
         rows, seen = self._call("none", search="keenable")
-        self.assertEqual(seen["env"], {ru.SEARCH_ENV: "keenable"})      # the backend to THIS call only
+        self.assertEqual(seen["env"][ru.SEARCH_ENV], "keenable")        # the backend to THIS call only
         self.assertEqual({r["search"] for r in rows}, {"keenable"})
 
     def test_a_process_environment_guard_is_stamped_on_every_row(self):
-        # #5's stamping: a guard in os.environ reaches every call and every row says so.
+        # #5's stamping: a guard in os.environ reaches every call and every row says so
+        # (a condition with a guard of its own keeps its own: the sixth, and since 2026-12 the five).
         with patch.dict("os.environ", {ru.BLOCK_ENV: "example\\.org"}):
-            rows, seen = self._call("none")
+            rows, seen = self._call("none", url_block_patterns=None)
         self.assertEqual(seen["env"], {ru.SEARCH_ENV: "exa"})
         self.assertEqual({r["url_block_patterns"] for r in rows}, {"example\\.org"})
         self.assertFalse(any("pooled" in r for r in rows))

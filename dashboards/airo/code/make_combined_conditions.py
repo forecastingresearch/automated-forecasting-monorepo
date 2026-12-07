@@ -151,7 +151,7 @@ CAP = os.path.join(ROOT, "data", "eci_self6mo_conditions.json")
 OUT = os.path.join(ROOT, "data", "combined_conditions.json")
 
 SLUG = "combined"
-PROTOCOL = "unified-joint-combined-v12"
+PROTOCOL = "unified-joint-combined-v13"
 # How the set is asked -- the loop, the minimal instrument, the five prompts
 # and the sixth call -- lives in experiments/airo.toml since 2026-10-21
 # (redlines/experiments.py); this file builds what is asked.
