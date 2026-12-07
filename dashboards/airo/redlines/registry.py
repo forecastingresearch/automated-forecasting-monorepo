@@ -292,7 +292,8 @@ def _select(k, snapshot):
     AIRO's rows and snapshots. Cached per (k, snapshot) so a build that asks
     five views' worth of times reads the CSV once and warns once."""
     day, path = snapshot
-    chosen, warnings = _panel.select(_eci.ranked(path), MODELS, k, path.name, _eci.stale_message())
+    chosen, warnings = _panel.select(_eci.ranked(path), MODELS, k, path.name, _eci.stale_message(),
+                                     rule=_panel.RULE_FAMILY)
     for w in warnings:
         _warn(w)
     return tuple(chosen), tuple(warnings)
@@ -356,7 +357,7 @@ def unseated(k=PANEL_K):
     that cannot be run though its lab's key is held fails the run; one whose
     lab's key is not held is left out of the ensemble."""
     day, path = _eci.latest()
-    return _panel.unseated(_eci.ranked(path), MODELS, k, path.name)
+    return _panel.unseated(_eci.ranked(path), MODELS, k, path.name, rule=_panel.RULE_FAMILY)
 
 
 def eci_topk_models() -> list[tuple[str, str]]:

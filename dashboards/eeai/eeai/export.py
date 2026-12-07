@@ -27,8 +27,10 @@ README = """# EEAI (Economic Effects of AI): the data
 
 {note}A panel of frontier AI models takes the Forecasting Research Institute's
 Economic Effects of AI survey. Each model answers the whole survey in one call,
-searching the web first. The page shows, for each number, the median across
-the models of a run. Instrument: {instrument}. Runs: {runs}.
+searching the web first. The page shows, for each number, the ECI-weighted
+ensemble mean across the models of a run (Rule B: top 4 by Epoch ECI, at most
+one per lab, H=5 ECI-gap weighting; legacy runs retain the unweighted median).
+Instrument: {instrument}. Runs: {runs}.
 
 - forecasts.csv: one line per number a model gave.
   Columns: {forecast_columns}.

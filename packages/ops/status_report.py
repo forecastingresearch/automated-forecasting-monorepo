@@ -22,6 +22,7 @@ unreadable dashboard the exit code only, never stderr or other error text.
 import argparse
 from datetime import datetime, timedelta, timezone
 import json
+import math
 import re
 import sys
 
@@ -43,6 +44,8 @@ GENERIC_FAILURE_TITLES = frozenset({
 SHA = re.compile(r'[0-9a-f]{40}')
 RELEASE = re.compile(r'\d{8}T\d{6}-[0-9a-f]{12}')
 RETRY_SUFFIX = re.compile(r'-retry-\d+$')
+MODEL_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,63}')
+ENV_VAR = re.compile(r'[A-Z][A-Z0-9_]{1,63}')
 # Error texts this report may repeat; anything else is server output.
 KNOWN_ERROR = re.compile(r'status exited \d{1,3}|status output was not a JSON object')
 
@@ -208,6 +211,27 @@ def commits(status):
     return (name if isinstance(name, str) and RELEASE.fullmatch(name) else None), code, frontend
 
 
+def missing_ensemble_keys(status):
+    """Sanitized missing-key entries from `status['ensemble_keys']` (public-safe fields only)."""
+    ek = status.get('ensemble_keys')
+    if not isinstance(ek, dict) or not isinstance(ek.get('missing'), list):
+        return []
+    found = []
+    for item in ek['missing'][:8]:
+        if not isinstance(item, dict):
+            continue
+        model = item.get('model')
+        lab = item.get('lab')
+        eci = item.get('eci')
+        raw_vars = item.get('env_vars') if isinstance(item.get('env_vars'), list) else []
+        model = model if isinstance(model, str) and MODEL_NAME.fullmatch(model) else '(unnamed)'
+        lab = lab if isinstance(lab, str) and MODEL_NAME.fullmatch(lab) else 'unknown'
+        eci_val = float(eci) if isinstance(eci, (int, float)) and not isinstance(eci, bool) and math.isfinite(eci) else None
+        env_vars = [v for v in raw_vars[:4] if isinstance(v, str) and ENV_VAR.fullmatch(v)]
+        found.append({'model': model, 'lab': lab, 'eci': eci_val, 'env_vars': env_vars})
+    return found
+
+
 def report(statuses, now, since_hours, expect_commit=None):
     """Return (markdown, alert lines, blocking). Alert lines are empty when all is well.
 
@@ -247,11 +271,17 @@ def report(statuses, now, since_hours, expect_commit=None):
         for item in soft:
             prefix = f"{item['deployment']} " if item['deployment'] and item['deployment'] != name else ''
             alerts.append(f"{name}: alert [{item['severity']}] {prefix}{item['title']} at {item['at']:%Y-%m-%d %H:%M} UTC")
+        missing_keys = missing_ensemble_keys(status)
+        for mk in missing_keys:
+            eci_part = f", ECI {mk['eci']:.2f}" if mk['eci'] is not None else ''
+            need = ' or '.join(mk['env_vars']) if mk['env_vars'] else 'API key'
+            alerts.append(f"{name}: missing API key for {mk['model']} (lab {mk['lab']}{eci_part}; need {need})")
         cell_items = [f"{item['job']} **{item['status']}** {item['at']:%m-%d %H:%M}" for item in bad]
         cell_items.extend(
             f"**{item['severity']}** {short(item['title'], 60).replace('|', '/')} {item['at']:%m-%d %H:%M}"
             for item in soft
         )
+        cell_items.extend(f"missing key **{mk['model']}** ({mk['lab']})" for mk in missing_keys)
         cell = '<br>'.join(cell_items) or 'none'
         shown = [f'`{value[:12]}`' if value else '?' for value in (code, frontend)]
         lines.append(f"| {name} | {f'`{release}`' if release else '?'} | {shown[0]} | {shown[1]} | "

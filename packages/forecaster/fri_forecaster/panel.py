@@ -1,49 +1,47 @@
-"""The model panel: the top k of Epoch's index that we can run, one seat per family.
+"""The model panel: Rule B (top k by Epoch ECI, <=1 model per lab, ECI-weighted H=5).
 
-Every FRI dashboard that asks a standing panel of frontier models asks THIS
-panel (AIRO since 2026-08-28; EEAI; the ForecastBench rounds through `names
-sync`). It is not a hand-typed list: it is the PANEL_K highest-ECI models in
-the newest snapshot of Epoch's index (fri_forecaster.eci, beside this module)
-that MODELS below can run, re-ranked every time it is asked for. Until
-2026-11-11 the rule and the table lived in AIRO's redlines/registry.py while
-the index reader lived here; they are one thing and now sit together.
+By default, every new FRI dashboard (RSI, EEAI) and ad-hoc forecast runner asks
+THIS panel under Rule B:
 
-  k = 4            averaging the top 3-4 by ECI beat the single best-ranked
-                   model and closed the gap to the hindsight-best one; at 5 the
-                   marginal model is already below the frontier (AIRO's
-                   docs/eci-top4-arm.md).
-  one seat per     a model whose family already holds a seat is passed over
-  family           and the next runnable model takes it: two versions of one
-                   model are one opinion twice (2026-09-08).
-  runnable         a model is runnable when it has a row: a hand row in MODELS,
-                   or one a dashboard's box added on its own after probing the
-                   model (AIRO's redlines.autoreg writes auto_models.json
-                   beside the snapshots). A hand row wins.
-  no fallback      the ensemble is the top k of the models this installation
-                   holds an API key for. One of them that is NOT runnable
-                   fails a new run (require(), 2026-11-13): no other model
-                   takes its seat. So does a member whose calls fail, in each
-                   dashboard's runner. A model whose lab's key is not held is
-                   left out until there is one.
+  k = 4            the top 4 scored models in Epoch's Capabilities Index
+                   (fri_forecaster.eci), at most one model per developer lab
+                   (canonical_lab in fri_forecaster.keys).
+  ECI-gap weights  each member's weight decays exponentially with its ECI gap
+                   below the top member, with half-life H = 5.0 ECI points:
+                   w_i = 2^(-(ECI_max - ECI_i) / 5) / sum_j 2^(-(ECI_max - ECI_j) / 5).
+  key validation   preflight checks that a direct lab API key is available for
+                   every model selected by the ECI rule (direct lab APIs only;
+                   OpenRouter is never recommended or used). A missing key
+                   surfaces a structured MissingKeyError / alert naming the
+                   model, lab, ECI score, and direct env var needed — never
+                   silently dropping a model or crashing mid-run with an opaque
+                   auth trace.
 
-Everything the rule does out of the ordinary is a warning, returned and
-printed once: a stale snapshot, a model passed over for its family, a model
-above the cut with no row, a tie at the cut, a short panel.
+AIRO retains its legacy one-seat-per-family rule (`RULE_FAMILY`, `PANEL_SET =
+"eci_topk"`) explicitly through redlines.registry; passing `rule=RULE_FAMILY`
+preserves that exact behavior unchanged.
 
-    python -m fri_forecaster.panel [--dir DIR] [K]
+    python -m fri_forecaster.panel [--dir DIR] [--check-keys] [--json] [K]
         # the panel's top K (default PANEL_K), best first, one per line as
         # `<Epoch name> TAB <pi model id> TAB <lab>`: what `names sync` reads
 """
+import argparse
 import json
 import os
+import statistics
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import eci, keys
+from . import alert, eci, keys
 
 PANEL_K = 4
-PANEL_SET = "eci_topk"
+PANEL_SET = "eci_topk"                  # Legacy AIRO panel set name (untouched)
+PANEL_SET_RULE_B = "eci_top4_1perlab"   # Default Rule B panel set name
+RULE_FAMILY = "one_per_family"          # Legacy AIRO rule (<=1 per model family)
+RULE_LAB = "one_per_lab"                # Rule B (<=1 per canonical developer lab)
+DEFAULT_RULE = RULE_LAB
+ECI_WEIGHT_HALF_LIFE = 5.0              # Validated ForecastBench ECI-gap half-life (H=5)
 
 # ── The runnable models ──────────────────────────────────────────────────────
 # key         a stable slug, what a dashboard keys its own columns on (AIRO's
@@ -94,13 +92,21 @@ _ROWS = [
 ]
 MODELS = [dict(zip(_FIELDS, row)) for row in _ROWS]
 
+# Direct-API rows beyond AIRO's frozen 2026-10-01 hand table (kept separate from
+# MODELS so redlines/registry.py's pinned-CSV check and AIRO's panel stay
+# untouched; panel.models() includes these automatically for Rule B callers).
+_DIRECT_ROWS = [
+    ("muse-wonder", "muse-wonder", "Muse Wonder", "meta/muse-wonder-1.0", "Muse Wonder"),
+]
+DIRECT_MODELS = [dict(zip(_FIELDS, row)) for row in _DIRECT_ROWS]
+
 AUTO_MODELS = "auto_models.json"
 
 # Reasoning level per provider, pi's `--thinking`: the top rung, which is
 # spelled differently per provider (AIRO's project lead, 2026-09-02: reasoning
 # at its maximum; Anthropic's effort also governs how many tool calls the model
 # makes, which is the point).
-REASONING = {"anthropic": "max", "openai": "xhigh"}
+REASONING = {"anthropic": "max", "openai": "xhigh", "meta": "xhigh"}
 REASONING_DEFAULT = "high"
 
 
@@ -140,18 +146,248 @@ def load_auto(path):
 
 
 def models(auto=None, snapshot_dir=None):
-    """Every runnable model: the hand rows, then the automatic ones (from
-    `auto`, a path, or auto_models_path) that no hand row already covers."""
+    """Every runnable model: the hand rows, direct-API Rule B rows, then the
+    automatic ones (from `auto`, a path, or auto_models_path) that no earlier
+    row already covers."""
     out = [dict(m) for m in MODELS]
-    hand = {m["epoch_name"] for m in out} | {m["key"] for m in out}
+    seen = {m["epoch_name"] for m in out} | {m["key"] for m in out}
+    for row in DIRECT_MODELS:
+        if row["epoch_name"] not in seen and row["key"] not in seen:
+            out.append(dict(row))
+            seen.update((row["epoch_name"], row["key"]))
     for row in load_auto(auto or auto_models_path(snapshot_dir)):
-        if row["epoch_name"] not in hand and row["key"] not in hand:
+        if row["epoch_name"] not in seen and row["key"] not in seen:
             out.append({**row, "auto": True})
+            seen.update((row["epoch_name"], row["key"]))
     return out
 
 
 class PanelError(RuntimeError):
     """The index's top k cannot all be run."""
+
+
+class MissingKeyError(PanelError):
+    """One or more models selected by the ECI rule lack a required API key."""
+
+    def __init__(self, message, missing_keys, check_result=None):
+        super().__init__(message)
+        self.missing_keys = list(missing_keys)
+        self.check_result = check_result
+
+
+def eci_weights(scores, half_life=ECI_WEIGHT_HALF_LIFE):
+    """Normalized ECI-gap exponential weights: w_i = 2^(-(ECI_max - ECI_i) / H).
+
+    Matches the validated ForecastBench Rule B backtest (half_life = 5.0).
+    """
+    if half_life <= 0:
+        raise ValueError(f"half_life must be positive, got {half_life}")
+    values = [float(s) for s in scores]
+    if not values:
+        return []
+    e_max = max(values)
+    raw = [2.0 ** (-(e_max - e) / half_life) for e in values]
+    total = sum(raw)
+    return [w / total for w in raw]
+
+
+def weighted_mean(values, weights=None, *, eci_scores=None, half_life=ECI_WEIGHT_HALF_LIFE):
+    """Weighted mean over non-None numeric values, renormalizing weights over present entries."""
+    vals = list(values)
+    if weights is not None:
+        ws = [float(w) for w in weights]
+        if len(ws) != len(vals):
+            raise ValueError(f"values ({len(vals)}) and weights ({len(ws)}) must have the same length")
+        pairs = [(v, w) for v, w in zip(vals, ws) if v is not None]
+    elif eci_scores is not None:
+        ecis = list(eci_scores)
+        if len(ecis) != len(vals):
+            raise ValueError(f"values ({len(vals)}) and eci_scores ({len(ecis)}) must have the same length")
+        present = [(v, e) for v, e in zip(vals, ecis) if v is not None]
+        if not present:
+            return None
+        ws = eci_weights([e for _, e in present], half_life=half_life)
+        pairs = [(v, w) for (v, _), w in zip(present, ws)]
+    else:
+        present_vals = [v for v in vals if v is not None]
+        if not present_vals:
+            return None
+        pairs = [(v, 1.0) for v in present_vals]
+    if not pairs:
+        return None
+    total_w = sum(w for _, w in pairs)
+    if total_w <= 0:
+        raise ValueError("total weight must be positive")
+    return sum(v * w for v, w in pairs) / total_w
+
+
+def member_weights(members, provenance=None, *, half_life=ECI_WEIGHT_HALF_LIFE):
+    """Normalized weight per member dict (in order), from stored weights or ECI scores.
+
+    Falls back to equal weights when neither weights nor ECI scores are recorded
+    (e.g. synthetic fixtures without ECI metadata).
+    """
+    if not members:
+        return []
+    prov_members = (provenance or {}).get("members") or []
+    by_label = {m.get("label"): m for m in prov_members if m.get("label")}
+    by_model = {m.get("model"): m for m in prov_members if m.get("model")}
+    by_epoch = {m.get("epoch_name"): m for m in prov_members if m.get("epoch_name")}
+    half_life = ((provenance or {}).get("weighting") or {}).get("half_life", half_life)
+
+    def lookup(m, field):
+        if m.get(field) is not None:
+            return m[field]
+        for key, table in (("model", by_model), ("epoch_name", by_epoch), ("label", by_label)):
+            hit = table.get(m.get(key))
+            if hit and hit.get(field) is not None:
+                return hit[field]
+        return None
+
+    explicit = [lookup(m, "weight") for m in members]
+    if all(w is not None for w in explicit):
+        ws = [float(w) for w in explicit]
+        total = sum(ws)
+        if total > 0:
+            return [w / total for w in ws]
+    ecis = [lookup(m, "eci") for m in members]
+    if all(e is not None for e in ecis):
+        return eci_weights(ecis, half_life=half_life)
+    return [1.0 / len(members)] * len(members)
+
+
+def aggregate(values, weights=None, *, eci_scores=None, half_life=ECI_WEIGHT_HALF_LIFE, method="eci_weighted_mean"):
+    """Aggregate member forecasts using Rule B ECI-weighted mean (default) or median."""
+    if method == "median":
+        present = [v for v in values if v is not None]
+        return statistics.median(present) if present else None
+    if method == "eci_weighted_mean":
+        return weighted_mean(values, weights=weights, eci_scores=eci_scores, half_life=half_life)
+    raise ValueError(f"unknown aggregation method {method!r}")
+
+
+def _record_lab(record, row=None):
+    """Canonical lab for an index record (with row fallback for rank-format snapshots)."""
+    return (keys.canonical_lab(record.get("organization"),
+                               model=row["model"] if row else None,
+                               family=row.get("family") if row else None,
+                               model_name=record["model"])
+            or (row.get("family") if row else None)
+            or record["model"])
+
+
+def rule_b_roster(ranked, k=PANEL_K, table=None):
+    """Ideal Rule B top-k roster directly from the ECI ranking (<=1 model per lab).
+
+    Does not filter by runnable rows or held keys: returns [(record, lab), ...]
+    best first, tie-broken by Epoch's rank order (which is alphabetical by model
+    name on equal ECI in published snapshots).
+    """
+    by_epoch = {m["epoch_name"]: m for m in (table or ())}
+    chosen, seen_labs = [], set()
+    for r in ranked:
+        lab = _record_lab(r, by_epoch.get(r["model"]))
+        if lab in seen_labs:
+            continue
+        chosen.append((r, lab))
+        seen_labs.add(lab)
+        if len(chosen) == k:
+            break
+    return chosen
+
+
+def format_missing_keys(missing_keys, snapshot_name=None):
+    """Human- and log-friendly summary naming each missing model, lab, ECI, and env var(s)."""
+    header = f"missing API key(s) for ECI ensemble ({snapshot_name})" if snapshot_name else "missing API key(s) for ECI ensemble"
+    parts = [item["message"] for item in missing_keys]
+    return f"{header}: " + "; ".join(parts)
+
+
+def notify_missing_keys(deployment, missing_keys, snapshot_name=None):
+    """Send a structured alert via fri_forecaster.alert when ensemble keys are missing."""
+    if not deployment or not missing_keys:
+        return 0
+    body = format_missing_keys(missing_keys, snapshot_name)
+    return alert.send(deployment, "missing API key for ensemble", body, severity="page")
+
+
+def validate_ensemble_keys(ranked, table, k=PANEL_K, snapshot_name="the snapshot", *,
+                           rule=DEFAULT_RULE, half_life=ECI_WEIGHT_HALF_LIFE,
+                           held=None, env=None):
+    """Preflight direct-lab key validation for the ECI-selected ensemble.
+
+    Direct lab APIs only: never recommends or falls back to OpenRouter.
+
+    Returns a structured dict:
+      ok                  True iff every selected model has a required direct API key held
+      rule, k, half_life, snapshot
+      roster              selected models with seat, lab, eci, weight, route, env_vars, has_key
+      missing_keys        structured dicts for each model lacking a required direct key
+      unrunnable_with_key models whose key IS held but lack a runnable row in table
+    """
+    if rule not in (RULE_LAB, RULE_FAMILY):
+        raise ValueError(f"unknown panel rule {rule!r}")
+    by_epoch = {m["epoch_name"]: m for m in table}
+    if rule == RULE_LAB:
+        ideal = rule_b_roster(ranked, k, table=table)
+        weights = eci_weights([r["eci"] for r, _ in ideal], half_life=half_life)
+        pairs = [(by_epoch.get(r["model"]), r, lab, w) for (r, lab), w in zip(ideal, weights)]
+    else:
+        chosen, _ = select(ranked, table, k, snapshot_name, rule=RULE_FAMILY)
+        eq = [1.0 / len(chosen)] * len(chosen) if chosen else []
+        pairs = [(m, r, _record_lab(r, m), w) for (m, r), w in zip(chosen, eq)]
+
+    roster, missing_keys, unrunnable_with_key = [], [], []
+    for seat, (row, r, lab, weight) in enumerate(pairs, 1):
+        route = row["model"] if row else None
+        env_vars, routing = keys.required_env_vars(
+            r.get("organization"), model=route, lab=lab, model_name=r["model"],
+        )
+        has_key = routing != "disallowed_openrouter" and keys.has_any_key(env_vars, env=env, held=held)
+        entry = {
+            "seat": seat,
+            "model": r["model"],
+            "lab": lab,
+            "organization": r.get("organization"),
+            "eci": r["eci"],
+            "rank": r["rank"],
+            "weight": round(weight, 6),
+            "runnable": row is not None and routing != "disallowed_openrouter",
+            "route": route,
+            "env_var": env_vars[0] if env_vars else None,
+            "env_vars": env_vars,
+            "routing": routing,
+            "has_key": has_key,
+        }
+        roster.append(entry)
+        if not has_key:
+            if routing == "disallowed_openrouter":
+                detail = "OpenRouter routing is disallowed; configure a direct lab API route and key"
+            elif env_vars:
+                detail = f"need {' or '.join(env_vars)}"
+            else:
+                detail = f"no direct API key mapping for lab {lab}"
+            missing_keys.append({
+                **entry,
+                "message": f"{r['model']} (seat #{seat}, lab {lab}, ECI {r['eci']:.2f}; {detail})",
+            })
+        elif row is None:
+            unrunnable_with_key.append({
+                **entry,
+                "message": (f"{r['model']} (seat #{seat}, lab {lab}, ECI {r['eci']:.2f}) has key "
+                            f"{' / '.join(env_vars)} set but no runnable row in fri_forecaster/panel.py "
+                            f"or auto_models.json"),
+            })
+    return {
+        "ok": not missing_keys,
+        "rule": rule,
+        "k": k,
+        "half_life": half_life,
+        "snapshot": snapshot_name,
+        "roster": roster,
+        "missing_keys": missing_keys,
+        "unrunnable_with_key": unrunnable_with_key,
+    }
 
 
 # NO FALLBACK (2026-11-13). The ensemble is the top k by ECI of the models
@@ -161,15 +397,20 @@ class PanelError(RuntimeError):
 # the next runnable model either way, because a past run's panel is
 # re-derived from its snapshot with the same rule; a NEW run must call
 # require(), which refuses the panel when it is not that ensemble.
-def unseated(ranked, table, k=PANEL_K, snapshot_name="the snapshot", held=None):
+def unseated(ranked, table, k=PANEL_K, snapshot_name="the snapshot", held=None, rule=RULE_FAMILY):
     """Why a new run may not use select()'s panel. -> (problems, omitted):
     `problems` are the models above the cut that cannot be run though their
     lab's key is held (and a short panel); `omitted`, the ones left out for
     want of a key. `held(provider)` defaults to keys.held."""
     held = held or keys.held
-    chosen, warnings = select(ranked, table, k, snapshot_name)
+    chosen, warnings = select(ranked, table, k, snapshot_name, rule=rule)
     problems = [w for w in warnings if "panel is short" in w]
     omitted = []
+    if rule == RULE_LAB:
+        check = validate_ensemble_keys(ranked, table, k, snapshot_name, rule=RULE_LAB, held=held)
+        problems.extend(item["message"] for item in check["unrunnable_with_key"])
+        omitted.extend(item["message"] for item in check["missing_keys"])
+        return problems, omitted
     if chosen:
         cut, rows = chosen[-1][1], {m["epoch_name"] for m in table}
         for r in ranked:
@@ -186,21 +427,25 @@ def unseated(ranked, table, k=PANEL_K, snapshot_name="the snapshot", held=None):
     return problems, omitted
 
 
-def require(ranked, table, k=PANEL_K, snapshot_name="the snapshot", held=None):
+def require(ranked, table, k=PANEL_K, snapshot_name="the snapshot", held=None, rule=RULE_FAMILY):
     """Refuse a panel that is not the ensemble: raise PanelError. -> the
     notes on models left out for want of a key."""
-    problems, omitted = unseated(ranked, table, k, snapshot_name, held)
+    problems, omitted = unseated(ranked, table, k, snapshot_name, held, rule=rule)
     if problems:
         raise PanelError("the ensemble cannot be seated, and no other model stands in: " + "; ".join(problems))
     return omitted
 
 
-def select(ranked, table, k=PANEL_K, snapshot_name="the snapshot", stale=None):
+def select(ranked, table, k=PANEL_K, snapshot_name="the snapshot", stale=None, rule=RULE_FAMILY):
     """THE RULE. `ranked` is the index best first (eci.ranked); `table` the
     runnable rows, each with at least `epoch_name` and `family` (a dashboard
     may pass its own rows, with its own extra columns, and gets them back).
+    `rule` is RULE_FAMILY (legacy AIRO one-seat-per-family) or RULE_LAB
+    (Rule B: one seat per canonical developer lab).
     -> (members, warnings): members are (row, index record) pairs, best
     first; `stale` is a staleness warning to lead with, if any."""
+    if rule not in (RULE_FAMILY, RULE_LAB):
+        raise ValueError(f"unknown panel rule {rule!r}")
     by_epoch = {m["epoch_name"]: m for m in table}
     chosen, unrunnable, passed, warnings = [], [], [], []
     if stale:
@@ -209,18 +454,25 @@ def select(ranked, table, k=PANEL_K, snapshot_name="the snapshot", stale=None):
     for r in ranked:
         m = by_epoch.get(r["model"])
         if m is None:
-            unrunnable.append(r)
+            if rule == RULE_LAB:
+                lab = _record_lab(r)
+                if lab not in seated:
+                    unrunnable.append(r)
+            else:
+                unrunnable.append(r)
             continue
-        if m["family"] in seated:
-            passed.append((m, r, seated[m["family"]]))
+        bucket = _record_lab(r, m) if rule == RULE_LAB else m["family"]
+        if bucket in seated:
+            passed.append((m, r, seated[bucket], bucket))
             continue
         chosen.append((m, r))
-        seated[m["family"]] = m
+        seated[bucket] = m
         if len(chosen) == k:
             break
-    for m, r, holder in passed:
-        warnings.append(f"passed over {r['model']} ({r['eci']:g}): its family "
-                        f"({m['family']}) already holds a seat through {holder['epoch_name']}; "
+    bucket_kind = "lab" if rule == RULE_LAB else "family"
+    for m, r, holder, bucket in passed:
+        warnings.append(f"passed over {r['model']} ({r['eci']:g}): its {bucket_kind} "
+                        f"({bucket}) already holds a seat through {holder['epoch_name']}; "
                         f"the next runnable model took the seat")
     if len(chosen) < k:
         warnings.append(f"only {len(chosen)} of the top {k} in {snapshot_name} are models the "
@@ -233,23 +485,35 @@ def select(ranked, table, k=PANEL_K, snapshot_name="the snapshot", stale=None):
                             f"registry cannot run them (no row in fri_forecaster/panel.py, and no "
                             f"automatic one -- the autoreg log line says why); "
                             f"skipped, the next runnable model took the seat")
-        tied = [r["model"] for r in ranked if r["eci"] == cut["eci"]
-                and r["model"] not in {m["epoch_name"] for m, _ in chosen}]
+        chosen_names = {m["epoch_name"] for m, _ in chosen}
+        if rule == RULE_LAB:
+            tied = [r["model"] for r in ranked if r["eci"] == cut["eci"]
+                    and r["model"] not in chosen_names
+                    and _record_lab(r, by_epoch.get(r["model"])) not in seated]
+        else:
+            tied = [r["model"] for r in ranked if r["eci"] == cut["eci"]
+                    and r["model"] not in chosen_names]
         if tied:
             warnings.append(f"tie at the cut: {cut['model']} ({cut['eci']:g}) is in the panel "
                             f"and {', '.join(tied)} ({cut['eci']:g}) out, on Epoch's rank order")
     return chosen, warnings
 
 
-def panel(k=PANEL_K, snapshot=None, snapshot_dir=None, auto=None, warn=True, require_today=False):
-    """The panel for a dashboard with no table of its own: the k highest-ECI
-    models of `snapshot` ((date, path); the newest in `snapshot_dir` by
-    default), best first. Raises PanelError when one of them cannot be run,
-    unless `snapshot` is given (a past run's panel, re-derived).
-    -> (members, provenance). A member is its row
-    plus `pi_model`, `reasoning`, and the index's `eci`, `rank` and
-    `organization`; `provenance` is what a run stamps on its rows (which
-    snapshot chose the panel, how old it was, the warnings)."""
+def panel(k=PANEL_K, snapshot=None, snapshot_dir=None, auto=None, warn=True, require_today=False,
+          *, rule=DEFAULT_RULE, half_life=ECI_WEIGHT_HALF_LIFE, require_keys=None,
+          held=None, env=None, alert_deployment=None):
+    """The default panel (Rule B: top k by Epoch ECI, <=1 model per lab,
+    ECI-weighted with half-life H=5).
+
+    Raises MissingKeyError when `require_keys` is True (default whenever
+    `require_today=True` on a live run) and any model in the ECI-selected
+    roster lacks its required direct lab API key; never silently drops a model
+    and never recommends OpenRouter.
+    -> (members, provenance). Each member carries `pi_model`, `reasoning`,
+    `eci`, `rank`, `organization`, `lab`, and `weight`; `provenance` records
+    the rule, weighting parameters, snapshot, member weights, warnings, and
+    any `missing_keys`.
+    """
     day, path = snapshot or eci.latest(snapshot_dir)
     if require_today:
         today = datetime.now(timezone.utc).date()
@@ -258,37 +522,120 @@ def panel(k=PANEL_K, snapshot=None, snapshot_dir=None, auto=None, warn=True, req
                              "Refresh the snapshot and automatic model rows before running.")
     stale = None if snapshot else eci.stale_message(snapshot_dir=snapshot_dir)
     ranked, table = eci.ranked(path), models(auto, snapshot_dir)
-    chosen, warnings = select(ranked, table, k, Path(path).name, stale)
+    chosen, warnings = select(ranked, table, k, Path(path).name, stale, rule=rule)
+    key_check = validate_ensemble_keys(
+        ranked, table, k, Path(path).name, rule=rule, half_life=half_life,
+        held=held, env=env,
+    )
+    enforce_keys = bool(require_today) if require_keys is None else bool(require_keys)
     if not snapshot:
-        warnings = warnings + require(ranked, table, k, Path(path).name)
+        if enforce_keys:
+            if key_check["missing_keys"]:
+                if alert_deployment:
+                    notify_missing_keys(alert_deployment, key_check["missing_keys"], Path(path).name)
+                raise MissingKeyError(
+                    format_missing_keys(key_check["missing_keys"], Path(path).name),
+                    key_check["missing_keys"],
+                    key_check,
+                )
+            if rule == RULE_LAB:
+                problems = [w for w in warnings if "panel is short" in w] + [
+                    item["message"] for item in key_check["unrunnable_with_key"]
+                ]
+                if problems:
+                    raise PanelError("the ensemble cannot be seated, and no other model stands in: "
+                                     + "; ".join(problems))
+            else:
+                warnings = warnings + require(ranked, table, k, Path(path).name, held=held, rule=rule)
+        else:
+            for item in key_check["missing_keys"]:
+                warnings.append(f"missing API key: {item['message']}")
+            if rule == RULE_FAMILY:
+                warnings = warnings + require(ranked, table, k, Path(path).name, held=held, rule=rule)
+            else:
+                for item in key_check["unrunnable_with_key"]:
+                    warnings.append(f"unrunnable model with key held: {item['message']}")
     if warn:
         for w in warnings:
             print(f"WARN: {w}", file=sys.stderr)
+    weights = (eci_weights([r["eci"] for _, r in chosen], half_life=half_life)
+               if rule == RULE_LAB else ([1.0 / len(chosen)] * len(chosen) if chosen else []))
     members = [{**m, "pi_model": pi_model(m["model"]), "reasoning": reasoning_for(m["model"]),
-                "eci": r["eci"], "rank": r["rank"], "organization": r.get("organization")}
-               for m, r in chosen]
-    provenance = {"set": PANEL_SET, "k": k, "snapshot": day.isoformat(),
-                  "age_days": eci.age_days(snapshot_dir=snapshot_dir) if not snapshot else None,
-                  "members": [{"label": m["label"], "eci": m["eci"], "rank": m["rank"]} for m in members],
-                  "warnings": warnings}
+                "eci": r["eci"], "rank": r["rank"], "organization": r.get("organization"),
+                "lab": _record_lab(r, m), "weight": w}
+               for (m, r), w in zip(chosen, weights)]
+    provenance = {
+        "set": PANEL_SET_RULE_B if rule == RULE_LAB else PANEL_SET,
+        "rule": rule,
+        "k": k,
+        "snapshot": day.isoformat(),
+        "age_days": eci.age_days(snapshot_dir=snapshot_dir) if not snapshot else None,
+        "members": [{"label": m["label"], "model": m["model"], "epoch_name": m["epoch_name"],
+                     "lab": m["lab"], "eci": m["eci"], "rank": m["rank"],
+                     "weight": round(m["weight"], 6)} for m in members],
+        "warnings": warnings,
+        "missing_keys": key_check["missing_keys"],
+    }
+    if rule == RULE_LAB:
+        provenance["weighting"] = {"method": "eci_gap_exp", "half_life": half_life}
     return members, provenance
 
 
 def main(argv=None):
-    args = list(sys.argv[1:] if argv is None else argv)
-    snapshot_dir = None
-    if "--dir" in args:
-        i = args.index("--dir")
-        snapshot_dir = args[i + 1]
-        del args[i:i + 2]
-    k = int(args[0]) if args else PANEL_K
+    ap = argparse.ArgumentParser(prog="python -m fri_forecaster.panel",
+                                 description="Resolve the ECI model panel (Rule B by default) or validate API keys.")
+    ap.add_argument("--dir", dest="snapshot_dir", help="ECI snapshot directory")
+    ap.add_argument("--rule", choices=(RULE_LAB, RULE_FAMILY), default=DEFAULT_RULE,
+                    help="selection rule (default: one_per_lab / Rule B)")
+    ap.add_argument("--half-life", type=float, default=ECI_WEIGHT_HALF_LIFE,
+                    help="ECI-gap weight half-life H (default: 5.0)")
+    ap.add_argument("--check-keys", action="store_true",
+                    help="validate API keys for the ECI-selected ensemble, print JSON, and exit 1 if any key is missing")
+    ap.add_argument("--json", action="store_true", help="print full members and provenance as JSON")
+    ap.add_argument("--allow-missing-keys", action="store_true",
+                    help="do not fail when a selected model lacks an API key (still warns)")
+    ap.add_argument("--no-require-today", action="store_true",
+                    help="allow a snapshot older than today UTC")
+    ap.add_argument("--alert-deployment", help="send a fri_forecaster.alert page under this deployment if keys are missing")
+    ap.add_argument("k", nargs="?", type=int, default=PANEL_K, help="panel size (default: 4)")
+    args = ap.parse_args(argv)
+
+    if args.check_keys:
+        try:
+            day, path = eci.latest(args.snapshot_dir)
+            if not args.no_require_today:
+                today = datetime.now(timezone.utc).date()
+                if day != today:
+                    raise PanelError(f"New forecasts require the {today} UTC ECI snapshot; found {path.name}.")
+            ranked, table = eci.ranked(path), models(snapshot_dir=args.snapshot_dir)
+            check = validate_ensemble_keys(ranked, table, args.k, path.name,
+                                           rule=args.rule, half_life=args.half_life)
+        except (FileNotFoundError, PanelError) as e:
+            print(f"FATAL: {e}", file=sys.stderr)
+            return 1
+        if check["missing_keys"] and args.alert_deployment:
+            notify_missing_keys(args.alert_deployment, check["missing_keys"], path.name)
+        print(json.dumps(check, indent=2))
+        return 0 if check["ok"] else 1
+
     try:
-        members, _ = panel(k, snapshot_dir=snapshot_dir, require_today=True)
+        members, provenance = panel(
+            args.k,
+            snapshot_dir=args.snapshot_dir,
+            require_today=not args.no_require_today,
+            rule=args.rule,
+            half_life=args.half_life,
+            require_keys=not args.allow_missing_keys,
+            alert_deployment=args.alert_deployment,
+        )
     except (FileNotFoundError, PanelError) as e:
         print(f"FATAL: {e}", file=sys.stderr)
         return 1
+    if args.json:
+        print(json.dumps({"members": members, "provenance": provenance}, indent=2))
+        return 0
     for m in members:
-        print(m["epoch_name"], m["pi_model"], m["organization"] or "", sep="\t")
+        print(m["epoch_name"], m["pi_model"], m["organization"] or m["lab"] or "", sep="\t")
     return 0
 
 

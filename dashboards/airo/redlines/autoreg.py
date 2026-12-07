@@ -85,6 +85,9 @@ PROVIDERS = [
     ("xai", {"key": "XAI_API_KEY", "route": "xai/{id}",
              "url": "https://api.x.ai/v1/models",
              "headers": lambda k: {"Authorization": f"Bearer {k}"}}),
+    ("meta", {"key": "META_API_KEY", "route": "meta/{id}",
+              "url": "https://api.meta.ai/v1/models",
+              "headers": lambda k: {"Authorization": f"Bearer {k}"}}),
 ]
 
 # Spares for automatic rows, each inside the light surface's lightness band,
@@ -114,16 +117,31 @@ def norm(s):
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
+def _near_match(name_norm, api_id):
+    nid = norm(api_id)
+    if not nid.startswith(name_norm):
+        return False
+    rest = nid[len(name_norm):]
+    if _SUFFIX.fullmatch(rest):
+        return True
+    # Initial 1.0 release (e.g. "Muse Wonder" -> "muse-wonder-1.0") when Epoch's
+    # display name carries no version number of its own.
+    return (not any(ch.isdigit() for ch in name_norm)
+            and bool(re.search(r"-1\.0(?:-(?:preview|latest|\d{4,8}))*$", api_id.lower()))
+            and rest.startswith("10")
+            and bool(_SUFFIX.fullmatch(rest[2:])))
+
+
 def match_id(name, ids):
     """The one API id in `ids` that spells Epoch's `name`, or None. Exact
     (letters and digits) first; else ids that add only a date, "preview" or
-    "latest", shortest first. Two equally good candidates are no match."""
+    "latest" (or an initial `-1.0` version when `name` has no digits), shortest
+    first. Two equally good candidates are no match."""
     n = norm(name)
     exact = [i for i in ids if norm(i) == n]
     if exact:
         return exact[0] if len(exact) == 1 else None
-    near = sorted((i for i in ids if norm(i).startswith(n) and _SUFFIX.fullmatch(norm(i)[len(n):])),
-                  key=lambda i: (len(i), i))
+    near = sorted((i for i in ids if _near_match(n, i)), key=lambda i: (len(i), i))
     if not near or (len(near) > 1 and len(near[0]) == len(near[1])):
         return None
     return near[0]
@@ -356,8 +374,8 @@ def check(*, dry_run=False, k=None, today=None, fetch=None, held=None, lister=li
                                  path=record, today=today)
         ranked = _eci.ranked(snapshot)
     rows = [*registry.MODELS, *added]
-    chosen, _ = panel.select(ranked, rows, k, snapshot.name)
-    problems, left_out = panel.unseated(ranked, rows, k, snapshot.name, held)
+    chosen, _ = panel.select(ranked, rows, k, snapshot.name, rule=panel.RULE_FAMILY)
+    problems, left_out = panel.unseated(ranked, rows, k, snapshot.name, held, rule=panel.RULE_FAMILY)
 
     def named(notes, words):
         """The models the rule's sentences are about, best first."""

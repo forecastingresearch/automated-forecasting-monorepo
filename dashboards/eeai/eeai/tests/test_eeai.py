@@ -396,6 +396,80 @@ class TestRunAndBuild(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 run.main(args)
 
+    def test_rule_b_eci_weighted_mean_for_questions_and_part1(self):
+        # Three distinct labs with ECI gaps 0, 5, 10 -> exact H=5 weights 4/7, 2/7, 1/7.
+        ecis = [170.0, 165.0, 160.0]
+        ws = panel.eci_weights(ecis, half_life=5.0)
+        prov = {
+            "set": panel.PANEL_SET_RULE_B,
+            "rule": panel.RULE_LAB,
+            "k": 3,
+            "snapshot": TODAY.isoformat(),
+            "weighting": {"method": "eci_gap_exp", "half_life": 5.0},
+            "members": [{"label": m["label"], "model": m["model"], "eci": e, "weight": w}
+                        for m, e, w in zip(MEMBERS, ecis, ws)],
+        }
+        base_cells, base_final = synthetic.answer(self.survey, self.history, TODAY, "m")
+        shifts = {"anthropic/m-a": (5.0, {"slow": 60, "moderate": 30, "rapid": 10}, 5.0),
+                  "openai/m-b": (2.0, {"slow": 20, "moderate": 50, "rapid": 30}, 12.0),
+                  "openai/m-c": (0.0, {"slow": 10, "moderate": 20, "rapid": 70}, 26.0)}
+
+        def scripted(**kw):
+            gdp_p50, sp, robot = shifts[kw["model"]]
+            cells = copy.deepcopy(base_cells)
+            cells["gdp"]["forecasts"]["2030"]["unconditional"] = {
+                "p10": gdp_p50 - 1.0, "p50": gdp_p50, "p90": gdp_p50 + 1.0,
+            }
+            ans = copy.deepcopy(base_final)
+            ans["scenario_probabilities"] = sp
+            ans["household_robot"] = robot
+            return {"rc": 0, "cells": cells, "answer": ans, "usage": {"cost_usd": 0.1}, "evidence": []}
+
+        rows = []
+        for m in MEMBERS:
+            rows += run.ask(m, self.survey, self.history, TODAY, f"{TODAY}T0000Z", panel=prov,
+                            harness_run=scripted, synthetic=True)
+        blob = build.build(self.survey, self.history, [(f"{TODAY}T0000Z", rows)])
+        gdp = blob["questions"][0]
+        expected_gdp = round((5.0 * 4 + 2.0 * 2 + 0.0 * 1) / 7, 4)
+        self.assertAlmostEqual(gdp["ensemble"]["2030"]["unconditional"]["p50"], expected_gdp, places=4)
+        self.assertNotAlmostEqual(expected_gdp, 2.0)  # median would be 2.0
+        expected_robot = round((5.0 * 4 + 12.0 * 2 + 26.0 * 1) / 7, 4)
+        self.assertAlmostEqual(blob["part1"]["household_robot"]["ensemble"], expected_robot, places=4)
+        sp_ens = blob["part1"]["scenario_probabilities"]["ensemble"]
+        self.assertAlmostEqual(sp_ens["slow"], round((60 * 4 + 20 * 2 + 10 * 1) / 7, 2), places=2)
+        self.assertAlmostEqual(sum(sp_ens.values()), 100.0, places=1)
+
+    def test_select_members_enforces_keys_and_alerts_on_live_run(self):
+        seen = {}
+
+        def fake_panel(**kw):
+            seen.update(kw)
+            return MEMBERS, {"snapshot": TODAY.isoformat()}
+
+        with patch("fri_forecaster.panel.panel", fake_panel):
+            run.select_members(SimpleNamespace(synthetic=False, smoke=False, models=None))
+        self.assertTrue(seen["require_today"])
+        self.assertTrue(seen["require_keys"])
+        self.assertEqual(seen["alert_deployment"], "eeai")
+
+    def test_part1_weighted_guards_none_probability_fields(self):
+        prov = {
+            "set": panel.PANEL_SET_RULE_B,
+            "rule": panel.RULE_LAB,
+            "weighting": {"method": "eci_gap_exp", "half_life": 5.0},
+            "members": [{"label": "Model A", "eci": 170.0}, {"label": "Model B", "eci": 165.0}],
+        }
+        calls = [
+            ("Model A", {"part1": {"scenario_probabilities": {"slow": None, "moderate": 60, "rapid": 40}}}),
+            ("Model B", {"part1": {"scenario_probabilities": {"slow": None, "moderate": 30, "rapid": 70}}}),
+        ]
+        out = build._part1(self.survey, calls, panel_meta=prov)
+        sp = out["scenario_probabilities"]["ensemble"]
+        self.assertIsNone(sp["slow"])
+        self.assertAlmostEqual(sp["moderate"], 50.0, places=2)
+        self.assertAlmostEqual(sp["rapid"], 50.0, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

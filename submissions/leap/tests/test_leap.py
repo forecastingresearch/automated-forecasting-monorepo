@@ -140,3 +140,22 @@ def test_resolved_wave_makes_no_calls(tmp_path):
     path = tmp_path / "questions.json"
     path.write_text(json.dumps({**QUESTIONS, "questions": [dict(q, status="resolved") for q in QUESTIONS["questions"]]}))
     assert run.main(SimpleNamespace(questions=path), harness_run=lambda **kw: pytest.fail("unexpected call")) == 0
+
+
+def test_leap_pool_uses_rule_b_h5_eci_weights_when_panel_provenance_is_rule_b(monkeypatch, tmp_path):
+    from fri_forecaster import panel as forecaster_panel
+    ws = forecaster_panel.eci_weights([170.0, 165.0], half_life=5.0)  # exact 2/3, 1/3
+    prov = {
+        "set": forecaster_panel.PANEL_SET_RULE_B,
+        "rule": forecaster_panel.RULE_LAB,
+        "weighting": {"method": "eci_gap_exp", "half_life": 5.0},
+        "members": [{"label": "Model A", "eci": 170.0, "weight": ws[0]},
+                    {"label": "Model B", "eci": 165.0, "weight": ws[1]}],
+    }
+    rows = rows_for({"anthropic/m-a": answers(), "openai/m-b": answers(shift=6)}, monkeypatch, tmp_path)
+    for r in rows:
+        r["panel"] = prov
+    built, short = build.submission(QUESTIONS, rows, organization="FRI", model="system-v1", model_organization="FRI")
+    assert not short
+    # Model A has p10=10, Model B has p10=16; with weights 2/3 and 1/3, weighted mean = 12.0 (equal mean would be 13.0).
+    assert built["forecasts"][0]["p10"] == 12.0
