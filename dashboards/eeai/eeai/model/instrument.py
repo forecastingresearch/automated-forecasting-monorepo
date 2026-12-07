@@ -217,8 +217,9 @@ def build_prompt(spec, call, record, today, only=None):
             "output limit is cut off and nothing in it is received, so keep each call well within these sizes. "
             "Each component comes with every year and scenario it asks for; a later cell for a component replaces "
             "the earlier one. submit_cells replies with how many have been received and what is still missing. "
-            "Once a call is accepted its cells are saved, and they are removed from this conversation to make "
-            "room (the call's result says so): you do not need to send them again. "
+            "Once a call is accepted its cells are saved, and in this conversation they are cut down to their "
+            "ids and rationales to make room (the call's result says so): you do not need to send them again, "
+            "but every call must carry whole cells. "
             "Deliver block by block in the order above. "
             "When nothing is missing, call submit_forecast ONCE"
             + (", with the scenario probabilities" if call["probabilities"] else "")

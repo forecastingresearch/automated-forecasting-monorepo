@@ -14,8 +14,8 @@ probabilities, the rationales, the prompts, the research evidence, the cost.
 A call that delivers less than COMPLETE of what it asked is asked again for
 the missing components only, so a call that stops partway does not pay twice.
 The call runs with the harness's flat_context (FLAT_CONTEXT): delivered cells
-leave the conversation once saved, and compaction is the harness's own ledger,
-which carries the rationales. A call the harness stops because it cannot go on
+are cut down to their ids and rationales once saved, and compaction is the
+harness's own ledger, which carries the rationales. A call the harness stops because it cannot go on
 (a full context, reply after reply failing) says so: `fatal` in its usage.
 The call gets the model's own turn and time limits (config.MODEL_MAX_TURNS,
 MODEL_TIMEOUT); everything else is the Baseline condition, as in the survey.
@@ -38,8 +38,8 @@ from . import spec as M
 COMPLETE = 0.9
 # One call delivers more than a context holds (pi_tools.ts, flat_context); the
 # rationales are what the model has written down of its reasoning, so they are
-# what a compaction keeps.
-FLAT_CONTEXT = {"carry": ["rationale"]}
+# what a compaction keeps: all 211 of them, at about 1,100 characters each.
+FLAT_CONTEXT = {"carry": ["rationale"], "carry_chars": 240000}
 
 
 def _blocked(env):

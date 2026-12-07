@@ -105,7 +105,7 @@ class TestInstrument(unittest.TestCase):
                        f"about {I.SETS_PER_CALL} sets of quantiles, which is {I.SETS_PER_CALL // per_cell} components "
                        f"that have {per_cell} sets each",
                        "is refused whole", "is cut off and nothing in it is received",
-                       "removed from this conversation", "When nothing is missing, call submit_forecast ONCE"):
+                       "cut down to their ids and rationales", "every call must carry whole cells","When nothing is missing, call submit_forecast ONCE"):
             self.assertIn(needle, prompt)
         for gone in ("as many calls as you like", "any cells not yet delivered"):
             self.assertNotIn(gone, prompt + submit_cells["description"] + submit_forecast["description"])
@@ -185,7 +185,7 @@ class TestRun(unittest.TestCase):
             seen.update(kw)
             return full(**kw)
         self._rows(MEMBERS[0], spy)
-        self.assertEqual(seen["flat_context"], {"carry": ["rationale"]})
+        self.assertEqual(seen["flat_context"], {"carry": ["rationale"], "carry_chars": 240000})
         self.assertEqual(seen["tool_parameters"]["submit_cells"]["properties"]["forecasts"]["maxItems"],
                          I.MAX_CELLS_PER_CALL)
         # the harness accepts the option (an unknown loop option is a TypeError there)
