@@ -217,6 +217,213 @@ class ToolCliTest(unittest.TestCase):
                          {"error": "page read failed: 404"})
         self.assertEqual(waits, [])
 
+    def test_call_extra_module_with_relative_imports_and_signatures(self):
+        import subprocess
+        from fri_forecaster import tool_cli
+        with tempfile.TemporaryDirectory() as d:
+            pkg = os.path.join(d, "demo_extra_pkg")
+            os.makedirs(pkg)
+            open(os.path.join(pkg, "__init__.py"), "w").write("")
+            open(os.path.join(pkg, "helper.py"), "w").write("FACTOR = 3\n")
+            open(os.path.join(pkg, "handlers.py"), "w").write(textwrap.dedent("""\
+                from . import helper
+
+                def with_workdir(params, *, workdir, bias=0):
+                    print("stray stdout should go to stderr")
+                    return {"val": params["x"] * helper.FACTOR + bias, "workdir": workdir}
+
+                def params_only(params):
+                    return {"doubled": params["x"] * 2}
+
+                def kw_only(*, params, workdir):
+                    return {"k": params["k"], "w": workdir}
+
+                def var_kw(**kw):
+                    return {"keys": sorted(kw)}
+
+                def broken(params):
+                    raise RuntimeError("boom!")
+
+                def nan_result(params):
+                    return {"x": float("nan")}
+            """))
+            sys.path.insert(0, d)
+            try:
+                res = tool_cli.call_extra(
+                    {"module": "demo_extra_pkg.handlers", "function": "with_workdir", "kwargs": {"bias": 1}},
+                    {"x": 4}, "/tmp/wd",
+                )
+                self.assertEqual(res, {"ok": True, "result": {"val": 13, "workdir": "/tmp/wd"}})
+                self.assertEqual(
+                    tool_cli.call_extra({"module": "demo_extra_pkg.handlers", "function": "params_only"}, {"x": 5}, "/tmp/wd"),
+                    {"ok": True, "result": {"doubled": 10}},
+                )
+                self.assertEqual(
+                    tool_cli.call_extra({"module": "demo_extra_pkg.handlers", "function": "kw_only"}, {"k": "a"}, "/tmp/wd"),
+                    {"ok": True, "result": {"k": "a", "w": "/tmp/wd"}},
+                )
+                self.assertEqual(
+                    tool_cli.call_extra({"module": "demo_extra_pkg.handlers", "function": "var_kw", "kwargs": {"c": 1}}, {"k": "a"}, "/tmp/wd"),
+                    {"ok": True, "result": {"keys": ["c", "params", "workdir"]}},
+                )
+                err = tool_cli.call_extra({"module": "demo_extra_pkg.handlers", "function": "broken"}, {}, "/tmp/wd")
+                self.assertFalse(err["ok"])
+                self.assertIn("RuntimeError: boom!", err["error"])
+                nan_err = tool_cli.call_extra({"module": "demo_extra_pkg.handlers", "function": "nan_result"}, {}, "/tmp/wd")
+                self.assertFalse(nan_err["ok"])
+                self.assertIn("ValueError", nan_err["error"])
+            finally:
+                sys.path.remove(d)
+                for m in [k for k in sys.modules if k == "demo_extra_pkg" or k.startswith("demo_extra_pkg.")]:
+                    sys.modules.pop(m, None)
+
+            # End-to-end CLI invocation via stdin, including stdout redirection and malformed stdin
+            env = dict(os.environ, PYTHONPATH=d + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else ""))
+            proc = subprocess.run(
+                [sys.executable, harness.TOOL_CLI, "call"],
+                input=json.dumps({
+                    "handler": {"module": "demo_extra_pkg.handlers", "function": "with_workdir", "kwargs": {"bias": 2}},
+                    "params": {"x": 7},
+                    "workdir": "/tmp/wd",
+                }),
+                text=True, capture_output=True, env=env, check=True,
+            )
+            self.assertEqual(json.loads(proc.stdout), {"ok": True, "result": {"val": 23, "workdir": "/tmp/wd"}})
+            self.assertIn("stray stdout should go to stderr", proc.stderr)
+            bad = subprocess.run(
+                [sys.executable, harness.TOOL_CLI, "call"],
+                input="{not json", text=True, capture_output=True, env=env, check=True,
+            )
+            bad_out = json.loads(bad.stdout)
+            self.assertFalse(bad_out["ok"])
+            self.assertIn("JSONDecodeError", bad_out["error"])
+
+    def test_call_extra_file_and_load_cells(self):
+        from fri_forecaster import tool_cli
+        with tempfile.TemporaryDirectory() as d:
+            harness.write_spec(d, cell_schema=SCHEMA, key_fields=["k"], allowed_keys=["a", "b"],
+                               tool_descriptions=DESC)
+            # Before pieces.jsonl exists
+            self.assertEqual(tool_cli.load_cells(d), {})
+            with open(os.path.join(d, "pieces.jsonl"), "w") as f:
+                f.write(json.dumps({"forecasts": [{"k": "a", "probability": 0.2}, {"k": "bogus", "probability": 0.9}]}) + "\n")
+                f.write(json.dumps({"forecasts": [{"k": "a", "probability": 0.4}]}) + "\n")
+            self.assertEqual(tool_cli.load_cells(d), {"a": {"k": "a", "probability": 0.4}})
+
+            tool_file = os.path.join(d, "my_tool.py")
+            open(tool_file, "w").write(textwrap.dedent("""\
+                from fri_forecaster.tool_cli import load_cells
+
+                def inspect_cells(params, *, workdir):
+                    cells = load_cells(workdir)
+                    return {"keys": sorted(cells), "p": {k: c["probability"] for k, c in cells.items()},
+                            "tag": params.get("tag")}
+            """))
+            res = tool_cli.call_extra({"file": tool_file, "function": "inspect_cells"}, {"tag": "t1"}, d)
+            self.assertEqual(res, {"ok": True, "result": {"keys": ["a"], "p": {"a": 0.4}, "tag": "t1"}})
+
+
+class ExtraToolsValidationTest(unittest.TestCase):
+    def _valid(self, **overrides):
+        base = {
+            "name": "check_model",
+            "description": "Check composed forecast",
+            "parameters": {"type": "object", "properties": {"horizon": {"type": "string"}}, "required": ["horizon"]},
+            "handler": {"module": "eeai.model.tools", "function": "check_composed", "kwargs": {"n": 10}},
+        }
+        base.update(overrides)
+        return base
+
+    def test_empty_or_none_omitted_from_spec(self):
+        with tempfile.TemporaryDirectory() as d:
+            spec_none = harness.write_spec(d, cell_schema=SCHEMA, key_fields=["k"], allowed_keys=["a"],
+                                           tool_descriptions=DESC, extra_tools=None)
+            self.assertNotIn("extra_tools", spec_none)
+            spec_empty = harness.write_spec(d, cell_schema=SCHEMA, key_fields=["k"], allowed_keys=["a"],
+                                            tool_descriptions=DESC, extra_tools=[])
+            self.assertNotIn("extra_tools", spec_empty)
+
+    def test_normalizes_module_and_file_entries(self):
+        with tempfile.TemporaryDirectory() as d:
+            rel_file = os.path.join("some", "tool.py")
+            spec = harness.write_spec(
+                d, cell_schema=SCHEMA, key_fields=["k"], allowed_keys=["a"], tool_descriptions=DESC,
+                extra_tools=[
+                    self._valid(prune_result=True, timeout_seconds=30),
+                    {
+                        "name": "file_tool",
+                        "description": "From file",
+                        "parameters": {"type": "object"},
+                        "handler": {"file": rel_file, "function": "run_it"},
+                    },
+                ],
+            )
+            et = spec["extra_tools"]
+            self.assertEqual(len(et), 2)
+            self.assertEqual(et[0]["prune_result"], True)
+            self.assertEqual(et[0]["timeout_seconds"], 30.0)
+            self.assertEqual(et[0]["handler"], {"module": "eeai.model.tools", "function": "check_composed", "kwargs": {"n": 10}})
+            self.assertEqual(et[1]["prune_result"], False)
+            self.assertEqual(et[1]["timeout_seconds"], 60.0)
+            self.assertEqual(et[1]["handler"], {"file": os.path.abspath(rel_file), "function": "run_it"})
+
+    def test_rejects_invalid_configs_fail_fast(self):
+        bad_cases = [
+            ("not a list", "oops"),
+            ("entry not dict", ["x"]),
+            ("unknown key", [self._valid(prune_results=True)]),
+            ("bad name", [self._valid(name="1bad")]),
+            ("bad name space", [self._valid(name="bad name")]),
+            ("reserved submit_cells", [self._valid(name="submit_cells")]),
+            ("reserved submit_forecast", [self._valid(name="submit_forecast")]),
+            ("reserved get_cells", [self._valid(name="get_cells")]),
+            ("reserved web_search", [self._valid(name="web_search")]),
+            ("reserved read_page", [self._valid(name="read_page")]),
+            ("duplicate name", [self._valid(name="dup"), self._valid(name="dup")]),
+            ("empty desc", [self._valid(description="   ")]),
+            ("non-object schema", [self._valid(parameters={"type": "string"})]),
+            ("missing schema type", [self._valid(parameters={"properties": {}})]),
+            ("bad properties", [self._valid(parameters={"type": "object", "properties": []})]),
+            ("bad required", [self._valid(parameters={"type": "object", "required": [1]})]),
+            ("non-json schema", [self._valid(parameters={"type": "object", "x": float("nan")})]),
+            ("handler not dict", [self._valid(handler="bad")]),
+            ("handler unknown key", [self._valid(handler={"module": "m", "function": "f", "extra": 1})]),
+            ("handler neither module nor file", [self._valid(handler={"function": "f"})]),
+            ("handler both module and file", [self._valid(handler={"module": "m", "file": "/a.py", "function": "f"})]),
+            ("handler bad module path", [self._valid(handler={"module": "a/b.py", "function": "f"})]),
+            ("handler empty file", [self._valid(handler={"file": "  ", "function": "f"})]),
+            ("handler bad function", [self._valid(handler={"module": "m", "function": "not-an-id"})]),
+            ("handler non-dict kwargs", [self._valid(handler={"module": "m", "function": "f", "kwargs": [1]})]),
+            ("handler reserved kwarg workdir", [self._valid(handler={"module": "m", "function": "f", "kwargs": {"workdir": "/x"}})]),
+            ("handler reserved kwarg params", [self._valid(handler={"module": "m", "function": "f", "kwargs": {"params": {}}})]),
+            ("handler non-json kwargs", [self._valid(handler={"module": "m", "function": "f", "kwargs": {"x": object()}})]),
+            ("non-bool prune_result", [self._valid(prune_result=1)]),
+            ("zero timeout", [self._valid(timeout_seconds=0)]),
+            ("negative timeout", [self._valid(timeout_seconds=-5)]),
+            ("bool timeout", [self._valid(timeout_seconds=True)]),
+            ("inf timeout", [self._valid(timeout_seconds=float("inf"))]),
+        ]
+        for label, bad in bad_cases:
+            with self.subTest(label=label):
+                with self.assertRaises(ValueError):
+                    harness.validate_extra_tools(bad)
+
+        # Debrief tool name collision
+        with self.assertRaises(ValueError):
+            harness.validate_extra_tools(
+                [self._valid(name="submit_debrief")],
+                debrief={"tool": {"name": "submit_debrief", "description": "d", "parameters": {"type": "object"}}},
+            )
+
+        # harness.run fails fast before creating workdir
+        with tempfile.TemporaryDirectory() as d:
+            wd = os.path.join(d, "never_created")
+            with self.assertRaises(ValueError):
+                harness.run(model="m/x", system="S", prompt="P", workdir=wd, cell_schema=SCHEMA,
+                            key_fields=["k"], allowed_keys=["a"], tool_descriptions=DESC,
+                            extra_tools=[self._valid(name="submit_cells")], pi=fake_pi(d))
+            self.assertFalse(os.path.exists(wd))
+
 
 if __name__ == "__main__":
     unittest.main()

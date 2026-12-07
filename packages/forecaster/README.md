@@ -65,6 +65,7 @@ runner turns them on to match its own instrument. `harness.run(..., **options)`:
 | `debrief={...}` | after the answer, one more turn for a structured debrief, validated, with retries, saved to `debrief.json` |
 | `flat_context=True` or `{carry, carry_chars, compact_at, keep_last, readback}` | for a call that delivers more than a context holds: keeps the latest `keep_last` (default `1`) accepted `submit_cells` delivery whole and cuts older calls down to each cell's key fields, `carry` fields, required fields, and an explicit `_omitted_by_harness` marker; returns per-cell delivery receipts (`new`/`updated`/`unchanged`), detects pure resends and stalled overwrites toward the 3-strike ledger reset, and offers a `get_cells` readback tool (unless `readback=False`) with 1-turn-delayed result pruning. Compaction is the harness's own, with no model call: the prompt again, a ledger of what is received and missing, and the `carry` fields of the received cells. More under [Long deliveries](#long-deliveries-flat_context) |
 | `tool_parameters={...}` | replace a tool's parameter schema, e.g. to require a `cause` on `web_search`, or to bound a `submit_cells` call with `maxItems` (a refused call is answered with the reasons, without pi's echo of its arguments) |
+| `extra_tools=[...]` | declarative dashboard-defined tools executed asynchronously via `tool_cli.py call` (with `module` or `file` handler, optional `prune_result` under `flat_context`, and `timeout_seconds`). Active during normal forecast turns only; never count toward `min_research`/`coverage` or pollute `evidence`. More under [Custom tools](#custom-tools-extra_tools) |
 
 Whatever the options, a context pi cannot compact is compacted by the harness:
 pi's own summary call is tried first, and when it fails (it shares a 13k
@@ -153,6 +154,68 @@ result's `delivery` also has `empty_calls`, `empty_call_resets`, `resend_calls`,
 refused replies that ended a run of pi's, each answered by a reset or a nudge)
 and `refusal_resets` once any of them is counted (`flat.json`), and `fatal.json`
 has `refusals` and `last_refused`.
+
+### Custom tools (`extra_tools`)
+
+Dashboards can declare additional Python tools on `harness.run(..., extra_tools=...)`
+or `baseline.run(..., extra_tools=...)` without running a sidecar server:
+
+```python
+extra_tools = [{
+    "name": "check_composed_forecast",
+    "description": "Compose delivered components and inspect implied aggregates.",
+    "parameters": {
+        "type": "object",
+        "properties": {"horizon": {"type": "string"}},
+        "required": ["horizon"],
+    },
+    "handler": {
+        "module": "eeai.model.tools",   # imported via importlib.import_module (relative imports work)
+        # or "file": "/abs/path/to/tools.py"  # loaded via spec_from_file_location
+        "function": "check_composed",
+        "kwargs": {"spec_path": "..."},  # optional JSON-serializable static config
+    },
+    "prune_result": True,    # optional (default False): 1-turn-delayed pruning under flat_context
+    "timeout_seconds": 60,   # optional positive number (default 60)
+}]
+```
+
+- **Startup validation.** `harness.validate_extra_tools` fails fast with `ValueError`
+  on invalid schemas (`parameters` must be a JSON-serializable object schema with
+  `type: "object"`), duplicate or reserved tool names (`web_search`, `read_page`,
+  `submit_cells`, `submit_forecast`, `get_cells`, active `research_tools`, or the
+  `debrief` tool), malformed `handler` configs (must specify exactly one of `module`
+  or `file`, a valid identifier `function`, and JSON-serializable `kwargs` without
+  reserved `params`/`workdir` keys), or invalid `prune_result`/`timeout_seconds`.
+  Omitting `extra_tools` (or passing `[]`) leaves `spec.json` and tool registration
+  unchanged.
+- **Handler signature and `load_cells(workdir)`.** `pi_tools.ts` invokes each tool
+  asynchronously via `tool_cli.py call` (`execFile` with `timeout` and `AbortSignal`),
+  passing `{handler, params, workdir}` on stdin. The canonical handler signature is:
+  ```python
+  from fri_forecaster.tool_cli import load_cells
+
+  def check_composed(params, *, workdir, spec_path):
+      cells = load_cells(workdir)  # {key: cell} from pieces.jsonl + final.json
+      ...
+      return {"composed": ...}     # any strict JSON-serializable value (no NaN/Infinity)
+  ```
+  `tool_cli.py` inspects the callable's signature, so handlers that do not need the
+  attempt directory may omit `workdir` (e.g. `def calc(params): ...`), and keyword-only
+  `def fn(*, params, workdir, **kwargs):` is also supported. Any `print()` to stdout
+  during import or execution is redirected to stderr so stdout stays clean JSON.
+  `fri_forecaster.tool_cli.load_cells(workdir)` wraps `harness.collect` with
+  `spec.json`'s `key_fields` and `allowed_keys`, so handlers can read freshly submitted
+  cells on demand without piping large payloads over stdin.
+- **Errors, timeouts, and loop rules.** Python exceptions, non-zero exits, timeouts
+  (`timeout_seconds`, default `60`), aborts, and invalid JSON are caught and returned
+  to the model as `{"error": "..."}` with `isError: true`, so a buggy tool never crashes
+  a run. Custom tools are active during normal forecast turns only (dropped once forcing
+  starts at `max_turns - 1` and during `debrief`), never count toward `min_research` or
+  `coverage`, and never pollute `res["evidence"]` (which remains `RESEARCH_TOOLS`-only).
+  When `prune_result: true` is set under `flat_context`, the tool's `toolResult` stays
+  intact for the model's next turn and is pruned one turn later to a short placeholder
+  (reusing the same 1-turn-delayed pruning mechanism as `get_cells`).
 
 `usage["model_limits"]` is the model as pi resolved it (context window, output
 limit, reasoning). pi 0.99.2 knows the panel's models up to Fable 5.1, GPT-6.1

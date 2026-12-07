@@ -27,6 +27,9 @@ FAKE_TOOL_CLI = textwrap.dedent("""\
     if tool == "validate":
         from fri_forecaster.tool_cli import validate
         print(json.dumps(validate(**json.load(sys.stdin))))
+    elif tool == "call":
+        from fri_forecaster.tool_cli import main
+        main()
     else:
         print(json.dumps({{"results": [{{"url": "u", "title": "t"}}]}} if tool == "web_search"
                          else {{"error": "page read failed: 404"}}))
@@ -1314,6 +1317,231 @@ class LongDeliveryTest(PiCase):
         rb = json.loads(model2.tool_result(5))
         self.assertEqual(list(rb["cells"]), ["a"])
         self.assertEqual(rb["omitted_for_size"], ["b"])
+
+
+@NEEDS_PI
+class ExtraToolsTest(PiCase):
+    """Declarative extra_tools through the real pi 0.99.2 + tool_cli.py call."""
+
+    def _tool_end_events(self, trace_path, name):
+        out = []
+        for line in open(trace_path):
+            if not line.strip():
+                continue
+            ev = json.loads(line)
+            if ev.get("type") == "tool_execution_end" and ev.get("toolName") == name:
+                out.append(ev)
+        return out
+
+    def test_module_handler_with_relative_imports_and_load_cells(self):
+        """Module-import handler (supporting package-relative imports) reads freshly
+        submitted cells from workdir via tool_cli.load_cells, through the real tool_cli.py."""
+        harness.TOOL_CLI = self.real_cli
+        pkg_root = os.path.join(self.tmp.name, "pkgs")
+        pkg = os.path.join(pkg_root, "eeai_fake")
+        os.makedirs(pkg)
+        open(os.path.join(pkg, "__init__.py"), "w").write("")
+        open(os.path.join(pkg, "instrument.py"), "w").write("MULTIPLIER = 10\n")
+        open(os.path.join(pkg, "tools.py"), "w").write(textwrap.dedent("""\
+            from . import instrument
+            from fri_forecaster.tool_cli import load_cells
+
+            def check_composed(params, *, workdir, label="default"):
+                print("noisy print that must not break JSON")
+                cells = load_cells(workdir)
+                total = round(sum(c["probability"] * instrument.MULTIPLIER for c in cells.values()), 4)
+                return {"label": label, "horizon": params["horizon"], "keys": sorted(cells), "scaled_sum": total}
+        """))
+        extra = [{
+            "name": "check_composed",
+            "description": "Check composed forecast from delivered cells.",
+            "parameters": {
+                "type": "object",
+                "properties": {"horizon": {"type": "string"}},
+                "required": ["horizon"],
+            },
+            "handler": {
+                "module": "eeai_fake.tools",
+                "function": "check_composed",
+                "kwargs": {"label": "run-v2"},
+            },
+        }]
+        py_path = pkg_root + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")
+        res, model = self.run_pi([
+            ("check_composed", {"horizon": "2030"}),                                  # 1: before submit_cells -> empty
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.4}]}),        # 2: writes pieces.jsonl
+            ("check_composed", {"horizon": "2030"}),                                  # 3: sees cell "a"
+            ("submit_forecast", {"forecasts": [{"k": "b", "probability": 0.6}], "rationale": "r"}),
+            "done",
+        ], min_research=0, research_tools=(), tool_descriptions={"submit_cells": "c", "submit_forecast": "f"},
+            extra_tools=extra, env={"PYTHONPATH": py_path})
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        self.assertEqual(json.loads(model.tool_result(2)),
+                         {"label": "run-v2", "horizon": "2030", "keys": [], "scaled_sum": 0})
+        self.assertEqual(json.loads(model.tool_result(4)),
+                         {"label": "run-v2", "horizon": "2030", "keys": ["a"], "scaled_sum": 4.0})
+        self.assertEqual(res["evidence"], [])
+        self.assertEqual({k: c["probability"] for k, c in res["cells"].items()}, {"a": 0.4, "b": 0.6})
+        self.assertIsNone(res["fatal"])
+
+    def test_file_handler_errors_timeout_and_crash_return_is_error(self):
+        """File-path handler succeeds normally; exceptions, timeouts, and non-zero exits
+        return {error: ...} with isError=True without crashing the run."""
+        tool_file = os.path.join(self.tmp.name, "custom_handlers.py")
+        open(tool_file, "w").write(textwrap.dedent("""\
+            import sys, time
+
+            def ok_fn(params):
+                return {"doubled": params["x"] * 2}
+
+            def boom_fn(params):
+                raise ValueError("bad parameter value")
+
+            def slow_fn(params):
+                time.sleep(5)
+                return {"never": True}
+
+            def crash_fn(params):
+                sys.stderr.write("fatal exit\\n")
+                sys.exit(2)
+        """))
+        schema = {"type": "object", "properties": {"x": {"type": "number"}}}
+        extra = [
+            {"name": "ok_tool", "description": "ok", "parameters": schema,
+             "handler": {"file": tool_file, "function": "ok_fn"}},
+            {"name": "boom_tool", "description": "boom", "parameters": schema,
+             "handler": {"file": tool_file, "function": "boom_fn"}},
+            {"name": "slow_tool", "description": "slow", "parameters": schema,
+             "handler": {"file": tool_file, "function": "slow_fn"}, "timeout_seconds": 0.3},
+            {"name": "crash_tool", "description": "crash", "parameters": schema,
+             "handler": {"file": tool_file, "function": "crash_fn"}},
+        ]
+        res, model = self.run_pi([
+            ("ok_tool", {"x": 7}),            # 1 -> request 2
+            ("boom_tool", {"x": 1}),          # 2 -> request 3
+            ("slow_tool", {"x": 1}),          # 3 -> request 4
+            ("crash_tool", {"x": 1}),         # 4 -> request 5
+            ("submit_forecast", {"forecasts": [{"k": "a", "probability": 0.5}, {"k": "b", "probability": 0.5}],
+                                 "rationale": "r"}),
+            "done",
+        ], min_research=0, extra_tools=extra)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        self.assertIsNone(res["fatal"])
+        self.assertEqual(json.loads(model.tool_result(2)), {"doubled": 14})
+        self.assertIn("ValueError: bad parameter value", json.loads(model.tool_result(3))["error"])
+        self.assertIn("timed out after 0.3s", json.loads(model.tool_result(4))["error"])
+        self.assertIn("crash_tool failed", json.loads(model.tool_result(5))["error"])
+
+        ok_ev = self._tool_end_events(res["trace"], "ok_tool")
+        boom_ev = self._tool_end_events(res["trace"], "boom_tool")
+        slow_ev = self._tool_end_events(res["trace"], "slow_tool")
+        crash_ev = self._tool_end_events(res["trace"], "crash_tool")
+        self.assertFalse(ok_ev[0].get("isError"))
+        self.assertTrue(boom_ev[0].get("isError"))
+        self.assertTrue(slow_ev[0].get("isError"))
+        self.assertTrue(crash_ev[0].get("isError"))
+        self.assertEqual(res["evidence"], [])
+
+    def test_prune_result_one_turn_delayed_pruning_under_flat_context(self):
+        """Under flat_context, prune_result=True keeps the result for 1 turn then prunes it;
+        prune_result=False stays intact; without flat_context, prune_result=True is not pruned."""
+        tool_file = os.path.join(self.tmp.name, "prune_handlers.py")
+        open(tool_file, "w").write(textwrap.dedent("""\
+            def emit(params, tag):
+                return {"payload": tag}
+        """))
+        extra = [
+            {"name": "pruned_tool", "description": "pruned", "parameters": {"type": "object"},
+             "handler": {"file": tool_file, "function": "emit", "kwargs": {"tag": "PRUNE_SENTINEL_XYZ_999"}},
+             "prune_result": True},
+            {"name": "kept_tool", "description": "kept", "parameters": {"type": "object"},
+             "handler": {"file": tool_file, "function": "emit", "kwargs": {"tag": "KEEP_SENTINEL_ABC_111"}},
+             "prune_result": False},
+        ]
+        res, model = self.run_pi([
+            ("pruned_tool", {}),                                             # 1 -> visible on request 2, pruned on request 3
+            ("kept_tool", {}),                                               # 2 -> visible on request 3 and request 4
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.3}]}),  # 3
+            ("submit_forecast", {"forecasts": [{"k": "b", "probability": 0.7}], "rationale": "r"}),
+            "done",
+        ], min_research=0, cell_schema=FLAT, flat_context=True, extra_tools=extra)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        self.assertIn("PRUNE_SENTINEL_XYZ_999", model.sent(2))
+        self.assertNotIn("PRUNE_SENTINEL_XYZ_999", model.sent(3))
+        self.assertIn("[pruned_tool result (", model.sent(3))
+        self.assertIn("omitted after reading; call pruned_tool again if needed]", model.sent(3))
+        self.assertIn("KEEP_SENTINEL_ABC_111", model.sent(3))
+        self.assertIn("KEEP_SENTINEL_ABC_111", model.sent(4))
+
+        # Without flat_context, prune_result=True does not prune anything
+        res2, model2 = self.run_pi([
+            ("pruned_tool", {}),
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.3}]}),
+            ("submit_forecast", {"forecasts": [{"k": "b", "probability": 0.7}], "rationale": "r"}),
+            "done",
+        ], min_research=0, extra_tools=extra[:1])
+        self.assertEqual(res2["rc"], 0, open(os.path.join(res2["workdir"], "stderr.txt")).read())
+        self.assertIn("PRUNE_SENTINEL_XYZ_999", model2.sent(2))
+        self.assertIn("PRUNE_SENTINEL_XYZ_999", model2.sent(3))
+
+    def test_loop_rules_min_research_coverage_forcing_and_debrief(self):
+        """extra_tools are active during normal forecast turns, never count toward min_research
+        or coverage or evidence, and are dropped on forcing (max_turns - 1) and debrief."""
+        tool_file = os.path.join(self.tmp.name, "calc_handler.py")
+        open(tool_file, "w").write("def calc(params):\n    return {'ok': True, 'got': params}\n")
+        extra = [{
+            "name": "calc",
+            "description": "Compute helper value",
+            "parameters": {
+                "type": "object",
+                "properties": {"cause": {"type": "string"}, "recent_days": {"type": "integer"}},
+            },
+            "handler": {"file": tool_file, "function": "calc"},
+        }]
+        debrief = {
+            "tool": {"name": "submit_debrief", "description": "d",
+                     "parameters": {"type": "object", "required": ["note"],
+                                    "properties": {"note": {"type": "string"}}}},
+            "prompt": "Send debrief.",
+            "retries": 1,
+        }
+        res, model = self.run_pi([
+            ("calc", {"cause": "g1", "recent_days": 7}),                    # 1: must NOT satisfy min_research or coverage
+            ("web_search", {"query": "q", "cause": "g1", "recent_days": 7}),  # 2: unlocks submit tools
+            ("calc", {"cause": "g1"}),                                      # 3: hits max_turns - 1 (3) -> forcing on req 4
+            ("submit_forecast", {"forecasts": [{"k": "a", "probability": 0.4}, {"k": "b", "probability": 0.6}],
+                                 "rationale": "r"}),                        # 4: forced final -> debrief on req 5
+            ("submit_debrief", {"note": "done"}),                           # 5: debrief
+            "done",
+        ], min_research=1, coverage=["g1"], withhold_final=True, max_turns=4, debrief=debrief,
+            tool_parameters={"web_search": {"type": "object", "required": ["query"],
+                                            "properties": {"query": {"type": "string"},
+                                                           "cause": {"type": "string"},
+                                                           "recent_days": {"type": "integer"}}}},
+            extra_tools=extra)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        self.assertEqual(model.tools(1), {"web_search", "read_page", "calc"})
+        self.assertEqual(model.tools(2), {"web_search", "read_page", "calc"})   # calc did NOT unlock submit tools
+        self.assertEqual(model.tools(3), {"web_search", "read_page", "calc", "submit_cells", "submit_forecast"})
+        self.assertEqual(model.tools(4), {"submit_forecast"})                   # forcing dropped calc
+        self.assertEqual(model.tools(5), {"submit_debrief"})                    # debrief dropped calc
+        self.assertEqual(len(res["evidence"]), 1)                               # only web_search, never calc
+        self.assertEqual(res["evidence"][0]["tool"], "web_search")
+        self.assertEqual((res["usage"]["research_ok"], res["usage"]["research_failed"]), (1, 0))
+        self.assertTrue(res["forced"])
+        self.assertTrue(res["debrief"]["complete"])
+
+    def test_no_extra_tools_zero_behavioral_change(self):
+        """Omitting extra_tools leaves spec.json and active tools unchanged."""
+        res, model = self.run_pi([
+            ("submit_forecast", {"forecasts": [{"k": "a", "probability": 0.5}, {"k": "b", "probability": 0.5}],
+                                 "rationale": "r"}),
+            "done",
+        ], min_research=0)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        spec = json.load(open(os.path.join(res["workdir"], "spec.json")))
+        self.assertNotIn("extra_tools", spec)
+        self.assertEqual(model.tools(1), {"web_search", "read_page", "submit_cells", "submit_forecast"})
 
 
 @NEEDS_PI

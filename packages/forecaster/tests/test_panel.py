@@ -159,6 +159,22 @@ class TestBaseline(unittest.TestCase):
                          {"min_research": 0, "floor_counts": "returned", "withhold_final": True,
                           "warn_missing_keys": False, "max_turns": 100})
         self.assertEqual(set(seen["tool_parameters"]), {"web_search", "read_page", "submit_cells", "submit_forecast"})
+        self.assertNotIn("extra_tools", seen)
+
+    def test_run_forwards_extra_tools(self):
+        seen = {}
+
+        def fake(**kw):
+            seen.update(kw)
+            return {"cells": {}}
+        tool = {"description": "d", "parameters": {"type": "object"}}
+        extra = [{"name": "calc", "description": "calc", "parameters": {"type": "object"},
+                  "handler": {"module": "math", "function": "sqrt"}}]
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline.run("openai/responses/gpt-6-astra", "P", workdir=tmp, cell_schema={"type": "object"},
+                         key_fields=["question_id"], allowed_keys=["a"], submit_forecast=tool,
+                         cwd=tmp, harness_run=fake, extra_tools=extra)
+        self.assertEqual(seen["extra_tools"], extra)
 
 
 if __name__ == "__main__":

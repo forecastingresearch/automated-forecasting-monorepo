@@ -11,13 +11,24 @@ each call with harness.run(env=...).
 
 `tool_cli.py validate` (arguments on stdin: {file, function, kwargs, value})
 runs a caller's debrief validator, `function(value, **kwargs)` from the
-Python file `file`, and prints {"problems": [...]}."""
+Python file `file`, and prints {"problems": [...]}.
+
+`tool_cli.py call` (arguments on stdin: {handler, params, workdir}) runs a
+caller's declarative `extra_tools` handler (loaded from `handler["module"]` via
+importlib.import_module or `handler["file"]` via spec_from_file_location),
+invokes `function(params, workdir=workdir, **kwargs)` (omitting `workdir` when
+not accepted by the callable's signature), and prints {"ok": true, "result": ...}
+or {"ok": false, "error": ...}."""
+import contextlib
+import importlib
 import importlib.util
+import inspect
 import json
 import os
 import random
 import sys
 import time
+import traceback
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -85,9 +96,103 @@ def validate(file, function, value, kwargs=None):
     return {"problems": [str(p) for p in (getattr(module, function)(value, **(kwargs or {})) or [])]}
 
 
+def load_cells(workdir):
+    """Load cells delivered so far in `workdir` (pieces.jsonl + final.json),
+    filtered to spec.json's allowed_keys using spec.json's key_fields.
+    Returns {key: cell}."""
+    from fri_forecaster import harness
+    with open(os.path.join(workdir, "spec.json")) as f:
+        spec = json.load(f)
+    cells, _, _ = harness.collect(workdir, spec["key_fields"], spec["allowed_keys"])
+    return cells
+
+
+def _load_handler(handler):
+    if not isinstance(handler, dict):
+        raise ValueError("handler must be a dict")
+    fn_name = handler.get("function")
+    if not isinstance(fn_name, str) or not fn_name:
+        raise ValueError("handler.function must be a non-empty string")
+    has_module = "module" in handler and handler["module"] is not None
+    has_file = "file" in handler and handler["file"] is not None
+    if has_module == has_file:
+        raise ValueError("handler must specify exactly one of 'module' or 'file'")
+    if has_module:
+        module = importlib.import_module(handler["module"])
+    else:
+        spec = importlib.util.spec_from_file_location("forecaster_extra_tool", handler["file"])
+        if spec is None or spec.loader is None:
+            raise ImportError(f"cannot load module from {handler['file']!r}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    fn = getattr(module, fn_name)
+    if not callable(fn):
+        raise TypeError(f"handler function {fn_name!r} is not callable")
+    return fn
+
+
+def _invoke_handler(fn, params, workdir, kwargs):
+    call_kwargs = dict(kwargs or {})
+    try:
+        sig = inspect.signature(fn)
+    except (ValueError, TypeError):
+        return fn(params, workdir=workdir, **call_kwargs)
+    sig_params = sig.parameters
+    has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+    params_kw_only = "params" in sig_params and sig_params["params"].kind is inspect.Parameter.KEYWORD_ONLY
+    has_pos = any(
+        p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                   inspect.Parameter.VAR_POSITIONAL)
+        for p in sig_params.values()
+    )
+    if "workdir" in sig_params or has_var_kw:
+        call_kwargs["workdir"] = workdir
+    if params_kw_only:
+        call_kwargs["params"] = params
+        return fn(**call_kwargs)
+    if has_pos:
+        return fn(params, **call_kwargs)
+    if "params" in sig_params or has_var_kw:
+        call_kwargs["params"] = params
+    return fn(**call_kwargs)
+
+
+def call_extra(handler, params=None, workdir=None):
+    """Execute a declarative extra_tool handler and return a JSON-safe envelope:
+    {"ok": True, "result": value} or {"ok": False, "error": "<Type>: <msg>"}.
+    Redirects handler stdout to stderr so stdout remains clean JSON."""
+    try:
+        if not isinstance(handler, dict):
+            raise ValueError("handler must be a dict")
+        kwargs = handler.get("kwargs") or {}
+        if not isinstance(kwargs, dict):
+            raise ValueError("handler.kwargs must be a dict")
+        with contextlib.redirect_stdout(sys.stderr):
+            fn = _load_handler(handler)
+            res = _invoke_handler(fn, {} if params is None else params, workdir, kwargs)
+        json.dumps(res, allow_nan=False)
+        return {"ok": True, "result": res}
+    except Exception as exc:
+        traceback.print_exc(file=sys.stderr)
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
 def main():
+    if len(sys.argv) < 2:
+        sys.exit("usage: tool_cli.py <web_search|read_page|validate|call> [args]")
     if sys.argv[1] == "validate":
         print(json.dumps(validate(**json.load(sys.stdin))))
+        return
+    if sys.argv[1] == "call":
+        try:
+            req = json.load(sys.stdin)
+            if not isinstance(req, dict):
+                raise ValueError("call request must be a JSON object")
+            envelope = call_extra(req.get("handler"), req.get("params"), req.get("workdir"))
+        except Exception as exc:
+            traceback.print_exc(file=sys.stderr)
+            envelope = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        print(json.dumps(envelope, allow_nan=False))
         return
     load_keys()
     tool, args = sys.argv[1], json.loads(sys.argv[2] if len(sys.argv) > 2 else "{}")
