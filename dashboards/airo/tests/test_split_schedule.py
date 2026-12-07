@@ -874,7 +874,7 @@ class TestTheViews(SplitDays):
             self.assertEqual(len({line["scenario"] for line in by_day[FULL.isoformat()]}), k)
             self.assertEqual(export.rationales_csv(Path(d) / "rationales.csv", conditional_log=Path(d) / "none.jsonl",
                                                    combined_log=log),
-                             4 * (5 * len(EVERY) * k + 2 * (1 + len(LADDER) + 4) + len(EVERY) * k + 4))
+                             sum(len(self.seen[day]) for day in DAYS))
 
     def test_an_incomplete_front_page_day_blanks_its_own_panels_and_borrows_nothing(self):
         results = Path(self.tmp.name) / "short-front"
