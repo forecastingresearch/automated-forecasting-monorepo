@@ -23,6 +23,7 @@ from pathlib import Path
 import re
 import signal
 import sys
+import threading
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from fri_forecaster import panel as base_panel
@@ -31,9 +32,10 @@ from .auth import AccessJWTVerifier, AuthError, AuthenticatedCaller, CallerRegis
 from .panel_resolver import (
     MissingKeyError,
     PANEL_K,
+    notify_missing_keys,
     resolve_rule_b_panel,
 )
-from .schema import SpecValidationError, estimate_job_cost, validate_job_spec
+from .schema import SpecValidationError, estimate_job_cost, validate_job_spec, write_json_atomic
 from .store import BudgetExceededError, JobStore, TERMINAL_STATUSES
 
 DEFAULT_HOST = "127.0.0.1"
@@ -64,17 +66,6 @@ def is_loopback_host(host: str) -> bool:
         return False
 
 
-def write_json_atomic(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
-        f.flush()
-        os.fsync(f.fileno())
-    tmp.replace(path)
-
-
 def resolve_airo_paths(airo_config_path: str | Path | None) -> tuple[Path | None, Path | None]:
     """Derive (env_file, eci_dir) from `/etc/fri-dashboards/airo.json` when present."""
     if not airo_config_path:
@@ -87,6 +78,18 @@ def resolve_airo_paths(airo_config_path: str | Path | None) -> tuple[Path | None
     env_file = root / "home" / ".config" / "fri-forecaster" / "env"
     eci_dir = root / "state" / "data"
     return env_file, eci_dir
+
+
+def resolve_airo_alerts_file(airo_config_path: str | Path | None) -> Path | None:
+    """Derive `<airo_root>/home/.config/fri-forecaster/alerts.json` from `airo.json` when present."""
+    if not airo_config_path:
+        return None
+    p = Path(airo_config_path)
+    if not p.is_file():
+        return None
+    cfg = json.loads(p.read_text(encoding="utf-8"))
+    root = Path(cfg["root"]).expanduser().resolve()
+    return root / "home" / ".config" / "fri-forecaster" / "alerts.json"
 
 
 class ForecastApp:
@@ -360,6 +363,19 @@ class ForecastApp:
         except (FileNotFoundError, base_panel.PanelError) as exc:
             return 503, {"error": "panel_unavailable", "message": str(exc)}
 
+        if not panel_info.get("members"):
+            if panel_info.get("missing_keys"):
+                notify_missing_keys(self.alert_deployment, panel_info["missing_keys"], panel_info.get("snapshot"))
+                return 503, {
+                    "error": "missing_api_key",
+                    "message": "No runnable panel members available with configured direct API keys.",
+                    "missing_keys": panel_info["missing_keys"],
+                }
+            return 503, {
+                "error": "panel_unavailable",
+                "message": "No runnable panel members available in the active ECI snapshot.",
+            }
+
         hist = self.store.historical_cost_per_call()
         est = estimate_job_cost(spec, panel_size=len(panel_info["members"]), historical_cost_per_call_usd=hist)
         est_usd = est["estimated_cost_usd"]
@@ -411,12 +427,13 @@ class ForecastApp:
                 },
             )
 
+        resp_panel = job["panel"] if deduplicated else panel_info
         return 202, {
             "job_id": job["job_id"],
             "status": job["status"],
             "queue_position": self.store.queue_position(job["job_id"]) if job["status"] == "queued" else None,
             "estimated_cost_usd": job["estimated_cost_usd"],
-            "resolved_panel": panel_info.get("roster") or panel_info.get("members"),
+            "resolved_panel": resp_panel.get("roster") or resp_panel.get("members"),
             "deduplicated": deduplicated,
         }
 
@@ -526,21 +543,42 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         sys.stderr.write(f"[fri-forecastd] {self.address_string()} {format % args}\n")
 
+    def _has_request_body(self) -> bool:
+        if self.headers.get("Transfer-Encoding"):
+            return True
+        cl = self.headers.get("Content-Length")
+        if cl is None:
+            return False
+        try:
+            return int(cl) != 0
+        except ValueError:
+            return True
+
+    def _maybe_close_connection(self) -> None:
+        if self._has_request_body() and not getattr(self, "_body_consumed", False):
+            self.close_connection = True
+
     def _send_json(self, status: int, payload: dict) -> None:
+        self._maybe_close_connection()
         raw = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "private, no-store")
         self.end_headers()
         self.wfile.write(raw)
 
     def _send_file(self, path: Path, content_type: str) -> None:
+        self._maybe_close_connection()
         size = path.stat().st_size
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(size))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "private, no-store")
         self.end_headers()
@@ -551,19 +589,85 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
                     break
                 self.wfile.write(chunk)
 
+    def _read_chunked_body(self) -> tuple[int | None, bytes | dict]:
+        buf = bytearray()
+        while True:
+            line = self.rfile.readline(65536)
+            if not line or not line.endswith(b"\n"):
+                self.close_connection = True
+                return 400, {"error": "invalid_chunked_body", "message": "Malformed chunk size line."}
+            size_part = line.split(b";", 1)[0].strip()
+            try:
+                chunk_size = int(size_part, 16)
+            except ValueError:
+                self.close_connection = True
+                return 400, {"error": "invalid_chunked_body", "message": "Invalid chunk size."}
+            if chunk_size < 0:
+                self.close_connection = True
+                return 400, {"error": "invalid_chunked_body", "message": "Negative chunk size."}
+            if chunk_size == 0:
+                while True:
+                    trailer = self.rfile.readline(65536)
+                    if not trailer or trailer in (b"\r\n", b"\n"):
+                        break
+                self._body_consumed = True
+                return None, bytes(buf)
+            if len(buf) + chunk_size > MAX_REQUEST_BODY_BYTES:
+                self.close_connection = True
+                return 413, {"error": "payload_too_large", "message": f"Request body exceeds {MAX_REQUEST_BODY_BYTES} bytes."}
+            chunk = self.rfile.read(chunk_size)
+            if len(chunk) != chunk_size:
+                self.close_connection = True
+                return 400, {"error": "invalid_chunked_body", "message": "Truncated chunk data."}
+            buf.extend(chunk)
+            crlf = self.rfile.readline(4)
+            if crlf not in (b"\r\n", b"\n"):
+                self.close_connection = True
+                return 400, {"error": "invalid_chunked_body", "message": "Missing CRLF after chunk data."}
+
     def _read_json_body(self) -> tuple[int | None, dict | None]:
+        te_headers = self.headers.get_all("Transfer-Encoding") or []
+        codings = [c.strip().lower() for h in te_headers for c in h.split(",") if c.strip()]
         length_header = self.headers.get("Content-Length")
-        if length_header is None:
-            return None, {}
-        try:
-            length = int(length_header)
-        except ValueError:
-            return 400, {"error": "invalid_content_length", "message": "Invalid Content-Length header."}
-        if length < 0:
-            return 400, {"error": "invalid_content_length", "message": "Negative Content-Length header."}
-        if length > MAX_REQUEST_BODY_BYTES:
-            return 413, {"error": "payload_too_large", "message": f"Request body exceeds {MAX_REQUEST_BODY_BYTES} bytes."}
-        raw = self.rfile.read(length) if length else b""
+
+        if codings:
+            if length_header is not None:
+                self.close_connection = True
+                return 400, {
+                    "error": "ambiguous_framing",
+                    "message": "Request must not contain both Transfer-Encoding and Content-Length.",
+                }
+            if codings != ["chunked"]:
+                self.close_connection = True
+                return 400, {
+                    "error": "unsupported_transfer_encoding",
+                    "message": f"Unsupported Transfer-Encoding: {', '.join(codings)}",
+                }
+            err_code, raw_or_err = self._read_chunked_body()
+            if err_code is not None:
+                return err_code, raw_or_err  # type: ignore[return-value]
+            raw = raw_or_err  # type: ignore[assignment]
+        else:
+            if length_header is None:
+                self._body_consumed = True
+                return None, {}
+            try:
+                length = int(length_header)
+            except ValueError:
+                self.close_connection = True
+                return 400, {"error": "invalid_content_length", "message": "Invalid Content-Length header."}
+            if length < 0:
+                self.close_connection = True
+                return 400, {"error": "invalid_content_length", "message": "Negative Content-Length header."}
+            if length > MAX_REQUEST_BODY_BYTES:
+                self.close_connection = True
+                return 413, {"error": "payload_too_large", "message": f"Request body exceeds {MAX_REQUEST_BODY_BYTES} bytes."}
+            raw = self.rfile.read(length) if length else b""
+            if len(raw) != length:
+                self.close_connection = True
+                return 400, {"error": "truncated_body", "message": "Request body shorter than Content-Length."}
+            self._body_consumed = True
+
         if not raw.strip():
             return None, {}
         try:
@@ -575,18 +679,14 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
         return None, parsed
 
     def _dispatch(self, method: str) -> None:
+        self._body_consumed = False
         app: ForecastApp = self.server.app  # type: ignore[attr-defined]
-        try:
-            caller = app.authenticate(self.headers)
-        except AuthError as exc:
-            self._send_json(exc.status_code, {"error": exc.code, "message": exc.message})
-            return
-
         parsed_url = urlsplit(self.path)
         raw_path = parsed_url.path
         query = parse_qs(parsed_url.query)
 
         try:
+            caller = app.authenticate(self.headers)
             if method == "GET" and raw_path == "/v1/health":
                 code, data = app.handle_health(caller)
                 self._send_json(code, data)
@@ -649,6 +749,7 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
         except AuthError as exc:
             self._send_json(exc.status_code, {"error": exc.code, "message": exc.message})
         except Exception as exc:
+            self.close_connection = True
             sys.stderr.write(f"[fri-forecastd] unhandled error on {method} {raw_path}: {type(exc).__name__}: {exc}\n")
             self._send_json(500, {"error": "internal_error", "message": "Internal server error."})
 
@@ -681,12 +782,17 @@ def main(argv=None) -> int:
     ap.add_argument("--airo-config", default=None)
     ap.add_argument("--env-file", default=None)
     ap.add_argument("--eci-dir", default=None)
+    ap.add_argument("--alerts-file", default=None)
     ap.add_argument("--allow-non-loopback", action="store_true", help="Dev/test override to allow non-loopback bind")
     args = ap.parse_args(argv)
 
     cfg = load_service_config(args.config)
     host = args.host or os.environ.get("FRI_FORECAST_HOST") or cfg.get("host") or DEFAULT_HOST
-    port = args.port or int(os.environ.get("FRI_FORECAST_PORT") or cfg.get("port") or DEFAULT_PORT)
+    port = (
+        args.port
+        if args.port is not None
+        else int(os.environ.get("FRI_FORECAST_PORT") or cfg.get("port") or DEFAULT_PORT)
+    )
     jobs_dir = Path(args.jobs_dir or os.environ.get("FRI_FORECAST_JOBS_DIR") or cfg.get("jobs_dir") or DEFAULT_JOBS_DIR)
     db_path = Path(args.db or os.environ.get("FRI_FORECAST_DB") or cfg.get("db") or (jobs_dir / "queue.db"))
     callers_path = Path(args.callers or os.environ.get("FRI_FORECAST_CALLERS") or cfg.get("callers") or DEFAULT_CALLERS_PATH)
@@ -694,8 +800,15 @@ def main(argv=None) -> int:
     access_aud = args.access_aud or os.environ.get("FRI_FORECAST_ACCESS_AUD") or cfg.get("access_aud") or ""
     airo_cfg = args.airo_config or os.environ.get("FRI_FORECAST_AIRO_CONFIG") or cfg.get("airo_config") or str(DEFAULT_AIRO_CONFIG)
     airo_env_file, airo_eci_dir = resolve_airo_paths(airo_cfg)
+    airo_alerts_file = resolve_airo_alerts_file(airo_cfg)
     env_file = args.env_file or os.environ.get("FRI_FORECAST_ENV_FILE") or cfg.get("env_file") or airo_env_file
     eci_dir = args.eci_dir or os.environ.get("FRI_FORECAST_ECI_DIR") or cfg.get("eci_dir") or airo_eci_dir
+    if args.alerts_file:
+        os.environ["FRI_ALERTS_FILE"] = str(Path(args.alerts_file).expanduser().resolve())
+    elif not os.environ.get("FRI_ALERTS_FILE"):
+        derived_alerts = cfg.get("alerts_file") or airo_alerts_file
+        if derived_alerts:
+            os.environ["FRI_ALERTS_FILE"] = str(Path(derived_alerts).expanduser().resolve())
 
     app = ForecastApp(
         store=JobStore(db_path),
@@ -708,13 +821,25 @@ def main(argv=None) -> int:
     )
     server = ForecastHTTPServer((host, port), app, allow_non_loopback=args.allow_non_loopback)
 
-    def _shutdown(signum, _frame):
+    shutting_down = False
+
+    def _shutdown_worker(signum: int) -> None:
         sys.stderr.write(f"[fri-forecastd] received signal {signum}, shutting down\n")
+        sys.stderr.flush()
         server.shutdown()
+
+    def _shutdown(signum, _frame):
+        nonlocal shutting_down
+        if shutting_down:
+            return
+        shutting_down = True
+        threading.Thread(target=_shutdown_worker, args=(signum,), daemon=True).start()
 
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)
-    sys.stderr.write(f"[fri-forecastd] listening on http://{host}:{port} (jobs_dir={jobs_dir})\n")
+    bound_port = server.server_address[1]
+    sys.stderr.write(f"[fri-forecastd] listening on http://{host}:{bound_port} (jobs_dir={jobs_dir})\n")
+    sys.stderr.flush()
     try:
         server.serve_forever()
     finally:

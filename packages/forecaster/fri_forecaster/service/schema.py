@@ -4,8 +4,12 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
+from pathlib import Path
 import re
+import threading
 from typing import Any
+import zipfile
 
 from .panel_resolver import ECI_WEIGHT_HALF_LIFE, PANEL_K, eci_weights, weighted_mean
 
@@ -115,8 +119,8 @@ def validate_job_spec(raw: Any) -> dict:
     if backend not in ALLOWED_RESEARCH_BACKENDS:
         errors.append(f"research.backend must be one of {sorted(ALLOWED_RESEARCH_BACKENDS)}")
     min_research = res_raw.get("min_research", 0)
-    if not _is_int(min_research) or min_research < 0 or min_research > 50:
-        errors.append("research.min_research must be an integer between 0 and 50")
+    if not _is_int(min_research) or min_research != 0:
+        errors.append("research.min_research must be 0 in Phase 1 (baseline condition does not enforce a research floor)")
     block_patterns_raw = res_raw.get("block_url_patterns", [])
     block_patterns: list[str] = []
     if not isinstance(block_patterns_raw, list) or not all(isinstance(p, str) for p in block_patterns_raw):
@@ -379,8 +383,6 @@ def estimate_job_cost(
         model_cost_each = base_per_call + total_cells * DEFAULT_COST_PER_ITEM_PER_MODEL_USD
 
     research_per_model = calls_per_model * DEFAULT_EXA_COST_PER_MODEL_CALL_USD
-    if spec["research"].get("min_research", 0) > 0:
-        research_per_model += spec["research"]["min_research"] * 0.02 * calls_per_model
 
     per_model_total = round(model_cost_each + research_per_model, 4)
     total_usd = round(per_model_total * n_models, 2)
@@ -674,3 +676,54 @@ def render_result_csv(result: dict) -> str:
                 json.dumps(item.get("per_model"), sort_keys=True),
             ])
     return buf.getvalue()
+
+
+def write_json_atomic(path: Path, data: dict) -> None:
+    """Atomically write a JSON object to disk with fsync."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    with tmp.open("w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    tmp.replace(path)
+
+
+def write_job_artifacts(job_dir: Path, result: dict, all_evidence: list[dict], trace_files: list[Path]) -> None:
+    """Write canonical result.json, usage.json, result.csv, evidence.json, events.jsonl, and bundle.zip."""
+    job_dir.mkdir(parents=True, exist_ok=True)
+    suffix = f"{os.getpid()}.{threading.get_ident()}.tmp"
+    write_json_atomic(job_dir / "result.json", result)
+    write_json_atomic(job_dir / "usage.json", result.get("usage") or {})
+
+    csv_text = render_result_csv(result)
+    tmp_csv = job_dir / f".result.csv.{suffix}"
+    tmp_csv.write_text(csv_text, encoding="utf-8")
+    tmp_csv.replace(job_dir / "result.csv")
+
+    write_json_atomic(job_dir / "evidence.json", {"evidence": all_evidence})
+
+    # Combine per-model event streams into a single events.jsonl artifact.
+    tmp_ev = job_dir / f".events.jsonl.{suffix}"
+    with tmp_ev.open("w", encoding="utf-8") as out:
+        for tf in trace_files:
+            if tf.is_file():
+                with tf.open("r", encoding="utf-8", errors="replace") as src:
+                    for line in src:
+                        if line.strip():
+                            out.write(line if line.endswith("\n") else line + "\n")
+    tmp_ev.replace(job_dir / "events.jsonl")
+
+    # Bundle all standard job outputs into bundle.zip.
+    tmp_zip = job_dir / f".bundle.zip.{suffix}"
+    with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for fname in ("spec.json", "plan.json", "result.json", "result.csv", "evidence.json", "events.jsonl", "usage.json"):
+            p = job_dir / fname
+            if p.is_file():
+                zf.write(p, arcname=fname)
+        models_dir = job_dir / "models"
+        if models_dir.is_dir():
+            for mp in sorted(models_dir.glob("*.json")):
+                zf.write(mp, arcname=f"models/{mp.name}")
+    tmp_zip.replace(job_dir / "bundle.zip")

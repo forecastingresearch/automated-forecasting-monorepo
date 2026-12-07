@@ -9,6 +9,7 @@ User=forecast
 Group=forecast
 UMask=0077
 # Runs from the active AIRO release venv; never binds outside 127.0.0.1:8787.
+Environment=FRI_ALERTS_FILE=/srv/dashboards/airo/home/.config/fri-forecaster/alerts.json
 ExecStart=/srv/dashboards/airo/current/code/.venv/bin/fri-forecastd --config /etc/fri-forecaster/service.json
 Restart=always
 RestartSec=2s

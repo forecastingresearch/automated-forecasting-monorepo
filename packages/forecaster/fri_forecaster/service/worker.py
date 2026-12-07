@@ -31,18 +31,35 @@ import sys
 import tempfile
 import threading
 import time
-import zipfile
 
-from fri_forecaster import baseline, keys, tools
+from fri_forecaster import baseline, harness, keys, tools
 
-from .auth import CallerRegistry
-from .schema import aggregate_job_results, compile_job_call, render_result_csv
-from .server import DEFAULT_AIRO_CONFIG, DEFAULT_CALLERS_PATH, DEFAULT_JOBS_DIR, load_service_config, write_json_atomic
+from .auth import AuthError, CallerRegistry
+from .schema import aggregate_job_results, compile_job_call, write_job_artifacts, write_json_atomic
+from .server import DEFAULT_AIRO_CONFIG, DEFAULT_CALLERS_PATH, DEFAULT_JOBS_DIR, ForecastApp, load_service_config
 from .store import JobStore, pid_is_alive
 
 DEFAULT_MAX_CONCURRENT_JOBS = 2
 DEFAULT_POLL_INTERVAL_SEC = 1.0
 FORECASTER_REL = Path("packages/forecaster")
+DISALLOWED_ENV_FILE_KEYS = frozenset({"OPENROUTER_API_KEY", "OPENAI_AUTH_TOKEN", *harness.LOGIN_TOKENS})
+AMBIENT_SECRET_EXACT_KEYS = frozenset({"OPENAI_AUTH_TOKEN", *harness.LOGIN_TOKENS})
+
+
+def _strip_ambient_secrets(env: dict[str, str]) -> dict[str, str]:
+    """Remove inherited `*_API_KEY` and consumer CLI login/OAuth tokens from an env dict copy."""
+    cleaned = dict(env)
+    for key in list(cleaned):
+        if key.endswith("_API_KEY") or key in AMBIENT_SECRET_EXACT_KEYS:
+            cleaned.pop(key, None)
+    return cleaned
+
+
+def _sanitize_process_environ() -> None:
+    """Strip inherited `*_API_KEY` and consumer CLI login/OAuth tokens from os.environ in place."""
+    for key in list(os.environ):
+        if key.endswith("_API_KEY") or key in AMBIENT_SECRET_EXACT_KEYS:
+            os.environ.pop(key, None)
 
 
 def build_isolated_env(
@@ -61,14 +78,7 @@ def build_isolated_env(
     read keys strictly from `FORECASTER_ENV_FILE` (never inherited shell keys or
     coding-provider OAuth logins).
     """
-    env = dict(os.environ if base_env is None else base_env)
-    for key in list(env):
-        if key.endswith("_API_KEY") or key in (
-            "ANTHROPIC_AUTH_TOKEN",
-            "OPENAI_AUTH_TOKEN",
-            "ANTHROPIC_OAUTH_TOKEN",
-        ):
-            env.pop(key, None)
+    env = _strip_ambient_secrets(os.environ if base_env is None else base_env)
 
     resolved_env_file = Path(env_file).expanduser().resolve() if env_file else None
     resolved_eci_dir = Path(eci_dir).expanduser().resolve() if eci_dir else None
@@ -93,6 +103,7 @@ def build_isolated_env(
         if resolved_eci_dir is None:
             resolved_eci_dir = root / "state" / "data"
         env["AIRO_PANEL_LOCK"] = str(root / "state" / "panel.lock")
+        env.setdefault("FRI_ALERTS_FILE", str(home / ".config" / "fri-forecaster" / "alerts.json"))
     else:
         env.setdefault("PI_CODING_AGENT_DIR", os.path.join(tempfile.gettempdir(), "fri-forecast-worker-agent"))
 
@@ -119,14 +130,15 @@ def build_isolated_env(
     else:
         env.pop(tools.BLOCK_DOMAINS_ENV, None)
 
-    # Populate ONLY the keys defined in FORECASTER_ENV_FILE for pi + research tools.
+    # Populate ONLY direct keys defined in FORECASTER_ENV_FILE for pi + research tools
+    # (never OPENROUTER_API_KEY or consumer OAuth/login tokens).
     if resolved_env_file is not None:
         parsed = keys.parse_env(resolved_env_file)
         for k, v in parsed.items():
-            if v:
+            if v and k not in DISALLOWED_ENV_FILE_KEYS:
                 env[k] = v
 
-    return env
+    return harness.IsolatedEnv(env)
 
 
 def _extract_research_cost(evidence: list[dict]) -> float:
@@ -165,40 +177,7 @@ def _archive_to_gcs(job_dir: Path, job_id: str, results_bucket: str) -> str | No
     return dest
 
 
-def _write_job_artifacts(job_dir: Path, result: dict, all_evidence: list[dict], trace_files: list[Path]) -> None:
-    write_json_atomic(job_dir / "result.json", result)
-    write_json_atomic(job_dir / "usage.json", result.get("usage") or {})
-
-    csv_text = render_result_csv(result)
-    tmp_csv = job_dir / f".result.csv.{os.getpid()}.tmp"
-    tmp_csv.write_text(csv_text, encoding="utf-8")
-    tmp_csv.replace(job_dir / "result.csv")
-
-    write_json_atomic(job_dir / "evidence.json", {"evidence": all_evidence})
-
-    # Combine per-model event streams into a single events.jsonl artifact.
-    tmp_ev = job_dir / f".events.jsonl.{os.getpid()}.tmp"
-    with tmp_ev.open("w", encoding="utf-8") as out:
-        for tf in trace_files:
-            if tf.is_file():
-                with tf.open("r", encoding="utf-8", errors="replace") as src:
-                    for line in src:
-                        if line.strip():
-                            out.write(line if line.endswith("\n") else line + "\n")
-    tmp_ev.replace(job_dir / "events.jsonl")
-
-    # Bundle all standard job outputs into bundle.zip.
-    tmp_zip = job_dir / f".bundle.zip.{os.getpid()}.tmp"
-    with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for fname in ("spec.json", "plan.json", "result.json", "result.csv", "evidence.json", "events.jsonl", "usage.json"):
-            p = job_dir / fname
-            if p.is_file():
-                zf.write(p, arcname=fname)
-        models_dir = job_dir / "models"
-        if models_dir.is_dir():
-            for mp in sorted(models_dir.glob("*.json")):
-                zf.write(mp, arcname=f"models/{mp.name}")
-    tmp_zip.replace(job_dir / "bundle.zip")
+_write_job_artifacts = write_job_artifacts
 
 
 def execute_job(
@@ -363,12 +342,16 @@ def execute_job(
         except Exception as exc:
             error_msg = f"{type(exc).__name__}: {exc}"
 
+        expected_cells = any(bool(cs.get("allowed_keys")) for cs in call_specs)
         elapsed = round(time.monotonic() - t0, 3)
         if cancel.is_set() or store.is_cancel_requested(job_id):
             status = "canceled"
             error_msg = error_msg or "Canceled by caller"
         elif error_msg is not None:
             status = "failed"
+        elif expected_cells and not merged_cells:
+            status = "failed"
+            error_msg = "Model finished without delivering any forecast cells"
         else:
             status = "succeeded"
 
@@ -492,6 +475,7 @@ class ForecastWorker:
         results_bucket: str | None = None,
         poll_interval_sec: float = DEFAULT_POLL_INTERVAL_SEC,
         release_code_path: Path | None = None,
+        signal_pgid_fn=None,
     ):
         self.store = store
         self.jobs_dir = Path(jobs_dir).expanduser().resolve()
@@ -503,8 +487,10 @@ class ForecastWorker:
         self.results_bucket = results_bucket
         self.poll_interval_sec = float(poll_interval_sec)
         self._active: dict[str, subprocess.Popen] = {}
+        self._cancel_signaled: set[str] = set()
         self._stop = False
         self._startup_release = release_code_path or self._current_release_code()
+        self._signal_pgid = signal_pgid_fn or ForecastApp._default_signal_pgid
 
     def _current_release_code(self) -> Path | None:
         if not self.airo_config or not self.airo_config.is_file():
@@ -519,7 +505,13 @@ class ForecastWorker:
         return None
 
     def _caller_limit(self, caller_id: str) -> int:
-        policy = self.callers.policy_for_caller_id(caller_id)
+        try:
+            policy = self.callers.policy_for_caller_id(caller_id)
+        except (AuthError, OSError, ValueError) as exc:
+            sys.stderr.write(
+                f"[fri-forecast-worker] caller policy lookup failed for {caller_id!r}: {exc}; defaulting limit=1\n"
+            )
+            return 1
         return policy.max_concurrent_jobs if policy is not None else 1
 
     def _spawn_job_subprocess(self, job_id: str) -> subprocess.Popen:
@@ -542,15 +534,40 @@ class ForecastWorker:
             cmd.extend(["--eci-dir", str(self.eci_dir)])
         if self.results_bucket:
             cmd.extend(["--results-bucket", self.results_bucket])
-        proc = subprocess.Popen(cmd, start_new_session=True)
-        self.store.set_job_pgid(job_id, proc.pid)
+        child_env = _strip_ambient_secrets(os.environ)
+        proc = subprocess.Popen(cmd, env=child_env, start_new_session=True)
+        try:
+            self.store.set_job_pgid(job_id, proc.pid)
+        except Exception:
+            self._signal_pgid(proc.pid)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+            raise
         return proc
+
+    def signal_canceled_active(self) -> list[str]:
+        """Deliver SIGTERM to any active job subprocess whose cancel_requested flag is set."""
+        signaled: list[str] = []
+        for job_id, proc in list(self._active.items()):
+            if proc.poll() is not None:
+                continue
+            if job_id in self._cancel_signaled:
+                continue
+            if self.store.is_cancel_requested(job_id):
+                self._cancel_signaled.add(job_id)
+                if self._signal_pgid(proc.pid):
+                    signaled.append(job_id)
+        return signaled
 
     def reap_finished(self) -> list[str]:
         finished = []
         for job_id, proc in list(self._active.items()):
             if proc.poll() is not None:
                 del self._active[job_id]
+                self._cancel_signaled.discard(job_id)
                 finished.append(job_id)
         return finished
 
@@ -569,9 +586,15 @@ class ForecastWorker:
         return True
 
     def tick(self) -> int:
-        """One supervisor pass: reap finished subprocesses, reconcile dead jobs, claim & spawn eligible jobs."""
+        """One supervisor pass: reap finished subprocesses, signal canceled jobs, reconcile dead jobs, claim & spawn."""
         self.reap_finished()
-        self.store.reconcile_dead_running_jobs(jobs_dir=self.jobs_dir, pid_alive_fn=pid_is_alive)
+        self.signal_canceled_active()
+        self.store.reconcile_dead_running_jobs(
+            jobs_dir=self.jobs_dir,
+            pid_alive_fn=pid_is_alive,
+            active_job_ids=set(self._active),
+            current_worker_pid=os.getpid(),
+        )
         started = 0
         while len(self._active) < self.max_concurrent_jobs:
             claimed = self.store.claim_next_job(
@@ -582,12 +605,39 @@ class ForecastWorker:
             if claimed is None:
                 break
             job_id = claimed["job_id"]
-            self._active[job_id] = self._spawn_job_subprocess(job_id)
+            if self.store.is_cancel_requested(job_id):
+                self.store.reconcile_dead_running_jobs(
+                    jobs_dir=self.jobs_dir,
+                    pid_alive_fn=pid_is_alive,
+                    active_job_ids=set(self._active),
+                    current_worker_pid=os.getpid(),
+                )
+                continue
+            try:
+                proc = self._spawn_job_subprocess(job_id)
+            except Exception as exc:
+                sys.stderr.write(
+                    f"[fri-forecast-worker] failed to spawn subprocess for {job_id}: {type(exc).__name__}: {exc}\n"
+                )
+                self.store.reconcile_dead_running_jobs(
+                    jobs_dir=self.jobs_dir,
+                    pid_alive_fn=pid_is_alive,
+                    active_job_ids=set(self._active),
+                    current_worker_pid=os.getpid(),
+                )
+                break
+            self._active[job_id] = proc
             started += 1
+        self.signal_canceled_active()
         return started
 
     def run_forever(self, *, once: bool = False) -> None:
-        self.store.reconcile_dead_running_jobs(jobs_dir=self.jobs_dir, pid_alive_fn=pid_is_alive)
+        self.store.reconcile_dead_running_jobs(
+            jobs_dir=self.jobs_dir,
+            pid_alive_fn=pid_is_alive,
+            active_job_ids=set(self._active),
+            current_worker_pid=os.getpid(),
+        )
         while not self._stop:
             self.check_release_update()
             self.tick()
@@ -630,6 +680,7 @@ def main(argv=None) -> int:
     store = JobStore(db_path)
 
     if args.run_job:
+        _sanitize_process_environ()
         cancel_ev = threading.Event()
 
         def _on_term(_signum, _frame):

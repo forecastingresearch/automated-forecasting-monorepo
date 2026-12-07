@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import csv
 import fcntl
+import http.client
 import json
 import os
 from pathlib import Path
 import signal
+import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -17,7 +20,7 @@ import urllib.error
 import urllib.request
 import zipfile
 
-from fri_forecaster import eci
+from fri_forecaster import eci, harness
 from fri_forecaster.service import (
     AccessJWTVerifier,
     AuthError,
@@ -35,8 +38,14 @@ from fri_forecaster.service import (
 )
 from fri_forecaster.service.auth import b64url_encode
 from fri_forecaster.service.client import ClientAPIError, ForecastClient, main as client_main
-from fri_forecaster.service.server import ForecastApp, ForecastHTTPServer
-from fri_forecaster.service.worker import ForecastWorker, build_isolated_env, execute_job
+from fri_forecaster.service.panel_resolver import read_key_names
+from fri_forecaster.service.server import ForecastApp, ForecastHTTPServer, resolve_airo_alerts_file
+from fri_forecaster.service.worker import (
+    ForecastWorker,
+    _sanitize_process_environ,
+    build_isolated_env,
+    execute_job,
+)
 
 
 # ── Real RSA-2048 JWT test helper using system openssl ────────────────────────
@@ -1161,6 +1170,743 @@ execute_job({job_id!r}, store=JobStore({str(jobs_dir / 'queue.db')!r}), jobs_dir
             # List filters by project & status
             filtered = store.list_jobs(caller_id="cos-main-svc-token-id", project="leap-eval", status="succeeded")
             self.assertEqual([j["job_id"] for j in filtered], [rjob["job_id"]])
+
+
+# ── 5. PR #140 Review Regression Tests ────────────────────────────────────────
+
+class TestPR140Regressions(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._key_tmp = tempfile.TemporaryDirectory()
+        cls.rsa = _RSATestKey(Path(cls._key_tmp.name), "reg-kid")
+        cls.team = "fri-test.cloudflareaccess.com"
+        cls.aud = "aud-reg-test"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._key_tmp.cleanup()
+
+    def _headers_for(self, *, common_name: str = "cos-main-svc-token-id") -> dict:
+        now = int(time.time())
+        payload = {
+            "iss": f"https://{self.team}",
+            "aud": [self.aud],
+            "exp": now + 3600,
+            "nbf": now - 10,
+            "common_name": common_name,
+        }
+        return {"Cf-Access-Jwt-Assertion": self.rsa.sign_jwt(payload)}
+
+    # Bug 1: SIGTERM/SIGINT deadlock in fri-forecastd
+    def test_daemon_exits_cleanly_on_sigterm_without_deadlock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jobs_dir = root / "jobs"
+            jobs_dir.mkdir()
+            callers_path = root / "callers.json"
+            callers_path.write_text(json.dumps(_sample_callers_config()), encoding="utf-8")
+            airo_root = root / "airo"
+            (airo_root / "home" / ".config" / "fri-forecaster").mkdir(parents=True)
+            (airo_root / "state" / "data").mkdir(parents=True)
+            airo_cfg = root / "airo.json"
+            airo_cfg.write_text(json.dumps({"root": str(airo_root)}), encoding="utf-8")
+
+            env = dict(os.environ)
+            env.pop("FRI_ALERTS_FILE", None)
+            pkg_root = str(Path(__file__).resolve().parents[1])
+            env["PYTHONPATH"] = f"{pkg_root}:{env['PYTHONPATH']}" if env.get("PYTHONPATH") else pkg_root
+
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "fri_forecaster.service.server",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    "0",
+                    "--jobs-dir",
+                    str(jobs_dir),
+                    "--callers",
+                    str(callers_path),
+                    "--airo-config",
+                    str(airo_cfg),
+                    "--access-team-domain",
+                    self.team,
+                    "--access-aud",
+                    self.aud,
+                ],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                assert proc.stderr is not None
+                deadline = time.time() + 10
+                listening_line = ""
+                while time.time() < deadline:
+                    line = proc.stderr.readline()
+                    if "listening on http://127.0.0.1:" in line:
+                        listening_line = line
+                        break
+                    if proc.poll() is not None:
+                        break
+                self.assertIn("listening on http://127.0.0.1:", listening_line)
+
+                # Send SIGTERM (twice to test repeat-signal guard) — must exit promptly with rc=0
+                proc.send_signal(signal.SIGTERM)
+                proc.send_signal(signal.SIGTERM)
+                rc = proc.wait(timeout=5)
+                self.assertEqual(rc, 0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+
+    # Bug 2: Inherited *_API_KEY env leak through harness.pi_env(), OPENROUTER/LOGIN_TOKENS filtering,
+    # read_key_names() env_file isolation, and subprocess env sanitization.
+    def test_env_isolation_blocks_inherited_keys_in_pi_env_env_file_and_read_key_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_file = root / "forecaster.env"
+            env_file.write_text(
+                "ANTHROPIC_API_KEY=from-file-ant\n"
+                "EXA_API_KEY=from-file-exa\n"
+                "OPENROUTER_API_KEY=must-be-filtered-from-file\n"
+                "ANTHROPIC_AUTH_TOKEN=must-be-filtered-auth\n"
+                "ANTHROPIC_OAUTH_TOKEN=must-be-filtered-oauth\n"
+                "OPENAI_AUTH_TOKEN=must-be-filtered-oai-auth\n",
+                encoding="utf-8",
+            )
+            agent_dir = root / "agent"
+            agent_dir.mkdir()
+
+            saved = {
+                k: os.environ.get(k)
+                for k in (
+                    "OPENAI_API_KEY",
+                    "OPENROUTER_API_KEY",
+                    "ANTHROPIC_API_KEY",
+                    "ANTHROPIC_AUTH_TOKEN",
+                    "ANTHROPIC_OAUTH_TOKEN",
+                    "OPENAI_AUTH_TOKEN",
+                    "PI_CODING_AGENT_DIR",
+                    "FORECASTER_ENV_FILE",
+                )
+            }
+            try:
+                os.environ["OPENAI_API_KEY"] = "leaked-from-shell-openai"
+                os.environ["OPENROUTER_API_KEY"] = "leaked-from-shell-openrouter"
+                os.environ["ANTHROPIC_AUTH_TOKEN"] = "leaked-from-shell-bearer"
+                os.environ["ANTHROPIC_OAUTH_TOKEN"] = "leaked-from-shell-oauth"
+                os.environ["OPENAI_AUTH_TOKEN"] = "leaked-from-shell-oai-auth"
+                os.environ["PI_CODING_AGENT_DIR"] = str(agent_dir)
+
+                isolated = build_isolated_env(env_file=env_file, research_backend="exa")
+                self.assertEqual(isolated["ANTHROPIC_API_KEY"], "from-file-ant")
+                self.assertEqual(isolated["EXA_API_KEY"], "from-file-exa")
+                for forbidden in (
+                    "OPENAI_API_KEY",
+                    "OPENROUTER_API_KEY",
+                    "ANTHROPIC_AUTH_TOKEN",
+                    "ANTHROPIC_OAUTH_TOKEN",
+                    "OPENAI_AUTH_TOKEN",
+                ):
+                    self.assertNotIn(forbidden, isolated)
+
+                # Critical: harness.pi_env(model, isolated) must NOT resurrect inherited *_API_KEY from os.environ!
+                pi_result = harness.pi_env("anthropic/claude-opus-5-5", isolated)
+                self.assertEqual(pi_result["ANTHROPIC_API_KEY"], "from-file-ant")
+                for forbidden in (
+                    "OPENAI_API_KEY",
+                    "OPENROUTER_API_KEY",
+                    "ANTHROPIC_AUTH_TOKEN",
+                    "ANTHROPIC_OAUTH_TOKEN",
+                    "OPENAI_AUTH_TOKEN",
+                ):
+                    self.assertNotIn(forbidden, pi_result)
+
+                # Backwards compatibility: plain dict overlay in harness.pi_env still inherits os.environ keys
+                os.environ["ANTHROPIC_API_KEY"] = "ambient-ant-key"
+                overlay_result = harness.pi_env("anthropic/claude-opus-5-5", {"PI_CODING_AGENT_DIR": str(agent_dir)})
+                self.assertEqual(overlay_result["ANTHROPIC_API_KEY"], "ambient-ant-key")
+                self.assertNotIn("ANTHROPIC_AUTH_TOKEN", overlay_result)
+
+                # read_key_names(env_file=...) must NOT merge ambient os.environ keys
+                names_from_file = read_key_names(env_file=env_file)
+                self.assertIn("ANTHROPIC_API_KEY", names_from_file)
+                self.assertNotIn("OPENAI_API_KEY", names_from_file)
+
+                # read_key_names(env_file=None) still consults os.environ
+                os.environ["FORECASTER_ENV_FILE"] = str(root / "missing.env")
+                names_ambient = read_key_names(env_file=None)
+                self.assertIn("OPENAI_API_KEY", names_ambient)
+
+                # _spawn_job_subprocess passes sanitized env (no inherited *_API_KEY or login tokens)
+                jobs_dir = root / "jobs"
+                jobs_dir.mkdir()
+                store = JobStore(jobs_dir / "queue.db")
+                worker = ForecastWorker(
+                    store=store,
+                    jobs_dir=jobs_dir,
+                    callers=CallerRegistry(data=_sample_callers_config()),
+                    env_file=env_file,
+                )
+                captured_env: dict[str, str] = {}
+
+                class _DummyProc:
+                    pid = 99991
+
+                    def poll(self):
+                        return None
+
+                orig_popen = subprocess.Popen
+                try:
+                    def _fake_popen(cmd, **kw):
+                        captured_env.update(kw.get("env") or {})
+                        return _DummyProc()
+
+                    subprocess.Popen = _fake_popen  # type: ignore[assignment]
+                    worker._spawn_job_subprocess("job_20261207T000000Z_abcdef")
+                finally:
+                    subprocess.Popen = orig_popen  # type: ignore[assignment]
+
+                self.assertTrue(captured_env)
+                self.assertNotIn("OPENAI_API_KEY", captured_env)
+                self.assertNotIn("OPENROUTER_API_KEY", captured_env)
+                self.assertNotIn("ANTHROPIC_AUTH_TOKEN", captured_env)
+                self.assertNotIn("OPENAI_AUTH_TOKEN", captured_env)
+
+                # _sanitize_process_environ strips inherited keys from os.environ on --run-job startup
+                _sanitize_process_environ()
+                self.assertNotIn("OPENAI_API_KEY", os.environ)
+                self.assertNotIn("ANTHROPIC_AUTH_TOKEN", os.environ)
+            finally:
+                for k, v in saved.items():
+                    os.environ.pop(k, None)
+                    if v is not None:
+                        os.environ[k] = v
+
+    # Bug 3: HTTP/1.1 persistent connection desync & Transfer-Encoding: chunked
+    def test_http11_chunked_encoding_and_early_error_connection_close(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            eci_dir = root / "eci"
+            eci_dir.mkdir()
+            jobs_dir = root / "jobs"
+            jobs_dir.mkdir()
+            _write_published_eci_snapshot(eci_dir)
+
+            env_override = {
+                "ANTHROPIC_API_KEY": "k1",
+                "OPENAI_API_KEY": "k2",
+                "GEMINI_API_KEY": "k3",
+                "XAI_API_KEY": "k4",
+                "EXA_API_KEY": "k5",
+            }
+            app = ForecastApp(
+                store=JobStore(jobs_dir / "queue.db"),
+                jobs_dir=jobs_dir,
+                callers=CallerRegistry(data=_sample_callers_config()),
+                verifier=AccessJWTVerifier(
+                    self.team, self.aud, jwks_provider=JWKSProvider(self.team, fetcher=lambda _u: {"keys": [self.rsa.jwk]})
+                ),
+                eci_dir=eci_dir,
+                env_override=env_override,
+                alert_deployment=None,
+            )
+            server = ForecastHTTPServer(("127.0.0.1", 0), app)
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                hdrs = self._headers_for()
+                payload = json.dumps(_sample_questions_spec(idempotency_key="chunked-1")).encode("utf-8")
+                mid = len(payload) // 2
+                part1, part2 = payload[:mid], payload[mid:]
+                chunked_wire = (
+                    f"{len(part1):x};ext=1\r\n".encode("ascii")
+                    + part1
+                    + b"\r\n"
+                    + f"{len(part2):x}\r\n".encode("ascii")
+                    + part2
+                    + b"\r\n0\r\nX-Trailer: ok\r\n\r\n"
+                )
+
+                # 1. Valid Transfer-Encoding: chunked POST followed by GET /v1/health on SAME persistent TCP socket
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    conn.putrequest("POST", "/v1/jobs/estimate")
+                    conn.putheader("Cf-Access-Jwt-Assertion", hdrs["Cf-Access-Jwt-Assertion"])
+                    conn.putheader("Content-Type", "application/json")
+                    conn.putheader("Transfer-Encoding", "chunked")
+                    conn.endheaders()
+                    conn.send(chunked_wire)
+                    resp1 = conn.getresponse()
+                    data1 = json.loads(resp1.read().decode("utf-8"))
+                    self.assertEqual(resp1.status, 200)
+                    self.assertTrue(data1["ok"])
+
+                    # Reuse the exact same socket for a second HTTP/1.1 request
+                    conn.request("GET", "/v1/health", headers=hdrs)
+                    resp2 = conn.getresponse()
+                    data2 = json.loads(resp2.read().decode("utf-8"))
+                    self.assertEqual(resp2.status, 200)
+                    self.assertEqual(data2["status"], "ok")
+                finally:
+                    conn.close()
+
+                # 2. Early 401 on POST with unread body must return Connection: close and close socket (no desync)
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                    req = (
+                        b"POST /v1/jobs HTTP/1.1\r\n"
+                        b"Host: 127.0.0.1\r\n"
+                        b"Content-Length: 100\r\n"
+                        b"Content-Type: application/json\r\n\r\n"
+                        + b"x" * 100
+                    )
+                    sock.sendall(req)
+                    raw_resp = b""
+                    while True:
+                        chunk = sock.recv(4096)
+                        if not chunk:
+                            break
+                        raw_resp += chunk
+                    self.assertIn(b"HTTP/1.1 401", raw_resp)
+                    self.assertIn(b"Connection: close", raw_resp)
+
+                # 3. Early 413 on oversized Content-Length must return Connection: close without waiting for body
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                    req = (
+                        b"POST /v1/jobs HTTP/1.1\r\n"
+                        b"Host: 127.0.0.1\r\n"
+                        + f"Cf-Access-Jwt-Assertion: {hdrs['Cf-Access-Jwt-Assertion']}\r\n".encode("ascii")
+                        + b"Content-Length: 99999999\r\n"
+                        b"Content-Type: application/json\r\n\r\n"
+                    )
+                    sock.sendall(req)
+                    raw_resp = b""
+                    while True:
+                        chunk = sock.recv(4096)
+                        if not chunk:
+                            break
+                        raw_resp += chunk
+                    self.assertIn(b"HTTP/1.1 413", raw_resp)
+                    self.assertIn(b"Connection: close", raw_resp)
+
+                # 4. Oversized chunked body must return 413 + Connection: close
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                    req = (
+                        b"POST /v1/jobs HTTP/1.1\r\n"
+                        b"Host: 127.0.0.1\r\n"
+                        + f"Cf-Access-Jwt-Assertion: {hdrs['Cf-Access-Jwt-Assertion']}\r\n".encode("ascii")
+                        + b"Transfer-Encoding: chunked\r\n\r\n"
+                        b"ffffff\r\n"
+                    )
+                    sock.sendall(req)
+                    raw_resp = b""
+                    while True:
+                        chunk = sock.recv(4096)
+                        if not chunk:
+                            break
+                        raw_resp += chunk
+                    self.assertIn(b"HTTP/1.1 413", raw_resp)
+                    self.assertIn(b"Connection: close", raw_resp)
+            finally:
+                server.shutdown()
+                server.server_close()
+                t.join(timeout=5)
+
+    # Bug 4: Crash recovery updates actual_cost_usd + usage_ledger, writes result.json on partial/canceled,
+    # and recovers from _spawn_job_subprocess failure before set_job_pgid().
+    def test_crash_recovery_accounting_result_json_and_spawn_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            eci_dir = root / "eci"
+            eci_dir.mkdir()
+            jobs_dir = root / "jobs"
+            jobs_dir.mkdir()
+            _write_published_eci_snapshot(eci_dir)
+
+            env = {
+                "ANTHROPIC_API_KEY": "k1",
+                "OPENAI_API_KEY": "k2",
+                "GEMINI_API_KEY": "k3",
+                "XAI_API_KEY": "k4",
+                "EXA_API_KEY": "k5",
+            }
+            panel_info = resolve_rule_b_panel(snapshot_dir=eci_dir, env=env, require_all_keys=True)
+            store = JobStore(jobs_dir / "queue.db")
+            app = ForecastApp(
+                store=store,
+                jobs_dir=jobs_dir,
+                callers=CallerRegistry(data=_sample_callers_config()),
+                verifier=AccessJWTVerifier(
+                    self.team, self.aud, jwks_provider=JWKSProvider(self.team, fetcher=lambda _u: {"keys": [self.rsa.jwk]})
+                ),
+                eci_dir=eci_dir,
+                env_override=env,
+                alert_deployment=None,
+            )
+            caller = app.callers.authorize_payload({"common_name": "cos-main-svc-token-id"})
+
+            # 4a + 4b (partial): max_retries=0 with 1 completed on-disk checkpoint
+            spec_p = validate_job_spec(_sample_questions_spec(idempotency_key="rec-partial"))
+            spec_p["execution"]["max_retries"] = 0
+            job_p, _ = store.create_job(
+                caller_id=caller.caller_id,
+                caller_name=caller.name,
+                spec=spec_p,
+                panel_info=panel_info,
+                estimated_cost_usd=7.0,
+                monthly_budget_usd=500.0,
+            )
+            jid_p = job_p["job_id"]
+            store.claim_next_job(global_max_concurrent=2, caller_max_concurrent_fn=lambda _: 2, worker_pid=999990)
+            store.set_job_pgid(jid_p, 999990)
+            m0 = panel_info["members"][0]
+            (jobs_dir / jid_p / "models").mkdir(parents=True, exist_ok=True)
+            (jobs_dir / jid_p / "models" / f"{m0['key']}.json").write_text(
+                json.dumps({
+                    "model_key": m0["key"],
+                    "label": m0["label"],
+                    "epoch_name": m0["epoch_name"],
+                    "lab": m0["lab"],
+                    "pi_model": m0["pi_model"],
+                    "eci": m0["eci"],
+                    "weight": m0["weight"],
+                    "status": "succeeded",
+                    "elapsed_sec": 10.0,
+                    "cost_usd": 0.42,
+                    "research_cost_usd": 0.03,
+                    "usage": {"turns": 2, "input_tokens": 120, "output_tokens": 40, "cost_usd": 0.42},
+                    "cells": {"q_bin|2028-12-31": {"question_id": "q_bin", "horizon": "2028-12-31", "probability": 0.75}},
+                    "answer": {"summary": "done before crash"},
+                    "evidence": [{"tool": "web_search", "result": {"cost_usd": 0.03}}],
+                    "trace_files": [],
+                    "error": None,
+                }),
+                encoding="utf-8",
+            )
+
+            actions = store.reconcile_dead_running_jobs(jobs_dir=jobs_dir, pid_alive_fn=lambda _p: False)
+            self.assertEqual(actions[0]["action"], "partial")
+            refreshed = store.get_job(jid_p)
+            self.assertEqual(refreshed["status"], "partial")
+            self.assertAlmostEqual(refreshed["actual_cost_usd"], 0.45, places=5)
+            self.assertAlmostEqual(store.monthly_spend(caller.caller_id), 0.45, places=5)
+
+            # Verify usage_ledger rows were populated
+            with sqlite3.connect(store.path) as conn:
+                ledger_rows = conn.execute(
+                    "SELECT source, cost_usd FROM usage_ledger WHERE job_id = ? ORDER BY source",
+                    (jid_p,),
+                ).fetchall()
+            self.assertEqual(ledger_rows, [("model", 0.42), ("research", 0.03)])
+
+            # Verify result.json & GET /v1/jobs/{id}/result return 200 (not 404!)
+            code, res_body = app.handle_get_result(caller, jid_p)
+            self.assertEqual(code, 200)
+            self.assertEqual(res_body["status"], "partial")
+            q_bin = next(i for i in res_body["items"] if i["question_id"] == "q_bin")
+            self.assertAlmostEqual(q_bin["aggregate"]["probability"], 0.75, places=5)
+            self.assertTrue((jobs_dir / jid_p / "bundle.zip").is_file())
+
+            # 4b (canceled): dead running job with cancel_requested + completed checkpoint writes result.json
+            spec_c = validate_job_spec(_sample_questions_spec(idempotency_key="rec-canceled"))
+            job_c, _ = store.create_job(
+                caller_id=caller.caller_id,
+                caller_name=caller.name,
+                spec=spec_c,
+                panel_info=panel_info,
+                estimated_cost_usd=7.0,
+                monthly_budget_usd=500.0,
+            )
+            jid_c = job_c["job_id"]
+            store.claim_next_job(global_max_concurrent=2, caller_max_concurrent_fn=lambda _: 2, worker_pid=999991)
+            store.set_job_pgid(jid_c, 999991)
+            (jobs_dir / jid_c / "models").mkdir(parents=True, exist_ok=True)
+            (jobs_dir / jid_c / "models" / f"{m0['key']}.json").write_text(
+                (jobs_dir / jid_p / "models" / f"{m0['key']}.json").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            store.request_cancel(jid_c, caller_id=caller.caller_id)
+            actions_c = store.reconcile_dead_running_jobs(jobs_dir=jobs_dir, pid_alive_fn=lambda _p: False)
+            self.assertEqual(actions_c[0]["action"], "canceled")
+            code_c, res_c = app.handle_get_result(caller, jid_c)
+            self.assertEqual(code_c, 200)
+            self.assertEqual(res_c["status"], "canceled")
+            self.assertAlmostEqual(store.get_job(jid_c)["actual_cost_usd"], 0.45, places=5)
+
+            # 4c: _spawn_job_subprocess() failure before set_job_pgid() must NOT wedge job in 'running'
+            spec_s = validate_job_spec(_sample_questions_spec(idempotency_key="spawn-fail"))
+            spec_s["execution"]["max_retries"] = 1
+            job_s, _ = store.create_job(
+                caller_id=caller.caller_id,
+                caller_name=caller.name,
+                spec=spec_s,
+                panel_info=panel_info,
+                estimated_cost_usd=7.0,
+                monthly_budget_usd=500.0,
+            )
+            jid_s = job_s["job_id"]
+            worker = ForecastWorker(
+                store=store,
+                jobs_dir=jobs_dir,
+                callers=CallerRegistry(data=_sample_callers_config()),
+            )
+            worker._spawn_job_subprocess = lambda _jid: (_ for _ in ()).throw(OSError("simulated fork failure"))  # type: ignore[method-assign]
+
+            # Tick 1: spawn fails -> reconciled as queued (retry_count=1), NOT wedged in running
+            self.assertEqual(worker.tick(), 0)
+            after_1 = store.get_job(jid_s)
+            self.assertEqual(after_1["status"], "queued")
+            self.assertEqual(after_1["retry_count"], 1)
+
+            # Tick 2: spawn fails again -> exceeds max_retries=1 -> marked failed with result.json
+            self.assertEqual(worker.tick(), 0)
+            after_2 = store.get_job(jid_s)
+            self.assertEqual(after_2["status"], "failed")
+            self.assertTrue((jobs_dir / jid_s / "result.json").is_file())
+
+    # Bug 5: Cancel race window between claim_next_job() and set_job_pgid()
+    def test_cancel_race_before_set_job_pgid_still_signals_subprocess(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            eci_dir = root / "eci"
+            eci_dir.mkdir()
+            jobs_dir = root / "jobs"
+            jobs_dir.mkdir()
+            _write_published_eci_snapshot(eci_dir)
+
+            env = {
+                "ANTHROPIC_API_KEY": "k1", "OPENAI_API_KEY": "k2",
+                "GEMINI_API_KEY": "k3", "XAI_API_KEY": "k4", "EXA_API_KEY": "k5",
+            }
+            panel_info = resolve_rule_b_panel(snapshot_dir=eci_dir, env=env, require_all_keys=True)
+            store = JobStore(jobs_dir / "queue.db")
+            spec = validate_job_spec(_sample_questions_spec(idempotency_key="cancel-race"))
+            job, _ = store.create_job(
+                caller_id="cos-main-svc-token-id",
+                caller_name="cos-main",
+                spec=spec,
+                panel_info=panel_info,
+                estimated_cost_usd=7.0,
+                monthly_budget_usd=500.0,
+            )
+            jid = job["job_id"]
+
+            signaled_pgids: list[int] = []
+            procs: list[subprocess.Popen] = []
+
+            def _record_and_signal(pgid: int) -> bool:
+                signaled_pgids.append(pgid)
+                return ForecastApp._default_signal_pgid(pgid)
+
+            worker = ForecastWorker(
+                store=store,
+                jobs_dir=jobs_dir,
+                callers=CallerRegistry(data=_sample_callers_config()),
+                signal_pgid_fn=_record_and_signal,
+            )
+
+            def _racing_spawn(job_id: str) -> subprocess.Popen:
+                # Simulate POST /v1/jobs/{id}/cancel arriving while job_pgid is still NULL
+                # (so server.py saw job_pgid=None and did NOT send SIGTERM)
+                updated, action = store.request_cancel(job_id, caller_id="cos-main-svc-token-id")
+                self.assertEqual(action, "canceling")
+                self.assertIsNone(updated["job_pgid"])
+                proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+                procs.append(proc)
+                store.set_job_pgid(job_id, proc.pid)
+                return proc
+
+            worker._spawn_job_subprocess = _racing_spawn  # type: ignore[method-assign]
+            try:
+                started = worker.tick()
+                self.assertEqual(started, 1)
+                self.assertEqual(len(procs), 1)
+                # Worker must have detected cancel_requested and sent SIGTERM to proc.pid's process group!
+                self.assertEqual(signaled_pgids, [procs[0].pid])
+                rc = procs[0].wait(timeout=5)
+                self.assertNotEqual(rc, 0)
+            finally:
+                for p in procs:
+                    if p.poll() is None:
+                        p.kill()
+                        p.wait(timeout=5)
+
+    # Bug 6: CallerRegistry reload error handling on malformed callers.json
+    def test_malformed_callers_json_reload_keeps_last_good_config_in_daemon_and_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            eci_dir = root / "eci"
+            eci_dir.mkdir()
+            jobs_dir = root / "jobs"
+            jobs_dir.mkdir()
+            _write_published_eci_snapshot(eci_dir)
+
+            callers_path = root / "callers.json"
+            callers_path.write_text(json.dumps(_sample_callers_config()), encoding="utf-8")
+            reg = CallerRegistry(callers_path)
+            store = JobStore(jobs_dir / "queue.db")
+            app = ForecastApp(
+                store=store,
+                jobs_dir=jobs_dir,
+                callers=reg,
+                verifier=AccessJWTVerifier(
+                    self.team, self.aud, jwks_provider=JWKSProvider(self.team, fetcher=lambda _u: {"keys": [self.rsa.jwk]})
+                ),
+                eci_dir=eci_dir,
+                env_override={
+                    "ANTHROPIC_API_KEY": "k1", "OPENAI_API_KEY": "k2",
+                    "GEMINI_API_KEY": "k3", "XAI_API_KEY": "k4", "EXA_API_KEY": "k5",
+                },
+                alert_deployment=None,
+            )
+            worker = ForecastWorker(store=store, jobs_dir=jobs_dir, callers=reg)
+            server = ForecastHTTPServer(("127.0.0.1", 0), app)
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                # Corrupt callers.json with invalid JSON and advance mtime
+                callers_path.write_text("{truncated json", encoding="utf-8")
+                future_ts = time.time() + 10
+                os.utime(callers_path, (future_ts, future_ts))
+
+                # Daemon continues serving requests using last-known-good config (no dropped connection / 500)
+                code, data = _http_request(f"http://127.0.0.1:{port}/v1/health", headers=self._headers_for())
+                self.assertEqual(code, 200)
+                self.assertEqual(data["caller"], "cos-main")
+
+                # Worker does not crash and retains last-known-good concurrency limit
+                self.assertEqual(worker._caller_limit("cos-main-svc-token-id"), 2)
+                self.assertEqual(worker.tick(), 0)
+
+                # Invalid schema (valid JSON, wrong shape) also keeps last-known-good config
+                callers_path.write_text(json.dumps({"callers": "not-an-object"}), encoding="utf-8")
+                os.utime(callers_path, (future_ts + 5, future_ts + 5))
+                self.assertEqual(worker._caller_limit("cos-main-svc-token-id"), 2)
+
+                # Once fixed, registry picks up updated config cleanly
+                updated = _sample_callers_config()
+                updated["callers"]["cos-main-svc-token-id"]["max_concurrent_jobs"] = 4
+                callers_path.write_text(json.dumps(updated), encoding="utf-8")
+                os.utime(callers_path, (future_ts + 10, future_ts + 10))
+                self.assertEqual(worker._caller_limit("cos-main-svc-token-id"), 4)
+            finally:
+                server.shutdown()
+                server.server_close()
+                t.join(timeout=5)
+
+    # Minor fixes bundled in PR #140 review
+    def test_minor_edge_cases_zero_cells_min_research_zero_members_alerts_and_dedup_panel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            eci_dir = root / "eci"
+            eci_dir.mkdir()
+            jobs_dir = root / "jobs"
+            jobs_dir.mkdir()
+            _write_published_eci_snapshot(eci_dir)
+
+            # 1. Non-zero research.min_research rejected in Phase 1
+            bad_mr = _sample_questions_spec()
+            bad_mr["research"]["min_research"] = 3
+            with self.assertRaises(SpecValidationError) as ctx:
+                validate_job_spec(bad_mr)
+            self.assertIn("min_research", str(ctx.exception))
+
+            # 2. Zero-cell silent success marked as failed
+            full_env = {
+                "ANTHROPIC_API_KEY": "k1", "OPENAI_API_KEY": "k2",
+                "GEMINI_API_KEY": "k3", "XAI_API_KEY": "k4", "EXA_API_KEY": "k5",
+            }
+            panel_info = resolve_rule_b_panel(snapshot_dir=eci_dir, env=full_env, require_all_keys=True)
+            store = JobStore(jobs_dir / "queue.db")
+            spec = validate_job_spec(_sample_questions_spec(idempotency_key="zero-cells"))
+            job, _ = store.create_job(
+                caller_id="cos-main-svc-token-id",
+                caller_name="cos-main",
+                spec=spec,
+                panel_info=panel_info,
+                estimated_cost_usd=7.0,
+                monthly_budget_usd=500.0,
+            )
+            store.claim_next_job(global_max_concurrent=2, caller_max_concurrent_fn=lambda _: 2, worker_pid=os.getpid())
+            status = execute_job(
+                job["job_id"],
+                store=store,
+                jobs_dir=jobs_dir,
+                baseline_runner=lambda m, p, **kw: {
+                    "rc": 0, "seconds": 0.01, "usage": {"cost_usd": 0.05}, "evidence": [], "cells": {}, "answer": {},
+                },
+            )
+            self.assertEqual(status, "failed")
+            finished = store.get_job(job["job_id"])
+            self.assertTrue(all(m["status"] == "failed" for m in finished["models"]))
+
+            # 3. Zero-member submission when require_all_keys=false returns 503 (never queues 0-model job)
+            app = ForecastApp(
+                store=store,
+                jobs_dir=jobs_dir,
+                callers=CallerRegistry(data=_sample_callers_config()),
+                verifier=AccessJWTVerifier(
+                    self.team, self.aud, jwks_provider=JWKSProvider(self.team, fetcher=lambda _u: {"keys": [self.rsa.jwk]})
+                ),
+                eci_dir=eci_dir,
+                env_override={},  # Zero API keys configured
+                alert_deployment=None,
+            )
+            caller = app.callers.authorize_payload({"common_name": "cos-main-svc-token-id"})
+            spec_no_req = _sample_questions_spec(idempotency_key="zero-members")
+            spec_no_req["ensemble"]["require_all_keys"] = False
+            code, err = app.handle_submit(caller, spec_no_req)
+            self.assertEqual(code, 503)
+            self.assertEqual(err["error"], "missing_api_key")
+            self.assertIsNone(store.get_job_by_idempotency_key(caller.caller_id, "zero-members"))
+
+            # 4. Production FRI_ALERTS_FILE path derivation from airo.json
+            airo_root = root / "airo"
+            airo_root.mkdir()
+            airo_cfg = root / "airo.json"
+            airo_cfg.write_text(json.dumps({"root": str(airo_root)}), encoding="utf-8")
+            self.assertEqual(
+                resolve_airo_alerts_file(airo_cfg),
+                (airo_root / "home" / ".config" / "fri-forecaster" / "alerts.json").resolve(),
+            )
+
+            # 5. Concurrent deduplication inside create_job() returns original job["panel"]
+            app.env_override = full_env
+            orig_spec = _sample_questions_spec(idempotency_key="dedup-race")
+            orig_panel = {
+                "rule": "one_per_lab",
+                "set": "eci_top4_1perlab",
+                "half_life": 5.0,
+                "snapshot": "older_snapshot.csv",
+                "roster": [{"seat": 1, "model": "Original Model", "lab": "Anthropic", "eci": 168.0, "weight": 1.0}],
+                "members": [panel_info["members"][0]],
+            }
+            orig_job, _ = store.create_job(
+                caller_id=caller.caller_id,
+                caller_name=caller.name,
+                spec=validate_job_spec(orig_spec),
+                panel_info=orig_panel,
+                estimated_cost_usd=2.0,
+                monthly_budget_usd=500.0,
+            )
+            # Bypass fast-path lookup to exercise concurrent deduplication inside store.create_job()
+            orig_lookup = store.get_job_by_idempotency_key
+            try:
+                store.get_job_by_idempotency_key = lambda _c, _k: None  # type: ignore[method-assign]
+                code_d, body_d = app.handle_submit(caller, orig_spec)
+            finally:
+                store.get_job_by_idempotency_key = orig_lookup  # type: ignore[method-assign]
+            self.assertEqual(code_d, 202)
+            self.assertTrue(body_d["deduplicated"])
+            self.assertEqual(body_d["job_id"], orig_job["job_id"])
+            self.assertEqual(body_d["resolved_panel"], orig_panel["roster"])
 
 
 if __name__ == "__main__":

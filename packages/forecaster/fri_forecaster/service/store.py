@@ -9,6 +9,8 @@ from pathlib import Path
 import sqlite3
 import uuid
 
+from .schema import aggregate_job_results, write_job_artifacts
+
 TERMINAL_STATUSES = frozenset({"succeeded", "partial", "failed", "canceled"})
 ACTIVE_STATUSES = frozenset({"queued", "running"})
 ALL_JOB_STATUSES = TERMINAL_STATUSES | ACTIVE_STATUSES
@@ -123,6 +125,98 @@ def pid_is_alive(pid: int | None) -> bool:
         return False
     except PermissionError:
         return True
+
+
+def _load_reconciled_receipt(
+    models_dir: Path,
+    model_key: str,
+    *,
+    member: dict | None,
+    model_row: dict | None,
+) -> dict:
+    """Reconstruct a per-model receipt from an on-disk checkpoint and/or SQLite job_models row."""
+    ckpt: dict | None = None
+    ckpt_path = models_dir / f"{model_key}.json"
+    if ckpt_path.is_file():
+        try:
+            loaded = json.loads(ckpt_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                ckpt = loaded
+        except (OSError, ValueError):
+            ckpt = None
+
+    row_status = model_row["status"] if model_row else None
+    if ckpt is not None and (row_status == "succeeded" or (row_status is None and ckpt.get("status") == "succeeded")):
+        rec = dict(ckpt)
+        rec.setdefault("model_key", model_key)
+        rec["status"] = "succeeded"
+        return rec
+
+    cost_usd = float((model_row or {}).get("cost_usd") or (ckpt or {}).get("cost_usd") or 0.0)
+    research_cost_usd = float((model_row or {}).get("research_cost_usd") or (ckpt or {}).get("research_cost_usd") or 0.0)
+    in_tok = int((model_row or {}).get("input_tokens") or ((ckpt or {}).get("usage") or {}).get("input_tokens") or 0)
+    out_tok = int((model_row or {}).get("output_tokens") or ((ckpt or {}).get("usage") or {}).get("output_tokens") or 0)
+    return {
+        "model_key": model_key,
+        "label": (member or {}).get("label") or (ckpt or {}).get("label") or model_key,
+        "epoch_name": (model_row or {}).get("epoch_name") or (member or {}).get("epoch_name") or (ckpt or {}).get("epoch_name"),
+        "lab": (model_row or {}).get("lab") or (member or {}).get("lab") or (ckpt or {}).get("lab"),
+        "pi_model": (model_row or {}).get("pi_model") or (member or {}).get("pi_model") or (ckpt or {}).get("pi_model"),
+        "eci": (model_row or {}).get("eci") if model_row and model_row.get("eci") is not None else (member or {}).get("eci"),
+        "weight": (model_row or {}).get("weight") if model_row and model_row.get("weight") is not None else (member or {}).get("weight"),
+        "status": row_status or (ckpt or {}).get("status") or "failed",
+        "elapsed_sec": float((model_row or {}).get("elapsed_sec") or (ckpt or {}).get("elapsed_sec") or 0.0),
+        "cost_usd": round(cost_usd, 6),
+        "research_cost_usd": round(research_cost_usd, 6),
+        "usage": {
+            "turns": int(((ckpt or {}).get("usage") or {}).get("turns") or 0),
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "cost_usd": round(cost_usd, 6),
+            "research_cost_usd": round(research_cost_usd, 6),
+        },
+        "cells": {},
+        "answer": (ckpt or {}).get("answer") or {},
+        "evidence": (ckpt or {}).get("evidence") or [],
+        "trace_files": (ckpt or {}).get("trace_files") or [],
+        "error": (model_row or {}).get("error") or (ckpt or {}).get("error"),
+    }
+
+
+def _finalize_reconciled_job_artifacts(job_dir: Path, job: dict, model_rows: list[dict]) -> None:
+    """Aggregate checkpoints and write result.json + standard artifacts for a reconciled terminal job."""
+    spec = job["spec"]
+    panel_info = job["panel"]
+    models_dir = job_dir / "models"
+    by_model_key = {m["model_key"]: m for m in model_rows}
+    members = panel_info.get("members") or []
+
+    ordered_receipts: list[dict] = []
+    seen_keys: set[str] = set()
+    for member in members:
+        mk = member["key"]
+        seen_keys.add(mk)
+        ordered_receipts.append(
+            _load_reconciled_receipt(models_dir, mk, member=member, model_row=by_model_key.get(mk))
+        )
+    for mr in model_rows:
+        if mr["model_key"] not in seen_keys:
+            ordered_receipts.append(
+                _load_reconciled_receipt(models_dir, mr["model_key"], member=None, model_row=mr)
+            )
+
+    result = aggregate_job_results(spec, panel_info, ordered_receipts)
+    result["job_id"] = job["job_id"]
+    result["status"] = job["status"]
+    result["error"] = job.get("error")
+
+    all_evidence = [
+        {"model_key": r["model_key"], **ev}
+        for r in ordered_receipts
+        for ev in (r.get("evidence") or [])
+    ]
+    trace_files = [Path(tp) for r in ordered_receipts for tp in (r.get("trace_files") or []) if tp]
+    write_job_artifacts(job_dir, result, all_evidence, trace_files)
 
 
 def _unpack_job(row: sqlite3.Row | None) -> dict | None:
@@ -469,6 +563,41 @@ class JobStore:
                 (at, job_id, model_key),
             )
 
+    @staticmethod
+    def _upsert_usage_ledger_in_tx(
+        conn: sqlite3.Connection,
+        *,
+        job_id: str,
+        caller_id: str,
+        month_utc: str,
+        model_key: str,
+        cost_usd: float,
+        research_cost_usd: float,
+        at: str,
+    ) -> None:
+        for source, amount in (("model", float(cost_usd)), ("research", float(research_cost_usd))):
+            if amount > 0:
+                conn.execute(
+                    """
+                    INSERT INTO usage_ledger (recorded_at, month_utc, caller_id, job_id, model_key, source, cost_usd)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(job_id, model_key, source) DO UPDATE SET
+                        recorded_at = excluded.recorded_at,
+                        cost_usd = excluded.cost_usd
+                    """,
+                    (at, month_utc, caller_id, job_id, model_key, source, round(amount, 6)),
+                )
+
+    @staticmethod
+    def _refresh_job_actual_cost_in_tx(conn: sqlite3.Connection, job_id: str) -> float:
+        total_row = conn.execute(
+            "SELECT COALESCE(SUM(cost_usd + research_cost_usd), 0.0) AS tot FROM job_models WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        total = round(float(total_row["tot"]), 6)
+        conn.execute("UPDATE jobs SET actual_cost_usd = ? WHERE job_id = ?", (total, job_id))
+        return total
+
     def record_model_result(
         self,
         job_id: str,
@@ -512,26 +641,17 @@ class JobStore:
                     model_key,
                 ),
             )
-            for source, amount in (("model", float(cost_usd)), ("research", float(research_cost_usd))):
-                if amount > 0:
-                    conn.execute(
-                        """
-                        INSERT INTO usage_ledger (recorded_at, month_utc, caller_id, job_id, model_key, source, cost_usd)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(job_id, model_key, source) DO UPDATE SET
-                            recorded_at = excluded.recorded_at,
-                            cost_usd = excluded.cost_usd
-                        """,
-                        (at, job_row["month_utc"], job_row["caller_id"], job_id, model_key, source, round(amount, 6)),
-                    )
-            total_row = conn.execute(
-                "SELECT COALESCE(SUM(cost_usd + research_cost_usd), 0.0) AS tot FROM job_models WHERE job_id = ?",
-                (job_id,),
-            ).fetchone()
-            conn.execute(
-                "UPDATE jobs SET actual_cost_usd = ? WHERE job_id = ?",
-                (round(float(total_row["tot"]), 6), job_id),
+            self._upsert_usage_ledger_in_tx(
+                conn,
+                job_id=job_id,
+                caller_id=job_row["caller_id"],
+                month_utc=job_row["month_utc"],
+                model_key=model_key,
+                cost_usd=cost_usd,
+                research_cost_usd=research_cost_usd,
+                at=at,
             )
+            self._refresh_job_actual_cost_in_tx(conn, job_id)
 
     def finish_job(
         self,
@@ -612,29 +732,48 @@ class JobStore:
         *,
         jobs_dir: str | Path,
         pid_alive_fn=pid_is_alive,
+        active_job_ids: set[str] | None = None,
+        current_worker_pid: int | None = None,
         now: datetime | None = None,
     ) -> list[dict]:
         """Crash recovery: reconcile running jobs whose process is dead.
 
-        - Preserves completed `<jobs_dir>/<job_id>/models/<model_key>.json` checkpoints.
+        - Preserves completed `<jobs_dir>/<job_id>/models/<model_key>.json` checkpoints,
+          syncing `job_models`, `usage_ledger`, and `jobs.actual_cost_usd`.
         - Re-queues jobs with retry_count < max_retries so ONLY unfinished models resume.
-        - Marks jobs that exceeded max_retries as `partial` (if >=1 model succeeded) or `failed`.
+        - Marks jobs that exceeded max_retries (or were canceled while running) as
+          `partial` / `failed` / `canceled` and writes canonical `result.json` + artifacts.
+        - Detects jobs with `job_pgid IS NULL` whose spawn failed on the current supervisor
+          (when `active_job_ids` and `current_worker_pid` are supplied).
         """
         at = utc_stamp(now)
         jobs_root = Path(jobs_dir)
         actions: list[dict] = []
+        terminal_to_finalize: list[tuple[dict, list[dict]]] = []
         with self._tx() as conn:
             running = conn.execute("SELECT * FROM jobs WHERE status = 'running'").fetchall()
             for row in running:
                 job_id = row["job_id"]
-                check_pid = row["job_pgid"] or row["worker_pid"]
-                if pid_alive_fn(check_pid):
-                    continue
+                job_pgid = row["job_pgid"]
+                worker_pid = row["worker_pid"]
+                if job_pgid:
+                    if pid_alive_fn(job_pgid):
+                        continue
+                else:
+                    if (
+                        current_worker_pid is not None
+                        and worker_pid == current_worker_pid
+                        and active_job_ids is not None
+                    ):
+                        if job_id in active_job_ids:
+                            continue
+                    elif pid_alive_fn(worker_pid):
+                        continue
 
-                # Sync any on-disk succeeded model checkpoints into SQLite first.
+                # Sync any on-disk succeeded model checkpoints into SQLite + usage_ledger first.
                 models_dir = jobs_root / job_id / "models"
                 model_rows = conn.execute(
-                    "SELECT * FROM job_models WHERE job_id = ?", (job_id,)
+                    "SELECT * FROM job_models WHERE job_id = ? ORDER BY weight DESC, model_key", (job_id,)
                 ).fetchall()
                 succeeded_count = 0
                 for mr in model_rows:
@@ -646,6 +785,8 @@ class JobStore:
                             ckpt = json.loads(ckpt_path.read_text(encoding="utf-8"))
                             if ckpt.get("status") == "succeeded":
                                 mstatus = "succeeded"
+                                c_usd = round(float(ckpt.get("cost_usd") or 0.0), 6)
+                                r_usd = round(float(ckpt.get("research_cost_usd") or 0.0), 6)
                                 conn.execute(
                                     """
                                     UPDATE job_models
@@ -661,19 +802,31 @@ class JobStore:
                                     """,
                                     (
                                         at,
-                                        float(ckpt.get("elapsed_sec") or 0.0),
-                                        float(ckpt.get("cost_usd") or 0.0),
-                                        float(ckpt.get("research_cost_usd") or 0.0),
+                                        round(float(ckpt.get("elapsed_sec") or 0.0), 3),
+                                        c_usd,
+                                        r_usd,
                                         int((ckpt.get("usage") or {}).get("input_tokens") or 0),
                                         int((ckpt.get("usage") or {}).get("output_tokens") or 0),
                                         job_id,
                                         mk,
                                     ),
                                 )
+                                self._upsert_usage_ledger_in_tx(
+                                    conn,
+                                    job_id=job_id,
+                                    caller_id=row["caller_id"],
+                                    month_utc=row["month_utc"],
+                                    model_key=mk,
+                                    cost_usd=c_usd,
+                                    research_cost_usd=r_usd,
+                                    at=at,
+                                )
                         except (OSError, ValueError):
                             pass
                     if mstatus == "succeeded":
                         succeeded_count += 1
+
+                self._refresh_job_actual_cost_in_tx(conn, job_id)
 
                 if row["cancel_requested"]:
                     conn.execute(
@@ -689,6 +842,14 @@ class JobStore:
                         "UPDATE job_models SET status = 'canceled', finished_at = ? WHERE job_id = ? AND status != 'succeeded'",
                         (at, job_id),
                     )
+                    final_job = _unpack_job(conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone())
+                    final_models = [
+                        dict(r)
+                        for r in conn.execute(
+                            "SELECT * FROM job_models WHERE job_id = ? ORDER BY weight DESC, model_key", (job_id,)
+                        ).fetchall()
+                    ]
+                    terminal_to_finalize.append((final_job, final_models))
                     actions.append({"job_id": job_id, "action": "canceled", "succeeded_models": succeeded_count})
                 elif int(row["retry_count"]) < int(row["max_retries"]):
                     conn.execute(
@@ -729,11 +890,22 @@ class JobStore:
                         """,
                         (at, job_id),
                     )
+                    final_job = _unpack_job(conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone())
+                    final_models = [
+                        dict(r)
+                        for r in conn.execute(
+                            "SELECT * FROM job_models WHERE job_id = ? ORDER BY weight DESC, model_key", (job_id,)
+                        ).fetchall()
+                    ]
+                    terminal_to_finalize.append((final_job, final_models))
                     actions.append({
                         "job_id": job_id,
                         "action": final_status,
                         "succeeded_models": succeeded_count,
                     })
+
+        for final_job, final_models in terminal_to_finalize:
+            _finalize_reconciled_job_artifacts(jobs_root / final_job["job_id"], final_job, final_models)
         return actions
 
     def historical_cost_per_call(self) -> float | None:

@@ -19,6 +19,7 @@ import hashlib
 import hmac
 import json
 from pathlib import Path
+import sys
 import threading
 import time
 import urllib.error
@@ -337,6 +338,7 @@ class CallerRegistry:
         self.path = Path(path) if path is not None else None
         self._lock = threading.Lock()
         self._mtime: float | None = None
+        self._loaded = False
         self._exact: dict[str, CallerPolicy] = {}
         self._wildcards: dict[str, CallerPolicy] = {}
         if data is not None:
@@ -360,6 +362,7 @@ class CallerRegistry:
                 exact[key] = policy
         self._exact = exact
         self._wildcards = wildcards
+        self._loaded = True
 
     def reload(self) -> None:
         if self.path is None:
@@ -376,8 +379,17 @@ class CallerRegistry:
         if self.path is not None:
             try:
                 self.reload()
-            except OSError as exc:
-                raise AuthError(403, "callers_unavailable", f"Caller registry unavailable: {type(exc).__name__}") from None
+            except (OSError, ValueError, TypeError) as exc:
+                sys.stderr.write(
+                    f"[fri-forecastd] caller registry reload failed for {self.path}: "
+                    f"{type(exc).__name__}: {exc}\n"
+                )
+                if not self._loaded:
+                    raise AuthError(
+                        403,
+                        "callers_unavailable",
+                        f"Caller registry unavailable: {type(exc).__name__}",
+                    ) from None
 
     def policy_for_caller_id(self, caller_id: str) -> CallerPolicy | None:
         """Look up policy by authenticated caller_id (used by worker for per-caller concurrency)."""

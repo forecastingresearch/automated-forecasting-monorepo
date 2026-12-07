@@ -242,9 +242,10 @@ def read_key_names(*, env: dict[str, str] | None = None, env_file: str | Path | 
     for k, v in keys.parse_env(path).items():
         if v:
             found.add(k)
-    for k in set(keys.KEYS) | set(DIRECT_LAB_KEYS.values()) | set(RESEARCH_BACKEND_KEYS.values()):
-        if os.environ.get(k):
-            found.add(k)
+    if env_file is None:
+        for k in set(keys.KEYS) | set(DIRECT_LAB_KEYS.values()) | set(RESEARCH_BACKEND_KEYS.values()):
+            if os.environ.get(k):
+                found.add(k)
     return found
 
 

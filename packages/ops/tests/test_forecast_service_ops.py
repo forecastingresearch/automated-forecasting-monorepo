@@ -41,6 +41,7 @@ class TestForecastServiceOpsTemplates(unittest.TestCase):
         cf_cfg = (EXAMPLES / "cloudflared-forecast.yml").read_text(encoding="utf-8")
 
         self.assertIn("fri-forecastd", daemon_unit)
+        self.assertIn("FRI_ALERTS_FILE=/srv/dashboards/airo/home/.config/fri-forecaster/alerts.json", daemon_unit)
         self.assertIn("fri-forecast-worker", worker_unit)
         self.assertIn("http://127.0.0.1:8787", cf_cfg)
         self.assertIn("forecast.<utility-domain>", cf_cfg)
