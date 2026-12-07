@@ -202,7 +202,10 @@ site before selecting a candidate. See [worker installation and migration](DASHB
 says what happened (`page`: someone must act; `notice`: degraded, no deadline),
 and the installation's private `alerts.json`
 (`~/.config/fri-forecaster/alerts.json` under the runtime home) says where it
-goes. Deployment refuses a release when that file has no channel that takes
+goes — either a push channel (`{"kind": "ntfy", "topic": "..."}`) or a local
+JSONL log (`{"kind": "file", "path": "/path/to/alerts.jsonl"}`,
+which `status` reads so external status checks surface soft alerts without raw
+box pushes). Deployment refuses a release when that file has no channel that takes
 every page (`python -m fri_forecaster.alert check`; `... alert test` sends one
 line down each channel).
 

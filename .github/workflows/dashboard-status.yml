@@ -18,8 +18,11 @@
 # If a dashboard is unreadable (including the host being down), storage is
 # unhealthy, or a run failed, was missed, was interrupted or expired in the
 # window, the job fails and, when DASHBOARD_OPS_SLACK_WEBHOOK is set, posts a
-# short alert. The window is longer than the schedule so a delayed run cannot
-# skip a failure; a failure can therefore be reported twice.
+# short alert. When DASHBOARD_DEADMAN_NTFY_URL is set, an independent raw
+# dead-man notification is sent ONLY if the host is unreachable or storage is
+# unhealthy (never on normal job-run failures). The window is longer than the
+# schedule so a delayed run cannot skip a failure; a failure can therefore be
+# reported twice.
 #
 # This repository is public, and so are this log and summary: they show the
 # status table only (release and commits, jobs enabled, free disk, names and
@@ -150,3 +153,56 @@ jobs:
           fi
           [ -f alert.json ] || printf '{"text":":rotating_light: Dashboard status check failed. <%s|Workflow run>"}' "$RUN_URL" > alert.json
           curl -sS --fail --max-time 20 -X POST -H 'Content-Type: application/json' --data @alert.json "$SLACK_WEBHOOK" > /dev/null
+      - name: dead-man alert
+        if: failure() && steps.configured.outputs.ready == 'true'
+        env:
+          DEADMAN_NTFY_URL: ${{ secrets.DASHBOARD_DEADMAN_NTFY_URL }}
+          DEADMAN_NTFY_TOKEN: ${{ secrets.DASHBOARD_DEADMAN_NTFY_TOKEN }}
+          STATUS_OUTCOME: ${{ steps.status.outcome }}
+        run: |
+          if [ -z "$DEADMAN_NTFY_URL" ]; then
+            echo "::notice::DASHBOARD_DEADMAN_NTFY_URL is not set; skipping dead-man alert."
+            exit 0
+          fi
+          if [ "$STATUS_OUTCOME" = "success" ]; then
+            echo "Status step succeeded; skipping dead-man alert."
+            exit 0
+          fi
+          reason=""
+          has_unreachable=0
+          has_storage=0
+          if [ "$STATUS_OUTCOME" != "failure" ] || [ ! -s status.md ]; then
+            reason="dashboard-status could not reach production host (status step: ${STATUS_OUTCOME:-not run})"
+            has_unreachable=1
+          else
+            matched=$(grep -E '^- [A-Za-z0-9._-]+: (status unavailable|storage unhealthy)\b' status.md || true)
+            if [ -n "$matched" ]; then
+              reason="$matched"
+              printf '%s\n' "$matched" | grep -Eq ': status unavailable\b' && has_unreachable=1 || true
+              printf '%s\n' "$matched" | grep -Eq ': storage unhealthy\b' && has_storage=1 || true
+            fi
+          fi
+          if [ -z "$reason" ]; then
+            echo "Normal job or soft alert only; skipping raw dead-man ntfy."
+            exit 0
+          fi
+          if [ "$has_unreachable" = 1 ] && [ "$has_storage" = 1 ]; then
+            title="dashboard-status DEAD-MAN: host unreachable & storage unhealthy"
+          elif [ "$has_storage" = 1 ]; then
+            title="dashboard-status DEAD-MAN: prod storage unhealthy"
+          else
+            title="dashboard-status DEAD-MAN: prod host unreachable"
+          fi
+          auth=()
+          if [ -n "$DEADMAN_NTFY_TOKEN" ]; then
+            auth=(-H "Authorization: Bearer $DEADMAN_NTFY_TOKEN")
+          fi
+          body=$(printf 'Production dead-man alert:\n%s\n\nWorkflow run: %s\n' "$reason" "$RUN_URL")
+          curl -sS --fail --max-time 20 -X POST \
+            -H "Title: $title" \
+            -H 'Priority: high' \
+            -H 'Tags: rotating_light' \
+            -H "Click: $RUN_URL" \
+            "${auth[@]+"${auth[@]}"}" \
+            --data-binary "$body" \
+            "$DEADMAN_NTFY_URL" > /dev/null

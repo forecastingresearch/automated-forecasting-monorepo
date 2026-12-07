@@ -55,6 +55,16 @@ DEPLOYMENT = {'forecast': 'airo', 'news-poll': 'airo', 'forecastbench': 'forecas
 # Kinds no release runs any more. An occurrence queued by an older release is
 # closed as skipped rather than failed or paged.
 RETIRED_KINDS = ('eci-upstream',)
+ALERT_RETRY_SUFFIX = re.compile(r'-retry-\d+$')
+ALERT_KEY_PREFIX = re.compile(r'^([A-Za-z0-9][A-Za-z0-9_-]*)(?::|\s)')
+SOFT_ALERT_TITLES = frozenset({
+    'backup FAILED',
+    'ECI trend needs attention',
+    'ensemble changed',
+    'condition failed',
+})
+ALERT_STATUS_WINDOW_HOURS = 168
+ALERT_STATUS_LIMIT = 50
 
 DATA_FILES = AIRO_FILES
 
@@ -186,6 +196,20 @@ def paged(ledger):
         return any(json.loads(line).get('severity') == 'page' for line in ledger.read_text().splitlines() if line.strip())
     except OSError:
         return False
+
+
+def alert_occurrence_key(key):
+    return ALERT_RETRY_SUFFIX.sub('', key) if isinstance(key, str) else key
+
+
+def parse_alert_time(value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 class Runtime:
@@ -1300,13 +1324,14 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                 # Keep the reason in the private log, including failures before launch.
                 with (self.root / 'logs' / (key + '.log')).open('a') as log:
                     print(f'{failed_stage}: {type(exc).__name__}: {exc}', file=log)
-                if job['kind'] != 'smoke' and not paged(ledger):  # the job's own page says more than this one
+                # Queued news-poll attempts are reconciled in finish_queued_job so
+                # transient failures scheduled for retry do not emit noisy alerts.
+                deferred_news_retry = job['kind'] == 'news-poll' and latest_start is not None
+                if job['kind'] != 'smoke' and not deferred_news_retry and not paged(ledger):  # the job's own page says more than this one
                     failure = 'failed'
                     if job['kind'] == 'forecast':
                         failure = 'failed to publish dashboard' if stage == 'publish FAILED' else 'failed to produce forecast'
                     retry_note = 'It is not retried automatically.' if refresh else 'It is not retried.'
-                    if job['kind'] == 'news-poll' and latest_start is not None:
-                        retry_note = 'The worker may retry within the scheduled fetch window.'
                     self.alert(job, f"{key}: {failure} ({type(exc).__name__}). {retry_note}",
                                log=self.root / 'logs' / (key + '.log'),
                                title=f'{failed_stage} FAILED' if refresh else stage)
@@ -1502,6 +1527,16 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
             key = self.attempt_key(row)
             self.alert(row['job'], f"{key}: {reason}. Inspect its saved results.",
                        log=self.root / 'logs' / f'{key}.log', title='run interrupted')
+        elif status == 'failed' and row['job']['kind'] == 'news-poll':
+            key = self.attempt_key(row)
+            ledger = self.root / 'runs' / f'{key}.alerts.jsonl'
+            if not paged(ledger):
+                failed_stage = result.get('stage') or 'run FAILED'
+                detail = result.get('error') or reason or 'failed'
+                self.alert(row['job'],
+                           f"{key}: failed ({detail}) after {row['attempt']} attempt(s). No further retries.",
+                           log=self.root / 'logs' / f'{key}.log',
+                           title=failed_stage)
         queue.finish(row['key'], status, now, reason)
         return True
 
@@ -1794,6 +1829,177 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                 'latest_verified_refresh': verified, 'latest_refresh_failure': failed,
                 'economic_schedule': {**timer, 'state': state, 'next_scheduled_utc': upcoming}}
 
+    def alert_home(self):
+        return self.queue_authority() / 'home'
+
+    def alert_log_paths(self):
+        """Configured JSONL file alert channel paths, or fallback alerts.jsonl if present."""
+        paths = []
+        seen = set()
+
+        def add(path):
+            resolved = Path(path)
+            key = str(resolved)
+            if key not in seen:
+                seen.add(key)
+                paths.append(resolved)
+
+        home = self.alert_home()
+        candidates = []
+        if os.environ.get('FRI_ALERTS_FILE'):
+            candidates.append(Path(os.environ['FRI_ALERTS_FILE']).expanduser())
+        candidates.append(home / '.config/fri-forecaster/alerts.json')
+        for alerts_file in candidates:
+            try:
+                if not alerts_file.is_file():
+                    continue
+                data = json.loads(alerts_file.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+            found = False
+            for ch in data.get('channels') or []:
+                if isinstance(ch, dict) and ch.get('kind') == 'file':
+                    raw = ch.get('path')
+                    if isinstance(raw, str) and raw.strip():
+                        raw = raw.strip()
+                        add(home / raw[2:] if raw.startswith('~/') else Path(raw).expanduser())
+                        found = True
+            if found:
+                return paths
+        for fallback in (self.root / 'alerts.jsonl', self.queue_authority() / 'alerts.jsonl'):
+            if fallback.is_file():
+                add(fallback)
+        return paths
+
+    def recent_alerts(self, *, receipts=None, scheduled_runs=None, now=None,
+                      since_hours=ALERT_STATUS_WINDOW_HOURS, limit=ALERT_STATUS_LIMIT):
+        """Recent alerts for this dashboard from configured JSONL file channels.
+
+        Suppresses job-failure alerts whose occurrence later recovered on a retry,
+        while keeping soft/exit-0 alerts (backup FAILED, publish FAILED, ECI trend,
+        ensemble changed, missing API key, etc.) and unrecovered page alerts.
+        """
+        now = now or datetime.now(timezone.utc)
+        cutoff = now - timedelta(hours=since_hours)
+        receipts = list(receipts or [])
+        scheduled_runs = list(scheduled_runs or [])
+
+        failed_keys = set()
+        succeeded_keys = set()
+        recovered_occurrences = set()
+        retried_succeeded_occurrences = set()
+        known_keys = set()
+        known_occurrences = set()
+
+        for run in (*receipts, *scheduled_runs):
+            if not isinstance(run, dict):
+                continue
+            key = run.get('key')
+            run_status = run.get('status')
+            if isinstance(key, str) and key:
+                known_keys.add(key)
+                occ = alert_occurrence_key(key)
+                known_occurrences.add(occ)
+                if run_status in ('failed', 'missed', 'interrupted', 'expired'):
+                    failed_keys.add(key)
+                elif run_status == 'succeeded':
+                    succeeded_keys.add(key)
+                    recovered_occurrences.add(occ)
+                    if key != occ or int(run.get('attempt') or 0) > 1:
+                        retried_succeeded_occurrences.add(occ)
+            retry_of = run.get('retry_of')
+            if isinstance(retry_of, str) and retry_of:
+                known_keys.add(retry_of)
+                occ = alert_occurrence_key(retry_of)
+                known_occurrences.add(occ)
+                if run_status == 'succeeded':
+                    recovered_occurrences.add(occ)
+                    retried_succeeded_occurrences.add(occ)
+
+        for key in failed_keys:
+            occ = alert_occurrence_key(key)
+            if occ in recovered_occurrences:
+                retried_succeeded_occurrences.add(occ)
+
+        def extract_run_key(entry):
+            log = entry.get('log')
+            if isinstance(log, str) and log.strip():
+                stem = Path(log.strip()).stem
+                if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', stem):
+                    return stem
+            message = entry.get('message')
+            if isinstance(message, str) and message:
+                match = ALERT_KEY_PREFIX.match(message.strip())
+                if match:
+                    candidate = match.group(1)
+                    if candidate in known_keys or alert_occurrence_key(candidate) in known_occurrences:
+                        return candidate
+            return None
+
+        def matches_dashboard(entry):
+            deployment = entry.get('deployment')
+            severity = entry.get('severity')
+            if deployment == self.name:
+                return True
+            if self.name == 'airo' and deployment == 'forecastbench' and severity == 'page':
+                return True
+            return False
+
+        collected = []
+        for path in self.alert_log_paths():
+            try:
+                lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict) or not matches_dashboard(entry):
+                    continue
+                at = parse_alert_time(entry.get('at'))
+                if at is None or at < cutoff:
+                    continue
+                severity = entry.get('severity')
+                title = entry.get('title')
+                if severity not in ('page', 'notice') or not isinstance(title, str) or not title.strip():
+                    continue
+                title = ' '.join(title.split())[:120]
+                run_key = extract_run_key(entry)
+                if run_key and title not in SOFT_ALERT_TITLES:
+                    occ = alert_occurrence_key(run_key)
+                    if occ in retried_succeeded_occurrences and (
+                        run_key in failed_keys or run_key not in succeeded_keys
+                    ):
+                        continue
+                item = {
+                    'at': at.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                    'deployment': entry['deployment'],
+                    'severity': severity,
+                    'title': title,
+                }
+                if run_key:
+                    item['run_key'] = run_key
+                collected.append((at, item))
+
+        collected.sort(key=lambda pair: pair[0], reverse=True)
+        deduped = []
+        seen_items = set()
+        for _, item in collected:
+            dedupe_key = (item['deployment'], item['severity'], item['title'],
+                          alert_occurrence_key(item['run_key']) if 'run_key' in item else None)
+            if dedupe_key in seen_items:
+                continue
+            seen_items.add(dedupe_key)
+            deduped.append(item)
+            if len(deduped) >= limit:
+                break
+        return deduped
+
     def status(self):
         active = self.current.resolve() if self.current.exists() else None
         site = (active / 'site').resolve() if active else None
@@ -1815,11 +2021,14 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         enabled = (self.root / 'jobs-enabled').exists()
         receipts = sorted((json.loads(p.read_text()) for p in (self.root / 'runs').glob('*.json')),
                           key=lambda receipt: receipt.get('started', ''), reverse=True)
+        now = datetime.now(timezone.utc)
+        scheduled_runs = self.job_queue().list()
         status = {'storage': self.storage_status() if self.root.exists() else None, 'release': release,
-                  'jobs_enabled': enabled, 'jobs': jobs, 'recent_runs': receipts[:10]}
-        status['scheduled_runs'] = self.job_queue().list()
+                  'jobs_enabled': enabled, 'jobs': jobs, 'recent_runs': receipts[:10],
+                  'scheduled_runs': scheduled_runs,
+                  'recent_alerts': self.recent_alerts(receipts=receipts, scheduled_runs=scheduled_runs, now=now)}
         if self.name == 'eeai':
-            status.update(self.economic_status(release, site, jobs, enabled, receipts, datetime.now(timezone.utc)))
+            status.update(self.economic_status(release, site, jobs, enabled, receipts, now))
         print(json.dumps(status, indent=2))
 
     def serve(self):
