@@ -115,6 +115,32 @@ class TestInstrument(unittest.TestCase):
         retry, _ = I.build_prompt(self.spec, one, self.record, TODAY, only={"base.N0.retail"})
         self.assertIn(f"about {I.SETS_PER_CALL} sets of quantiles. A call", retry)
 
+    def test_each_section_ends_with_its_rationales(self):
+        """Asked at the end, as on the third run (2026-12-07), a rationale came after the reasoning behind
+        it had left the conversation: one arrived of 211. Each is now asked where its numbers are."""
+        (one,) = I.calls(self.spec)
+        prompt, keys = I.build_prompt(self.spec, one, self.record, TODAY)
+        self.assertNotIn("===== RATIONALES =====", prompt)
+        for needle in ("Deliver section by section in the order above, each with its rationales",
+                       "Send each rationale in the call that completes the components it covers"):
+            self.assertIn(needle, prompt)
+        why = [k for k in keys if k.startswith("why.")]
+        self.assertEqual(len(why), 211)
+        sections = prompt.split("\n===== ")
+        listed = {s: [i for ln in s.split("\n") if ln.startswith("Rationales for this section: ")
+                      for i in ln.removeprefix("Rationales for this section: ").split(", ")] for s in sections}
+        for g in why:
+            (home,) = [s for s in sections if g in listed[s]]  # listed once
+            if g == "why.base":
+                self.assertTrue(home.startswith("2025 BASELINES"))
+            else:
+                block = next(b for b in self.spec["blocks"] if b["id"] == g.split(".")[2])
+                self.assertTrue(home.startswith(block["name"].upper()))
+        # a retry for components alone asks for no rationales
+        retry, keys = I.build_prompt(self.spec, one, self.record, TODAY, only={"Q.retail"})
+        self.assertNotIn("Rationales for this section", retry)
+        self.assertEqual(keys, ["Q.retail"])
+
     def test_the_estimate_is_the_first_runs_measure(self):
         """Sonnet 5.5, 2026-12-03: 6,572 sets took 377,620 tokens of cells (57 a set) and 413,125 of
         reasoning between them (63 a set); the estimate had 45 and none."""

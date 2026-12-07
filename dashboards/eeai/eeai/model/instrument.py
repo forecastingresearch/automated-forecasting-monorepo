@@ -12,7 +12,10 @@ compaction hurts.
 Every component is a question: its answer is a cell {question_id, forecasts:
 {year: {scenario: {q05, q25, q50, q75, q95}}}}; a 2025 baseline answers under
 year 2025 and scenario "base". A rationale is a cell too, {question_id:
-"why....", rationale}, one per group (spec.rationale_groups). As in the
+"why....", rationale}, one per group (spec.rationale_groups). Each is listed
+at the end of its block and asked for with the components it covers, so it is
+written while the reasoning behind them is still in the conversation; it stays
+there when the numbers are cut down. As in the
 survey, nothing in the prompt advises the model how to forecast (the Baseline
 condition, fri_forecaster.baseline).
 """
@@ -116,6 +119,11 @@ def _g(v):
     return f"{v:,.6g}" if abs(v) < 1e6 else f"{v:,.0f}"
 
 
+def _rationale_ids(ids):
+    """The prompt lines that close a section with its rationale ids; none when there are none."""
+    return ["Rationales for this section: " + ", ".join(ids), ""] if ids else []
+
+
 def build_prompt(spec, call, record, today, only=None):
     """-> (prompt, allowed question ids). `only`: ask for just these component ids (a retry)."""
     want = {cid: p for cid, p in asked(spec, call).items() if only is None or cid in only}
@@ -147,6 +155,12 @@ def build_prompt(spec, call, record, today, only=None):
                 "All values are annual: annual totals for output and hours, annual averages of monthly or quarterly "
                 "figures for the labor market and wages. An index is relative to the 2025 annual value (1.10 means "
                 "10% above 2025).", ""]
+    if why:
+        out += ["Each section of components below ends with its rationale ids. Give a short rationale (a few "
+                "sentences) for each, as a cell {question_id, rationale} in submit_cells, saying what drives your "
+                "forecasts for that group and the sources that informed them. An id names the scenario and the "
+                "group it covers: why.slow.mix.retail is the occupation mix of retail trade in the slow scenario. "
+                "Send each rationale in the call that completes the components it covers, or in the next one.", ""]
     out += ["Industries follow BEA's sector-level industries. Every government employee counts in federal or in "
             "state and local government, whatever the work: a public school teacher is in state and local "
             "government, not educational services. Employment and hours are for civilians only.", "",
@@ -181,11 +195,13 @@ def build_prompt(spec, call, record, today, only=None):
                   if k.startswith("official.")]
         if totals:
             out += ["Official 2025 totals, for reference: " + "; ".join(totals) + ".", ""]
+        out += _rationale_ids([g for g, _ in why if g == "why.base"])
 
     for b in spec["blocks"]:
         temps = [t for t in spec["components"] if t["block"] == b["id"]]
         ids_b = [cid for cid in want if not cid.startswith("base.") and every[cid]["block"] == b["id"]]
-        if not ids_b:
+        why_b = [g for g, _ in why if g != "why.base" and g.split(".")[2] == b["id"]]
+        if not ids_b and not why_b:
             continue
         out += [f"===== {b['name'].upper()} =====", ""]
         for t in temps:
@@ -201,12 +217,7 @@ def build_prompt(spec, call, record, today, only=None):
         if b["id"] == "automation":
             out += ["The share done by a human alone is 1 minus the two shares; if the two shares sum above 1 they are "
                     "scaled down to sum to 1.", ""]
-
-    if why:
-        out += ["===== RATIONALES =====", "",
-                "Give a short rationale (a few sentences) for each group below, as a cell {question_id, rationale} "
-                "in submit_cells: what drives your forecasts for that group, and the sources that informed them.",
-                "Ids: " + ", ".join(g for g, _ in why), ""]
+        out += _rationale_ids(why_b)
 
     per_cell = max((len(p) for p in want.values()), default=1)
     out += ["===== DELIVERY =====", "",
@@ -220,7 +231,7 @@ def build_prompt(spec, call, record, today, only=None):
             "Once a call is accepted its cells are saved, and in this conversation they are cut down to their "
             "ids and rationales to make room (the call's result says so): you do not need to send them again, "
             "but every call must carry whole cells. "
-            "Deliver block by block in the order above. "
+            "Deliver section by section in the order above, each with its rationales. "
             "When nothing is missing, call submit_forecast ONCE"
             + (", with the scenario probabilities" if call["probabilities"] else "")
             + ", a short overall rationale and the key sources you used."]
