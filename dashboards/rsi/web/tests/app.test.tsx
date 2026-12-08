@@ -161,10 +161,21 @@ describe("with a history of runs", () => {
     const xBeforeCutover = Number(line.getAttribute("x1"));
     expect(xBeforeCutover).toBeGreaterThanOrEqual(56);
     expect(xBeforeCutover).toBeLessThanOrEqual(710);
-    expect(marker!.textContent).toContain("Dec 8, 2026");
-    expect(marker!.textContent).toContain("Methodology change:");
-    expect(marker!.textContent).toContain("Sees last forecast (single arm)");
-    expect(marker!.querySelector("title")!.textContent).toContain("sees-last-forecast");
+    expect(marker!.querySelector("text")!.textContent).toBe("Methodology change");
+    expect(marker!.querySelector("title")!.textContent).toBe("Ensemble sees prior forecast.");
+    const tooltip = document.getElementById("forecast-tooltip")!;
+    expect(tooltip.hidden).toBe(true);
+    fireEvent.pointerEnter(marker!);
+    expect(tooltip.hidden).toBe(false);
+    expect(tooltip.textContent).toBe("Ensemble sees prior forecast.");
+    expect(marker!.getAttribute("aria-describedby")).toBe("forecast-tooltip");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(tooltip.hidden).toBe(true);
+    fireEvent.focus(marker!);
+    expect(tooltip.hidden).toBe(false);
+    expect(tooltip.textContent).toBe("Ensemble sees prior forecast.");
+    fireEvent.blur(marker!);
+    expect(tooltip.hidden).toBe(true);
     expect(document.querySelector(".method")!.textContent).toContain("December 8, 2026");
     expect(document.querySelector(".method")!.textContent).toContain("red methodology-change line");
 
