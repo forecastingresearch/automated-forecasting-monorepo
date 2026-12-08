@@ -87,6 +87,20 @@ def _logit(p):
 # falls back down the line, so the tab keeps its rows on the day of a bump and
 # switches the day the first run under the new tag lands.
 PROTOCOL_LINEAGE = {
+    # 2026-12-08, v13: THE SELF-LOOKUP GUARD. The five pooled prompts' search
+    # tools drop, and refuse to read, the pages that publish answers to the
+    # survey's own questions: LEAP's results and AIRO's own forecasts
+    # (experiments/airo.toml `url_block_patterns`; SELF_LOOKUP_GUARD_SINCE
+    # below). In the six runs of 2026-11-13..12-04 the panel was shown such a
+    # page in 66 of 128 calls and read one in 55 (code/audit_self_lookup.py).
+    # The questions, the prompts, the scenarios, the grid and the loop are
+    # v12's: what changed is what a call can find.
+    "unified-joint-combined-v13": ("unified-joint-combined-v12", "unified-joint-combined-v11",
+                                   "unified-joint-combined-v10", "unified-joint-combined-v9",
+                                   "unified-joint-combined-v8", "unified-joint-combined-v7",
+                                   "unified-joint-combined-v6", "unified-joint-combined-v5",
+                                   "unified-joint-combined-v4", "unified-joint-combined-v3",
+                                   "unified-joint-combined-v2", "unified-joint-combined-v1"),
     # 2026-10-21, v12: THE DAMAGES WORDING changes. Economic damages no longer
     # count monetized mortality (no value of a statistical life), so the
     # damages question measures economic losses only and no longer contains
@@ -205,7 +219,12 @@ PROTOCOL_LINEAGE = {
 # the same string (tests pin the two together); the views, the run log's
 # grounding line and the coherence test all read it from here, so a bump is
 # one edit plus the lineage entry above.
-COMBINED_PROTOCOL = "unified-joint-combined-v12"
+COMBINED_PROTOCOL = "unified-joint-combined-v13"
+# The first tag under which the pooled prompts carry the self-lookup guard.
+# A date whose pooled calls ran without a guard carries the tag before it,
+# and the launch validator holds each date to the one that matches how it ran
+# (code/validate_launch_run.py historical_inputs).
+SELF_LOOKUP_GUARD_SINCE = "unified-joint-combined-v13"
 # The first combined tag elicited by the agentic harness (iterative search +
 # page reads, 2026-09-02); v1 (2026-08-28) still ran the legacy grounding.
 AGENTIC_SINCE = "unified-joint-combined-v2"

@@ -1,0 +1,39 @@
+# Thin Cloudflare-for-SaaS router Worker (`fri-router`).
+#
+# Cloudflare Worker Routes reject external custom hostnames (such as
+# airo.forecastingresearch.org/*) when forecastingresearch.org is on external
+# DNS (NS1). Attach a `*/*` route on FRI's Cloudflare utility zone to this
+# Worker; it dispatches each known hostname via a Service Binding to its
+# dedicated dashboard Worker and answers 404 for unknown hostnames.
+#
+# Isolation:
+#   - This Worker has NO R2 bucket bindings and NO Access secrets.
+#   - Each dashboard still runs in its own Worker (`fri-airo`, `fri-rsi`,
+#     `fri-eeai`) with its own bucket (`fri-sites` vs `fri-sites-private`).
+#
+# Deploy the dashboard Workers first (Wrangler checks that Service Binding
+# targets exist), then deploy this router:
+#   npx wrangler deploy --env airo
+#   npx wrangler deploy --env rsi
+#   npx wrangler deploy --env eeai
+#   npx wrangler deploy -c wrangler.router.toml
+#
+# Routes are omitted on purpose: configure the `*/*` route on the SaaS utility
+# zone in the Cloudflare Dashboard so the utility domain stays outside git and
+# subsequent `wrangler deploy` runs never overwrite dashboard-managed routes.
+name = "fri-router"
+main = "router.js"
+compatibility_date = "2026-11-01"
+workers_dev = false
+
+[[services]]
+binding = "FRI_AIRO"
+service = "fri-airo"
+
+[[services]]
+binding = "FRI_RSI"
+service = "fri-rsi"
+
+[[services]]
+binding = "FRI_EEAI"
+service = "fri-eeai"

@@ -139,3 +139,242 @@ def test_preserved_publication_without_a_frontend_commit_shows_unknown_not_the_c
                                 'publication': 'preserved', 'publication_commit': None, 'frontend_commit': None})
     code, text = run(imported, '--dashboard', 'eeai', '--verify-only', '--expect-commit', 'b' * 40)
     assert code == 0 and '| `bbbbbbbbbbbb` | ? | yes |' in text
+
+
+def test_recovered_news_poll_retry_does_not_alert(tmp_path):
+    """A failed attempt superseded by a succeeded retry for the same occurrence is healthy."""
+    alert = tmp_path / 'alert.json'
+    status = healthy(recent_runs=[
+        {'key': 'recent-news-poll-20261201-retry-2', 'job': 'recent-news-poll', 'status': 'succeeded',
+         'started': '2026-12-01T11:50:00+00:00', 'finished': '2026-12-01T11:50:12+00:00'},
+        {'key': 'recent-news-poll-20261201', 'job': 'recent-news-poll', 'status': 'failed',
+         'stage': 'run FAILED', 'started': '2026-12-01T11:45:00+00:00', 'finished': '2026-12-01T11:45:10+00:00'},
+    ], scheduled_runs=[
+        {'key': 'recent-news-poll-20261201', 'job': {'id': 'recent-news-poll', 'kind': 'news-poll'},
+         'status': 'succeeded', 'attempt': 2, 'scheduled': '2026-12-01T11:45:00+00:00',
+         'finished': '2026-12-01T11:50:12+00:00'},
+    ])
+    code, text = run({'airo': status}, '--alert', str(alert))
+    assert code == 0 and '| none |' in text and not alert.exists()
+
+    # Still healthy when only scheduled_runs carries the succeeded outcome (e.g. receipt rotated out).
+    status_queue_only = healthy(recent_runs=[status['recent_runs'][1]], scheduled_runs=status['scheduled_runs'])
+    assert run({'airo': status_queue_only})[0] == 0
+
+
+def test_exhausted_news_poll_retries_collapse_to_latest_failure_and_pending_retries_still_alert():
+    exhausted = healthy(recent_runs=[
+        {'key': 'recent-news-poll-20261201-retry-3', 'job': 'recent-news-poll', 'status': 'failed',
+         'stage': 'run FAILED', 'started': '2026-12-01T11:55:00+00:00', 'finished': '2026-12-01T11:55:10+00:00'},
+        {'key': 'recent-news-poll-20261201-retry-2', 'job': 'recent-news-poll', 'status': 'failed',
+         'stage': 'run FAILED', 'started': '2026-12-01T11:50:00+00:00', 'finished': '2026-12-01T11:50:10+00:00'},
+        {'key': 'recent-news-poll-20261201', 'job': 'recent-news-poll', 'status': 'failed',
+         'stage': 'run FAILED', 'started': '2026-12-01T11:45:00+00:00', 'finished': '2026-12-01T11:45:10+00:00'},
+    ], scheduled_runs=[
+        {'key': 'recent-news-poll-20261201', 'job': {'id': 'recent-news-poll', 'kind': 'news-poll'},
+         'status': 'failed', 'attempt': 3, 'scheduled': '2026-12-01T11:45:00+00:00',
+         'finished': '2026-12-01T11:55:10+00:00', 'reason': 'CalledProcessError'},
+    ])
+    code, text = run({'airo': exhausted})
+    assert code == 1
+    assert text.count('- airo: recent-news-poll failed') == 1
+    assert '2026-12-01 11:55 UTC (run FAILED)' in text
+
+    # A retry that is still queued has not recovered yet and must still alert.
+    pending = healthy(recent_runs=[exhausted['recent_runs'][2]], scheduled_runs=[
+        {'key': 'recent-news-poll-20261201', 'job': {'id': 'recent-news-poll', 'kind': 'news-poll'},
+         'status': 'queued', 'attempt': 1, 'scheduled': '2026-12-01T11:45:00+00:00'},
+    ])
+    code, text = run({'airo': pending})
+    assert code == 1 and 'recent-news-poll failed at 2026-12-01 11:45 UTC (run FAILED)' in text
+
+
+def test_manual_retry_of_and_scheduled_run_dict_job_name():
+    retried = healthy(recent_runs=[
+        {'key': 'manual-retry', 'job': 'eeai-economic-data', 'status': 'succeeded',
+         'retry_of': 'eeai-economic-data-20261201', 'finished': '2026-12-01T15:30:00+00:00'},
+        {'key': 'eeai-economic-data-20261201', 'job': 'eeai-economic-data', 'status': 'failed',
+         'stage': 'publish', 'finished': '2026-12-01T15:16:00+00:00'},
+    ])
+    assert run({'eeai': retried})[0] == 0
+
+    expired = healthy(scheduled_runs=[
+        {'key': 'recent-news-poll-20261201', 'job': {'id': 'recent-news-poll', 'kind': 'news-poll'},
+         'status': 'expired', 'scheduled': '2026-12-01T11:45:00+00:00',
+         'finished': '2026-12-01T13:45:00+00:00', 'reason': 'Latest start time passed'},
+    ])
+    code, text = run({'airo': expired})
+    assert code == 1
+    assert '- airo: recent-news-poll expired at 2026-12-01 13:45 UTC (Latest start time passed)' in text
+    assert "{'id':" not in text
+
+
+def test_recent_runs_stage_beats_later_scheduled_runs_timestamp_skew():
+    """finish_queued_job() stamps scheduled_runs['finished'] milliseconds after execute_job() writes the receipt."""
+    airo = healthy(recent_runs=[
+        {'key': 'airo-20261201', 'job': 'airo', 'status': 'failed', 'stage': 'publish FAILED',
+         'error': 'CalledProcessError', 'started': '2026-12-01T12:00:00.000000+00:00',
+         'finished': '2026-12-01T13:30:00.100000+00:00'},
+        {'key': 'recent-news-poll-20261201-retry-3', 'job': 'recent-news-poll', 'status': 'failed',
+         'stage': 'run FAILED', 'error': 'CalledProcessError',
+         'started': '2026-12-01T11:55:00.000000+00:00', 'finished': '2026-12-01T11:55:10.100000+00:00'},
+        {'key': 'recent-news-poll-20261201', 'job': 'recent-news-poll', 'status': 'failed',
+         'stage': 'run FAILED', 'error': 'CalledProcessError',
+         'started': '2026-12-01T11:45:00.000000+00:00', 'finished': '2026-12-01T11:45:10.100000+00:00'},
+    ], scheduled_runs=[
+        {'key': 'airo-20261201', 'job': {'id': 'airo', 'kind': 'forecast'}, 'status': 'failed',
+         'scheduled': '2026-12-01T12:00:00+00:00', 'finished': '2026-12-01T13:30:00.145000+00:00',
+         'reason': 'CalledProcessError'},
+        {'key': 'recent-news-poll-20261201', 'job': {'id': 'recent-news-poll', 'kind': 'news-poll'},
+         'status': 'failed', 'attempt': 3, 'scheduled': '2026-12-01T11:45:00+00:00',
+         'finished': '2026-12-01T11:55:10.135000+00:00', 'reason': 'CalledProcessError'},
+    ])
+    eeai = healthy(recent_runs=[
+        {'key': 'eeai-economic-data-20261201', 'job': 'eeai-economic-data', 'status': 'failed',
+         'stage': 'upstream', 'error': 'RuntimeError',
+         'started': '2026-12-01T15:15:00.000000+00:00', 'finished': '2026-12-01T15:16:00.200000+00:00'},
+    ], scheduled_runs=[
+        {'key': 'eeai-economic-data-20261201', 'job': {'id': 'eeai-economic-data', 'kind': 'refresh'},
+         'status': 'failed', 'scheduled': '2026-12-01T15:15:00+00:00',
+         'finished': '2026-12-01T15:16:00.240000+00:00', 'reason': 'RuntimeError'},
+    ])
+    code, text = run({'airo': airo, 'eeai': eeai})
+    assert code == 1
+    assert '- airo: airo failed at 2026-12-01 13:30 UTC (publish FAILED)' in text
+    assert '- airo: recent-news-poll failed at 2026-12-01 11:55 UTC (run FAILED)' in text
+    assert '- eeai: eeai-economic-data failed at 2026-12-01 15:16 UTC (upstream)' in text
+    assert 'CalledProcessError' not in text and 'RuntimeError' not in text
+
+
+def test_later_scheduled_expiry_supersedes_earlier_failed_attempt_receipt():
+    """A failed attempt whose queued retry later expires without a receipt reports the expiry."""
+    status = healthy(recent_runs=[
+        {'key': 'recent-news-poll-20261201', 'job': 'recent-news-poll', 'status': 'failed',
+         'stage': 'run FAILED', 'started': '2026-12-01T11:45:00+00:00',
+         'finished': '2026-12-01T11:45:10.100000+00:00'},
+    ], scheduled_runs=[
+        {'key': 'recent-news-poll-20261201', 'job': {'id': 'recent-news-poll', 'kind': 'news-poll'},
+         'status': 'expired', 'attempt': 1, 'scheduled': '2026-12-01T11:45:00+00:00',
+         'finished': '2026-12-01T13:45:00.050000+00:00', 'reason': 'Latest start time passed'},
+    ])
+    code, text = run({'airo': status})
+    assert code == 1
+    assert text.count('- airo: recent-news-poll') == 1
+    assert '- airo: recent-news-poll expired at 2026-12-01 13:45 UTC (Latest start time passed)' in text
+
+
+def test_empty_string_keys_fall_back_to_job_and_timestamp_without_colliding():
+    status = healthy(recent_runs=[
+        {'key': '', 'retry_of': '', 'job': 'airo', 'status': 'succeeded',
+         'finished': '2026-12-01T14:00:00+00:00'},
+        {'key': '', 'job': 'airo', 'status': 'failed', 'stage': 'publish FAILED',
+         'finished': '2026-12-01T12:30:00+00:00'},
+        {'key': '', 'job': 'recent-news-poll', 'status': 'failed', 'stage': 'run FAILED',
+         'finished': '2026-12-01T13:30:00+00:00'},
+    ])
+    code, text = run({'airo': status})
+    assert code == 1
+    assert '- airo: airo failed at 2026-12-01 12:30 UTC (publish FAILED)' in text
+    assert '- airo: recent-news-poll failed at 2026-12-01 13:30 UTC (run FAILED)' in text
+
+
+def test_soft_alerts_surface_in_report_and_slack_payload(tmp_path):
+    alert = tmp_path / 'alert.json'
+    status = healthy(recent_alerts=[
+        {'at': '2026-12-01T14:30:00Z', 'deployment': 'airo', 'severity': 'page',
+         'title': 'backup FAILED', 'run_key': 'airo-1'},
+        {'at': '2026-12-01T14:20:00Z', 'deployment': 'airo', 'severity': 'page',
+         'title': 'publish FAILED', 'run_key': 'airo-1'},
+        {'at': '2026-12-01T14:10:00Z', 'deployment': 'airo', 'severity': 'notice',
+         'title': 'ECI trend needs attention'},
+        {'at': '2026-12-01T14:05:00Z', 'deployment': 'airo', 'severity': 'notice',
+         'title': 'ensemble changed'},
+        {'at': '2026-12-01T14:00:00Z', 'deployment': 'airo', 'severity': 'page',
+         'title': 'missing API key'},
+        {'at': '2026-12-01T13:50:00Z', 'deployment': 'forecastbench', 'severity': 'page',
+         'title': 'upload FAILED'},
+        # Outside 6h window: ignored.
+        {'at': '2026-11-30T12:00:00Z', 'deployment': 'airo', 'severity': 'page',
+         'title': 'stale page'},
+    ])
+    code, text = run({'airo': status}, '--alert', str(alert))
+    assert code == 1 and 'Needs attention' in text
+    assert '- airo: alert [page] backup FAILED at 2026-12-01 14:30 UTC' in text
+    assert '- airo: alert [page] publish FAILED at 2026-12-01 14:20 UTC' in text
+    assert '- airo: alert [notice] ECI trend needs attention at 2026-12-01 14:10 UTC' in text
+    assert '- airo: alert [notice] ensemble changed at 2026-12-01 14:05 UTC' in text
+    assert '- airo: alert [page] missing API key at 2026-12-01 14:00 UTC' in text
+    assert '- airo: alert [page] forecastbench upload FAILED at 2026-12-01 13:50 UTC' in text
+    assert 'stale page' not in text
+    payload = json.loads(alert.read_text())['text']
+    assert 'backup FAILED' in payload and 'ECI trend needs attention' in payload
+
+    # --verify-only lists soft alerts without failing deploy verification when commit matches.
+    vcode, vtext = run(status, '--dashboard', 'airo', '--verify-only', '--expect-commit', 'a' * 40)
+    assert vcode == 0 and 'backup FAILED' in vtext
+
+
+def test_soft_alerts_suppress_recovered_retry_and_deduplicate_reported_bad_runs():
+    recovered = healthy(
+        recent_runs=[
+            {'key': 'recent-news-poll-20261201-retry-2', 'job': 'recent-news-poll', 'status': 'succeeded',
+             'started': '2026-12-01T11:50:00+00:00', 'finished': '2026-12-01T11:50:12+00:00'},
+            {'key': 'recent-news-poll-20261201', 'job': 'recent-news-poll', 'status': 'failed',
+             'stage': 'run FAILED', 'started': '2026-12-01T11:45:00+00:00', 'finished': '2026-12-01T11:45:10+00:00'},
+        ],
+        scheduled_runs=[
+            {'key': 'recent-news-poll-20261201', 'job': {'id': 'recent-news-poll', 'kind': 'news-poll'},
+             'status': 'succeeded', 'attempt': 2, 'scheduled': '2026-12-01T11:45:00+00:00',
+             'finished': '2026-12-01T11:50:12+00:00'},
+        ],
+        recent_alerts=[
+            {'at': '2026-12-01T11:45:11Z', 'deployment': 'airo', 'severity': 'notice',
+             'title': 'news fetch failed', 'run_key': 'recent-news-poll-20261201'},
+        ],
+    )
+    code, text = run({'airo': recovered})
+    assert code == 0 and '| none |' in text
+
+    # Failed run already reported in problems() deduplicates generic run FAILED,
+    # while keeping specific page alerts like missing API key visible.
+    failed = healthy(
+        recent_runs=[
+            {'key': 'airo-20261201', 'job': 'airo', 'status': 'failed', 'stage': 'run FAILED',
+             'started': '2026-12-01T12:00:00+00:00', 'finished': '2026-12-01T12:15:00+00:00'},
+        ],
+        recent_alerts=[
+            {'at': '2026-12-01T12:15:01Z', 'deployment': 'airo', 'severity': 'page',
+             'title': 'run FAILED', 'run_key': 'airo-20261201'},
+            {'at': '2026-12-01T12:14:55Z', 'deployment': 'airo', 'severity': 'page',
+             'title': 'missing API key', 'run_key': 'airo-20261201'},
+        ],
+    )
+    code, text = run({'airo': failed})
+    assert code == 1
+    assert '- airo: airo failed at 2026-12-01 12:15 UTC (run FAILED)' in text
+    assert 'alert [page] run FAILED' not in text
+    assert '- airo: alert [page] missing API key at 2026-12-01 12:14 UTC' in text
+
+
+def test_missing_ensemble_api_keys_alert_and_sanitize(tmp_path):
+    alert = tmp_path / 'alert.json'
+    rsi = healthy(ensemble_keys={
+        'ok': False, 'rule': 'one_per_lab', 'snapshot': '2026-12-07',
+        'missing': [
+            {'model': 'Muse Wonder', 'lab': 'Meta', 'eci': 161.66,
+             'env_vars': ['META_API_KEY']},
+            {'model': 'bad/path\nsecret', 'lab': 'bad/lab', 'eci': 155.0,
+             'env_vars': ['not_a_key', 'XAI_API_KEY']},
+        ],
+    })
+    code, text = run({'airo': healthy(), 'rsi': rsi}, '--alert', str(alert), '--link', 'https://example.invalid/run/9')
+    assert code == 1 and 'Needs attention' in text
+    assert '- rsi: missing API key for Muse Wonder (lab Meta, ECI 161.66; need META_API_KEY)' in text
+    assert 'missing key **Muse Wonder** (Meta)' in text
+    assert 'secret' not in text and 'not_a_key' not in text
+    assert '(unnamed)' in text and 'XAI_API_KEY' in text
+    payload = json.loads(alert.read_text())['text']
+    assert 'missing API key for Muse Wonder' in payload
+    # Deploy --verify-only lists missing keys without blocking release commit verification.
+    code_verify, _ = run(rsi, '--dashboard', 'rsi', '--verify-only', '--expect-commit', 'a' * 40)
+    assert code_verify == 0

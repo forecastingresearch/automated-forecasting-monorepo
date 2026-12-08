@@ -61,7 +61,7 @@ class Shadow(unittest.TestCase):
         expected.update(publish=False, pooled=False, cadence="manual")
         self.assertEqual(actual, expected)
         self.assertFalse(actual["news_cache"])
-        self.assertIsNone(actual["url_block_patterns"])
+        self.assertEqual(actual["url_block_patterns"], expected["url_block_patterns"])
         self.assertNotIn("_news_snapshot", actual)
         with self.assertRaisesRegex(ValueError, "requires --snapshot"):
             probe.probe_condition("recent-shadow-noairo")

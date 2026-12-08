@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import datetime
 import hashlib
 import http.server
 import itertools
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -373,6 +375,32 @@ class PrivateDashboardTests(ClockedCase):
         self.assertEqual(buckets, {"airo": "fri-sites", "rsi": "fri-sites", "eeai": "fri-sites-private"})
         self.assertEqual(config["env"]["eeai"]["vars"]["REQUIRE_ACCESS"], "true")
 
+    def test_wrangler_router_uses_service_bindings_with_no_r2_buckets_or_routes(self) -> None:
+        import tomllib
+
+        workers = tomllib.loads((OPS_DIR / "cloudflare" / "wrangler.toml").read_text(encoding="utf-8"))
+        router = tomllib.loads((OPS_DIR / "cloudflare" / "wrangler.router.toml").read_text(encoding="utf-8"))
+        self.assertEqual(router["name"], "fri-router")
+        self.assertEqual(router["main"], "router.js")
+        self.assertIs(router["workers_dev"], False)
+        # Router must hold zero R2 buckets, zero vars, and omit routes (managed in Cloudflare Dashboard).
+        self.assertNotIn("r2_buckets", router)
+        self.assertNotIn("vars", router)
+        self.assertNotIn("route", router)
+        self.assertNotIn("routes", router)
+        services = {entry["binding"]: entry["service"] for entry in router["services"]}
+        expected = {f"FRI_{name.upper()}": env["name"] for name, env in workers["env"].items()}
+        self.assertEqual(services, expected)
+        self.assertEqual(services, {"FRI_AIRO": "fri-airo", "FRI_RSI": "fri-rsi", "FRI_EEAI": "fri-eeai"})
+
+    def test_handoff_and_backup_bucket_names_match_code(self) -> None:
+        handoff = (OPS_DIR / "HANDOFF.md").read_text(encoding="utf-8")
+        backup = (OPS_DIR / "backup_r2.sh").read_text(encoding="utf-8")
+        for bucket in (publish_r2.DEFAULT_BUCKET, publish_r2.DEFAULT_PRIVATE_BUCKET, "fri-backups"):
+            self.assertIn(bucket, handoff)
+        self.assertIn("fri-backups", backup)
+        self.assertIn("wrangler.router.toml", handoff)
+
     def test_eeai_without_verification_credentials_changes_nothing(self) -> None:
         site = make_site(self.tmp / "e", "r1", "<h1>private</h1>")
         with mock.patch.object(publish_r2, "verify_live") as verify:
@@ -602,6 +630,24 @@ class VerifyLiveTests(unittest.TestCase):
         self.assertNotIn("airo/current.json", client.objects)
         self.assertEqual(client.list_keys("airo/releases/"), [])
 
+    def test_verify_live_picks_up_proxy_env_changes_at_runtime(self) -> None:
+        def proxy_respond(path: str, headers) -> tuple[int, dict[str, str], bytes]:
+            if path == "http://airo.example.test/release.json":
+                return 200, {"Cache-Control": "public, max-age=0"}, RELEASE
+            if path == "http://airo.example.test/index.html":
+                return 200, {"Cache-Control": "public, max-age=0"}, INDEX
+            return 404, {}, b"Not Found"
+
+        with LiveServer(proxy_respond) as proxy_srv:
+            with mock.patch.dict(os.environ, {"HTTP_PROXY": proxy_srv.url, "NO_PROXY": ""}, clear=False):
+                os.environ.pop("http_proxy", None)
+                os.environ.pop("no_proxy", None)
+                self.verify("http://airo.example.test/")
+            self.assertEqual(
+                [p for p, _ in proxy_srv.requests],
+                ["http://airo.example.test/release.json", "http://airo.example.test/index.html"],
+            )
+
 
 class ScriptedClient(publish_r2.R2Client):
     """R2Client whose HTTPS exchange is a script; signing, retries and parsing are the real code."""
@@ -743,6 +789,179 @@ class R2ClientTests(unittest.TestCase):
         truncated = "<ListBucketResult><Contents><Key>blobs/a</Key></Contents><IsTruncated>true</IsTruncated></ListBucketResult>"
         with self.assertRaisesRegex(RuntimeError, "truncated"):
             ScriptedClient(lambda m, p, b, n: (200, {}, truncated.encode())).list_objects("")
+
+    @staticmethod
+    def _mock_https_conn(status: int = 200, resp_headers: list[tuple[str, str]] | None = None, body: bytes = b""):
+        conn = mock.MagicMock()
+        resp = mock.MagicMock()
+        resp.status = status
+        resp.read.return_value = body
+        resp.getheaders.return_value = list(resp_headers or [])
+        conn.getresponse.return_value = resp
+        return conn
+
+    def test_send_connects_directly_when_no_proxy_is_configured(self) -> None:
+        client = publish_r2.R2Client("acct", "AKIA_TEST", "SECRET_TEST", "fri-sites", timeout=45)
+        conn = self._mock_https_conn(status=200, resp_headers=[("Content-Length", "5")])
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch("publish_r2.http.client.HTTPSConnection", return_value=conn) as https_cls,
+        ):
+            exists, size = client.head_object("blobs/abc")
+
+        self.assertEqual((exists, size), (True, 5))
+        https_cls.assert_called_once_with(
+            "acct.r2.cloudflarestorage.com",
+            timeout=45,
+            context=client._ssl_ctx,
+        )
+        conn.set_tunnel.assert_not_called()
+        conn.request.assert_called_once()
+        method, path = conn.request.call_args.args[:2]
+        req_headers = conn.request.call_args.kwargs["headers"]
+        self.assertEqual((method, path), ("HEAD", "/fri-sites/blobs/abc"))
+        self.assertEqual(req_headers["host"], "acct.r2.cloudflarestorage.com")
+        conn.close.assert_called_once()
+
+    def test_send_tunnels_via_https_proxy_and_keeps_sigv4_host_on_r2_endpoint(self) -> None:
+        client = publish_r2.R2Client("acct", "AKIA_TEST", "SECRET_TEST", "fri-sites", timeout=60)
+        events: list[str] = []
+        conn = self._mock_https_conn(status=200)
+        conn.set_tunnel.side_effect = lambda *a, **kw: events.append("set_tunnel")
+        conn.request.side_effect = lambda *a, **kw: events.append("request")
+
+        with (
+            mock.patch.dict(os.environ, {"HTTPS_PROXY": "http://192.0.2.1:3128"}, clear=True),
+            mock.patch("publish_r2.http.client.HTTPSConnection", return_value=conn) as https_cls,
+        ):
+            client.put_object("blobs/abc", b"payload", content_type="text/plain")
+
+        https_cls.assert_called_once_with(
+            "192.0.2.1",
+            3128,
+            timeout=60,
+            context=client._ssl_ctx,
+        )
+        conn.set_tunnel.assert_called_once_with("acct.r2.cloudflarestorage.com", 443, headers=None)
+        self.assertEqual(events, ["set_tunnel", "request"])
+
+        method, path = conn.request.call_args.args[:2]
+        self.assertEqual((method, path), ("PUT", "/fri-sites/blobs/abc"))
+        self.assertEqual(conn.request.call_args.kwargs["body"], b"payload")
+        sent_headers = conn.request.call_args.kwargs["headers"]
+        self.assertEqual(sent_headers["host"], "acct.r2.cloudflarestorage.com")
+
+        # Verify the SigV4 signature matches signing against the R2 host, NOT 192.0.2.1.
+        amz_dt = datetime.datetime.strptime(sent_headers["x-amz-date"], "%Y%m%dT%H%M%SZ").replace(
+            tzinfo=datetime.timezone.utc
+        )
+        expected_sigv4 = publish_r2._sigv4_headers(
+            "PUT",
+            "acct.r2.cloudflarestorage.com",
+            "/fri-sites/blobs/abc",
+            [],
+            hashlib.sha256(b"payload").hexdigest(),
+            "AKIA_TEST",
+            "SECRET_TEST",
+            extra_headers={"content-type": "text/plain"},
+            now=amz_dt,
+        )
+        self.assertEqual(sent_headers["authorization"], expected_sigv4["authorization"])
+        conn.close.assert_called_once()
+
+    def test_send_passes_proxy_authorization_only_on_connect_tunnel(self) -> None:
+        client = publish_r2.R2Client("acct", "AKIA_TEST", "SECRET_TEST", "fri-sites")
+        conn = self._mock_https_conn(status=200, body=b"ok")
+        proxy_url = "http://cell%40user:s3cr%3At@192.0.2.1:3128"
+        expected_auth = "Basic " + base64.b64encode(b"cell@user:s3cr:t").decode("ascii")
+
+        with (
+            mock.patch.dict(os.environ, {"https_proxy": proxy_url, "HTTPS_PROXY": "http://ignored:9999"}, clear=True),
+            mock.patch("publish_r2.http.client.HTTPSConnection", return_value=conn) as https_cls,
+        ):
+            data = client.get_object("airo/current.json")
+
+        self.assertEqual(data, b"ok")
+        https_cls.assert_called_once_with("192.0.2.1", 3128, timeout=client.timeout, context=client._ssl_ctx)
+        conn.set_tunnel.assert_called_once_with(
+            "acct.r2.cloudflarestorage.com",
+            443,
+            headers={"Proxy-Authorization": expected_auth},
+        )
+        sent_headers = conn.request.call_args.kwargs["headers"]
+        self.assertNotIn("proxy-authorization", {k.lower() for k in sent_headers})
+        self.assertNotIn("proxy-authorization", sent_headers["authorization"].lower())
+
+    def test_send_respects_no_proxy_and_lowercase_precedence(self) -> None:
+        client = publish_r2.R2Client("acct", "AKIA_TEST", "SECRET_TEST", "fri-sites")
+
+        for env in (
+            {"HTTPS_PROXY": "http://192.0.2.1:3128", "NO_PROXY": "*"},
+            {"HTTPS_PROXY": "http://192.0.2.1:3128", "NO_PROXY": "localhost, .r2.cloudflarestorage.com"},
+            {"HTTPS_PROXY": "http://192.0.2.1:3128", "NO_PROXY": "cloudflarestorage.com"},
+            {"HTTPS_PROXY": "http://192.0.2.1:3128", "NO_PROXY": "acct.r2.cloudflarestorage.com:443"},
+            {"HTTPS_PROXY": "http://192.0.2.1:3128", "NO_PROXY": "localhost", "no_proxy": "cloudflarestorage.com"},
+            {"HTTPS_PROXY": "http://192.0.2.1:3128", "https_proxy": ""},
+        ):
+            conn = self._mock_https_conn(status=404)
+            with (
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch("publish_r2.http.client.HTTPSConnection", return_value=conn) as https_cls,
+            ):
+                self.assertEqual(client.head_object("blobs/missing"), (False, 0))
+            https_cls.assert_called_once_with(
+                "acct.r2.cloudflarestorage.com",
+                timeout=client.timeout,
+                context=client._ssl_ctx,
+            )
+            conn.set_tunnel.assert_not_called()
+
+        for env in (
+            {"HTTPS_PROXY": "http://192.0.2.1:3128", "NO_PROXY": "localhost,127.0.0.1,example.com"},
+            {"HTTPS_PROXY": "http://192.0.2.1:3128", "NO_PROXY": "*", "no_proxy": "localhost"},
+        ):
+            conn = self._mock_https_conn(status=404)
+            with (
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch("publish_r2.http.client.HTTPSConnection", return_value=conn) as https_cls,
+            ):
+                self.assertEqual(client.head_object("blobs/missing"), (False, 0))
+            https_cls.assert_called_once_with("192.0.2.1", 3128, timeout=client.timeout, context=client._ssl_ctx)
+            conn.set_tunnel.assert_called_once_with("acct.r2.cloudflarestorage.com", 443, headers=None)
+
+    def test_invalid_https_proxy_fails_fast_without_leaking_credentials(self) -> None:
+        client = publish_r2.R2Client("acct", "AKIA_TEST", "SECRET_TEST", "fri-sites")
+        for bad_proxy in (
+            "https://user:TOP_SECRET_PASS@192.0.2.1:8443",
+            "socks5://user:TOP_SECRET_PASS@192.0.2.1:1080",
+            "http://",
+            "http:/192.0.2.1:3128",
+        ):
+            with (
+                mock.patch.dict(os.environ, {"HTTPS_PROXY": bad_proxy}, clear=True),
+                mock.patch("publish_r2.http.client.HTTPSConnection") as https_cls,
+            ):
+                with self.assertRaises(ValueError) as ctx:
+                    client.head_object("blobs/abc")
+                self.assertNotIn("TOP_SECRET_PASS", str(ctx.exception))
+                https_cls.assert_not_called()
+
+    def test_client_from_env_forwards_proxy_settings(self) -> None:
+        env = {
+            "R2_ACCOUNT_ID": "acct",
+            "R2_ACCESS_KEY_ID": "AKIA_TEST",
+            "R2_SECRET_ACCESS_KEY": "SECRET_TEST",
+            "HTTPS_PROXY": "http://192.0.2.1:3128",
+        }
+        conn = self._mock_https_conn(status=404)
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch("publish_r2.http.client.HTTPSConnection", return_value=conn) as https_cls,
+        ):
+            client = publish_r2.client_from_env(env, "airo")
+            self.assertEqual(client.head_object("blobs/x"), (False, 0))
+        https_cls.assert_called_once_with("192.0.2.1", 3128, timeout=client.timeout, context=client._ssl_ctx)
+        conn.set_tunnel.assert_called_once_with("acct.r2.cloudflarestorage.com", 443, headers=None)
 
 
 class GarbageCollectionTests(ClockedCase):

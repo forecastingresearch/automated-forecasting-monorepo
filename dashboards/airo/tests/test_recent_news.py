@@ -1,10 +1,13 @@
 """redlines/recent_news.py: feeds into items, items into stories. No network, no
 keys: fixture feeds (tests/fixtures/news/, synthetic) and a fake Jev that
 answers from a hidden event label per headline."""
+import http.client
+import io
 import json
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from redlines import recent_news as news
 
@@ -151,6 +154,78 @@ class Poll(unittest.TestCase):
         self.assertTrue(rows[1]["error"].startswith("not a feed"))
         self.assertEqual(rows[2]["new"], 1)
         self.assertIn("Feeds that broke", news.report(self.dir))
+
+    def test_http_get_catches_http_exception(self):
+        with patch.object(news.urllib.request, "urlopen",
+                          side_effect=http.client.IncompleteRead(b"partial")):
+            status, body, err = news.http_get("https://feeds.test/wire")
+        self.assertIsNone(status)
+        self.assertEqual(body, b"")
+        self.assertIn("IncompleteRead", err)
+
+    def test_poll_retries_transient_feed_faults_with_backoff(self):
+        faults = (
+            (429, b"", "HTTP 429"),
+            (500, b"", "HTTP 500"),
+            (502, b"", "HTTP 502"),
+            (503, b"", "HTTP 503"),
+            (504, b"", "HTTP 504"),
+            (None, b"", "TimeoutError: timed out"),
+            (None, b"", "IncompleteRead: truncated"),
+        )
+        for fault in faults:
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as d:
+                replies = iter([fault, fake_get(FEEDS[0]["url"])])
+                with patch.object(news.time, "sleep") as sleep, \
+                        patch("sys.stderr", new_callable=io.StringIO) as log:
+                    rows = news.poll(FEEDS[:1], d, get=lambda url: next(replies),
+                                     resolve=fake_resolve, now="2026-10-12T16:00:00Z")
+                self.assertNotIn("error", rows[0])
+                self.assertEqual(rows[0]["entries"], 2)
+                self.assertEqual(rows[0]["attempts"], 2)
+                sleep.assert_called_once_with(news.FEED_RETRY_DELAYS[0])
+                self.assertIn("retrying", log.getvalue())
+
+        with tempfile.TemporaryDirectory() as d:
+            replies = iter([(503, b"", "HTTP 503"), (502, b"", "HTTP 502"),
+                            (None, b"", "URLError: reset"), fake_get(FEEDS[0]["url"])])
+            with patch.object(news.time, "sleep") as sleep, \
+                    patch("sys.stderr", new_callable=io.StringIO):
+                rows = news.poll(FEEDS[:1], d, get=lambda url: next(replies),
+                                 resolve=fake_resolve, now="2026-10-12T16:00:00Z")
+            self.assertNotIn("error", rows[0])
+            self.assertEqual(rows[0]["attempts"], len(news.FEED_RETRY_DELAYS) + 1)
+            self.assertEqual([c.args[0] for c in sleep.call_args_list],
+                             list(news.FEED_RETRY_DELAYS))
+
+    def test_poll_gives_up_after_bounded_retries_and_never_retries_permanent_errors(self):
+        attempts = len(news.FEED_RETRY_DELAYS) + 1
+        with tempfile.TemporaryDirectory() as d:
+            calls = []
+            def always_503(url):
+                calls.append(url)
+                return 503, b"", "HTTP 503"
+            with patch.object(news.time, "sleep") as sleep, \
+                    patch("sys.stderr", new_callable=io.StringIO):
+                rows = news.poll(FEEDS[:1], d, get=always_503,
+                                 resolve=fake_resolve, now="2026-10-12T16:00:00Z")
+            self.assertEqual(rows[0]["error"], "HTTP 503")
+            self.assertEqual(rows[0]["attempts"], attempts)
+            self.assertEqual((len(calls), sleep.call_count), (attempts, attempts - 1))
+
+        for code in (400, 401, 403, 404):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as d:
+                calls = []
+                def reject(url, code=code):
+                    calls.append(url)
+                    return code, b"", f"HTTP {code}"
+                with patch.object(news.time, "sleep") as sleep:
+                    rows = news.poll(FEEDS[:1], d, get=reject,
+                                     resolve=fake_resolve, now="2026-10-12T16:00:00Z")
+                self.assertEqual(rows[0]["error"], f"HTTP {code}")
+                self.assertNotIn("attempts", rows[0])
+                self.assertEqual(len(calls), 1)
+                sleep.assert_not_called()
 
 
 def item(title, published, feed="wire", source="Synthetic Wire", fetched=None, summary=""):

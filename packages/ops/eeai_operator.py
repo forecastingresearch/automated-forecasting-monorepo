@@ -18,6 +18,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, proxy_byp
 FRED_HOST = 'api.stlouisfed.org'
 FRED_URL = f'https://{FRED_HOST}/fred/series/observations?series_id=UNRATE&file_type=json'
 ARCHIVE = 'eeai-data.zip'
+USER_AGENT = 'fri-eeai-operator/1.0'
 ROUTE_VARS = {'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR'}
 SCHEDULER_VARS = ROUTE_VARS | {'DASHBOARD_CONFIG_DIR'}
 UNIT_PROPERTIES = ('LoadState', 'ExecStart', 'Environment', 'EnvironmentFiles',
@@ -231,7 +232,7 @@ def network_error(error):
 
 def fred_probe():
     try:
-        with build_opener(NoRedirect()).open(FRED_URL, timeout=8):
+        with build_opener(NoRedirect()).open(Request(FRED_URL, headers={'User-Agent': USER_AGENT}), timeout=8):
             return 'unverifiable'
     except HTTPError as error:
         try:
@@ -318,11 +319,12 @@ def http_error(error):
 
 def public_probe(expected, headers=None):
     opener = build_opener(NoRedirect())
+    request_headers = {'User-Agent': USER_AGENT, **(headers or {})}
     checks = {}
     for name in ('release.json', *expected['files']):
         request_url = expected['url'] + ('' if name == 'index.html' else name)
         try:
-            with opener.open(Request(request_url, headers=headers or {}), timeout=8) as response:
+            with opener.open(Request(request_url, headers=request_headers), timeout=8) as response:
                 if response.status != 200:
                     checks[name] = 'unverifiable'
                     continue
@@ -355,15 +357,18 @@ def public_probe(expected, headers=None):
     return checks
 
 
+PRIVATE_HEADER_NAMES = ('Authorization', 'Cookie', 'CF-Access-Client-Id', 'CF-Access-Client-Secret')
+
+
 def private_headers(path):
     with Path(path).open() as f:
         if os.fstat(f.fileno()).st_mode & 0o077:
             raise ValueError('Expected a private header file')
         headers = json.load(f)
     if (not isinstance(headers, dict) or
-            not all(key in ('Authorization', 'Cookie') and isinstance(value, str)
+            not all(key in PRIVATE_HEADER_NAMES and isinstance(value, str)
                     and '\r' not in value and '\n' not in value for key, value in headers.items())):
-        raise ValueError('Expected private Authorization or Cookie headers')
+        raise ValueError('Expected private Authorization, Cookie, or Cloudflare Access headers')
     return headers
 
 

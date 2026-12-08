@@ -29,7 +29,12 @@ ROUTE = {
 }
 PLACEMENT = {
     'production': ROUTE | {'DASHBOARD_DEPLOY_SSH_KEY'},
-    'production-status': ROUTE | {'DASHBOARD_STATUS_SSH_KEY', 'DASHBOARD_OPS_SLACK_WEBHOOK'},
+    'production-status': ROUTE | {
+        'DASHBOARD_STATUS_SSH_KEY',
+        'DASHBOARD_OPS_SLACK_WEBHOOK',
+        'DASHBOARD_DEADMAN_NTFY_URL',
+        'DASHBOARD_DEADMAN_NTFY_TOKEN',
+    },
 }
 # (workflow, job) -> environment. A job not listed here must not read a secret.
 JOBS = {
@@ -276,3 +281,84 @@ def test_probe_spends_money_so_it_waits_for_production_approval_and_prints_only_
     # The dispatch inputs reach the shell only as environment variables, each checked against fixed values.
     assert set(re.findall(r'\$\{\{ *inputs\.(\w+)', job.split('    steps:\n')[1])) == set()
     assert 'case "$DASHBOARD" in airo|eeai|rsi)' in job and 'case "$DRY_RUN" in true|false)' in job
+
+
+def test_dashboard_status_workflow_yaml_and_deadman_step(tmp_path):
+    import os
+    import subprocess
+    import textwrap
+
+    text = (WORKFLOWS / 'dashboard-status.yml').read_text(encoding='utf-8')
+    try:
+        import yaml
+    except ImportError:
+        yaml = None
+    if yaml is not None:
+        parsed = yaml.safe_load(text)
+        assert isinstance(parsed, dict) and 'jobs' in parsed
+        steps = parsed['jobs']['status']['steps']
+        deadman = next(step for step in steps if step.get('name') == 'dead-man alert')
+        script = deadman['run']
+        assert deadman['env']['DEADMAN_NTFY_URL'] == '${{ secrets.DASHBOARD_DEADMAN_NTFY_URL }}'
+        assert deadman['env']['DEADMAN_NTFY_TOKEN'] == '${{ secrets.DASHBOARD_DEADMAN_NTFY_TOKEN }}'
+    else:
+        job = parts('dashboard-status.yml')[1]['status']
+        deadman_block = job.split('\n      - name: dead-man alert\n')[1]
+        script = textwrap.dedent(deadman_block.split('        run: |\n', 1)[1])
+
+    # Stub curl to record calls without network access.
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    curl_log = tmp_path / 'curl.log'
+    curl_stub = bin_dir / 'curl'
+    curl_stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{curl_log}"\nprintf -- "---\\n" >> "{curl_log}"\n', encoding='utf-8')
+    curl_stub.chmod(0o755)
+
+    def invoke(status_md, *, url='https://ntfy.invalid/deadman', token='', outcome='failure'):
+        curl_log.unlink(missing_ok=True)
+        work = tmp_path / 'work'
+        work.mkdir(exist_ok=True)
+        md_file = work / 'status.md'
+        md_file.unlink(missing_ok=True)
+        if status_md is not None:
+            md_file.write_text(status_md, encoding='utf-8')
+        env = {
+            **os.environ,
+            'PATH': f'{bin_dir}:{os.environ["PATH"]}',
+            'DEADMAN_NTFY_URL': url,
+            'DEADMAN_NTFY_TOKEN': token,
+            'STATUS_OUTCOME': outcome,
+            'RUN_URL': 'https://example.invalid/runs/42',
+        }
+        proc = subprocess.run(['bash', '-e', '-c', script], cwd=work, env=env, capture_output=True, text=True)
+        assert proc.returncode == 0, proc.stderr + proc.stdout
+        return curl_log.read_text(encoding='utf-8') if curl_log.exists() else None
+
+    # 1. Secret unset -> silently skip.
+    assert invoke('- airo: status unavailable (status exited 255)\n', url='') is None
+
+    # 2. Normal job failure or soft alert -> never fire dead-man switch.
+    assert invoke('**Needs attention.**\n- airo: airo failed at 2026-12-01 12:15 UTC (run FAILED)\n') is None
+    assert invoke('**Needs attention.**\n- airo: alert [page] backup FAILED at 2026-12-01 12:15 UTC\n') is None
+
+    # 3. Status step succeeded (e.g. cleanup failed later) -> never fire.
+    assert invoke(None, outcome='success') is None
+
+    # 4. Status unavailable -> fire with host-unreachable title and optional Bearer token.
+    sent = invoke('**Needs attention.**\n- airo: status unavailable (status exited 255)\n', token='tk_test')
+    assert sent is not None
+    assert 'Title: dashboard-status DEAD-MAN: prod host unreachable' in sent
+    assert 'Authorization: Bearer tk_test' in sent
+    assert 'https://ntfy.invalid/deadman' in sent
+
+    # 5. Storage unhealthy -> fire with storage title (and no Authorization header when token empty).
+    sent = invoke('**Needs attention.**\n- airo: storage unhealthy (1.0 GiB free, 97.0% used)\n')
+    assert sent is not None
+    assert 'Title: dashboard-status DEAD-MAN: prod storage unhealthy' in sent
+    assert 'Authorization:' not in sent
+
+    # 6. Route failure before status ran (status step skipped, no status.md) -> fire!
+    sent = invoke(None, outcome='skipped')
+    assert sent is not None
+    assert 'Title: dashboard-status DEAD-MAN: prod host unreachable' in sent
+    assert 'status step: skipped' in sent

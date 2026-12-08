@@ -18,6 +18,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -50,7 +51,7 @@ jobs:
         working-directory: packages/forecaster
       - run: pip install -e './packages/forecaster[dev]' -e ./packages/dashboard -e './dashboards/airo[test]' -e ./dashboards/eeai -e ./dashboards/rsi -e ./submissions/forecastbench -e ./submissions/leap
       - run: python -m pytest -q -rs
-      - run: node --test packages/ops/cloudflare/worker.test.mjs
+      - run: node --test packages/ops/cloudflare/worker.test.mjs packages/ops/cloudflare/router.test.mjs
       # The frontend workspace, once (it does not depend on the Python version),
       # and last, so the Python tests above run as production does: with no
       # node_modules at the repository root.

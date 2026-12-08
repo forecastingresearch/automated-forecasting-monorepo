@@ -1,0 +1,20 @@
+[Unit]
+Description=FRI Forecast async ad-hoc job worker (separate lane from scheduled dashboards)
+After=network-online.target fri-forecastd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=forecast
+Group=forecast
+UMask=0077
+# Completely separate from worker-forecast.lock so scheduled AIRO/RSI/EEAI runs
+# always start on time within their 1-minute scheduling window.
+ExecStart=/srv/dashboards/airo/current/code/.venv/bin/fri-forecast-worker --config /etc/fri-forecaster/service.json
+Restart=always
+RestartSec=3s
+KillMode=mixed
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

@@ -27,6 +27,9 @@ FAKE_TOOL_CLI = textwrap.dedent("""\
     if tool == "validate":
         from fri_forecaster.tool_cli import validate
         print(json.dumps(validate(**json.load(sys.stdin))))
+    elif tool == "call":
+        from fri_forecaster.tool_cli import main
+        main()
     else:
         print(json.dumps({{"results": [{{"url": "u", "title": "t"}}]}} if tool == "web_search"
                          else {{"error": "page read failed: 404"}}))
@@ -401,20 +404,25 @@ class LongDeliveryTest(PiCase):
             "done",
         ], min_research=0, cell_schema=FLAT, flat_context={"carry": ["why"]})
         self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
-        # the model still reads what came of the call ...
-        self.assertEqual(json.loads(model.tool_result(2).split(" The harness")[0])["received"], 1)
-        # ... but from the next request on the cells' values are gone, and the result says what was done
+        # the model still reads what came of the call, with per-cell receipts ...
+        r1 = json.loads(model.tool_result(2).split(" The harness")[0])
+        self.assertEqual((r1["accepted"], r1["new"], r1["updated"], r1["unchanged"], r1["received"]), (1, 1, 0, 0, 1))
+        self.assertEqual(r1["receipts"], [{"key": "a", "status": "new", "stored": "probability: 1 value, why: 9 chars"}])
+        # default keep_last=1 keeps the latest delivery whole for one turn (request 2), then cuts it down
+        # once a newer delivery arrives (requests 3 and 4) with an explicit `_omitted_by_harness` marker
+        self.assertIn("0.123456789", model.sent(2))
         for n in (2, 3, 4):
-            self.assertNotIn("0.123456789", model.sent(n))
-            self.assertIn("The harness now cuts this call's cells in the conversation down to `k`, `why`", model.sent(n))
+            self.assertIn("The harness keeps your latest delivery whole and cuts older submit_cells calls down to `k`, `why`", model.sent(n))
             self.assertIn("every call you make must still carry whole cells", model.sent(n))
-        self.assertNotIn('\\"probability\\": 0.5', model.sent(3))
-        # what stands in their place: the accepted cells' keys and carried fields (zzz was not wanted), never
-        # an empty call. Read back as `{forecasts: []}`, its own deliveries taught the model to send that (2026-12-04).
-        self.assertEqual([json.loads(c["function"]["arguments"]) for c in calls(model, 4)[:2]],
-                         [{"forecasts": [{"k": "a", "why": "because A"}]}, {"forecasts": [{"k": "b"}]}])
-        self.assertEqual(json.loads(model.tool_result(2).split(" The harness")[0])["accepted"], 1)
-        self.assertEqual(json.loads(calls(model, 4)[2]["function"]["arguments"])["rationale"], "r")   # other calls are left alone
+        for n in (3, 4):
+            self.assertNotIn("0.123456789", model.sent(n))
+        # turn 2 is the latest delivery, so it stays whole while turn 1 is pruned with the explicit marker (zzz dropped)
+        call1_args, call2_args, call3_args = [json.loads(c["function"]["arguments"]) for c in calls(model, 4)[:3]]
+        self.assertEqual(len(call1_args["forecasts"]), 1)
+        self.assertEqual((call1_args["forecasts"][0]["k"], call1_args["forecasts"][0]["why"]), ("a", "because A"))
+        self.assertIn("SAVED TO DISK (probability: 1 value)", call1_args["forecasts"][0]["_omitted_by_harness"])
+        self.assertEqual(call2_args, {"forecasts": [{"k": "b", "probability": 0.5}]})
+        self.assertEqual(call3_args["rationale"], "r")   # other calls are left alone
         # nothing is lost: the pieces on disk are whole
         self.assertEqual(json.loads(open(os.path.join(res["workdir"], "pieces.jsonl")).readline())["forecasts"],
                          [dict(BIG[0], why="because A"), BIG[1]])
@@ -424,8 +432,8 @@ class LongDeliveryTest(PiCase):
         self.assertNotIn("empty_calls", res["delivery"])      # flat.json is written only when there is something to count
 
     def test_a_reply_is_edited_once_and_never_again(self):
-        """The provider caches the conversation it has read: each request must begin with the one before it, to the
-        byte. A reply's cells are cut down before the request after it, and the turns before are never touched."""
+        """With keep_last=0, the provider caches the conversation it has read: each request begins with the one
+        before it, to the byte. A reply's cells are cut down before the request after it, and earlier turns are never touched."""
         res, model = self.run_pi([
             ("web_search", {"query": "q"}),
             ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2, "why": "because A"}]}),
@@ -434,7 +442,7 @@ class LongDeliveryTest(PiCase):
             ("submit_cells", {"forecasts": [{"k": "c", "probability": 0.4, "why": "because C"}]}),
             ("submit_forecast", {"forecasts": [], "rationale": "r"}),
             "done",
-        ], min_research=0, cell_schema=FLAT, allowed_keys=["a", "b", "c"], flat_context={"carry": ["why"]})
+        ], min_research=0, cell_schema=FLAT, allowed_keys=["a", "b", "c"], flat_context={"carry": ["why"], "keep_last": 0})
         self.assertEqual(len(model.requests), 7)
         for before, after in zip(model.requests, model.requests[1:]):
             self.assertEqual(after["messages"][:len(before["messages"])], before["messages"])
@@ -442,24 +450,45 @@ class LongDeliveryTest(PiCase):
         edits = [e["entry"] for e in events(res, "entry_appended") if e["entry"]["type"] == "context_edit"]
         self.assertEqual(len(edits), 3)                        # one for each reply that delivered
         self.assertEqual(len({e["targetId"] for e in edits}), 3)
-        self.assertEqual([json.loads(c["function"]["arguments"])["forecasts"] for c in calls(model, 7)[1:5]],
-                         [[{"k": "a", "why": "because A"}], [], [{"k": "b"}], [{"k": "c", "why": "because C"}]])
+        pruned = [json.loads(c["function"]["arguments"])["forecasts"] for c in calls(model, 7)[1:5]]
+        self.assertEqual(pruned[1], [])
+        self.assertEqual((pruned[0][0]["k"], pruned[0][0]["why"]), ("a", "because A"))
+        self.assertIn("SAVED TO DISK (probability: 1 value)", pruned[0][0]["_omitted_by_harness"])
+        self.assertEqual(pruned[2][0]["k"], "b")
+        self.assertIn("SAVED TO DISK (probability: 1 value)", pruned[2][0]["_omitted_by_harness"])
+        self.assertEqual((pruned[3][0]["k"], pruned[3][0]["why"]), ("c", "because C"))
+        self.assertIn("SAVED TO DISK (probability: 1 value)", pruned[3][0]["_omitted_by_harness"])
         self.assertEqual(sorted(res["cells"]), ["a", "b", "c"])
 
     def test_what_the_schema_requires_of_a_cell_is_kept(self):
         """What stands in the conversation is still a call the tool's schema allows (a provider may hold earlier
-        calls to it): a schema that requires a cell's values keeps them. EEAI's requires the key alone."""
-        for params in (None, {"submit_cells": {"type": "object", "required": ["forecasts"], "properties": {
-                "forecasts": {"type": "array", "items": dict(FLAT, required=["k", "why"])}}}}):
-            with self.subTest(tool_parameters=bool(params)):
+        calls to it): a schema that requires a cell's values keeps them. EEAI's requires the key alone.
+        When additionalProperties is false, `_omitted_by_harness` is omitted to stay strictly within the schema."""
+        for params, strict in (
+            (None, False),
+            ({"submit_cells": {"type": "object", "required": ["forecasts"], "properties": {
+                "forecasts": {"type": "array", "items": dict(FLAT, required=["k", "why"])}}}}, False),
+            ({"submit_cells": {"type": "object", "required": ["forecasts"], "properties": {
+                "forecasts": {"type": "array", "items": dict(FLAT, required=["k", "why"], additionalProperties=False)}}}}, True),
+        ):
+            with self.subTest(tool_parameters=bool(params), strict=strict):
                 res, model = self.run_pi([
                     ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2, "why": "because A"}]}),
                     ("submit_forecast", {"forecasts": [{"k": "b", "probability": 0.3}], "rationale": "r"}),
                     "done",
-                ], min_research=0, flat_context=True, tool_parameters=params,
+                ], min_research=0, flat_context={"keep_last": 0}, tool_parameters=params,
                     cell_schema=dict(SCHEMA, properties=FLAT["properties"]))        # requires k and probability
-                self.assertEqual(json.loads(calls(model, 3)[0]["function"]["arguments"]),
-                                 {"forecasts": [{"k": "a", "why": "because A"} if params else {"k": "a", "probability": 0.2}]})
+                cell = json.loads(calls(model, 3)[0]["function"]["arguments"])["forecasts"][0]
+                if params:
+                    self.assertEqual((cell["k"], cell["why"]), ("a", "because A"))
+                    self.assertNotIn("probability", cell)
+                else:
+                    self.assertEqual((cell["k"], cell["probability"]), ("a", 0.2))
+                    self.assertNotIn("why", cell)
+                if strict:
+                    self.assertNotIn("_omitted_by_harness", cell)
+                else:
+                    self.assertIn("SAVED TO DISK", cell["_omitted_by_harness"])
 
     def test_a_call_that_delivers_nothing_is_refused(self):
         """2026-12-04: 54 of 70 submit_cells calls were `{forecasts: []}`, each answered like a delivery."""
@@ -481,16 +510,17 @@ class LongDeliveryTest(PiCase):
             for said in ("saved on disk", "need not be sent again", "The harness now", "in a row"):
                 self.assertNotIn(said, model.tool_result(n))
         self.assertEqual(json.loads(model.tool_result(4).split(" The harness")[0])["accepted"], 1)
-        # a call with values but no key that was asked for: an error too, and not read as a delivery either
+        # a call with values but no key that was asked for: an error too, and cut down immediately with a not-saved marker
         unknown = json.loads(model.tool_result(5).split(" The harness")[0])
         self.assertEqual((unknown["accepted"], unknown["missing_first"]), (0, ["b"]))
         self.assertTrue(unknown["error"].startswith("None of this call's cells was accepted"), unknown)
         self.assertTrue(model.tool_result(5).endswith("down to `k` to save room."), model.tool_result(5))
         self.assertNotIn("saved on disk", model.tool_result(5))
-        # the refused calls stay as they were sent, the other is cut down to the key it sent: none reads as
-        # an empty call that worked. Nothing of the refused ones is on disk
-        self.assertEqual([json.loads(c["function"]["arguments"])["forecasts"] for c in calls(model, 5)],
-                         [[], [{"k": "a"}, {"k": "b", "why": " ", "probability": None}], [{"k": "a"}], [{"k": "zzz"}]])
+        # refused empty calls stay as sent; call 3 (latest accepted delivery) stays whole; call 4 (unknown) is pruned immediately
+        seen_calls = [json.loads(c["function"]["arguments"])["forecasts"] for c in calls(model, 5)]
+        self.assertEqual(seen_calls[:3], [[], [{"k": "a"}, {"k": "b", "why": " ", "probability": None}], [{"k": "a", "probability": 0.2}]])
+        self.assertEqual(seen_calls[3][0]["k"], "zzz")
+        self.assertIn("NOT SAVED (unknown key)", seen_calls[3][0]["_omitted_by_harness"])
         self.assertEqual([json.loads(l)["accepted"] for l in open(os.path.join(res["workdir"], "pieces.jsonl"))], [1, 0])
         self.assertEqual({k: c["probability"] for k, c in res["cells"].items()}, {"a": 0.2, "b": 0.3})
         self.assertEqual((res["delivery"]["empty_calls"], res["delivery"]["empty_call_resets"]), (2, 0))
@@ -505,8 +535,12 @@ class LongDeliveryTest(PiCase):
         ], min_research=0, cell_schema=FLAT, flat_context={"carry": ["why"]})
         mixed = json.loads(model.tool_result(3).split(" The harness")[0])
         self.assertEqual((mixed["accepted"], mixed["received"], mixed["not_accepted_without_values"]), (1, 2, ["b"]))
-        self.assertIn("The harness now cuts this call's cells", model.tool_result(3))     # a delivery: not refused
-        self.assertEqual(json.loads(calls(model, 3)[1]["function"]["arguments"]), {"forecasts": [{"k": "a"}]})
+        self.assertIn("The harness keeps your latest delivery whole", model.tool_result(3))     # a delivery: not refused
+        # turn 1 (older delivery) is pruned with marker; turn 2 (latest delivery) is kept whole
+        c1, c2 = [json.loads(c["function"]["arguments"])["forecasts"] for c in calls(model, 3)[:2]]
+        self.assertEqual((c1[0]["k"], c1[0]["why"]), ("b", "because B"))
+        self.assertIn("SAVED TO DISK (probability: 1 value)", c1[0]["_omitted_by_harness"])
+        self.assertEqual(c2, [{"k": "a", "probability": 0.2}, {"k": "b"}])
         pieces = [json.loads(l) for l in open(os.path.join(res["workdir"], "pieces.jsonl"))]
         self.assertEqual((pieces[1]["forecasts"], pieces[1]["without_values"]), ([{"k": "a", "probability": 0.2}], ["b"]))
         self.assertEqual(res["cells"]["b"], {"k": "b", "probability": 0.3, "why": "because B"})
@@ -788,8 +822,8 @@ class LongDeliveryTest(PiCase):
         for part in ("THE TASK", "PROGRESS (written by the harness", "Received so far: 1 of 2.",
                      "Still missing (1): b.", "a: because A", "Research so far: 1 tool call(s)"):
             self.assertIn(part, ledger)
-        # the turn that was under way is kept: its call (cut down) and its result
-        self.assertIn("The harness now cuts this call's cells", ledger)
+        # the turn that was under way is kept: its call and its result
+        self.assertIn("The harness keeps your latest delivery whole", ledger)
         self.assertEqual(json.loads(calls(model, 3)[0]["function"]["arguments"]),
                          {"forecasts": [{"k": "a", "probability": 0.2, "why": "because A"}]})   # SCHEMA requires probability
         self.assertEqual(json.loads(model.tool_result(3).split(" The harness")[0])["missing_first"], ["b"])
@@ -1036,6 +1070,478 @@ class LongDeliveryTest(PiCase):
         self.assertNotIn("Now call submit_forecast", nudge)
         self.assertIsNone(res["fatal"])
         self.assertEqual(sorted(res["cells"]), ["a", "b"])
+
+    def test_keep_last_configurable_and_echoed_marker_is_stripped(self):
+        """keep_last=2 retains the two latest deliveries whole; echoing `_omitted_by_harness` never counts
+        as a cell value and is stripped before saving."""
+        res, model = self.run_pi([
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.11}]}),                     # 1
+            ("submit_cells", {"forecasts": [{"k": "b", "probability": 0.22}]}),                     # 2
+            # echoing only key + harness marker is rejected as valueless (does not overwrite a)
+            ("submit_cells", {"forecasts": [{"k": "a", "_omitted_by_harness": "SAVED TO DISK"}]}),  # 3
+            # delivering c pushes turn 1 out of keep_last=2; echoing marker alongside real value strips it
+            ("submit_cells", {"forecasts": [{"k": "c", "probability": 0.33, "_omitted_by_harness": "echo"}]}),  # 4
+            ("submit_forecast", {"forecasts": [{"k": "a", "_omitted_by_harness": "SAVED TO DISK"},
+                                               {"k": "d", "probability": 0.44, "_omitted_by_harness": "echo"}],
+                                 "rationale": "r"}),                                                # 5
+            "done",
+        ], min_research=0, cell_schema=FLAT, allowed_keys=["a", "b", "c", "d"], flat_context={"keep_last": 2})
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        # after turn 2: both turns 1 and 2 are kept whole under keep_last=2
+        self.assertIn("0.11", model.sent(3))
+        self.assertIn("0.22", model.sent(3))
+        # turn 3: marker-only cell was refused as bare
+        self.assertTrue(json.loads(model.tool_result(4))["error"].startswith("Nothing was delivered by this call"))
+        # after turn 4 (3rd delivery): turn 1 is now pruned with marker, turns 2 and 4 remain whole
+        self.assertNotIn("0.11", model.sent(5))
+        self.assertIn("0.22", model.sent(5))
+        self.assertIn("0.33", model.sent(5))
+        c1 = json.loads(calls(model, 5)[0]["function"]["arguments"])["forecasts"][0]
+        self.assertIn("SAVED TO DISK (probability: 1 value)", c1["_omitted_by_harness"])
+        # final answer dropped marker-only `a` and stripped `_omitted_by_harness` from `c` and `d`
+        self.assertEqual({k: c["probability"] for k, c in res["cells"].items()}, {"a": 0.11, "b": 0.22, "c": 0.33, "d": 0.44})
+        for k, cell in res["cells"].items():
+            self.assertNotIn("_omitted_by_harness", cell, k)
+
+    def test_per_cell_delivery_receipts_and_nested_summaries(self):
+        """Generic receipts report new/updated/unchanged counts and leaf-set summaries for nested dicts."""
+        nested_schema = {
+            "type": "object", "required": ["k"],
+            "properties": {"k": {"type": "string"}, "forecasts": {"type": "object"}, "rationale": {"type": "string"}},
+        }
+        cell_a = {"k": "a", "forecasts": {"2026": {"low": {"q05": 1, "q50": 2, "q95": 3},
+                                                   "high": {"q05": 2, "q50": 4, "q95": 6}}},
+                  "rationale": "growth model"}
+        cell_a_reordered = {"rationale": "growth model", "k": "a",
+                            "forecasts": {"2026": {"high": {"q95": 6, "q50": 4, "q05": 2},
+                                                   "low": {"q95": 3, "q50": 2, "q05": 1}}}}
+        cell_b = {"k": "b", "forecasts": {"2025": {"q05": 10, "q25": 11, "q50": 12, "q75": 13, "q95": 14}}}
+        cell_b_upd = {"k": "b", "forecasts": {"2025": {"q05": 10, "q25": 11, "q50": 15, "q75": 16, "q95": 17}}}
+        cell_c = {"k": "c", "forecasts": {"2025": {"q05": 1, "q50": 2, "q95": 3}}}
+        res, model = self.run_pi([
+            ("submit_cells", {"forecasts": [cell_a, cell_b]}),                                      # 1: 2 new
+            ("submit_cells", {"forecasts": [cell_a_reordered, cell_b_upd, cell_c]}),                # 2: 1 unchanged, 1 updated, 1 new
+            ("submit_forecast", {"forecasts": [], "rationale": "r"}),
+            "done",
+        ], min_research=0, cell_schema=nested_schema, allowed_keys=["a", "b", "c"], flat_context={"carry": ["rationale"]})
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        r1 = json.loads(model.tool_result(2).split(" The harness")[0])
+        self.assertEqual((r1["accepted"], r1["new"], r1["updated"], r1["unchanged"]), (2, 2, 0, 0))
+        self.assertEqual(r1["receipts"], [
+            {"key": "a", "status": "new", "stored": "forecasts: 2 sets (6 numbers), rationale: 12 chars"},
+            {"key": "b", "status": "new", "stored": "forecasts: 1 set (5 numbers)"},
+        ])
+        r2 = json.loads(model.tool_result(3).split(" The harness")[0])
+        self.assertEqual((r2["accepted"], r2["new"], r2["updated"], r2["unchanged"]), (3, 1, 1, 1))
+        self.assertEqual([(x["key"], x["status"]) for x in r2["receipts"]], [("a", "unchanged"), ("b", "updated"), ("c", "new")])
+        self.assertIn("Unchanged cells were already saved identically on disk", r2["note"])
+        # turn 1 was pruned on turn 2 with nested summary in `_omitted_by_harness`
+        c1 = json.loads(calls(model, 3)[0]["function"]["arguments"])["forecasts"]
+        self.assertIn("SAVED TO DISK (forecasts: 2 sets (6 numbers))", c1[0]["_omitted_by_harness"])
+        self.assertIn("SAVED TO DISK (forecasts: 1 set (5 numbers))", c1[1]["_omitted_by_harness"])
+        self.assertEqual(res["cells"]["b"]["forecasts"]["2025"]["q50"], 15)
+
+    def test_identical_pure_resends_refused_and_trigger_reset_then_stop(self):
+        """Identical pure resends are refused without duplicating pieces.jsonl, pruned immediately,
+        reset the conversation after 3 in a row, and stop the call if resends continue without new cells."""
+        a1 = {"k": "a", "probability": 0.2, "why": "because A"}
+        a1_reordered = {"why": "because A", "probability": 0.2, "k": "a"}
+        # Part 1: 3 identical resends trigger a reset, then model recovers by delivering b
+        res, model = self.run_pi([
+            ("web_search", {"query": "FINDME-RESEND"}),                                             # 1
+            ("submit_cells", {"forecasts": [a1]}),                                                  # 2: new
+            ("submit_cells", {"forecasts": [a1_reordered]}),                                        # 3: resend 1
+            ("submit_cells", {"forecasts": [a1]}),                                                  # 4: resend 2
+            ("submit_cells", {"forecasts": [a1]}),                                                  # 5: resend 3 -> reset
+            ("submit_cells", {"forecasts": [{"k": "b", "probability": 0.3}]}),                      # 6: recovers
+            ("submit_forecast", {"forecasts": [], "rationale": "r"}),
+            "done",
+        ], min_research=0, prompt="THE TASK", cell_schema=FLAT, flat_context={"carry": ["why"]})
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        err1 = json.loads(model.tool_result(4))
+        self.assertTrue(err1["error"].startswith("Pure resend: all 1 cell(s) were already saved identically on disk"))
+        self.assertEqual((err1["accepted"], err1["new"], err1["updated"], err1["unchanged"]), (0, 0, 0, 1))
+        self.assertEqual(err1["receipts"][0]["status"], "unchanged")
+        # resend call was pruned immediately with DUPLICATE RESEND marker (not kept whole)
+        resend_arg = json.loads(calls(model, 4)[2]["function"]["arguments"])["forecasts"][0]
+        self.assertIn("DUPLICATE RESEND", resend_arg["_omitted_by_harness"])
+        # 3rd identical resend triggered ledger reset
+        self.assertIn("That is 3 no-progress calls in a row: the conversation is now replaced by a note of your progress",
+                      model.tool_result(6))
+        self.assertIn("PROGRESS (written by the harness", model.sent(6))
+        self.assertNotIn("FINDME-RESEND", model.sent(6))
+        # pieces.jsonl has only the 2 real deliveries (no duplicate lines from the 3 identical resends)
+        self.assertEqual(len(list(open(os.path.join(res["workdir"], "pieces.jsonl")))), 2)
+        self.assertEqual((res["delivery"]["resend_calls"], res["delivery"]["stall_resets"]), (3, 1))
+        self.assertIsNone(res["fatal"])
+        self.assertEqual(sorted(res["cells"]), ["a", "b"])
+
+        # Part 2: 3 more identical resends after the reset (no new cell) stop the call cleanly
+        res2, model2 = self.run_pi([("submit_cells", {"forecasts": [a1]})] * 10,
+                                   min_research=0, max_turns=50, cell_schema=FLAT, flat_context=True)
+        self.assertLessEqual(len(model2.requests), 1 + 6 + 1)
+        self.assertIn("pure resends", res2["fatal"])
+        self.assertEqual((res2["delivery"]["resend_calls"], res2["delivery"]["stall_resets"]), (6, 1))
+        self.assertEqual(sorted(res2["cells"]), ["a"])
+
+    def test_jittered_same_key_overwrites_saved_and_break_loop(self):
+        """Jittered resends of the same key(s) while cells are missing are saved on disk so legitimate
+        revisions work, warn on repeat, and trigger a ledger reset on the 3rd consecutive overwrite."""
+        res, model = self.run_pi([
+            ("web_search", {"query": "FINDME-JITTER"}),                                             # 1
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.20}]}),                     # 2: new
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.21}]}),                     # 3: 1st revision (ok)
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.22}]}),                     # 4: 2nd same-key (warn)
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.23}]}),                     # 5: 3rd same-key -> reset
+            ("submit_cells", {"forecasts": [{"k": "b", "probability": 0.50}]}),                     # 6: recovers
+            ("submit_forecast", {"forecasts": [], "rationale": "r"}),
+            "done",
+        ], min_research=0, prompt="THE TASK", cell_schema=FLAT, flat_context=True)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        r_rev1 = json.loads(model.tool_result(4).split(" The harness")[0])
+        self.assertEqual((r_rev1["new"], r_rev1["updated"]), (0, 1))
+        self.assertNotIn("note", r_rev1)                           # single legitimate revision: no warning
+        r_rev2 = json.loads(model.tool_result(5).split(" The harness")[0])
+        self.assertIn("repeatedly overwriting", r_rev2["note"])    # 2nd same-key overwrite warns
+        r_rev3 = json.loads(model.tool_result(6).split(" The harness")[0])
+        self.assertIn("conversation is now replaced", r_rev3["note"])
+        self.assertIn("PROGRESS (written by the harness", model.sent(6))
+        self.assertNotIn("FINDME-JITTER", model.sent(6))
+        self.assertEqual((res["delivery"]["resend_calls"], res["delivery"]["stall_resets"]), (2, 1))
+        # latest revised value 0.23 was preserved on disk
+        self.assertEqual({k: c["probability"] for k, c in res["cells"].items()}, {"a": 0.23, "b": 0.50})
+        self.assertIsNone(res["fatal"])
+
+    def test_stalled_overwrites_across_different_keys_and_complete_revisions_allowed(self):
+        """4 consecutive no-new-cell overwrites across different keys while missing > 0 trigger a stall reset;
+        once missing == 0, intentional revisions are never penalized."""
+        res, model = self.run_pi([
+            ("web_search", {"query": "FINDME-STALL"}),                                              # 1
+            ("submit_cells", {"forecasts": [{"k": k, "probability": 0.1} for k in ("a", "b", "c", "d")]}),  # 2: 4 new (e missing)
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.2}]}),                      # 3: stall 1
+            ("submit_cells", {"forecasts": [{"k": "b", "probability": 0.2}]}),                      # 4: stall 2
+            ("submit_cells", {"forecasts": [{"k": "c", "probability": 0.2}]}),                      # 5: stall 3
+            ("submit_cells", {"forecasts": [{"k": "d", "probability": 0.2}]}),                      # 6: stall 4 -> reset
+            ("submit_cells", {"forecasts": [{"k": "e", "probability": 0.5}]}),                      # 7: missing == 0
+            # 4 consecutive revisions after missing == 0: all allowed without reset
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.9}]}),                      # 8
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.91}]}),                     # 9
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.92}]}),                     # 10
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.93}]}),                     # 11
+            ("submit_forecast", {"forecasts": [], "rationale": "r"}),
+            "done",
+        ], min_research=0, prompt="THE TASK", cell_schema=FLAT, allowed_keys=["a", "b", "c", "d", "e"], flat_context=True)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        self.assertIn("PROGRESS (written by the harness", model.sent(7))
+        self.assertNotIn("FINDME-STALL", model.sent(7))
+        self.assertEqual(res["delivery"]["stall_resets"], 1)       # only the pre-completion stall reset
+        self.assertEqual(res["cells"]["a"]["probability"], 0.93)
+        self.assertEqual(res["cells"]["d"]["probability"], 0.2)
+        self.assertIsNone(res["fatal"])
+
+    def test_mixed_empty_and_resend_calls_share_strike_counter(self):
+        """Empty calls and pure resends share the 3-strike counter, and an overwrite does not clear strikes."""
+        a1 = {"k": "a", "probability": 0.2}
+        res, model = self.run_pi([
+            ("web_search", {"query": "FINDME-MIX"}),                                                # 1
+            ("submit_cells", {"forecasts": [a1]}),                                                  # 2: new
+            self.EMPTY,                                                                             # 3: strike 1
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.25}]}),                     # 4: overwrite (must NOT clear strike!)
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.25}]}),                     # 5: identical resend -> strike 2
+            self.EMPTY,                                                                             # 6: strike 3 -> reset
+            ("submit_cells", {"forecasts": [{"k": "b", "probability": 0.3}]}),                      # 7
+            ("submit_forecast", {"forecasts": [], "rationale": "r"}),
+            "done",
+        ], min_research=0, prompt="THE TASK", cell_schema=FLAT, flat_context=True)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        self.assertIn("PROGRESS (written by the harness", model.sent(7))
+        self.assertNotIn("FINDME-MIX", model.sent(7))
+        self.assertEqual((res["delivery"]["empty_calls"], res["delivery"]["resend_calls"]), (2, 1))
+        self.assertEqual(res["delivery"]["empty_call_resets"], 1)
+        self.assertEqual({k: c["probability"] for k, c in res["cells"].items()}, {"a": 0.25, "b": 0.3})
+
+    def test_get_cells_readback_and_one_turn_delayed_pruning(self):
+        """Under flat_context, get_cells reads back saved cells even after earlier calls were pruned,
+        shows the full result for one turn, and prunes the toolResult one turn later."""
+        res, model = self.run_pi([
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.123456789, "why": "because A"}]}),  # 1
+            ("submit_cells", {"forecasts": [{"k": "b", "probability": 0.5}]}),                              # 2: prunes turn 1
+            ("get_cells", {"keys": ["a", "c", "zzz", "a"]}),                                                # 3: readback
+            ("submit_cells", {"forecasts": [{"k": "c", "probability": 0.7}]}),                              # 4: next turn -> prunes get_cells result
+            ("submit_forecast", {"forecasts": [], "rationale": "r"}),                                       # 5
+            "done",
+        ], min_research=0, cell_schema=FLAT, allowed_keys=["a", "b", "c"], flat_context={"carry": ["why"]})
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        self.assertIn("get_cells", model.tools(1))
+        # turn 1 was pruned by turn 2, so 0.123456789 is gone on request 3
+        self.assertNotIn("0.123456789", model.sent(3))
+        # request 4 (right after get_cells): model reads full cell `a`, plus missing and unknown lists
+        rb = json.loads(model.tool_result(4))
+        self.assertEqual(rb, {"cells": {"a": {"k": "a", "probability": 0.123456789, "why": "because A"}},
+                              "missing": ["c"], "unknown": ["zzz"]})
+        self.assertIn("0.123456789", model.sent(4))
+        # request 5 (1 turn later): the get_cells toolResult has been pruned to a short note
+        self.assertNotIn("0.123456789", model.sent(5))
+        self.assertIn("[get_cells result for a omitted after reading", model.sent(5))
+        # get_cells does not pollute evidence
+        self.assertEqual(res["evidence"], [])
+        self.assertEqual(sorted(res["cells"]), ["a", "b", "c"])
+
+    def test_get_cells_gating_opt_out_and_size_cap(self):
+        """get_cells is off without flat_context and when readback=False, obeys withhold_final and max_turns,
+        and enforces the 64 KiB readback response cap."""
+        # 1. Off without flat_context
+        res0, model0 = self.run_pi([
+            ("submit_forecast", {"forecasts": [{"k": "a", "probability": 0.5}], "rationale": "r"}), "done",
+        ], min_research=0, warn_missing_keys=False)
+        self.assertNotIn("get_cells", model0.tools(1))
+        # 2. Opt-out via readback=False
+        res1, model1 = self.run_pi([
+            ("submit_forecast", {"forecasts": [{"k": "a", "probability": 0.5}], "rationale": "r"}), "done",
+        ], min_research=0, warn_missing_keys=False, flat_context={"readback": False})
+        self.assertNotIn("get_cells", model1.tools(1))
+        # 3. Withheld until research floor, dropped when forcing, and respects 64 KiB cap
+        big_why = "x" * 40000
+        res2, model2 = self.run_pi([
+            ("web_search", {"query": "q"}),                                                                  # 1: research floor
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.1, "why": big_why}]}),               # 2
+            ("submit_cells", {"forecasts": [{"k": "b", "probability": 0.2, "why": big_why}]}),               # 3
+            ("get_cells", {"keys": ["a", "b"]}),                                                             # 4: > 64 KiB -> b omitted_for_size
+            ("submit_forecast", {"forecasts": [], "rationale": "r"}),                                        # 5: forced at max_turns=5
+            "done",
+        ], min_research=1, withhold_final=True, max_turns=5, cell_schema=FLAT, flat_context=True)
+        self.assertEqual(res2["rc"], 0, open(os.path.join(res2["workdir"], "stderr.txt")).read())
+        self.assertNotIn("get_cells", model2.tools(1))
+        self.assertIn("get_cells", model2.tools(2))
+        self.assertEqual(model2.tools(5), {"submit_forecast"})   # forcing drops get_cells too
+        rb = json.loads(model2.tool_result(5))
+        self.assertEqual(list(rb["cells"]), ["a"])
+        self.assertEqual(rb["omitted_for_size"], ["b"])
+
+
+@NEEDS_PI
+class ExtraToolsTest(PiCase):
+    """Declarative extra_tools through the real pi 0.99.2 + tool_cli.py call."""
+
+    def _tool_end_events(self, trace_path, name):
+        out = []
+        for line in open(trace_path):
+            if not line.strip():
+                continue
+            ev = json.loads(line)
+            if ev.get("type") == "tool_execution_end" and ev.get("toolName") == name:
+                out.append(ev)
+        return out
+
+    def test_module_handler_with_relative_imports_and_load_cells(self):
+        """Module-import handler (supporting package-relative imports) reads freshly
+        submitted cells from workdir via tool_cli.load_cells, through the real tool_cli.py."""
+        harness.TOOL_CLI = self.real_cli
+        pkg_root = os.path.join(self.tmp.name, "pkgs")
+        pkg = os.path.join(pkg_root, "eeai_fake")
+        os.makedirs(pkg)
+        open(os.path.join(pkg, "__init__.py"), "w").write("")
+        open(os.path.join(pkg, "instrument.py"), "w").write("MULTIPLIER = 10\n")
+        open(os.path.join(pkg, "tools.py"), "w").write(textwrap.dedent("""\
+            from . import instrument
+            from fri_forecaster.tool_cli import load_cells
+
+            def check_composed(params, *, workdir, label="default"):
+                print("noisy print that must not break JSON")
+                cells = load_cells(workdir)
+                total = round(sum(c["probability"] * instrument.MULTIPLIER for c in cells.values()), 4)
+                return {"label": label, "horizon": params["horizon"], "keys": sorted(cells), "scaled_sum": total}
+        """))
+        extra = [{
+            "name": "check_composed",
+            "description": "Check composed forecast from delivered cells.",
+            "parameters": {
+                "type": "object",
+                "properties": {"horizon": {"type": "string"}},
+                "required": ["horizon"],
+            },
+            "handler": {
+                "module": "eeai_fake.tools",
+                "function": "check_composed",
+                "kwargs": {"label": "run-v2"},
+            },
+        }]
+        py_path = pkg_root + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")
+        res, model = self.run_pi([
+            ("check_composed", {"horizon": "2030"}),                                  # 1: before submit_cells -> empty
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.4}]}),        # 2: writes pieces.jsonl
+            ("check_composed", {"horizon": "2030"}),                                  # 3: sees cell "a"
+            ("submit_forecast", {"forecasts": [{"k": "b", "probability": 0.6}], "rationale": "r"}),
+            "done",
+        ], min_research=0, research_tools=(), tool_descriptions={"submit_cells": "c", "submit_forecast": "f"},
+            extra_tools=extra, env={"PYTHONPATH": py_path})
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        self.assertEqual(json.loads(model.tool_result(2)),
+                         {"label": "run-v2", "horizon": "2030", "keys": [], "scaled_sum": 0})
+        self.assertEqual(json.loads(model.tool_result(4)),
+                         {"label": "run-v2", "horizon": "2030", "keys": ["a"], "scaled_sum": 4.0})
+        self.assertEqual(res["evidence"], [])
+        self.assertEqual({k: c["probability"] for k, c in res["cells"].items()}, {"a": 0.4, "b": 0.6})
+        self.assertIsNone(res["fatal"])
+
+    def test_file_handler_errors_timeout_and_crash_return_is_error(self):
+        """File-path handler succeeds normally; exceptions, timeouts, and non-zero exits
+        return {error: ...} with isError=True without crashing the run."""
+        tool_file = os.path.join(self.tmp.name, "custom_handlers.py")
+        open(tool_file, "w").write(textwrap.dedent("""\
+            import sys, time
+
+            def ok_fn(params):
+                return {"doubled": params["x"] * 2}
+
+            def boom_fn(params):
+                raise ValueError("bad parameter value")
+
+            def slow_fn(params):
+                time.sleep(5)
+                return {"never": True}
+
+            def crash_fn(params):
+                sys.stderr.write("fatal exit\\n")
+                sys.exit(2)
+        """))
+        schema = {"type": "object", "properties": {"x": {"type": "number"}}}
+        extra = [
+            {"name": "ok_tool", "description": "ok", "parameters": schema,
+             "handler": {"file": tool_file, "function": "ok_fn"}},
+            {"name": "boom_tool", "description": "boom", "parameters": schema,
+             "handler": {"file": tool_file, "function": "boom_fn"}},
+            {"name": "slow_tool", "description": "slow", "parameters": schema,
+             "handler": {"file": tool_file, "function": "slow_fn"}, "timeout_seconds": 0.3},
+            {"name": "crash_tool", "description": "crash", "parameters": schema,
+             "handler": {"file": tool_file, "function": "crash_fn"}},
+        ]
+        res, model = self.run_pi([
+            ("ok_tool", {"x": 7}),            # 1 -> request 2
+            ("boom_tool", {"x": 1}),          # 2 -> request 3
+            ("slow_tool", {"x": 1}),          # 3 -> request 4
+            ("crash_tool", {"x": 1}),         # 4 -> request 5
+            ("submit_forecast", {"forecasts": [{"k": "a", "probability": 0.5}, {"k": "b", "probability": 0.5}],
+                                 "rationale": "r"}),
+            "done",
+        ], min_research=0, extra_tools=extra)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        self.assertIsNone(res["fatal"])
+        self.assertEqual(json.loads(model.tool_result(2)), {"doubled": 14})
+        self.assertIn("ValueError: bad parameter value", json.loads(model.tool_result(3))["error"])
+        self.assertIn("timed out after 0.3s", json.loads(model.tool_result(4))["error"])
+        self.assertIn("crash_tool failed", json.loads(model.tool_result(5))["error"])
+
+        ok_ev = self._tool_end_events(res["trace"], "ok_tool")
+        boom_ev = self._tool_end_events(res["trace"], "boom_tool")
+        slow_ev = self._tool_end_events(res["trace"], "slow_tool")
+        crash_ev = self._tool_end_events(res["trace"], "crash_tool")
+        self.assertFalse(ok_ev[0].get("isError"))
+        self.assertTrue(boom_ev[0].get("isError"))
+        self.assertTrue(slow_ev[0].get("isError"))
+        self.assertTrue(crash_ev[0].get("isError"))
+        self.assertEqual(res["evidence"], [])
+
+    def test_prune_result_one_turn_delayed_pruning_under_flat_context(self):
+        """Under flat_context, prune_result=True keeps the result for 1 turn then prunes it;
+        prune_result=False stays intact; without flat_context, prune_result=True is not pruned."""
+        tool_file = os.path.join(self.tmp.name, "prune_handlers.py")
+        open(tool_file, "w").write(textwrap.dedent("""\
+            def emit(params, tag):
+                return {"payload": tag}
+        """))
+        extra = [
+            {"name": "pruned_tool", "description": "pruned", "parameters": {"type": "object"},
+             "handler": {"file": tool_file, "function": "emit", "kwargs": {"tag": "PRUNE_SENTINEL_XYZ_999"}},
+             "prune_result": True},
+            {"name": "kept_tool", "description": "kept", "parameters": {"type": "object"},
+             "handler": {"file": tool_file, "function": "emit", "kwargs": {"tag": "KEEP_SENTINEL_ABC_111"}},
+             "prune_result": False},
+        ]
+        res, model = self.run_pi([
+            ("pruned_tool", {}),                                             # 1 -> visible on request 2, pruned on request 3
+            ("kept_tool", {}),                                               # 2 -> visible on request 3 and request 4
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.3}]}),  # 3
+            ("submit_forecast", {"forecasts": [{"k": "b", "probability": 0.7}], "rationale": "r"}),
+            "done",
+        ], min_research=0, cell_schema=FLAT, flat_context=True, extra_tools=extra)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        self.assertIn("PRUNE_SENTINEL_XYZ_999", model.sent(2))
+        self.assertNotIn("PRUNE_SENTINEL_XYZ_999", model.sent(3))
+        self.assertIn("[pruned_tool result (", model.sent(3))
+        self.assertIn("omitted after reading; call pruned_tool again if needed]", model.sent(3))
+        self.assertIn("KEEP_SENTINEL_ABC_111", model.sent(3))
+        self.assertIn("KEEP_SENTINEL_ABC_111", model.sent(4))
+
+        # Without flat_context, prune_result=True does not prune anything
+        res2, model2 = self.run_pi([
+            ("pruned_tool", {}),
+            ("submit_cells", {"forecasts": [{"k": "a", "probability": 0.3}]}),
+            ("submit_forecast", {"forecasts": [{"k": "b", "probability": 0.7}], "rationale": "r"}),
+            "done",
+        ], min_research=0, extra_tools=extra[:1])
+        self.assertEqual(res2["rc"], 0, open(os.path.join(res2["workdir"], "stderr.txt")).read())
+        self.assertIn("PRUNE_SENTINEL_XYZ_999", model2.sent(2))
+        self.assertIn("PRUNE_SENTINEL_XYZ_999", model2.sent(3))
+
+    def test_loop_rules_min_research_coverage_forcing_and_debrief(self):
+        """extra_tools are active during normal forecast turns, never count toward min_research
+        or coverage or evidence, and are dropped on forcing (max_turns - 1) and debrief."""
+        tool_file = os.path.join(self.tmp.name, "calc_handler.py")
+        open(tool_file, "w").write("def calc(params):\n    return {'ok': True, 'got': params}\n")
+        extra = [{
+            "name": "calc",
+            "description": "Compute helper value",
+            "parameters": {
+                "type": "object",
+                "properties": {"cause": {"type": "string"}, "recent_days": {"type": "integer"}},
+            },
+            "handler": {"file": tool_file, "function": "calc"},
+        }]
+        debrief = {
+            "tool": {"name": "submit_debrief", "description": "d",
+                     "parameters": {"type": "object", "required": ["note"],
+                                    "properties": {"note": {"type": "string"}}}},
+            "prompt": "Send debrief.",
+            "retries": 1,
+        }
+        res, model = self.run_pi([
+            ("calc", {"cause": "g1", "recent_days": 7}),                    # 1: must NOT satisfy min_research or coverage
+            ("web_search", {"query": "q", "cause": "g1", "recent_days": 7}),  # 2: unlocks submit tools
+            ("calc", {"cause": "g1"}),                                      # 3: hits max_turns - 1 (3) -> forcing on req 4
+            ("submit_forecast", {"forecasts": [{"k": "a", "probability": 0.4}, {"k": "b", "probability": 0.6}],
+                                 "rationale": "r"}),                        # 4: forced final -> debrief on req 5
+            ("submit_debrief", {"note": "done"}),                           # 5: debrief
+            "done",
+        ], min_research=1, coverage=["g1"], withhold_final=True, max_turns=4, debrief=debrief,
+            tool_parameters={"web_search": {"type": "object", "required": ["query"],
+                                            "properties": {"query": {"type": "string"},
+                                                           "cause": {"type": "string"},
+                                                           "recent_days": {"type": "integer"}}}},
+            extra_tools=extra)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        self.assertEqual(model.tools(1), {"web_search", "read_page", "calc"})
+        self.assertEqual(model.tools(2), {"web_search", "read_page", "calc"})   # calc did NOT unlock submit tools
+        self.assertEqual(model.tools(3), {"web_search", "read_page", "calc", "submit_cells", "submit_forecast"})
+        self.assertEqual(model.tools(4), {"submit_forecast"})                   # forcing dropped calc
+        self.assertEqual(model.tools(5), {"submit_debrief"})                    # debrief dropped calc
+        self.assertEqual(len(res["evidence"]), 1)                               # only web_search, never calc
+        self.assertEqual(res["evidence"][0]["tool"], "web_search")
+        self.assertEqual((res["usage"]["research_ok"], res["usage"]["research_failed"]), (1, 0))
+        self.assertTrue(res["forced"])
+        self.assertTrue(res["debrief"]["complete"])
+
+    def test_no_extra_tools_zero_behavioral_change(self):
+        """Omitting extra_tools leaves spec.json and active tools unchanged."""
+        res, model = self.run_pi([
+            ("submit_forecast", {"forecasts": [{"k": "a", "probability": 0.5}, {"k": "b", "probability": 0.5}],
+                                 "rationale": "r"}),
+            "done",
+        ], min_research=0)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        spec = json.load(open(os.path.join(res["workdir"], "spec.json")))
+        self.assertNotIn("extra_tools", spec)
+        self.assertEqual(model.tools(1), {"web_search", "read_page", "submit_cells", "submit_forecast"})
 
 
 @NEEDS_PI

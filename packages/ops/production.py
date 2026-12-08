@@ -55,6 +55,16 @@ DEPLOYMENT = {'forecast': 'airo', 'news-poll': 'airo', 'forecastbench': 'forecas
 # Kinds no release runs any more. An occurrence queued by an older release is
 # closed as skipped rather than failed or paged.
 RETIRED_KINDS = ('eci-upstream',)
+ALERT_RETRY_SUFFIX = re.compile(r'-retry-\d+$')
+ALERT_KEY_PREFIX = re.compile(r'^([A-Za-z0-9][A-Za-z0-9_-]*)(?::|\s)')
+SOFT_ALERT_TITLES = frozenset({
+    'backup FAILED',
+    'ECI trend needs attention',
+    'ensemble changed',
+    'condition failed',
+})
+ALERT_STATUS_WINDOW_HOURS = 168
+ALERT_STATUS_LIMIT = 50
 
 DATA_FILES = AIRO_FILES
 
@@ -186,6 +196,20 @@ def paged(ledger):
         return any(json.loads(line).get('severity') == 'page' for line in ledger.read_text().splitlines() if line.strip())
     except OSError:
         return False
+
+
+def alert_occurrence_key(key):
+    return ALERT_RETRY_SUFFIX.sub('', key) if isinstance(key, str) else key
+
+
+def parse_alert_time(value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 class Runtime:
@@ -679,15 +703,118 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         finally:
             connection.close()
 
+    def r2_publish_command(self):
+        """Build the `publish_r2.py publish` argv when R2 publishing is configured, or None.
+
+        R2 publishing stays a safe no-op until configured via `r2_publish` in the
+        runtime JSON (preferred) or `R2_ENV_FILE` / `R2_ACCOUNT_ID` +
+        `R2_ACCESS_KEY_ID` + `R2_SECRET_ACCESS_KEY` in the process environment.
+        Setting `"r2_publish": false` or `{"enabled": false}` disables it even
+        when environment variables are present.
+        """
+        cfg = self.config.get('r2_publish')
+        if cfg is False:
+            return None
+        env_file = None
+        verify_url = None
+        verify_anon_rejected = False
+        bucket = None
+        keep_releases = None
+        r2_keys = ('R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY')
+        if cfg is not None:
+            if not isinstance(cfg, dict):
+                raise ValueError('r2_publish must be an object or false')
+            allowed = {'enabled', 'env_file', 'verify_url', 'verify_anon_rejected', 'bucket', 'keep_releases'}
+            unknown = sorted(set(cfg) - allowed)
+            if unknown:
+                raise ValueError(f"Unknown r2_publish keys: {', '.join(unknown)}")
+            enabled = cfg.get('enabled', True)
+            if not isinstance(enabled, bool):
+                raise ValueError('r2_publish.enabled must be a boolean')
+            if not enabled:
+                return None
+            env_file = cfg.get('env_file')
+            if env_file is not None:
+                if not isinstance(env_file, str) or not env_file.strip():
+                    raise ValueError('r2_publish.env_file must be a nonempty path string')
+                env_file = env_file.strip()
+            verify_url = cfg.get('verify_url')
+            if verify_url is not None:
+                if not isinstance(verify_url, str) or not verify_url.strip():
+                    raise ValueError('r2_publish.verify_url must be a nonempty URL string')
+                verify_url = verify_url.strip()
+            verify_anon_rejected = cfg.get('verify_anon_rejected', False)
+            if not isinstance(verify_anon_rejected, bool):
+                raise ValueError('r2_publish.verify_anon_rejected must be a boolean')
+            bucket = cfg.get('bucket')
+            if bucket is not None:
+                if not isinstance(bucket, str) or not bucket.strip():
+                    raise ValueError('r2_publish.bucket must be a nonempty bucket name')
+                bucket = bucket.strip()
+            keep_releases = cfg.get('keep_releases')
+            if keep_releases is not None:
+                if isinstance(keep_releases, bool) or not isinstance(keep_releases, int) or keep_releases < 0:
+                    raise ValueError('r2_publish.keep_releases must be a non-negative integer')
+            if env_file is None:
+                env_file = (os.environ.get('R2_ENV_FILE') or '').strip() or None
+                if env_file is None and not all((os.environ.get(k) or '').strip() for k in r2_keys):
+                    raise ValueError(
+                        'r2_publish requires env_file or R2_ACCOUNT_ID, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY'
+                    )
+            if env_file is not None and not Path(env_file).is_file():
+                raise ValueError(f'r2_publish.env_file not found: {env_file}')
+        else:
+            env_file = (os.environ.get('R2_ENV_FILE') or '').strip() or None
+            present = [k for k in r2_keys if (os.environ.get(k) or '').strip()]
+            if env_file is None and not present:
+                return None  # R2 not provisioned yet: safe no-op
+            if env_file is not None and not Path(env_file).is_file():
+                raise ValueError(f'R2_ENV_FILE not found: {env_file}')
+            if env_file is None and len(present) != len(r2_keys):
+                missing = [k for k in r2_keys if k not in present]
+                raise ValueError(f"Incomplete R2 credentials in environment; missing: {', '.join(missing)}")
+            verify_url = (
+                (os.environ.get(f'R2_VERIFY_URL_{self.name.upper()}') or '').strip()
+                or (os.environ.get('R2_VERIFY_URL') or '').strip()
+                or None
+            )
+            verify_anon_rejected = (os.environ.get('R2_VERIFY_ANON_REJECTED') or '').strip().lower() in (
+                '1', 'true', 'yes',
+            )
+
+        script = Path(__file__).resolve().parent / 'publish_r2.py'
+        argv = [sys.executable, str(script), 'publish', '--dashboard', self.name]
+        if env_file:
+            argv += ['--env-file', env_file]
+        if bucket:
+            argv += ['--bucket', bucket]
+        if verify_url:
+            argv += ['--verify-url', verify_url]
+        if verify_anon_rejected:
+            argv.append('--verify-anon-rejected')
+        if keep_releases is not None:
+            argv += ['--keep-releases', str(keep_releases)]
+        return argv
+
+    def has_public_publisher(self):
+        return bool(self.config.get('public_publisher') or self.r2_publish_command())
+
     def publish_public(self, site, *, quiet=False):
         """An installation may mirror the verified static site to a separate ingress."""
         command = self.config.get('public_publisher')
-        if command is None:
+        r2_command = self.r2_publish_command()
+        if command is None and r2_command is None:
             return  # ingress serves the runtime socket directly
-        if not isinstance(command, list) or not command or not all(isinstance(arg, str) and arg for arg in command):
+        if command is not None and (
+            not isinstance(command, list) or not command or not all(isinstance(arg, str) and arg for arg in command)
+        ):
             raise ValueError('public_publisher must be a nonempty argv list')
+        resolved = site.resolve(strict=True)
         streams = {'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL} if quiet else {}
-        run([*command, site.resolve(strict=True)], timeout=900, **streams)
+        if r2_command is not None:
+            run([*r2_command, resolved], timeout=900, **streams)
+        if command is not None:
+            run([*command, resolved], timeout=900, **streams)
 
     def backup(self, **streams):
         """Copy new and changed files to the bucket. This does not delete bucket files.
@@ -947,7 +1074,14 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         previous = self.release_metadata(release)
         current_snapshot = (previous.get('data_snapshot') or {}).get('sha256')
         url = eeai_operator.public_url(self.config)
-        if not self.config.get('public_publisher') or not url:
+        try:
+            has_publisher = self.has_public_publisher()
+        except ValueError:
+            set_stage('publish_preflight')
+            receipt['public_verification'] = {'url': url, 'result': 'unverifiable',
+                                              'reason': 'invalid publisher configuration'}
+            raise
+        if not has_publisher or not url:
             set_stage('publish_preflight')
             reason = ('HTTPS public_url required' if not url else 'external public_publisher required')
             receipt['public_verification'] = {'url': url, 'result': 'unverifiable', 'reason': reason}
@@ -1190,13 +1324,14 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                 # Keep the reason in the private log, including failures before launch.
                 with (self.root / 'logs' / (key + '.log')).open('a') as log:
                     print(f'{failed_stage}: {type(exc).__name__}: {exc}', file=log)
-                if job['kind'] != 'smoke' and not paged(ledger):  # the job's own page says more than this one
+                # Queued news-poll attempts are reconciled in finish_queued_job so
+                # transient failures scheduled for retry do not emit noisy alerts.
+                deferred_news_retry = job['kind'] == 'news-poll' and latest_start is not None
+                if job['kind'] != 'smoke' and not deferred_news_retry and not paged(ledger):  # the job's own page says more than this one
                     failure = 'failed'
                     if job['kind'] == 'forecast':
                         failure = 'failed to publish dashboard' if stage == 'publish FAILED' else 'failed to produce forecast'
                     retry_note = 'It is not retried automatically.' if refresh else 'It is not retried.'
-                    if job['kind'] == 'news-poll' and latest_start is not None:
-                        retry_note = 'The worker may retry within the scheduled fetch window.'
                     self.alert(job, f"{key}: {failure} ({type(exc).__name__}). {retry_note}",
                                log=self.root / 'logs' / (key + '.log'),
                                title=f'{failed_stage} FAILED' if refresh else stage)
@@ -1392,6 +1527,16 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
             key = self.attempt_key(row)
             self.alert(row['job'], f"{key}: {reason}. Inspect its saved results.",
                        log=self.root / 'logs' / f'{key}.log', title='run interrupted')
+        elif status == 'failed' and row['job']['kind'] == 'news-poll':
+            key = self.attempt_key(row)
+            ledger = self.root / 'runs' / f'{key}.alerts.jsonl'
+            if not paged(ledger):
+                failed_stage = result.get('stage') or 'run FAILED'
+                detail = result.get('error') or reason or 'failed'
+                self.alert(row['job'],
+                           f"{key}: failed ({detail}) after {row['attempt']} attempt(s). No further retries.",
+                           log=self.root / 'logs' / f'{key}.log',
+                           title=failed_stage)
         queue.finish(row['key'], status, now, reason)
         return True
 
@@ -1684,6 +1829,221 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                 'latest_verified_refresh': verified, 'latest_refresh_failure': failed,
                 'economic_schedule': {**timer, 'state': state, 'next_scheduled_utc': upcoming}}
 
+    def alert_home(self):
+        return self.queue_authority() / 'home'
+
+    def alert_log_paths(self):
+        """Configured JSONL file alert channel paths, or fallback alerts.jsonl if present."""
+        paths = []
+        seen = set()
+
+        def add(path):
+            resolved = Path(path)
+            key = str(resolved)
+            if key not in seen:
+                seen.add(key)
+                paths.append(resolved)
+
+        home = self.alert_home()
+        candidates = []
+        if os.environ.get('FRI_ALERTS_FILE'):
+            candidates.append(Path(os.environ['FRI_ALERTS_FILE']).expanduser())
+        candidates.append(home / '.config/fri-forecaster/alerts.json')
+        for alerts_file in candidates:
+            try:
+                if not alerts_file.is_file():
+                    continue
+                data = json.loads(alerts_file.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+            found = False
+            for ch in data.get('channels') or []:
+                if isinstance(ch, dict) and ch.get('kind') == 'file':
+                    raw = ch.get('path')
+                    if isinstance(raw, str) and raw.strip():
+                        raw = raw.strip()
+                        add(home / raw[2:] if raw.startswith('~/') else Path(raw).expanduser())
+                        found = True
+            if found:
+                return paths
+        for fallback in (self.root / 'alerts.jsonl', self.queue_authority() / 'alerts.jsonl'):
+            if fallback.is_file():
+                add(fallback)
+        return paths
+
+    def recent_alerts(self, *, receipts=None, scheduled_runs=None, now=None,
+                      since_hours=ALERT_STATUS_WINDOW_HOURS, limit=ALERT_STATUS_LIMIT):
+        """Recent alerts for this dashboard from configured JSONL file channels.
+
+        Suppresses job-failure alerts whose occurrence later recovered on a retry,
+        while keeping soft/exit-0 alerts (backup FAILED, publish FAILED, ECI trend,
+        ensemble changed, missing API key, etc.) and unrecovered page alerts.
+        """
+        now = now or datetime.now(timezone.utc)
+        cutoff = now - timedelta(hours=since_hours)
+        receipts = list(receipts or [])
+        scheduled_runs = list(scheduled_runs or [])
+
+        failed_keys = set()
+        succeeded_keys = set()
+        recovered_occurrences = set()
+        retried_succeeded_occurrences = set()
+        known_keys = set()
+        known_occurrences = set()
+
+        for run in (*receipts, *scheduled_runs):
+            if not isinstance(run, dict):
+                continue
+            key = run.get('key')
+            run_status = run.get('status')
+            if isinstance(key, str) and key:
+                known_keys.add(key)
+                occ = alert_occurrence_key(key)
+                known_occurrences.add(occ)
+                if run_status in ('failed', 'missed', 'interrupted', 'expired'):
+                    failed_keys.add(key)
+                elif run_status == 'succeeded':
+                    succeeded_keys.add(key)
+                    recovered_occurrences.add(occ)
+                    if key != occ or int(run.get('attempt') or 0) > 1:
+                        retried_succeeded_occurrences.add(occ)
+            retry_of = run.get('retry_of')
+            if isinstance(retry_of, str) and retry_of:
+                known_keys.add(retry_of)
+                occ = alert_occurrence_key(retry_of)
+                known_occurrences.add(occ)
+                if run_status == 'succeeded':
+                    recovered_occurrences.add(occ)
+                    retried_succeeded_occurrences.add(occ)
+
+        for key in failed_keys:
+            occ = alert_occurrence_key(key)
+            if occ in recovered_occurrences:
+                retried_succeeded_occurrences.add(occ)
+
+        def extract_run_key(entry):
+            log = entry.get('log')
+            if isinstance(log, str) and log.strip():
+                stem = Path(log.strip()).stem
+                if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', stem):
+                    return stem
+            message = entry.get('message')
+            if isinstance(message, str) and message:
+                match = ALERT_KEY_PREFIX.match(message.strip())
+                if match:
+                    candidate = match.group(1)
+                    if candidate in known_keys or alert_occurrence_key(candidate) in known_occurrences:
+                        return candidate
+            return None
+
+        def matches_dashboard(entry):
+            deployment = entry.get('deployment')
+            severity = entry.get('severity')
+            if deployment == self.name:
+                return True
+            if self.name == 'airo' and deployment == 'forecastbench' and severity == 'page':
+                return True
+            return False
+
+        collected = []
+        for path in self.alert_log_paths():
+            try:
+                lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict) or not matches_dashboard(entry):
+                    continue
+                at = parse_alert_time(entry.get('at'))
+                if at is None or at < cutoff:
+                    continue
+                severity = entry.get('severity')
+                title = entry.get('title')
+                if severity not in ('page', 'notice') or not isinstance(title, str) or not title.strip():
+                    continue
+                title = ' '.join(title.split())[:120]
+                run_key = extract_run_key(entry)
+                if run_key and title not in SOFT_ALERT_TITLES:
+                    occ = alert_occurrence_key(run_key)
+                    if occ in retried_succeeded_occurrences and (
+                        run_key in failed_keys or run_key not in succeeded_keys
+                    ):
+                        continue
+                item = {
+                    'at': at.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                    'deployment': entry['deployment'],
+                    'severity': severity,
+                    'title': title,
+                }
+                if run_key:
+                    item['run_key'] = run_key
+                collected.append((at, item))
+
+        collected.sort(key=lambda pair: pair[0], reverse=True)
+        deduped = []
+        seen_items = set()
+        for _, item in collected:
+            dedupe_key = (item['deployment'], item['severity'], item['title'],
+                          alert_occurrence_key(item['run_key']) if 'run_key' in item else None)
+            if dedupe_key in seen_items:
+                continue
+            seen_items.add(dedupe_key)
+            deduped.append(item)
+            if len(deduped) >= limit:
+                break
+        return deduped
+
+    def ensemble_key_status(self):
+        """Read-only Rule B API-key preflight for non-AIRO dashboards.
+
+        Returns public-safe metadata (model/lab/ECI/env var names, never key
+        values or paths), or None for AIRO or when no ECI snapshot is present.
+        """
+        if self.name == 'airo':
+            return None
+        authority = self.queue_authority()
+        panel_dir = authority / 'state' / 'data'
+        if not panel_dir.is_dir():
+            return None
+        forecaster_dir = str(Path(__file__).resolve().parents[1] / 'forecaster')
+        if forecaster_dir not in sys.path:
+            sys.path.insert(0, forecaster_dir)
+        from fri_forecaster import eci as eci_mod, keys as keys_mod, panel as panel_mod
+        snaps = eci_mod.snapshots(panel_dir)
+        if not snaps:
+            return None
+        day, path = snaps[-1]
+        env_file = authority / 'home' / '.config' / 'fri-forecaster' / 'env'
+        present = {k: bool(v) for k, v in keys_mod.parse_env(env_file).items() if v}
+        check = panel_mod.validate_ensemble_keys(
+            eci_mod.ranked(path),
+            panel_mod.models(snapshot_dir=panel_dir),
+            snapshot_name=path.name,
+            rule=panel_mod.RULE_LAB,
+            env=present,
+        )
+        return {
+            'ok': check['ok'],
+            'rule': check['rule'],
+            'snapshot': day.isoformat(),
+            'missing': [
+                {
+                    'model': item['model'],
+                    'lab': item['lab'],
+                    'eci': round(float(item['eci']), 2),
+                    'env_vars': list(item['env_vars']),
+                }
+                for item in check['missing_keys']
+            ],
+        }
+
     def status(self):
         active = self.current.resolve() if self.current.exists() else None
         site = (active / 'site').resolve() if active else None
@@ -1705,11 +2065,17 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         enabled = (self.root / 'jobs-enabled').exists()
         receipts = sorted((json.loads(p.read_text()) for p in (self.root / 'runs').glob('*.json')),
                           key=lambda receipt: receipt.get('started', ''), reverse=True)
+        now = datetime.now(timezone.utc)
+        scheduled_runs = self.job_queue().list()
         status = {'storage': self.storage_status() if self.root.exists() else None, 'release': release,
-                  'jobs_enabled': enabled, 'jobs': jobs, 'recent_runs': receipts[:10]}
-        status['scheduled_runs'] = self.job_queue().list()
+                  'jobs_enabled': enabled, 'jobs': jobs, 'recent_runs': receipts[:10],
+                  'scheduled_runs': scheduled_runs,
+                  'recent_alerts': self.recent_alerts(receipts=receipts, scheduled_runs=scheduled_runs, now=now)}
+        ensemble_keys = self.ensemble_key_status()
+        if ensemble_keys is not None:
+            status['ensemble_keys'] = ensemble_keys
         if self.name == 'eeai':
-            status.update(self.economic_status(release, site, jobs, enabled, receipts, datetime.now(timezone.utc)))
+            status.update(self.economic_status(release, site, jobs, enabled, receipts, now))
         print(json.dumps(status, indent=2))
 
     def serve(self):

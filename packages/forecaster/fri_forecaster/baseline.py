@@ -51,7 +51,7 @@ def research_tools():
 
 def run(model, prompt, *, workdir, cell_schema, key_fields, allowed_keys, submit_forecast, submit_cells=None,
         env=None, timeout=TIMEOUT, cwd=None, retries=0, pi=None, harness_run=None, max_turns=MAX_TURNS,
-        flat_context=None):
+        flat_context=None, extra_tools=None):
     """One Baseline call. `model` is a panel row's `model`; `submit_cells` and
     `submit_forecast` are the dashboard's two answer tools as {description,
     parameters} (the pieces along the way, and the final answer); the cells
@@ -61,7 +61,8 @@ def run(model, prompt, *, workdir, cell_schema, key_fields, allowed_keys, submit
     own. `pi`: another pi than the harness's default. `max_turns` and
     `timeout`: a dashboard whose one call delivers far more than any other
     raises them, and sets `flat_context` (pi_tools.ts) so the delivery does
-    not fill the context; everything else about the condition stays.
+    not fill the context; `extra_tools`: optional declarative dashboard tools
+    (validated and passed to harness.run); everything else about the condition stays.
     -> harness.run's result."""
     if harness_run is None:
         from . import harness
@@ -80,4 +81,18 @@ def run(model, prompt, *, workdir, cell_schema, key_fields, allowed_keys, submit
                        research_tools=tuple(t["name"] for t in research), cells_tool=bool(submit_cells),
                        thinking=panel.reasoning_for(model), timeout=timeout, env=env, retries=retries,
                        **({"pi": pi} if pi else {}), **dict(LOOP, max_turns=max_turns),
-                       **({"flat_context": flat_context} if flat_context else {}))
+                       **({"flat_context": flat_context} if flat_context else {}),
+                       **({"extra_tools": extra_tools} if extra_tools is not None else {}))
+
+
+def default_panel(**kwargs):
+    """Resolve the default forecasting panel (Rule B: top 4 by ECI, <=1/lab, H=5 weights)."""
+    return panel.panel(**kwargs)
+
+
+def aggregate(values, members=None, *, weights=None, eci_scores=None,
+              half_life=panel.ECI_WEIGHT_HALF_LIFE, method="eci_weighted_mean"):
+    """Aggregate panel forecasts under the default Rule B H=5 ECI-gap weighting."""
+    if weights is None and eci_scores is None and members is not None:
+        weights = panel.member_weights(members, half_life=half_life)
+    return panel.aggregate(values, weights=weights, eci_scores=eci_scores, half_life=half_life, method=method)

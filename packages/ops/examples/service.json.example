@@ -1,0 +1,13 @@
+{
+  "host": "127.0.0.1",
+  "port": 8787,
+  "jobs_dir": "/srv/forecasts/jobs",
+  "db": "/srv/forecasts/jobs/queue.db",
+  "callers": "/etc/fri-forecaster/callers.json",
+  "airo_config": "/etc/fri-dashboards/airo.json",
+  "access_team_domain": "<team-name>.cloudflareaccess.com",
+  "access_aud": "<access-application-aud-tag>",
+  "max_concurrent_jobs": 2,
+  "results_bucket": "",
+  "alert_deployment": "forecast-service"
+}

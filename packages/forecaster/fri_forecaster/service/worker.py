@@ -1,0 +1,725 @@
+"""`fri-forecast-worker`: async execution lane for ad-hoc forecast jobs.
+
+Design invariants:
+- NEVER touches or holds `worker-forecast.lock` (completely separate lane from
+  scheduled AIRO / RSI / EEAI dashboard runs).
+- Mirrors `packages/ops/production.py:Runtime.environment()`: strips inherited
+  `*_API_KEY` and consumer login vars, loads keys solely via `FORECASTER_ENV_FILE`,
+  shares `FORECASTER_ECI_DIR` safely.
+- Runs up to `max_concurrent_jobs` (default 2) jobs simultaneously while
+  respecting per-caller `max_concurrent_jobs` from `/etc/fri-forecaster/callers.json`.
+- Process-group isolation (`start_new_session=True`) per running job so
+  cancellation sends `SIGTERM` cleanly to the job's process group while
+  preserving completed model checkpoints.
+- Per-model checkpointing (`<jobs_dir>/<job_id>/models/<model_key>.json`) and
+  startup crash recovery (reconciles dead-PID `running` jobs, resumes only
+  unfinished models bounded by `max_retries=2`).
+- Supports release-switch `os.execv` between jobs (matching `production.py`) and
+  optional GCS archival (`gcloud storage rsync`) when `results_bucket` is set.
+"""
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from fri_forecaster import baseline, harness, keys, tools
+
+from .auth import AuthError, CallerRegistry
+from .schema import aggregate_job_results, compile_job_call, write_job_artifacts, write_json_atomic
+from .server import DEFAULT_AIRO_CONFIG, DEFAULT_CALLERS_PATH, DEFAULT_JOBS_DIR, ForecastApp, load_service_config
+from .store import JobStore, pid_is_alive
+
+DEFAULT_MAX_CONCURRENT_JOBS = 2
+DEFAULT_POLL_INTERVAL_SEC = 1.0
+FORECASTER_REL = Path("packages/forecaster")
+DISALLOWED_ENV_FILE_KEYS = frozenset({"OPENROUTER_API_KEY", "OPENAI_AUTH_TOKEN", *harness.LOGIN_TOKENS})
+AMBIENT_SECRET_EXACT_KEYS = frozenset({"OPENAI_AUTH_TOKEN", *harness.LOGIN_TOKENS})
+
+
+def _strip_ambient_secrets(env: dict[str, str]) -> dict[str, str]:
+    """Remove inherited `*_API_KEY` and consumer CLI login/OAuth tokens from an env dict copy."""
+    cleaned = dict(env)
+    for key in list(cleaned):
+        if key.endswith("_API_KEY") or key in AMBIENT_SECRET_EXACT_KEYS:
+            cleaned.pop(key, None)
+    return cleaned
+
+
+def _sanitize_process_environ() -> None:
+    """Strip inherited `*_API_KEY` and consumer CLI login/OAuth tokens from os.environ in place."""
+    for key in list(os.environ):
+        if key.endswith("_API_KEY") or key in AMBIENT_SECRET_EXACT_KEYS:
+            os.environ.pop(key, None)
+
+
+def build_isolated_env(
+    *,
+    airo_config: str | Path | None = None,
+    env_file: str | Path | None = None,
+    eci_dir: str | Path | None = None,
+    research_backend: str = "exa",
+    block_url_patterns: list[str] | None = None,
+    block_domains: list[str] | None = None,
+    base_env: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Build an isolated subprocess environment mirroring `packages/ops/production.py:Runtime.environment()`.
+
+    Strips ALL inherited `*_API_KEY` and consumer CLI auth token vars so runs
+    read keys strictly from `FORECASTER_ENV_FILE` (never inherited shell keys or
+    coding-provider OAuth logins).
+    """
+    env = _strip_ambient_secrets(os.environ if base_env is None else base_env)
+
+    resolved_env_file = Path(env_file).expanduser().resolve() if env_file else None
+    resolved_eci_dir = Path(eci_dir).expanduser().resolve() if eci_dir else None
+
+    if airo_config and Path(airo_config).is_file():
+        cfg = json.loads(Path(airo_config).read_text(encoding="utf-8"))
+        root = Path(cfg["root"]).expanduser().resolve()
+        home = root / "home"
+        current_code = (root / "current").resolve() / "code" if (root / "current").exists() else None
+        env["HOME"] = str(home)
+        if cfg.get("path"):
+            venv_bin = str(current_code / ".venv" / "bin") if current_code else ""
+            env["PATH"] = f"{venv_bin}:{cfg['path']}" if venv_bin else str(cfg["path"])
+        if current_code and (current_code / FORECASTER_REL / "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js").exists():
+            env["FORECASTER_PI"] = str(
+                current_code / FORECASTER_REL / "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+            )
+        env["PI_CODING_AGENT_DIR"] = str(home / "pi-agent")
+        env["TMPDIR"] = str(root / "tmp")
+        if resolved_env_file is None:
+            resolved_env_file = home / ".config" / "fri-forecaster" / "env"
+        if resolved_eci_dir is None:
+            resolved_eci_dir = root / "state" / "data"
+        env["AIRO_PANEL_LOCK"] = str(root / "state" / "panel.lock")
+        env.setdefault("FRI_ALERTS_FILE", str(home / ".config" / "fri-forecaster" / "alerts.json"))
+    else:
+        env.setdefault("PI_CODING_AGENT_DIR", os.path.join(tempfile.gettempdir(), "fri-forecast-worker-agent"))
+
+    if resolved_env_file is not None:
+        env["FORECASTER_ENV_FILE"] = str(resolved_env_file)
+    if resolved_eci_dir is not None:
+        env["FORECASTER_ECI_DIR"] = str(resolved_eci_dir)
+
+    env.update(
+        TZ="UTC",
+        NODE_USE_ENV_PROXY="1",
+        NO_PROXY="localhost,127.0.0.1,::1",
+        no_proxy="localhost,127.0.0.1,::1",
+        FORECASTER_SEARCH=research_backend,
+    )
+
+    if block_url_patterns:
+        env[tools.BLOCK_ENV] = "\n".join(block_url_patterns)
+    else:
+        env.pop(tools.BLOCK_ENV, None)
+
+    if block_domains:
+        env[tools.BLOCK_DOMAINS_ENV] = " ".join(block_domains)
+    else:
+        env.pop(tools.BLOCK_DOMAINS_ENV, None)
+
+    # Populate ONLY direct keys defined in FORECASTER_ENV_FILE for pi + research tools
+    # (never OPENROUTER_API_KEY or consumer OAuth/login tokens).
+    if resolved_env_file is not None:
+        parsed = keys.parse_env(resolved_env_file)
+        for k, v in parsed.items():
+            if v and k not in DISALLOWED_ENV_FILE_KEYS:
+                env[k] = v
+
+    return harness.IsolatedEnv(env)
+
+
+def _extract_research_cost(evidence: list[dict]) -> float:
+    total = 0.0
+    for ev in evidence or []:
+        res = ev.get("result")
+        if not isinstance(res, dict):
+            continue
+        c = res.get("cost_usd")
+        if c is None and isinstance(res.get("costDollars"), dict):
+            c = res["costDollars"].get("total")
+        if isinstance(c, (int, float)) and not isinstance(c, bool):
+            total += float(c)
+    return round(total, 6)
+
+
+def _archive_to_gcs(job_dir: Path, job_id: str, results_bucket: str) -> str | None:
+    bucket = results_bucket.strip().removeprefix("gs://").rstrip("/")
+    if not bucket:
+        return None
+    dest = f"gs://{bucket}/jobs/{job_id}"
+    gcloud = shutil.which("gcloud")
+    if not gcloud:
+        sys.stderr.write(f"[fri-forecast-worker] gcloud not found; skipping GCS archive to {dest}\n")
+        return None
+    proc = subprocess.run(
+        [gcloud, "storage", "rsync", "-r", str(job_dir), dest],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        check=False,
+    )
+    if proc.returncode != 0:
+        sys.stderr.write(f"[fri-forecast-worker] GCS archive failed ({proc.returncode}): {proc.stderr.strip()}\n")
+        return None
+    return dest
+
+
+_write_job_artifacts = write_job_artifacts
+
+
+def execute_job(
+    job_id: str,
+    *,
+    store: JobStore,
+    jobs_dir: str | Path,
+    airo_config: str | Path | None = None,
+    env_file: str | Path | None = None,
+    eci_dir: str | Path | None = None,
+    results_bucket: str | None = None,
+    baseline_runner=None,
+    cancel_event: threading.Event | None = None,
+) -> str:
+    """Execute a single claimed job in-process (typically inside a dedicated job subprocess).
+
+    - Resumes from completed `<job_dir>/models/<model_key>.json` checkpoints.
+    - Runs unfinished panel models in parallel.
+    - Handles cancellation cleanly while preserving completed checkpoints.
+    - Writes canonical result.json, result.csv, evidence.json, events.jsonl, usage.json, bundle.zip.
+    Returns final job status.
+    """
+    job_dir = Path(jobs_dir).expanduser().resolve() / job_id
+    job = store.get_job(job_id)
+    if job is None:
+        raise RuntimeError(f"Job {job_id} not found in store")
+
+    spec = job["spec"]
+    panel_info = job["panel"]
+    members = panel_info.get("members") or []
+    models_dir = job_dir / "models"
+    attempts_dir = job_dir / "attempts"
+    models_dir.mkdir(parents=True, exist_ok=True)
+    attempts_dir.mkdir(parents=True, exist_ok=True)
+
+    run_fn = baseline_runner or baseline.run
+    cancel = cancel_event or threading.Event()
+
+    env = build_isolated_env(
+        airo_config=airo_config,
+        env_file=env_file,
+        eci_dir=eci_dir,
+        research_backend=spec["research"]["backend"],
+        block_url_patterns=spec["research"].get("block_url_patterns"),
+        block_domains=spec["research"].get("block_domains"),
+    )
+
+    per_call_timeout = int(spec["execution"]["per_call_timeout_sec"])
+    max_turns = int(spec["execution"]["max_turns"])
+    batch_mode = spec["execution"]["batch_mode"]
+
+    def _run_one_model(member: dict) -> dict:
+        mk = member["key"]
+        ckpt_path = models_dir / f"{mk}.json"
+        if ckpt_path.is_file():
+            try:
+                existing = json.loads(ckpt_path.read_text(encoding="utf-8"))
+                if existing.get("status") == "succeeded":
+                    store.record_model_result(
+                        job_id,
+                        mk,
+                        status="succeeded",
+                        elapsed_sec=float(existing.get("elapsed_sec") or 0.0),
+                        cost_usd=float(existing.get("cost_usd") or 0.0),
+                        research_cost_usd=float(existing.get("research_cost_usd") or 0.0),
+                        input_tokens=int((existing.get("usage") or {}).get("input_tokens") or 0),
+                        output_tokens=int((existing.get("usage") or {}).get("output_tokens") or 0),
+                    )
+                    return existing
+            except (OSError, ValueError):
+                pass
+
+        if cancel.is_set() or store.is_cancel_requested(job_id):
+            receipt = {
+                "model_key": mk,
+                "label": member.get("label", mk),
+                "epoch_name": member["epoch_name"],
+                "lab": member.get("lab"),
+                "pi_model": member["pi_model"],
+                "eci": member.get("eci"),
+                "weight": member.get("weight"),
+                "status": "canceled",
+                "elapsed_sec": 0.0,
+                "cost_usd": 0.0,
+                "research_cost_usd": 0.0,
+                "usage": {},
+                "cells": {},
+                "answer": {},
+                "evidence": [],
+                "trace_files": [],
+                "error": "Canceled before start",
+            }
+            store.record_model_result(job_id, mk, status="canceled", error="Canceled before start")
+            return receipt
+
+        store.mark_model_running(job_id, mk)
+        t0 = time.monotonic()
+        model_attempts = attempts_dir / mk
+        model_attempts.mkdir(parents=True, exist_ok=True)
+        cwd_dir = Path(tempfile.gettempdir()) / "fri-forecast-w"
+        cwd_dir.mkdir(parents=True, exist_ok=True)
+
+        if spec["mode"] == "questions" and batch_mode == "per_question":
+            call_specs = [compile_job_call(spec, question_subset=[q]) for q in spec["questions"]]
+        else:
+            call_specs = [compile_job_call(spec)]
+
+        merged_cells: dict = {}
+        merged_evidence: list[dict] = []
+        merged_answer: dict = {}
+        trace_paths: list[str] = []
+        total_llm_cost = 0.0
+        total_research_cost = 0.0
+        total_in_tok = 0
+        total_out_tok = 0
+        total_turns = 0
+        error_msg: str | None = None
+
+        try:
+            for idx, cspec in enumerate(call_specs):
+                if cancel.is_set() or store.is_cancel_requested(job_id):
+                    error_msg = "Canceled during execution"
+                    break
+                call_workdir = model_attempts / (f"q-{idx}" if len(call_specs) > 1 else "call")
+                call_workdir.mkdir(parents=True, exist_ok=True)
+                res = run_fn(
+                    member["model"],
+                    cspec["prompt"],
+                    workdir=str(call_workdir),
+                    cell_schema=cspec["cell_schema"],
+                    key_fields=cspec["key_fields"],
+                    allowed_keys=cspec["allowed_keys"],
+                    submit_forecast=cspec["submit_forecast"],
+                    submit_cells=cspec.get("submit_cells"),
+                    env=env,
+                    timeout=per_call_timeout,
+                    cwd=str(cwd_dir),
+                    retries=0,
+                    max_turns=max_turns,
+                    flat_context=cspec.get("flat_context"),
+                )
+                usage = res.get("usage") or {}
+                evidence = res.get("evidence") or []
+                merged_cells.update(res.get("cells") or {})
+                merged_evidence.extend(evidence)
+                if res.get("answer"):
+                    if len(call_specs) == 1:
+                        merged_answer = res["answer"]
+                    else:
+                        merged_answer[f"call_{idx}"] = res["answer"]
+                if res.get("trace"):
+                    trace_paths.append(str(res["trace"]))
+                total_llm_cost += float(usage.get("cost_usd") or 0.0)
+                total_research_cost += _extract_research_cost(evidence)
+                total_in_tok += int(usage.get("input_tokens") or 0)
+                total_out_tok += int(usage.get("output_tokens") or 0)
+                total_turns += int(usage.get("turns") or 0)
+                if res.get("fatal") or usage.get("api_error") or (res.get("rc") not in (0, None)):
+                    if not (res.get("cells") or {}):
+                        error_msg = str(res.get("fatal") or usage.get("api_error") or f"exit rc={res.get('rc')}")
+                        break
+        except Exception as exc:
+            error_msg = f"{type(exc).__name__}: {exc}"
+
+        expected_cells = any(bool(cs.get("allowed_keys")) for cs in call_specs)
+        elapsed = round(time.monotonic() - t0, 3)
+        if cancel.is_set() or store.is_cancel_requested(job_id):
+            status = "canceled"
+            error_msg = error_msg or "Canceled by caller"
+        elif error_msg is not None:
+            status = "failed"
+        elif expected_cells and not merged_cells:
+            status = "failed"
+            error_msg = "Model finished without delivering any forecast cells"
+        else:
+            status = "succeeded"
+
+        receipt = {
+            "model_key": mk,
+            "label": member.get("label", mk),
+            "epoch_name": member["epoch_name"],
+            "lab": member.get("lab"),
+            "pi_model": member["pi_model"],
+            "eci": member.get("eci"),
+            "weight": member.get("weight"),
+            "status": status,
+            "elapsed_sec": elapsed,
+            "cost_usd": round(total_llm_cost, 6),
+            "research_cost_usd": round(total_research_cost, 6),
+            "usage": {
+                "turns": total_turns,
+                "input_tokens": total_in_tok,
+                "output_tokens": total_out_tok,
+                "cost_usd": round(total_llm_cost, 6),
+                "research_cost_usd": round(total_research_cost, 6),
+            },
+            "cells": merged_cells,
+            "answer": merged_answer,
+            "evidence": merged_evidence,
+            "trace_files": trace_paths,
+            "error": error_msg,
+        }
+        # Only overwrite checkpoint when succeeded or when no prior succeeded checkpoint exists.
+        if status == "succeeded" or not ckpt_path.is_file():
+            write_json_atomic(ckpt_path, receipt)
+        store.record_model_result(
+            job_id,
+            mk,
+            status=status,
+            elapsed_sec=elapsed,
+            cost_usd=receipt["cost_usd"],
+            research_cost_usd=receipt["research_cost_usd"],
+            input_tokens=total_in_tok,
+            output_tokens=total_out_tok,
+            error=error_msg,
+        )
+        return receipt
+
+    receipts_by_key: dict[str, dict] = {}
+    with ThreadPoolExecutor(max_workers=max(1, len(members))) as pool:
+        future_map = {pool.submit(_run_one_model, m): m for m in members}
+        for fut in as_completed(future_map):
+            m = future_map[fut]
+            try:
+                rec = fut.result()
+            except Exception as exc:
+                rec = {
+                    "model_key": m["key"],
+                    "epoch_name": m["epoch_name"],
+                    "lab": m.get("lab"),
+                    "pi_model": m["pi_model"],
+                    "status": "failed",
+                    "elapsed_sec": 0.0,
+                    "cost_usd": 0.0,
+                    "research_cost_usd": 0.0,
+                    "usage": {},
+                    "cells": {},
+                    "answer": {},
+                    "evidence": [],
+                    "trace_files": [],
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+                store.record_model_result(job_id, m["key"], status="failed", error=rec["error"])
+            receipts_by_key[m["key"]] = rec
+
+    ordered_receipts = [receipts_by_key[m["key"]] for m in members if m["key"] in receipts_by_key]
+    succeeded_n = sum(1 for r in ordered_receipts if r["status"] == "succeeded")
+    if cancel.is_set() or store.is_cancel_requested(job_id):
+        final_status = "canceled"
+        final_error = "Canceled by caller"
+    elif succeeded_n == len(ordered_receipts) and ordered_receipts:
+        final_status = "succeeded"
+        final_error = None
+    elif succeeded_n > 0:
+        final_status = "partial"
+        failed_models = [r["model_key"] for r in ordered_receipts if r["status"] != "succeeded"]
+        final_error = f"Partial completion; failed models: {', '.join(failed_models)}"
+    else:
+        final_status = "failed"
+        final_error = "; ".join(f"{r['model_key']}: {r.get('error')}" for r in ordered_receipts if r.get("error")) or "All models failed"
+
+    result = aggregate_job_results(spec, panel_info, ordered_receipts)
+    result["job_id"] = job_id
+    result["status"] = final_status
+    result["error"] = final_error
+
+    all_evidence = [
+        {"model_key": r["model_key"], **ev}
+        for r in ordered_receipts
+        for ev in (r.get("evidence") or [])
+    ]
+    trace_files = [Path(tp) for r in ordered_receipts for tp in (r.get("trace_files") or [])]
+    _write_job_artifacts(job_dir, result, all_evidence, trace_files)
+
+    archived_uri = None
+    if results_bucket:
+        archived_uri = _archive_to_gcs(job_dir, job_id, results_bucket)
+    store.finish_job(job_id, final_status, error=final_error, archived_uri=archived_uri)
+    return final_status
+
+
+class ForecastWorker:
+    """Async supervisor for the separate ad-hoc forecast worker lane."""
+
+    def __init__(
+        self,
+        *,
+        store: JobStore,
+        jobs_dir: str | Path,
+        callers: CallerRegistry,
+        max_concurrent_jobs: int = DEFAULT_MAX_CONCURRENT_JOBS,
+        airo_config: str | Path | None = None,
+        env_file: str | Path | None = None,
+        eci_dir: str | Path | None = None,
+        results_bucket: str | None = None,
+        poll_interval_sec: float = DEFAULT_POLL_INTERVAL_SEC,
+        release_code_path: Path | None = None,
+        signal_pgid_fn=None,
+    ):
+        self.store = store
+        self.jobs_dir = Path(jobs_dir).expanduser().resolve()
+        self.callers = callers
+        self.max_concurrent_jobs = max(1, int(max_concurrent_jobs))
+        self.airo_config = Path(airo_config) if airo_config else None
+        self.env_file = Path(env_file) if env_file else None
+        self.eci_dir = Path(eci_dir) if eci_dir else None
+        self.results_bucket = results_bucket
+        self.poll_interval_sec = float(poll_interval_sec)
+        self._active: dict[str, subprocess.Popen] = {}
+        self._cancel_signaled: set[str] = set()
+        self._stop = False
+        self._startup_release = release_code_path or self._current_release_code()
+        self._signal_pgid = signal_pgid_fn or ForecastApp._default_signal_pgid
+
+    def _current_release_code(self) -> Path | None:
+        if not self.airo_config or not self.airo_config.is_file():
+            return None
+        try:
+            cfg = json.loads(self.airo_config.read_text(encoding="utf-8"))
+            current = Path(cfg["root"]).expanduser().resolve() / "current"
+            if current.exists():
+                return current.resolve(strict=True) / "code"
+        except (OSError, ValueError, KeyError):
+            return None
+        return None
+
+    def _caller_limit(self, caller_id: str) -> int:
+        try:
+            policy = self.callers.policy_for_caller_id(caller_id)
+        except (AuthError, OSError, ValueError) as exc:
+            sys.stderr.write(
+                f"[fri-forecast-worker] caller policy lookup failed for {caller_id!r}: {exc}; defaulting limit=1\n"
+            )
+            return 1
+        return policy.max_concurrent_jobs if policy is not None else 1
+
+    def _spawn_job_subprocess(self, job_id: str) -> subprocess.Popen:
+        cmd = [
+            sys.executable,
+            "-m",
+            "fri_forecaster.service.worker",
+            "--run-job",
+            job_id,
+            "--jobs-dir",
+            str(self.jobs_dir),
+            "--db",
+            str(self.store.path),
+        ]
+        if self.airo_config:
+            cmd.extend(["--airo-config", str(self.airo_config)])
+        if self.env_file:
+            cmd.extend(["--env-file", str(self.env_file)])
+        if self.eci_dir:
+            cmd.extend(["--eci-dir", str(self.eci_dir)])
+        if self.results_bucket:
+            cmd.extend(["--results-bucket", self.results_bucket])
+        child_env = _strip_ambient_secrets(os.environ)
+        proc = subprocess.Popen(cmd, env=child_env, start_new_session=True)
+        try:
+            self.store.set_job_pgid(job_id, proc.pid)
+        except Exception:
+            self._signal_pgid(proc.pid)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+            raise
+        return proc
+
+    def signal_canceled_active(self) -> list[str]:
+        """Deliver SIGTERM to any active job subprocess whose cancel_requested flag is set."""
+        signaled: list[str] = []
+        for job_id, proc in list(self._active.items()):
+            if proc.poll() is not None:
+                continue
+            if job_id in self._cancel_signaled:
+                continue
+            if self.store.is_cancel_requested(job_id):
+                self._cancel_signaled.add(job_id)
+                if self._signal_pgid(proc.pid):
+                    signaled.append(job_id)
+        return signaled
+
+    def reap_finished(self) -> list[str]:
+        finished = []
+        for job_id, proc in list(self._active.items()):
+            if proc.poll() is not None:
+                del self._active[job_id]
+                self._cancel_signaled.discard(job_id)
+                finished.append(job_id)
+        return finished
+
+    def check_release_update(self, argv: list[str] | None = None) -> bool:
+        """If no jobs are active and `<airo_root>/current/code` switched, os.execv into the new release."""
+        if self._active or self._startup_release is None:
+            return False
+        latest = self._current_release_code()
+        if latest is None or latest == self._startup_release:
+            return False
+        new_python = latest / ".venv" / "bin" / "python"
+        exe = str(new_python) if new_python.is_file() else sys.executable
+        exec_argv = [exe, "-m", "fri_forecaster.service.worker", *(argv if argv is not None else sys.argv[1:])]
+        sys.stderr.write(f"[fri-forecast-worker] release switched {self._startup_release} -> {latest}; execv\n")
+        os.execv(exe, exec_argv)
+        return True
+
+    def tick(self) -> int:
+        """One supervisor pass: reap finished subprocesses, signal canceled jobs, reconcile dead jobs, claim & spawn."""
+        self.reap_finished()
+        self.signal_canceled_active()
+        self.store.reconcile_dead_running_jobs(
+            jobs_dir=self.jobs_dir,
+            pid_alive_fn=pid_is_alive,
+            active_job_ids=set(self._active),
+            current_worker_pid=os.getpid(),
+        )
+        started = 0
+        while len(self._active) < self.max_concurrent_jobs:
+            claimed = self.store.claim_next_job(
+                global_max_concurrent=self.max_concurrent_jobs,
+                caller_max_concurrent_fn=self._caller_limit,
+                worker_pid=os.getpid(),
+            )
+            if claimed is None:
+                break
+            job_id = claimed["job_id"]
+            if self.store.is_cancel_requested(job_id):
+                self.store.reconcile_dead_running_jobs(
+                    jobs_dir=self.jobs_dir,
+                    pid_alive_fn=pid_is_alive,
+                    active_job_ids=set(self._active),
+                    current_worker_pid=os.getpid(),
+                )
+                continue
+            try:
+                proc = self._spawn_job_subprocess(job_id)
+            except Exception as exc:
+                sys.stderr.write(
+                    f"[fri-forecast-worker] failed to spawn subprocess for {job_id}: {type(exc).__name__}: {exc}\n"
+                )
+                self.store.reconcile_dead_running_jobs(
+                    jobs_dir=self.jobs_dir,
+                    pid_alive_fn=pid_is_alive,
+                    active_job_ids=set(self._active),
+                    current_worker_pid=os.getpid(),
+                )
+                break
+            self._active[job_id] = proc
+            started += 1
+        self.signal_canceled_active()
+        return started
+
+    def run_forever(self, *, once: bool = False) -> None:
+        self.store.reconcile_dead_running_jobs(
+            jobs_dir=self.jobs_dir,
+            pid_alive_fn=pid_is_alive,
+            active_job_ids=set(self._active),
+            current_worker_pid=os.getpid(),
+        )
+        while not self._stop:
+            self.check_release_update()
+            self.tick()
+            if once:
+                for proc in list(self._active.values()):
+                    proc.wait()
+                self.reap_finished()
+                return
+            time.sleep(self.poll_interval_sec)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="fri-forecast-worker", description="FRI Forecast async ad-hoc job worker")
+    ap.add_argument("--config", default=os.environ.get("FRI_FORECAST_CONFIG", "/etc/fri-forecaster/service.json"))
+    ap.add_argument("--jobs-dir", default=None)
+    ap.add_argument("--db", default=None)
+    ap.add_argument("--callers", default=None)
+    ap.add_argument("--airo-config", default=None)
+    ap.add_argument("--env-file", default=None)
+    ap.add_argument("--eci-dir", default=None)
+    ap.add_argument("--max-concurrent", type=int, default=None)
+    ap.add_argument("--results-bucket", default=None)
+    ap.add_argument("--poll-interval", type=float, default=DEFAULT_POLL_INTERVAL_SEC)
+    ap.add_argument("--once", action="store_true", help="Claim and finish available work once, then exit")
+    ap.add_argument("--run-job", default=None, help="Internal: execute a single claimed job_id inside this subprocess")
+    args = ap.parse_args(argv)
+
+    cfg = load_service_config(args.config)
+    jobs_dir = Path(args.jobs_dir or os.environ.get("FRI_FORECAST_JOBS_DIR") or cfg.get("jobs_dir") or DEFAULT_JOBS_DIR)
+    db_path = Path(args.db or os.environ.get("FRI_FORECAST_DB") or cfg.get("db") or (jobs_dir / "queue.db"))
+    callers_path = Path(args.callers or os.environ.get("FRI_FORECAST_CALLERS") or cfg.get("callers") or DEFAULT_CALLERS_PATH)
+    airo_cfg = args.airo_config or os.environ.get("FRI_FORECAST_AIRO_CONFIG") or cfg.get("airo_config") or str(DEFAULT_AIRO_CONFIG)
+    env_file = args.env_file or os.environ.get("FRI_FORECAST_ENV_FILE") or cfg.get("env_file")
+    eci_dir = args.eci_dir or os.environ.get("FRI_FORECAST_ECI_DIR") or cfg.get("eci_dir")
+    results_bucket = args.results_bucket or os.environ.get("FRI_FORECAST_RESULTS_BUCKET") or cfg.get("results_bucket")
+    max_concurrent = args.max_concurrent or int(
+        os.environ.get("FRI_FORECAST_MAX_CONCURRENT") or cfg.get("max_concurrent_jobs") or DEFAULT_MAX_CONCURRENT_JOBS
+    )
+
+    store = JobStore(db_path)
+
+    if args.run_job:
+        _sanitize_process_environ()
+        cancel_ev = threading.Event()
+
+        def _on_term(_signum, _frame):
+            cancel_ev.set()
+
+        signal.signal(signal.SIGTERM, _on_term)
+        signal.signal(signal.SIGINT, _on_term)
+        status = execute_job(
+            args.run_job,
+            store=store,
+            jobs_dir=jobs_dir,
+            airo_config=airo_cfg,
+            env_file=env_file,
+            eci_dir=eci_dir,
+            results_bucket=results_bucket,
+            cancel_event=cancel_ev,
+        )
+        return 0 if status in ("succeeded", "partial", "canceled") else 1
+
+    worker = ForecastWorker(
+        store=store,
+        jobs_dir=jobs_dir,
+        callers=CallerRegistry(callers_path),
+        max_concurrent_jobs=max_concurrent,
+        airo_config=airo_cfg,
+        env_file=env_file,
+        eci_dir=eci_dir,
+        results_bucket=results_bucket,
+        poll_interval_sec=args.poll_interval,
+    )
+
+    def _stop(_signum, _frame):
+        worker._stop = True
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    worker.run_forever(once=args.once)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

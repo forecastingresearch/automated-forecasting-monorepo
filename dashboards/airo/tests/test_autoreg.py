@@ -16,6 +16,7 @@ from redlines import autoreg, eci, registry
     ("Grok 4.20", ["grok-4.20-0309-reasoning"], None),               # a suffix that is not a date
     ("Model 1", ["model-1-2025", "model-1-2026"], None),             # two equally good
     ("GPT-6 Sol", ["gpt-6.1-sol"], None),
+    ("Muse Wonder", ["muse-spark-1.3", "muse-wonder-1.0"], "muse-wonder-1.0"),
 ])
 def test_match_id(name, ids, want):
     assert autoreg.match_id(name, ids) == want
@@ -43,6 +44,14 @@ def test_a_listed_id_loses_its_prefix(monkeypatch):
     ids = autoreg.list_models(dict(autoreg.PROVIDERS)["anthropic"])
     assert ids == ["claude-fable-5-2", "claude-opus-5-5", "gemini-4-neon"]
     assert autoreg.match_id("Claude Fable 5.2", ids) == "claude-fable-5-2"
+
+
+def test_meta_direct_provider_is_configured():
+    name, prov = autoreg.provider_for("Meta AI")
+    assert name == "meta"
+    assert prov["key"] == "META_API_KEY"
+    assert prov["route"] == "meta/{id}"
+    assert prov["url"] == "https://api.meta.ai/v1/models"
 
 
 def test_family_matches_the_hand_rows():

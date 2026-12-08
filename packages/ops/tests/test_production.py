@@ -1194,3 +1194,388 @@ def test_probe_is_a_launcher_command_and_dry_run_belongs_to_it_alone(runtime, mo
     with pytest.raises(SystemExit) as stop:
         p.main()
     assert stop.value.code == 2 and '--dry-run applies to probe' in capsys.readouterr().err
+
+
+def test_r2_publish_is_safe_noop_until_configured(runtime, tmp_path, monkeypatch):
+    for key in ('R2_ENV_FILE', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY',
+                'R2_VERIFY_URL', 'R2_VERIFY_URL_AIRO', 'R2_VERIFY_ANON_REJECTED'):
+        monkeypatch.delenv(key, raising=False)
+    site = tmp_path / 'site'
+    site.mkdir()
+    calls = []
+    monkeypatch.setattr(p, 'run', lambda argv, **kw: calls.append((argv, kw)))
+    assert runtime.r2_publish_command() is None
+    assert runtime.has_public_publisher() is False
+    runtime.publish_public(site)
+    assert calls == []
+
+
+def test_r2_publish_config_invokes_publish_r2_and_supports_dual_publish(runtime, tmp_path, monkeypatch):
+    for key in ('R2_ENV_FILE', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'):
+        monkeypatch.delenv(key, raising=False)
+    env_file = tmp_path / 'r2-public.env'
+    env_file.write_text('R2_ACCOUNT_ID=a\nR2_ACCESS_KEY_ID=k\nR2_SECRET_ACCESS_KEY=s\n')
+    site = tmp_path / 'site'
+    site.mkdir()
+    runtime.config['r2_publish'] = {
+        'env_file': str(env_file),
+        'verify_url': 'https://airo.forecastingresearch.org',
+        'verify_anon_rejected': False,
+        'bucket': 'fri-sites',
+        'keep_releases': 7,
+    }
+    runtime.config['public_publisher'] = ['/usr/bin/echo', 'legacy']
+    calls = []
+    monkeypatch.setattr(p, 'run', lambda argv, **kw: calls.append((argv, kw)))
+    assert runtime.has_public_publisher() is True
+    runtime.publish_public(site, quiet=True)
+    assert len(calls) == 2
+    r2_argv, r2_kw = calls[0]
+    assert r2_argv == [
+        sys.executable,
+        str(Path(p.__file__).resolve().parent / 'publish_r2.py'),
+        'publish', '--dashboard', 'airo',
+        '--env-file', str(env_file),
+        '--bucket', 'fri-sites',
+        '--verify-url', 'https://airo.forecastingresearch.org',
+        '--keep-releases', '7',
+        site.resolve(),
+    ]
+    assert r2_kw['timeout'] == 900
+    assert r2_kw['stdout'] == subprocess.DEVNULL and r2_kw['stderr'] == subprocess.DEVNULL
+    assert calls[1][0] == ['/usr/bin/echo', 'legacy', site.resolve()]
+
+
+def test_r2_publish_from_env_vars_and_explicit_disable(runtime, tmp_path, monkeypatch):
+    for key in ('R2_ENV_FILE', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY',
+                'R2_VERIFY_URL', 'R2_VERIFY_URL_AIRO', 'R2_VERIFY_ANON_REJECTED'):
+        monkeypatch.delenv(key, raising=False)
+    site = tmp_path / 'site'
+    site.mkdir()
+    monkeypatch.setenv('R2_ACCOUNT_ID', 'acct')
+    monkeypatch.setenv('R2_ACCESS_KEY_ID', 'key')
+    monkeypatch.setenv('R2_SECRET_ACCESS_KEY', 'secret')
+    monkeypatch.setenv('R2_VERIFY_URL_AIRO', 'https://fri-airo.example.workers.dev')
+    monkeypatch.setenv('R2_VERIFY_ANON_REJECTED', 'true')
+    calls = []
+    monkeypatch.setattr(p, 'run', lambda argv, **kw: calls.append(argv))
+    runtime.publish_public(site)
+    assert calls == [[
+        sys.executable,
+        str(Path(p.__file__).resolve().parent / 'publish_r2.py'),
+        'publish', '--dashboard', 'airo',
+        '--verify-url', 'https://fri-airo.example.workers.dev',
+        '--verify-anon-rejected',
+        site.resolve(),
+    ]]
+
+    # Explicit disable overrides process environment variables.
+    calls.clear()
+    runtime.config['r2_publish'] = False
+    assert runtime.r2_publish_command() is None
+    runtime.publish_public(site)
+    assert calls == []
+    runtime.config['r2_publish'] = {'enabled': False}
+    assert runtime.r2_publish_command() is None
+
+
+def test_r2_publish_fails_closed_on_invalid_or_incomplete_configuration(runtime, tmp_path, monkeypatch):
+    for key in ('R2_ENV_FILE', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'):
+        monkeypatch.delenv(key, raising=False)
+    site = tmp_path / 'site'
+    site.mkdir()
+
+    # Partial env vars fail loudly instead of silently skipping.
+    monkeypatch.setenv('R2_ACCOUNT_ID', 'acct')
+    with pytest.raises(ValueError, match='Incomplete R2 credentials'):
+        runtime.publish_public(site)
+    monkeypatch.delenv('R2_ACCOUNT_ID')
+
+    # Nonexistent R2_ENV_FILE fails loudly.
+    monkeypatch.setenv('R2_ENV_FILE', str(tmp_path / 'missing.env'))
+    with pytest.raises(ValueError, match='R2_ENV_FILE not found'):
+        runtime.publish_public(site)
+    monkeypatch.delenv('R2_ENV_FILE')
+
+    # Invalid runtime.json r2_publish values fail loudly.
+    for bad, pattern in (
+        ('yes', 'object or false'),
+        ({'envfile': '/tmp/x'}, 'Unknown r2_publish keys'),
+        ({'enabled': 'true'}, 'enabled must be a boolean'),
+        ({'env_file': str(tmp_path / 'missing.env')}, 'env_file not found'),
+        ({'keep_releases': -1}, 'keep_releases'),
+        ({'keep_releases': True}, 'keep_releases'),
+        ({'verify_anon_rejected': 'false'}, 'verify_anon_rejected'),
+        ({}, 'requires env_file'),
+    ):
+        runtime.config['r2_publish'] = bad
+        with pytest.raises(ValueError, match=pattern):
+            runtime.r2_publish_command()
+
+
+def test_activate_rollback_and_republish_invoke_r2_publish(runtime, tmp_path, monkeypatch):
+    env_file = tmp_path / 'r2.env'
+    env_file.write_text('R2_ACCOUNT_ID=a\nR2_ACCESS_KEY_ID=k\nR2_SECRET_ACCESS_KEY=s\n')
+    runtime.config['r2_publish'] = {'env_file': str(env_file)}
+    old = release(runtime, '20261101T000000-' + 'a' * 12)
+    new = release(runtime, '20261102T000000-' + 'b' * 12)
+    for rel in (old, new):
+        (rel / 'site').mkdir()
+        (rel / 'site/index.html').write_text('<h1>ok</h1>')
+        p.write_json(rel / 'site/release.json', {
+            'dashboard': 'airo', 'release': rel.name,
+            'data_snapshot': {'sha256': '0' * 64},
+        })
+    published = []
+    monkeypatch.setattr(runtime, 'probe', lambda rel: None)
+    monkeypatch.setattr(runtime, 'verify_site', lambda site: None)
+    monkeypatch.setattr(p, 'data_snapshot', lambda *args: {'sha256': '0' * 64})
+    monkeypatch.setattr(p, 'run', lambda argv, **kw: published.append(argv))
+
+    runtime.activate(old)
+    runtime.activate(new)
+    runtime.rollback()
+    runtime.republish()
+    assert [argv[-1] for argv in published] == [
+        (old / 'site').resolve(),
+        (new / 'site').resolve(),
+        (old / 'site').resolve(),
+        (old / 'site').resolve(),
+    ]
+    assert all(Path(argv[1]).name == 'publish_r2.py' and argv[2:5] == ['publish', '--dashboard', 'airo'] for argv in published)
+
+
+def test_eeai_verified_refresh_accepts_r2_publish_without_legacy_public_publisher(tmp_path, monkeypatch):
+    env_file = tmp_path / 'r2-private.env'
+    env_file.write_text('R2_ACCOUNT_ID=a\nR2_ACCESS_KEY_ID=k\nR2_SECRET_ACCESS_KEY=s\n')
+    rt = p.Runtime({
+        'dashboard': 'eeai', 'root': str(tmp_path / 'eeai'), 'path': '/usr/bin', 'socket': str(tmp_path / 'eeai.sock'),
+        'public_url': 'https://eeai.forecastingresearch.org',
+        'r2_publish': {'env_file': str(env_file), 'verify_url': 'https://eeai.forecastingresearch.org'},
+    })
+    rel = rt.root / 'releases/20261101T000000-aaaaaaaaaaaa'
+    old_site = rt.root / 'sites/old'
+    new_site = rt.root / 'sites/new'
+    rel.mkdir(parents=True)
+    for s in (old_site, new_site):
+        s.mkdir(parents=True)
+        (s / 'index.html').write_text('<h1>eeai</h1>')
+    meta = {'dashboard': 'eeai', 'release': rel.name, 'commit': 'a' * 40, 'frontend_commit': 'a' * 40,
+            'data_snapshot': {'sha256': '1' * 64}}
+    p.write_json(old_site / 'release.json', meta)
+    p.link(old_site, rel / 'site')
+    p.link(Path('site/release.json'), rel / 'release.json')
+    p.link(rel, rt.current)
+
+    calls = []
+    monkeypatch.setattr(rt, 'verify_site', lambda site: None)
+    monkeypatch.setattr(p, 'data_snapshot', lambda site, *_: {'sha256': '1' * 64 if site == old_site else '2' * 64})
+    monkeypatch.setattr(p, 'run', lambda argv, **kw: calls.append(argv))
+    monkeypatch.setattr(p.eeai_operator, 'check_public', lambda *a, **kw: {'url': 'https://eeai.forecastingresearch.org/', 'source': 'public_verifier', 'result': 'verified'})
+
+    receipt = {}
+    stages = []
+    rt.publish_economic_site(rel, new_site, receipt, stages.append)
+    assert len(calls) == 1
+    assert Path(calls[0][1]).name == 'publish_r2.py'
+    assert calls[0][2:8] == ['publish', '--dashboard', 'eeai', '--env-file', str(env_file), '--verify-url']
+    assert calls[0][-1] == new_site.resolve()
+    assert (rel / 'site').resolve() == new_site.resolve()
+
+
+def test_scheduled_forecast_job_publishes_to_r2_when_configured(tmp_path, monkeypatch):
+    env_file = tmp_path / 'r2-public.env'
+    env_file.write_text('R2_ACCOUNT_ID=a\nR2_ACCESS_KEY_ID=k\nR2_SECRET_ACCESS_KEY=s\n')
+    rt = p.Runtime({
+        'dashboard': 'rsi', 'root': str(tmp_path / 'rsi'), 'path': '/usr/bin', 'socket': str(tmp_path / 'rsi.sock'),
+        'min_free_bytes': 0,
+        'r2_publish': {'env_file': str(env_file), 'verify_url': 'https://rsi.forecastingresearch.org'},
+    })
+    active = release(rt, '20261101T000000-' + 'a' * 12)
+    prior_site = rt.root / 'sites/prior'
+    prior_site.mkdir(parents=True)
+    p.write_json(prior_site / 'release.json', {'dashboard': 'rsi', 'release': active.name, 'commit': 'a' * 40})
+    p.link(prior_site, active / 'site')
+    p.write_json(active / 'release.json', {'dashboard': 'rsi', 'release': active.name, 'commit': 'a' * 40})
+    p.link(active, rt.current)
+
+    r2_calls = []
+
+    def scripted(argv, **kw):
+        if len(argv) > 1 and Path(argv[1]).name == 'publish_r2.py':
+            r2_calls.append(argv)
+            return
+        out = rt.state / 'attempts/rsi-sched-r2'
+        (out / '2026-11-01').mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(p, 'run', scripted)
+    monkeypatch.setattr(rt, 'build_data', lambda code, site, env, **kw: (site / 'index.html').write_text('<h1>rsi</h1>'))
+    monkeypatch.setattr(rt, 'verify_site', lambda site: None)
+    monkeypatch.setattr(p, 'data_snapshot', lambda *args: {'sha256': '3' * 64})
+    assert rt.execute_job('rsi-sched-r2', {'id': 'rsi-weekly', 'kind': 'forecast'})
+    assert len(r2_calls) == 1
+    assert r2_calls[0] == [
+        sys.executable,
+        str(Path(p.__file__).resolve().parent / 'publish_r2.py'),
+        'publish', '--dashboard', 'rsi',
+        '--env-file', str(env_file),
+        '--verify-url', 'https://rsi.forecastingresearch.org',
+        (rt.root / 'sites/job-rsi-sched-r2').resolve(),
+    ]
+    assert (active / 'site').resolve() == (rt.root / 'sites/job-rsi-sched-r2').resolve()
+
+
+def test_status_reads_configured_file_alerts_and_filters_recovered_retries(runtime, capsys, monkeypatch):
+    monkeypatch.delenv('FRI_ALERTS_FILE', raising=False)
+    now = datetime.now(timezone.utc)
+    recent = (now - p.timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    earlier = (now - p.timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    stale = (now - p.timedelta(days=10)).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+    alerts_log = runtime.root / 'custom-alerts.jsonl'
+    p.write_json(runtime.home / '.config/fri-forecaster/alerts.json', {
+        'channels': [{'kind': 'file', 'path': str(alerts_log)}],
+    })
+    # Successful forecast run with soft alerts; failed news-poll attempt later recovered by retry-2.
+    p.write_json(runtime.root / 'runs/airo-20261207.json', {
+        'key': 'airo-20261207', 'job': 'airo', 'status': 'succeeded', 'started': earlier, 'finished': recent,
+    })
+    p.write_json(runtime.root / 'runs/recent-news-poll-20261207.json', {
+        'key': 'recent-news-poll-20261207', 'job': 'recent-news-poll', 'status': 'failed',
+        'started': earlier, 'finished': earlier,
+    })
+    p.write_json(runtime.root / 'runs/recent-news-poll-20261207-retry-2.json', {
+        'key': 'recent-news-poll-20261207-retry-2', 'job': 'recent-news-poll', 'status': 'succeeded',
+        'started': recent, 'finished': recent,
+    })
+
+    rows = [
+        {'at': recent, 'deployment': 'airo', 'severity': 'page', 'title': 'backup FAILED',
+         'message': 'airo-20261207: private secret path /srv/private/secret',
+         'log': '/srv/private/logs/airo-20261207.log'},
+        {'at': recent, 'deployment': 'airo', 'severity': 'page', 'title': 'publish FAILED',
+         'message': '2026-12-07: dashboard not republished',
+         'log': '/srv/private/logs/airo-20261207.log'},
+        {'at': recent, 'deployment': 'airo', 'severity': 'notice', 'title': 'ECI trend needs attention',
+         'message': 'slope drifted', 'log': None},
+        {'at': recent, 'deployment': 'airo', 'severity': 'notice', 'title': 'ensemble changed',
+         'message': 'Was: A\nNow: B', 'log': None},
+        {'at': recent, 'deployment': 'airo', 'severity': 'page', 'title': 'missing API key',
+         'message': 'ANTHROPIC_API_KEY missing', 'log': None},
+        # Recovered news-poll failure must be suppressed.
+        {'at': earlier, 'deployment': 'airo', 'severity': 'notice', 'title': 'news fetch failed',
+         'message': 'recent-news-poll-20261207: failed (CalledProcessError)',
+         'log': '/srv/private/logs/recent-news-poll-20261207.log'},
+        # ForecastBench page surfaces on AIRO, while its success notice does not.
+        {'at': recent, 'deployment': 'forecastbench', 'severity': 'page', 'title': 'upload FAILED',
+         'message': '403', 'log': None},
+        {'at': recent, 'deployment': 'forecastbench', 'severity': 'notice', 'title': 'submissions uploaded',
+         'message': 'ok', 'log': None},
+        # Test alerts, other dashboards, and stale entries are excluded.
+        {'at': recent, 'deployment': 'alerts', 'severity': 'notice', 'title': 'test', 'message': 'ok', 'log': None},
+        {'at': recent, 'deployment': 'eeai', 'severity': 'page', 'title': 'run FAILED', 'message': 'x', 'log': None},
+        {'at': stale, 'deployment': 'airo', 'severity': 'page', 'title': 'old failure', 'message': 'x', 'log': None},
+    ]
+    alerts_log.write_text('\n'.join(json.dumps(r) for r in rows) + '\nnot-valid-json\n', encoding='utf-8')
+
+    runtime.status()
+    out = json.loads(capsys.readouterr().out)
+    got = out['recent_alerts']
+    assert {(item['deployment'], item['severity'], item['title']) for item in got} == {
+        ('airo', 'page', 'backup FAILED'),
+        ('airo', 'page', 'publish FAILED'),
+        ('airo', 'notice', 'ECI trend needs attention'),
+        ('airo', 'notice', 'ensemble changed'),
+        ('airo', 'page', 'missing API key'),
+        ('forecastbench', 'page', 'upload FAILED'),
+    }
+    # Never leak private log paths or raw message bodies in status JSON.
+    dumped = json.dumps(got)
+    assert '/srv/private' not in dumped and 'private secret path' not in dumped
+
+
+def test_read_only_secondary_dashboard_status_reads_primary_alert_log(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv('FRI_ALERTS_FILE', raising=False)
+    now = datetime.now(timezone.utc)
+    recent = (now - p.timedelta(minutes=30)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    earlier = (now - p.timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+    airo_root = tmp_path / 'airo'
+    eeai_root = tmp_path / 'eeai'
+    (airo_root / 'home/.config/fri-forecaster').mkdir(parents=True)
+    (eeai_root / 'runs').mkdir(parents=True)
+    airo_cfg = tmp_path / 'airo.json'
+    p.write_json(airo_cfg, {'dashboard': 'airo', 'root': str(airo_root), 'path': '/usr/bin', 'socket': str(tmp_path / 'a.sock')})
+    alerts_log = airo_root / 'alerts.jsonl'
+    p.write_json(airo_root / 'home/.config/fri-forecaster/alerts.json', {
+        'channels': [{'kind': 'file', 'path': str(alerts_log)}],
+    })
+
+    # Manual retry succeeded for eeai-economic-data-20261207, so its transfer FAILED alert is suppressed.
+    p.write_json(eeai_root / 'runs/eeai-economic-data-20261207.json', {
+        'key': 'eeai-economic-data-20261207', 'job': 'eeai-economic-data', 'status': 'failed',
+        'stage': 'transfer', 'started': earlier, 'finished': earlier,
+    })
+    p.write_json(eeai_root / 'runs/manual-retry.json', {
+        'key': 'manual-retry', 'job': 'eeai-economic-data', 'status': 'succeeded',
+        'retry_of': 'eeai-economic-data-20261207', 'started': recent, 'finished': recent,
+    })
+    alerts_log.write_text('\n'.join(json.dumps(r) for r in [
+        {'at': earlier, 'deployment': 'eeai', 'severity': 'page', 'title': 'transfer FAILED',
+         'message': 'eeai-economic-data-20261207: failed', 'log': str(eeai_root / 'logs/eeai-economic-data-20261207.log')},
+        {'at': recent, 'deployment': 'eeai', 'severity': 'page', 'title': 'missing API key',
+         'message': 'OPENAI_API_KEY missing', 'log': None},
+        {'at': recent, 'deployment': 'airo', 'severity': 'page', 'title': 'backup FAILED',
+         'message': 'airo only', 'log': None},
+    ]) + '\n', encoding='utf-8')
+
+    eeai_rt = p.Runtime({
+        'dashboard': 'eeai', 'root': str(eeai_root), 'path': '/usr/bin',
+        'socket': str(tmp_path / 'e.sock'), 'panel_runtime_config': str(airo_cfg),
+    }, read_only=True)
+    eeai_rt.status()
+    out = json.loads(capsys.readouterr().out)
+    assert [(item['deployment'], item['title']) for item in out['recent_alerts']] == [('eeai', 'missing API key')]
+
+
+def test_status_reports_missing_rule_b_keys_for_rsi_and_leaves_airo_untouched(runtime, tmp_path, capsys):
+    # Put a realistic published ECI snapshot in the primary (AIRO) state/data dir,
+    # and only 3 of the 4 Rule B lab keys in the installation's env file.
+    panel_dir = runtime.state / 'data'
+    panel_dir.mkdir(parents=True)
+    (panel_dir / 'epoch_capabilities_index_2026-12-07.csv').write_text(
+        'Model,Display name,eci,eci_ci_low,eci_ci_high,date,Organization,Country (of organization),Model accessibility,Accessibility group,model_versions\n'
+        'Claude Fable 5.2,Claude Fable 5.2,172.87,169,176,2026-11-09,Anthropic,United States of America,API access,Closed weights,\n'
+        'Gemini 4 Neon,Gemini 4 Neon,171.58,168,175,2026-11-18,Google DeepMind,United States of America,API access,Closed weights,\n'
+        'GPT-6.2 Astra,GPT-6.2 Astra,171.38,168,175,2026-11-17,OpenAI,United States of America,API access,Closed weights,\n'
+        'Muse Wonder,Muse Wonder,161.66,159,164,2026-10-12,Meta AI,United States of America,API access,Closed weights,\n',
+        encoding='utf-8',
+    )
+    env_file = runtime.home / '.config' / 'fri-forecaster' / 'env'
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text('ANTHROPIC_API_KEY=sk-ant-secret\nOPENAI_API_KEY=sk-oai-secret\nGEMINI_API_KEY=sk-gem-secret\n')
+
+    # AIRO status must NOT report Rule B key checks (AIRO untouched).
+    assert runtime.ensemble_key_status() is None
+
+    # RSI status (read-only, via panel_runtime_config) reports the missing Meta key and never leaks secret values.
+    airo_cfg = tmp_path / 'airo.json'
+    p.write_json(airo_cfg, runtime.config)
+    rsi = p.Runtime({'root': str(tmp_path / 'rsi'), 'path': '/usr/bin:/bin', 'socket': str(tmp_path / 'rsi.sock'),
+                     'dashboard': 'rsi', 'panel_runtime_config': str(airo_cfg)}, read_only=True)
+    ek = rsi.ensemble_key_status()
+    assert ek == {
+        'ok': False,
+        'rule': 'one_per_lab',
+        'snapshot': '2026-12-07',
+        'missing': [{'model': 'Muse Wonder', 'lab': 'Meta', 'eci': 161.66,
+                     'env_vars': ['META_API_KEY']}],
+    }
+    assert 'secret' not in json.dumps(ek)
+    assert 'OPENROUTER' not in json.dumps(ek)
+
+    # OPENROUTER_API_KEY must NOT satisfy direct-only key check; adding META_API_KEY clears it.
+    env_file.write_text(env_file.read_text() + 'OPENROUTER_API_KEY=sk-or-secret\n')
+    assert rsi.ensemble_key_status()['ok'] is False
+    env_file.write_text(env_file.read_text() + 'META_API_KEY=sk-meta-secret\n')
+    assert rsi.ensemble_key_status()['ok'] is True
