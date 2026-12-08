@@ -124,6 +124,13 @@ details p {
 .history-chart .chart-axis {
   fill: #000;
 }
+/* Hover/active feedback uses the dashed date guide and focus ring, like AIRO. */
+.history-chart .cluster-target:is(:hover, [aria-describedby]) {
+  fill: transparent;
+}
+.history-chart .cluster-target:focus-visible {
+  stroke: var(--focus);
+}
 .methodology-change-target {
   cursor: pointer;
   outline: none;
