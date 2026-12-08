@@ -25,7 +25,7 @@ import math
 from .. import config
 from . import spec as M
 
-SPLITS = (None, "scenario", "block")
+SPLITS = (None, "scenario", "block", "phase")
 # Output tokens a quantile set costs in a submit_cells call: five named
 # numbers, the year and scenario keys, the JSON around them. Measured on the
 # first run (Sonnet 5.5, 2026-12-03, 6,572 sets in 39 calls): 57 on average, 47
@@ -55,6 +55,9 @@ def calls(spec, split=None):
     scen = M.scenario_ids(spec)
     if split is None:
         return [{"id": "all", "baseline": True, "probabilities": True, "scenarios": scen, "blocks": blocks}]
+    if split == "phase":
+        from . import phase_split
+        return phase_split.plan_batches(spec)
     out = [{"id": "base", "baseline": True, "probabilities": True, "scenarios": [], "blocks": []}]
     for s in scen:
         if split == "scenario":

@@ -124,8 +124,18 @@ def _model_parser(sub):
     r.add_argument("--models", help="panel members by key or label, comma-separated")
     r.add_argument("--model", metavar="PROVIDER/ID",
                    help="a test: one model outside the panel (e.g. anthropic/claude-sonnet-5-5); never published")
-    r.add_argument("--resume", metavar="RUN_ID", help="add the models an earlier run file lacks")
-    r.add_argument("--split", choices=splits, help="a few calls per model instead of one")
+    r.add_argument("--resume", metavar="RUN_ID", help="add the models an earlier run file lacks (or resume phase-split checkpoints)")
+    r.add_argument("--run-id", help="explicit run id (useful with --split phase and --checkpoint-dir)")
+    r.add_argument("--split", choices=splits, help="a few calls per model instead of one ('phase' for Phase 1/Phase 2)")
+    r.add_argument("--checkpoint-dir", help="directory for per-batch phase-split checkpoints")
+    r.add_argument("--batches", help="comma-separated Phase 2 batch ids to run (e.g. output.01,mix.01 for smoke tests)")
+    r.add_argument("--batch-workers", type=int, default=4, help="parallel Phase 2 batch workers within each stage")
+    r.add_argument("--backend", choices=("local", "forecastd"), default="local",
+                   help="execution backend: local baseline.run or remote forecast-prod fri-forecastd")
+    r.add_argument("--baselines", help="explicit path to 2025 baselines.csv")
+    r.add_argument("--placeholder-baselines", action="store_true",
+                   help="allow synthetic 2025 placeholder baselines for non-publishable test runs")
+    r.add_argument("--force", action="store_true", help="re-run completed phase-split checkpoints")
     r.add_argument("--workers", type=int, default=4)
     r.add_argument("--retries", type=int, default=1, help="extra calls, for the missing components only")
     r.add_argument("--out", help="directory for the run file (default eeai/results/model/runs)")
@@ -154,6 +164,33 @@ def cmd_model(args):
         if not I.load_baselines():
             print("##### data/model/baselines.csv is missing: the prompt below offers the PLACEHOLDER economy #####")
         total = {"input_tokens": 0, "output_tokens": 0}
+        if args.split == "phase":
+            from .model import phase_split
+            p1_prompt, p1_keys = phase_split.build_phase1_prompt(spec, record, today)
+            p1_in = len(p1_prompt) // 4
+            total["input_tokens"] += p1_in
+            total["output_tokens"] += 6000
+            print(f"##### phase1 (stage 0): 0 quantile sets, {len(p1_keys)} cell, "
+                  f"{len(p1_prompt):,} chars, ~{p1_in:,} prompt tokens, ~6,000 output tokens #####")
+            if args.show:
+                print(p1_prompt)
+            for batch in phase_split.plan_batches(spec):
+                prompt, keys = phase_split.build_batch_prompt(
+                    spec, batch, record, today, phase1_spec="(Phase 1 shared spec placeholder)"
+                )
+                n_s = phase_split.batch_n_sets(spec, batch)
+                in_t = len(prompt) // 4
+                out_t = n_s * (I.TOKENS_PER_SET + I.REASONING_PER_SET) + len(batch["rationales"]) * 120
+                total["input_tokens"] += in_t
+                total["output_tokens"] += out_t
+                print(f"##### batch {batch['id']} (stage {batch['stage']}): {n_s} quantile sets, {len(keys)} cells, "
+                      f"{len(prompt):,} chars, ~{in_t:,} prompt tokens, ~{out_t:,} output tokens #####")
+                if args.show:
+                    print(prompt)
+            print(f"##### per model (phase-split): ~{total['input_tokens']:,} prompt tokens, "
+                  f"~{total['output_tokens']:,} output tokens; turn limit {phase_split.PHASE_MAX_TURNS}, "
+                  f"timeout {phase_split.PHASE_TIMEOUT // 3600} h per session #####")
+            return 0
         for call in I.calls(spec, args.split):
             prompt, keys = I.build_prompt(spec, call, record, today)
             est = I.estimate(spec, call, prompt)

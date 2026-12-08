@@ -164,6 +164,9 @@ def answer(spec, record, model, keys, today):
     every = M.by_id(spec)
     cells = {}
     for k in keys:
+        if k == "model_spec":
+            cells[k] = {"question_id": k, "spec": f"{NOTE} Synthetic Phase 1 shared model specification for {model}."}
+            continue
         if k.startswith("why."):
             cells[k] = {"question_id": k, "rationale": NOTE}
             continue

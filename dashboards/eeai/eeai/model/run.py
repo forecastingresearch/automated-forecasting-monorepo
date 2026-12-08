@@ -51,8 +51,16 @@ def _blocked(env):
 
 
 def ask(member, spec, record, today, run_id, *, split=None, panel=None, retries=1, harness_run=None, env=None,
-        synthetic=False):
+        synthetic=False, checkpoint_dir=None, batch_workers=4, only_batches=None, call_runner=None, force=False):
     """Every call for one model. -> rows, one per component, the first carrying `call`."""
+    if split == "phase":
+        from . import phase_split
+        return phase_split.ask_phase_split(
+            member, spec, record, today, run_id, panel=panel, retries=retries,
+            harness_run=harness_run, call_runner=call_runner, env=env, synthetic=synthetic,
+            checkpoint_dir=checkpoint_dir, batch_workers=batch_workers, only_batches=only_batches,
+            force=force,
+        )
     from fri_forecaster import baseline
     from fri_forecaster.tool_cli import SEARCH_ENV, search_name
     search = (env or {}).get(SEARCH_ENV) or search_name()
@@ -133,10 +141,11 @@ def ask(member, spec, record, today, run_id, *, split=None, panel=None, retries=
     return rows
 
 
-def record_for(synthetic, spec):
-    """The 2025 record: data/model/baselines.csv, or, for synthetic rows only, the placeholder economy."""
-    record = I.load_baselines()
-    if not record and synthetic:
+def record_for(synthetic, spec, *, baselines_path=None, allow_placeholder=False):
+    """The 2025 record: data/model/baselines.csv (or explicit `baselines_path`), or,
+    for synthetic/test runs when allowed, the placeholder economy."""
+    record = I.load_baselines(baselines_path)
+    if not record and (synthetic or allow_placeholder):
         from . import synthetic as syn
         record = syn.placeholder_record(spec)
     return record
@@ -164,10 +173,12 @@ def off_panel(model):
 def main(args):
     spec = M.load()
     today = date.fromisoformat(args.today) if args.today else datetime.now(timezone.utc).date()
-    record = record_for(args.synthetic, spec)
+    baselines_path = getattr(args, "baselines", None)
+    allow_placeholder = bool(getattr(args, "placeholder_baselines", False))
+    record = record_for(args.synthetic, spec, baselines_path=baselines_path, allow_placeholder=allow_placeholder)
     if not record:
-        sys.exit(f"{config.MODEL_BASELINES} is missing: the prompt would offer no 2025 data. "
-                 "Build it first (python3 -m eeai model baselines).")
+        sys.exit(f"{baselines_path or config.MODEL_BASELINES} is missing: the prompt would offer no 2025 data. "
+                 "Build it first (python3 -m eeai model baselines) or pass --baselines / --placeholder-baselines for a test.")
     if getattr(args, "model", None):
         if args.smoke or args.models:
             sys.exit("--model runs one model outside the panel: leave out --smoke and --models")
@@ -176,36 +187,57 @@ def main(args):
         members, provenance = select_members(args)
     from fri_forecaster.tool_cli import SEARCH_ENV, SEARCH_KEYS, search_name
     search = search_name()
+    backend = getattr(args, "backend", "local") or "local"
+    only_batches_raw = getattr(args, "batches", None)
+    only_batches = [b.strip() for b in only_batches_raw.split(",") if b.strip()] if only_batches_raw else None
+    checkpoint_dir = getattr(args, "checkpoint_dir", None)
+    batch_workers = int(getattr(args, "batch_workers", 4) or 4)
+    force = bool(getattr(args, "force", False))
     harness_run = None
+    call_runner = None
     if args.synthetic:
         if not args.out:
             sys.exit("--synthetic rows are made up: give them a directory with --out (never results/)")
         from . import synthetic
         harness_run = synthetic.harness_run(spec, record, today)
+    elif backend == "forecastd":
+        if args.split != "phase":
+            sys.exit("--backend forecastd is supported with --split phase")
+        from . import phase_split
+        call_runner = phase_split.make_forecastd_runner(
+            explicit_model=bool(getattr(args, "model", None)),
+            trace_dir=os.path.join(checkpoint_dir, "traces") if checkpoint_dir else None,
+        )
     runs = args.out or config.MODEL_RUNS
     os.makedirs(runs, exist_ok=True)
-    run_id = f"{today.isoformat()}T0000Z" if args.synthetic else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%MZ")
+    explicit_run_id = getattr(args, "run_id", None)
+    run_id = explicit_run_id or (f"{today.isoformat()}T0000Z" if args.synthetic else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%MZ"))
     path = os.path.join(runs, f"{run_id}.jsonl")
     if args.resume:
         run_id, path = args.resume, os.path.join(runs, f"{args.resume}.jsonl")
-        if not os.path.exists(path):
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                have = [json.loads(line) for line in f if line.strip()]
+            if have:
+                today = date.fromisoformat(have[0]["run_date"])
+                # The models still to answer search where the first ones did.
+                search = next(r["call"] for r in have if r.get("call")).get("search", "tavily")
+                done = {r["key"] for r in have}
+                members = [m for m in members if m["key"] not in done]
+                if not members:
+                    sys.exit(f"--resume {args.resume}: every selected model has already answered")
+        elif args.split != "phase":
             sys.exit(f"--resume {args.resume}: no {path}")
-        with open(path, encoding="utf-8") as f:
-            have = [json.loads(line) for line in f if line.strip()]
-        today = date.fromisoformat(have[0]["run_date"])
-        # The models still to answer search where the first ones did.
-        search = next(r["call"] for r in have if r.get("call")).get("search", "tavily")
-        done = {r["key"] for r in have}
-        members = [m for m in members if m["key"] not in done]
-        if not members:
-            sys.exit(f"--resume {args.resume}: every selected model has already answered")
-    if not args.synthetic:
+    if not args.synthetic and backend != "forecastd":
         from fri_forecaster import keys
         key = SEARCH_KEYS.get(search)
         if key and key not in keys.load_keys() and not args.allow_ungrounded:
             sys.exit(f"{key} is not set: the models would answer from memory with no search ({search}). "
                      "Set it (fri_forecaster.keys says where) or pass --allow-ungrounded.")
-    n_calls = len(I.calls(spec, args.split))
+    if args.split == "phase":
+        n_calls = 1 + len(only_batches if only_batches is not None else I.calls(spec, "phase"))
+    else:
+        n_calls = len(I.calls(spec, args.split))
     print(f"{config.MODEL_EXPERIMENT} / {config.CONDITION} [{spec['instrument']}]: {M.n_sets(spec)} quantile sets, "
           f"{n_calls} call(s) per model, {len(members)} model(s): {', '.join(m['label'] for m in members)}"
           f"{' -- SYNTHETIC, no calls' if args.synthetic else ''}", flush=True)
@@ -213,10 +245,12 @@ def main(args):
 
     def one(member):
         rows = ask(member, spec, record, today, run_id, split=args.split, panel=provenance, retries=args.retries,
-                   harness_run=harness_run, env={SEARCH_ENV: search}, synthetic=args.synthetic)
-        with lock, open(path, "a", encoding="utf-8") as f:
-            for r in rows:
-                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+                   harness_run=harness_run, call_runner=call_runner, env={SEARCH_ENV: search}, synthetic=args.synthetic,
+                   checkpoint_dir=checkpoint_dir, batch_workers=batch_workers, only_batches=only_batches, force=force)
+        if only_batches is None:
+            with lock, open(path, "a", encoding="utf-8") as f:
+                for r in rows:
+                    f.write(json.dumps(r, ensure_ascii=False) + "\n")
         return rows
 
     with cf.ThreadPoolExecutor(max_workers=args.workers) as pool:
