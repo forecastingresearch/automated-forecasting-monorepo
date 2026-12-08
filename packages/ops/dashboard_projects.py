@@ -38,5 +38,5 @@ DASHBOARDS = {
                       refresh=('-m', 'eeai', 'refresh')),
     'rsi': Dashboard('dashboards/rsi', 'rsi_dashboard/web',
                      ('-m', 'rsi_dashboard', '--publication', '--results', '{results}', '--site', '{site}'),
-                     ('-m', 'rsi_dashboard.run', '--condition', 'both', '--out', '{results}'), block='SURVEY'),
+                     ('-m', 'rsi_dashboard.run', '--condition', 'sees-last-forecast', '--out', '{results}'), block='SURVEY'),
 }

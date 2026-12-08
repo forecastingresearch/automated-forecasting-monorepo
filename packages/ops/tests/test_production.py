@@ -843,8 +843,11 @@ def test_survey_forecast_switches_site_and_keeps_results(tmp_path, monkeypatch, 
     runtime = p.Runtime({"dashboard": "rsi", "root": str(tmp_path), "path": "/usr/bin", "socket": str(tmp_path / "site.sock")})
     active = release(runtime, "active")
     p.link(active, runtime.current)
+    seen = {}
     def scripted(argv, **kw):
         if "rsi_dashboard.run" in argv:
+            seen["argv"] = argv
+            seen["rsi_results"] = kw["env"].get("RSI_RESULTS")
             (Path(argv[-1]) / "dated-run").mkdir()
         else:
             results = Path(argv[argv.index("--results") + 1])
@@ -852,6 +855,9 @@ def test_survey_forecast_switches_site_and_keeps_results(tmp_path, monkeypatch, 
             (Path(argv[-1]) / "index.html").write_bytes(dashboard("survey", 42, "SURVEY"))
     monkeypatch.setattr(p, "run", scripted)
     assert runtime.execute_job("rsi-example", {"id": "rsi", "kind": "forecast"})
+    assert "--condition" in seen["argv"] and seen["argv"][seen["argv"].index("--condition") + 1] == "sees-last-forecast"
+    assert "fri-blocked" not in seen["argv"] and "both" not in seen["argv"]
+    assert seen["rsi_results"] == str(runtime.state / "results")
     assert (active / "site").resolve() == runtime.root / "sites/job-rsi-example"
     expected = p.data_snapshot(active / "site", ())
     assert json.loads((active / "release.json").read_text())["data_snapshot"]["sha256"] == expected["sha256"]

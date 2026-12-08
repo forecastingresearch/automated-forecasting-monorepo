@@ -29,6 +29,7 @@ export function History({ model }: { model: Model }) {
   const grouped = Array.from(clusters, ([cx, cluster]) => ({ cx, cluster }));
   const ends = [...new Set([0, runs.length - 1])].filter((index) => !index || times[index] !== times[0]);
   const shown = tooltip.active != null ? grouped[tooltip.active] : undefined;
+  const hasPairedRuns = runs.some((run) => run.arms.length > 1);
 
   return (
     <>
@@ -67,7 +68,10 @@ export function History({ model }: { model: Model }) {
             {shown.cluster.map((run) => (
               <Fragment key={run.id}>
                 {shown.cluster.length > 1 && <div className="label">{run.id}</div>}
-                <strong>{(run.method ? "Historical ensemble · " : "Median across ensembles · ") + format(model, value(run.answers), QUESTION)}</strong>
+                <strong>
+                  {(run.method ? "Historical ensemble · " : run.arms.length > 1 ? "Median across ensembles · " : "Ensemble · ") +
+                    format(model, value(run.answers), QUESTION)}
+                </strong>
                 <Comparison model={model} run={run} id={QUESTION} />
                 {run.method && <small>{run.method}</small>}
               </Fragment>
@@ -75,7 +79,13 @@ export function History({ model }: { model: Model }) {
           </>
         )}
       </div>
-      <Legend items={[{ label: "Median across ensembles" }, { label: "Condition ensemble medians" }]} />
+      <Legend
+        items={
+          hasPairedRuns
+            ? [{ label: "Ensemble forecast" }, { label: "Condition ensembles (paired runs)" }]
+            : [{ label: "Ensemble forecast" }]
+        }
+      />
     </>
   );
 }

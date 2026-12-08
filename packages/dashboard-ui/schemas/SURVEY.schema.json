@@ -164,6 +164,75 @@
      },
      "method": {
       "type": "string"
+     },
+     "weekly_summary": {
+      "type": "object",
+      "properties": {
+       "date": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "prior_date": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "model": {
+        "type": "string"
+       },
+       "model_label": {
+        "type": "string"
+       },
+       "headline": {
+        "type": "string"
+       },
+       "overview": {
+        "type": "string"
+       },
+       "developments": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "title": {
+           "type": "string"
+          },
+          "summary": {
+           "type": "string"
+          },
+          "questions": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          }
+         },
+         "required": [
+          "title",
+          "summary"
+         ]
+        }
+       }
+      },
+      "required": [
+       "date",
+       "model",
+       "model_label",
+       "headline",
+       "overview",
+       "developments"
+      ]
      }
     },
     "required": [

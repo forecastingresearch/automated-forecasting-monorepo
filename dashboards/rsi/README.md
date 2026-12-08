@@ -62,18 +62,33 @@ From the repository root, this command starts paid model calls with web research
 PYTHONPATH=dashboards/rsi:packages/forecaster python3 -m rsi_dashboard.run
 ```
 
-The CLI defaults to `--condition full-web`. Choose `--condition fri-blocked` for
-the restricted arm or `--condition both` for a paired run. The production
-RSI job selects **both**. Four panel members across two arms means eight calls.
-Both arms receive the identical dated prompt, panel, reasoning settings and Baseline
-tools. The restricted arm excludes the apex and all subdomains of
-`forecastingresearch.org` from search results and page reads. Domains such as
-`forecastingresearch.substack.com` remain available. This controls source
-access; material quoted on permitted third-party sites can still appear.
+The CLI defaults to `--condition sees-last-forecast`, which is also what the
+production RSI job runs. Four panel members (Rule B: top 4 by ECI, at most one
+per lab, ECI-weighted with H=5) receive the dated survey with full web access
+plus a pinned read-only snapshot of the previous completed ensemble at
+`file:///forecasts/prior-ensemble.json` (served via `read_page` through
+`fri_forecaster.prior_forecast`), together with a revision prompt asking them to
+explain which evidence moved or confirmed their judgments. The previous
+completed run is read from `--prior-results` (defaulting to `$RSI_RESULTS` or
+`--out`); pass `--allow-no-prior` only when bootstrapping a brand-new empty
+results directory.
 
-A paired directory has one frozen plan and a subdirectory per arm. Resume
-using the paired directory. The dashboard combines paired condition ensembles by taking their median for each forecast field. Model forecasts and rationales retain their condition labels; the CSV has a `web_access` column.
-Earlier receipts without recorded access settings are labeled separately.
+Once the ensemble validates, the runner synthesizes `weekly_summary.json` from
+the panel's section rationales and forecast moves using the top-ranked Rule B
+model through `fri_forecaster.harness.run` (direct lab API keys only, no web
+search). The dashboard surfaces this weekly synthesis via an expanding button
+between the headline cards and the history chart. Pass `--no-summary` to skip
+summarization, or run `python3 -m rsi_dashboard.summarize --run RUN_DIRECTORY`
+to generate or regenerate `weekly_summary.json` for an existing completed run.
+
+Historical paired runs (`--condition both`, combining `full-web` and
+`fri-blocked` where `forecastingresearch.org` was excluded) remain fully
+supported when loading and rendering past results; the dashboard combines
+paired condition ensembles by taking their median for each forecast field,
+while single-condition runs display their ensemble directly. Model forecasts
+and rationales retain their condition labels; the CSV has a `web_access`
+column. Earlier receipts without recorded access settings are labeled
+separately.
 
 Each standing panel member receives the dated survey once per arm through
 `fri_forecaster.baseline.run`. New runs require an Epoch snapshot dated today in UTC. The default directory is
