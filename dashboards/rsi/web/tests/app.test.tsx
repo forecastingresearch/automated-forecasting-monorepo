@@ -68,41 +68,102 @@ describe("the synthetic preview", () => {
 describe("with a history of runs", () => {
   it("shows the latest run in the header, cards and table", () => {
     show("SURVEY.history");
-    expect(document.getElementById("updated")!.textContent).toBe("Updated: 2026-11-20");
+    expect(document.getElementById("updated")!.textContent).toBe("Updated: 2026-11-27");
     const first = document.querySelector("button.metric")!;
     expect(first.getAttribute("aria-label")).toMatch(/^2027 · [\d.]+% · Open Q3\.1 · /);
     expect(first.getAttribute("aria-haspopup")).toBe("dialog");
     const row = [...document.querySelectorAll("#questions tbody tr")].find((tr) => tr.firstChild!.textContent === "Q3.2")!;
-    expect(texts("td", row).slice(2)).toEqual(["33.5%", "20%–47%", "+2 pp"]);
+    expect(texts("td", row).slice(2)).toEqual(["38.5%", "30%–47%", "+5 pp"]);
+  });
+
+  it("expands and collapses the weekly summary dropdown and opens linked questions", () => {
+    show("SURVEY.history");
+    const section = document.getElementById("weekly-summary")!;
+    const toggle = section.querySelector<HTMLButtonElement>(".weekly-summary-toggle")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.getElementById("weekly-summary-body")).toBeNull();
+    expect(toggle.textContent).toContain("Weekly summary · 2026-11-20 → 2026-11-27");
+    expect(toggle.textContent).toContain("panel nudged 2030 fast-year odds up");
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const body = document.getElementById("weekly-summary-body")!;
+    expect(body.textContent).toContain("incremental gains in autonomous coding agents");
+    expect(texts(".weekly-summary-item strong", body)).toEqual([
+      "Autonomous AI R&D benchmarks",
+      "Fast-year trajectory through 2030",
+    ]);
+    expect(body.textContent).toContain("Synthesized from panel rationales by Example Alpha.");
+
+    // Clicking a question chip opens that question's dialog.
+    const chip = within(body).getByRole("button", { name: /^Open Q3\.2/ });
+    fireEvent.click(chip);
+    expect(dialog().open).toBe(true);
+    expect(document.getElementById("question-id")!.textContent).toBe("Q3.2 · Fast years");
+    fireEvent.click(screen.getByText("Close"));
+    expect(dialog().open).toBe(false);
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.getElementById("weekly-summary-body")).toBeNull();
+  });
+
+  it("lets visitors switch between weeks when multiple weekly summaries exist", () => {
+    const data = fixture("SURVEY.history");
+    const olderArm = data.runs.find((arm) => arm.date === "2026-11-20" && arm.web_access === "full-web")!;
+    olderArm.weekly_summary = {
+      date: "2026-11-20",
+      prior_date: "2026-11-13",
+      model: "example/alpha",
+      model_label: "Example Alpha",
+      headline: "Prior week summary headline.",
+      overview: "Prior week overview text.",
+      developments: [{ title: "Prior week topic", summary: "Prior week details.", questions: ["Q1.1"] }],
+    };
+    render(<App survey={data} />);
+    const toggle = document.querySelector<HTMLButtonElement>(".weekly-summary-toggle")!;
+    fireEvent.click(toggle);
+    const picker = document.getElementById("weekly-summary-select") as HTMLSelectElement;
+    expect([...picker.options].map((opt) => opt.textContent)).toEqual([
+      "2026-11-20 → 2026-11-27",
+      "2026-11-13 → 2026-11-20",
+    ]);
+    fireEvent.change(picker, { target: { value: olderArm.id } });
+    expect(document.getElementById("weekly-summary-body")!.textContent).toContain("Prior week overview text.");
   });
 
   it("draws one point per run and one hover target per date", () => {
     show("SURVEY.history");
     const chart = document.querySelector(".history-chart")!;
     expect(chart.getAttribute("viewBox")).toBe("0 0 760 230");
-    expect(chart.querySelector("polyline")!.getAttribute("points")!.split(" ")).toHaveLength(4);
-    expect(texts(".chart-axis", chart)).toEqual(["2026-10-29", "2026-11-20"]);
+    expect(chart.querySelector("polyline")!.getAttribute("points")!.split(" ")).toHaveLength(5);
+    expect(texts(".chart-axis", chart)).toEqual(["2026-10-29", "2026-11-27"]);
     expect([...chart.querySelectorAll(".cluster-target")].map((rect) => rect.getAttribute("aria-label"))).toEqual([
       "2026-10-29 · Compare forecasts",
       "2026-11-06 · Compare forecasts",
       "2026-11-13 · Compare forecasts",
       "2026-11-20 · Compare forecasts",
+      "2026-11-27 · Compare forecasts",
     ]);
-    // Per run: a grey dot for each arm, a dark one for the median across them.
-    expect(chart.querySelectorAll("circle")).toHaveLength(1 + 1 + 1 + 1 + 2 + 1 + 2 + 1);
-    expect(texts(".chart-legend span")).toEqual(["Median across ensembles", "Condition ensemble medians"]);
+    // Per run: a grey dot for each arm, a dark one for the ensemble.
+    expect(chart.querySelectorAll("circle")).toHaveLength(1 + 1 + 1 + 1 + 2 + 1 + 2 + 1 + 1 + 1);
+    expect(texts(".chart-legend span")).toEqual(["Ensemble forecast", "Condition ensembles (paired runs)"]);
   });
 
-  it("compares the models of a run in the chart's tooltip", () => {
+  it("compares the models of both historical paired runs and sees-last-forecast runs in the chart's tooltip", () => {
     show("SURVEY.history");
     const tooltip = document.getElementById("forecast-tooltip")!;
     const targets = document.querySelectorAll(".cluster-target");
     expect(tooltip.hidden).toBe(true);
-    fireEvent.pointerEnter(targets[3]!);
+    fireEvent.pointerEnter(targets[4]!);
     expect(tooltip.hidden).toBe(false);
+    expect(texts(".label, strong", tooltip)).toEqual(["2026-11-27", "Ensemble · 38.5%"]);
+    expect(texts("thead th", tooltip)).toEqual(["Model", "Sees last forecast"]);
+    expect(texts("tbody th", tooltip)).toEqual(["Example Alpha", "example/beta", "Ensemble"]);
+    // Historical paired run still renders both Full web access and FRI domain excluded columns.
+    fireEvent.pointerEnter(targets[3]!);
     expect(texts(".label, strong", tooltip)).toEqual(["2026-11-20", "Median across ensembles · 33.5%"]);
     expect(texts("thead th", tooltip)).toEqual(["Model", "Full web access", "FRI domain excluded"]);
-    expect(texts("tbody th", tooltip)).toEqual(["Example Alpha", "example/beta", "Ensemble"]);
     fireEvent.pointerEnter(targets[0]!);
     expect(texts("strong, small", tooltip)).toEqual(["Historical ensemble · 20%", "AIRO five-prompt average per model, then median across models"]);
     fireEvent.pointerEnter(targets[1]!);
@@ -118,7 +179,7 @@ describe("with a history of runs", () => {
     expect(dialog().open).toBe(true);
     expect(document.getElementById("question-id")!.textContent).toBe("Q3.2 · Fast years");
     expect(views()).toEqual(["Forecasts", "Definition", "Rationales"]);
-    expect(texts(".question-median .label, .question-median strong", content())).toEqual(["Median across ensembles", "33.5%"]);
+    expect(texts(".question-median .label, .question-median strong", content())).toEqual(["Ensemble forecast", "38.5%"]);
     expect(texts("details summary", content())).toEqual(["2026-10-29 · Historical forecasts"]);
 
     fireEvent.click(screen.getByText("Definition"));
@@ -126,7 +187,7 @@ describe("with a history of runs", () => {
 
     fireEvent.click(screen.getByText("Rationales"));
     expect(texts(".model-choices button", content())).toEqual(["Example Alpha", "example/beta"]);
-    expect(texts(".rationale-columns h3", content())).toEqual(["Full web access", "FRI domain excluded"]);
+    expect(texts(".rationale-columns h3", content())).toEqual(["Sees last forecast"]);
     const before = texts(".survey-text", content());
     fireEvent.click(within(content()).getByText("example/beta"));
     expect(texts(".survey-text", content())).not.toEqual(before);
@@ -194,7 +255,7 @@ describe("with a history of runs", () => {
     expect(names).toEqual(["rsi-forecasts.csv"]);
     const lines = (await blobs[0]!.text()).split("\r\n");
     expect(lines[0]).toBe('"run","date","web_access","model","question","probability","p10","p50","p90","section_rationale","method","question_rationales_by_prompt"');
-    expect(lines.filter((line) => line.includes('"median-across-ensembles"')).length).toBe(18 + 19 + 19);
+    expect(lines.filter((line) => line.includes('"median-across-ensembles"')).length).toBe(18 + 19 + 19 + 19);
     cleanup();
     show("SURVEY.synthetic");
     fireEvent.click(document.getElementById("download")!);
@@ -203,13 +264,17 @@ describe("with a history of runs", () => {
 });
 
 describe("data published by an earlier frontend", () => {
-  it("still renders without `conditions` or `web_access`", () => {
+  it("still renders without `conditions`, `web_access`, or `weekly_summary`", () => {
     const old = fixture("SURVEY.history");
     delete old.conditions;
-    for (const run of old.runs) delete run.web_access;
+    for (const run of old.runs) {
+      delete run.web_access;
+      delete run.weekly_summary;
+    }
     render(<App survey={old} />);
+    expect(document.getElementById("weekly-summary")).toBeNull();
     fireEvent.click(document.querySelectorAll("button.metric")[1]!);
-    expect(texts("thead th", content().querySelector("table")!)).toEqual(["Model", "Earlier run (access unrecorded)", "Earlier run (access unrecorded)"]);
+    expect(texts("thead th", content().querySelector("table")!)).toEqual(["Model", "Earlier run (access unrecorded)"]);
   });
 
   it("is read through loadBlob, which reports a drifted field and still hands the page its data", async () => {

@@ -1,11 +1,11 @@
 import { ModelTable } from "@fri/dashboard-ui";
-import { access, type Model, modelsOf, type Run, withInterval } from "./model.ts";
+import { accessLabel, type Model, modelsOf, type Run, withInterval } from "./model.ts";
 
 /** One question in one run: each model under each web-access condition, then the ensemble. */
 export function Comparison({ model, run, id }: { model: Model; run: Run; id: string }) {
   return (
     <ModelTable
-      columns={run.arms.map((arm) => model.labels[access(arm)])}
+      columns={run.arms.map((arm) => accessLabel(model, arm))}
       rows={[
         ...modelsOf(run).map((member) => ({
           label: member.label,

@@ -37,13 +37,13 @@ def test_baseline_run_recovers_only_missing_member(tmp_path, monkeypatch):
         return {"answer": answer, "evidence": [], "usage": {}}
 
     monkeypatch.setattr(harness, "run", scripted)
-    monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run"])
+    monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--condition", "full-web", "--no-summary"])
     with pytest.raises(ValueError, match="second: invalid submission"):
         run.main()
     out, = (tmp_path / "results").iterdir()
     assert (out / "first.json").exists()
     assert not (out / "ensemble.json").exists()
-    monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--resume", str(out)])
+    monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--resume", str(out), "--no-summary"])
     run.main()
     assert sorted(calls) == ["fake/first", "fake/second", "fake/second"]
     ensemble = json.loads((out / "ensemble.json").read_text())
@@ -88,8 +88,13 @@ def test_paired_conditions_freeze_one_panel_and_never_pool_answers(tmp_path, mon
     assert [r["answers"]["Q3.2"]["probability"] for r in runs] == [40, 20]
     assert [r["web_access"] for r in runs] == ["full-web", "fri-blocked"]
     assert calls[0][0] == calls[1][0]
-    assert [env for _, env in calls] == [{"FORECASTER_SEARCH": "exa", BLOCK_ENV: "", BLOCK_DOMAINS_ENV: ""},
-                                         {"FORECASTER_SEARCH": "exa", BLOCK_ENV: "", BLOCK_DOMAINS_ENV: "forecastingresearch.org"}]
+    from fri_forecaster import prior_forecast
+    assert [env for _, env in calls] == [
+        {"FORECASTER_SEARCH": "exa", BLOCK_ENV: "", BLOCK_DOMAINS_ENV: "",
+         prior_forecast.PATH_ENV: "", prior_forecast.HASH_ENV: ""},
+        {"FORECASTER_SEARCH": "exa", BLOCK_ENV: "", BLOCK_DOMAINS_ENV: "forecastingresearch.org",
+         prior_forecast.PATH_ENV: "", prior_forecast.HASH_ENV: ""},
+    ]
     monkeypatch.setattr(sys, "argv", ["run", "--resume", str(pair)])
     run.main()
     assert len(calls) == 2
@@ -203,7 +208,7 @@ def test_rsi_uses_rule_b_eci_weighted_mean_by_default(tmp_path, monkeypatch):
         return {"answer": ans, "evidence": [], "usage": {}}
 
     monkeypatch.setattr(harness, "run", scripted)
-    monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run"])
+    monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--condition", "full-web", "--no-summary"])
     run.main()
 
     assert seen_panel_kwargs["require_keys"] is True
@@ -222,3 +227,350 @@ def test_rsi_uses_rule_b_eci_weighted_mean_by_default(tmp_path, monkeypatch):
     (out / "ensemble.json").write_text(json.dumps(ensemble))
     with pytest.raises(ValueError, match="ensemble disagrees"):
         load_run(out, source, parse(source))
+
+
+def _fake_summary_answer():
+    return {
+        "headline": "Models nudged 2030 fast-year probability up after new agent coding releases.",
+        "overview": "Panelists cited incremental gains in autonomous R&D tasks while keeping near-term 2027 estimates modest.",
+        "developments": [
+            {
+                "title": "Coding agent milestones",
+                "summary": "New open-ended agent evaluations led two models to raise Q1.1 and Q3.2.",
+                "questions": ["Q1.1", "Q3.2", "Q9.9"],
+            },
+            {
+                "title": "Internal lead unchanged",
+                "summary": "Models saw no evidence of widening internal lab leads and kept Q4.1 anchored.",
+                "questions": ["Q4.1"],
+            },
+        ],
+    }
+
+
+def test_sees_last_forecast_fails_closed_without_prior_unless_allowed(tmp_path, monkeypatch):
+    members = [{"key": "one", "model": "anthropic/m1", "label": "M1"}]
+    day = datetime.now(timezone.utc).date().isoformat()
+    monkeypatch.setattr(run.panel, "panel", lambda **kwargs: (members, {"snapshot": day}))
+    monkeypatch.setattr(run.keys, "load_keys", lambda: ["EXA_API_KEY"])
+    monkeypatch.delenv("RSI_RESULTS", raising=False)
+    monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--out", str(tmp_path)])
+    with pytest.raises(ValueError, match="sees-last-forecast requires a prior completed run"):
+        run.main()
+    assert list(tmp_path.iterdir()) == []
+
+    # Explicit bootstrap succeeds with --allow-no-prior (no prior sentence injected).
+    seen = []
+
+    def scripted(**kw):
+        seen.append(kw)
+        if kw["research_tools"] == ():
+            return {"answer": _fake_summary_answer(), "usage": {"cost_usd": 0.01}, "evidence": []}
+        return {"answer": synthetic(parse(run.SOURCE.read_text())), "usage": {}, "evidence": []}
+
+    monkeypatch.setattr(harness, "run", scripted)
+    monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--out", str(tmp_path), "--allow-no-prior"])
+    run.main()
+    out, = tmp_path.iterdir()
+    plan = json.loads((out / "plan.json").read_text())
+    assert plan["web_access"] == "sees-last-forecast"
+    assert "prior_snapshot" not in plan
+    assert "file:///forecasts/prior-ensemble.json" not in seen[0]["prompt"]
+    assert (out / "weekly_summary.json").is_file()
+
+
+def test_sees_last_forecast_freezes_prior_and_generates_weekly_summary(tmp_path, monkeypatch):
+    from fri_forecaster import prior_forecast
+    from fri_forecaster.tools import BLOCK_DOMAINS_ENV, BLOCK_ENV
+    from rsi_dashboard import prior, summarize
+    from rsi_dashboard.results import load_run, load_runs
+
+    source = run.SOURCE.read_text()
+    sections = parse(source)
+    day = datetime.now(timezone.utc).date().isoformat()
+    members = [
+        {"key": "m1", "model": "anthropic/m1", "label": "M1", "eci": 170.0, "weight": 0.666667},
+        {"key": "m2", "model": "openai/m2", "label": "M2", "eci": 165.0, "weight": 0.333333},
+    ]
+    provenance = {
+        "set": "eci_top4_1perlab",
+        "rule": "one_per_lab",
+        "k": 2,
+        "snapshot": day,
+        "weighting": {"method": "eci_gap_exp", "half_life": 5.0},
+        "members": [{"label": m["label"], "model": m["model"], "eci": m["eci"], "weight": m["weight"]} for m in members],
+    }
+    monkeypatch.setattr(run.panel, "panel", lambda **kwargs: (members, provenance))
+    monkeypatch.setattr(run.keys, "load_keys", lambda: ["EXA_API_KEY"])
+
+    # 1) Seed a historical paired run in state_results (simulating existing production data).
+    state_results = tmp_path / "state-results"
+    state_results.mkdir()
+
+    def paired_scripted(**kw):
+        ans = synthetic(sections)
+        ans["answers"]["Q3.2"]["probability"] = 20 if kw["env"][BLOCK_DOMAINS_ENV] else 40
+        return {"answer": ans, "usage": {}, "evidence": []}
+
+    monkeypatch.setattr(harness, "run", paired_scripted)
+    monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--out", str(state_results), "--condition", "both"])
+    run.main()
+
+    # 2) Run the new default sees-last-forecast job writing to an empty attempts dir,
+    #    with RSI_RESULTS pointing at state_results (exact production.py pattern).
+    attempts_dir = tmp_path / "attempts-job"
+    attempts_dir.mkdir()
+    monkeypatch.setenv("RSI_RESULTS", str(state_results))
+
+    forecast_calls = []
+    summary_calls = []
+
+    def sees_last_scripted(**kw):
+        if kw["research_tools"] == ():
+            summary_calls.append(kw)
+            return {"answer": _fake_summary_answer(), "usage": {"cost_usd": 0.02}, "evidence": []}
+        forecast_calls.append(kw)
+        # Verify prior_forecast.read_snapshot works with the pinned env passed to harness.run.
+        monkeypatch.setenv(prior_forecast.PATH_ENV, kw["env"][prior_forecast.PATH_ENV])
+        monkeypatch.setenv(prior_forecast.HASH_ENV, kw["env"][prior_forecast.HASH_ENV])
+        snap_res = prior_forecast.read_snapshot(prior_forecast.URL)
+        assert "error" not in snap_res
+        snap_data = json.loads(snap_res["text"])
+        q32 = next(q for q in snap_data["questions"] if q["id"] == "Q3.2")
+        assert q32["forecast"] == {"probability": 30.0}  # median of 40 (full-web) and 20 (fri-blocked)
+        assert snap_data["source_conditions"] == ["full-web", "fri-blocked"]
+        ans = synthetic(sections)
+        ans["answers"]["Q3.2"]["probability"] = 45 if kw["model"] == "anthropic/m1" else 39
+        ans["rationales"]["3"] = f"Updated Q3.2 upward from 30% on new coding agent news ({kw['model']})."
+        return {"answer": ans, "usage": {}, "evidence": []}
+
+    monkeypatch.setattr(harness, "run", sees_last_scripted)
+    monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--out", str(attempts_dir)])
+    run.main()
+
+    new_run, = attempts_dir.iterdir()
+    assert len(forecast_calls) == 2
+    assert len(summary_calls) == 1
+    for fc in forecast_calls:
+        assert prior.PRIOR_SENTENCE in fc["prompt"]
+        assert prior.REVISION_SENTENCE in fc["prompt"]
+        assert fc["env"][BLOCK_ENV] == "" and fc["env"][BLOCK_DOMAINS_ENV] == ""
+        assert fc["env"][prior_forecast.PATH_ENV] == str((new_run / prior.PRIOR_FILE).resolve())
+
+    # Verify the summary call uses top Rule B model, no research tools, and grounded prompt.
+    sc = summary_calls[0]
+    assert sc["model"] == "anthropic/m1"
+    assert sc["research_tools"] == ()
+    assert sc["cells_tool"] is False
+    assert sc["system"] == summarize.SUMMARY_SYSTEM
+    assert "30% -> 43%" in sc["prompt"]  # weighted mean: (45*2 + 39*1)/3 = 43
+    assert "Updated Q3.2 upward from 30%" in sc["prompt"]
+
+    # Move completed run into state_results (as production.py does) and validate all runs load.
+    dest = state_results / new_run.name
+    new_run.rename(dest)
+    loaded = load_run(dest, source, sections)
+    assert loaded["web_access"] == "sees-last-forecast"
+    assert loaded["answers"]["Q3.2"]["probability"] == 43.0
+    assert loaded["weekly_summary"]["headline"] == _fake_summary_answer()["headline"]
+    assert loaded["weekly_summary"]["model"] == "anthropic/m1"
+    assert loaded["weekly_summary"]["model_label"] == "M1"
+    assert loaded["weekly_summary"]["prior_date"] == day
+    # Unknown question ID Q9.9 filtered out of summary chips cleanly.
+    assert loaded["weekly_summary"]["developments"][0]["questions"] == ["Q1.1", "Q3.2"]
+
+    all_runs = load_runs(state_results, source, sections, publication=True)
+    assert [r["web_access"] for r in all_runs] == ["full-web", "fri-blocked", "sees-last-forecast"]
+
+    # Tampering with prior-ensemble.json fails closed in load_run.
+    (dest / prior.PRIOR_FILE).write_text("{}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="hash mismatch"):
+        load_run(dest, source, sections)
+
+
+def test_summary_rejects_openrouter_and_degrades_gracefully_in_scheduled_run(tmp_path, monkeypatch):
+    from rsi_dashboard import summarize
+
+    source = run.SOURCE.read_text()
+    sections = parse(source)
+    day = datetime.now(timezone.utc).date().isoformat()
+    members = [{"key": "m1", "model": "anthropic/m1", "label": "M1"}]
+    monkeypatch.setattr(run.panel, "panel", lambda **kwargs: (members, {"snapshot": day}))
+    monkeypatch.setattr(run.keys, "load_keys", lambda: ["EXA_API_KEY"])
+    monkeypatch.setenv("DASHBOARD_SCHEDULED_FORECAST", "1")
+    monkeypatch.delenv("RSI_RESULTS", raising=False)
+
+    alerts = []
+    monkeypatch.setattr(run.alert, "send", lambda *a, **kw: alerts.append((a, kw)) or 1)
+
+    def fail_only_summary(**kw):
+        if kw["research_tools"] == ():
+            raise RuntimeError("transient summary outage")
+        return {"answer": synthetic(sections), "usage": {}, "evidence": []}
+
+    monkeypatch.setattr(harness, "run", fail_only_summary)
+    monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--out", str(tmp_path), "--allow-no-prior"])
+    run.main()
+
+    out, = tmp_path.iterdir()
+    assert (out / "ensemble.json").is_file()
+    assert not (out / summarize.SUMMARY_FILE).exists()
+    assert len(alerts) == 1
+    assert alerts[0][0][:2] == ("rsi", "weekly summary failed")
+    assert alerts[0][1]["severity"] == "notice"
+
+    # OpenRouter and non-direct-lab overrides are rejected hard.
+    with pytest.raises(ValueError, match="OpenRouter"):
+        summarize.summarize_run(out, model_override="openrouter/anthropic/claude")
+    with pytest.raises(ValueError, match="direct lab API"):
+        summarize.summarize_run(out, model_override="deepinfra/meta-llama/Llama-3.3-70B")
+    with pytest.raises(ValueError, match="direct lab API"):
+        summarize.summarize_run(out, model_override="claude-opus-5-5")
+
+    # Standalone summarize backfills weekly_summary.json cleanly.
+    rec = summarize.summarize_run(
+        out,
+        harness_run=lambda **kw: {"answer": _fake_summary_answer(), "usage": {}, "evidence": []},
+    )
+    assert rec["headline"] == _fake_summary_answer()["headline"]
+    assert (out / summarize.SUMMARY_FILE).is_file()
+
+
+def test_summarize_run_verifies_prior_snapshot_and_load_run_checks_prompt_prior_agreement(tmp_path):
+    import hashlib
+    from rsi_dashboard import prior, summarize
+    from rsi_dashboard.results import load_run
+
+    source = run.SOURCE.read_text()
+    sections = parse(source)
+    response = synthetic(sections)
+
+    prior_bytes = b'{"schema":"rsi-prior-ensemble-v1","forecast_date":"2026-11-20","questions":[]}\n'
+    prior_sha = hashlib.sha256(prior_bytes).hexdigest()
+    (tmp_path / prior.PRIOR_FILE).write_bytes(prior_bytes)
+    prior_meta = {"file": prior.PRIOR_FILE, "sha256": prior_sha, "forecast_date": "2026-11-20",
+                  "source_run": "prev", "source_conditions": ["full-web"], "questions": 0}
+
+    prompt = prior.build_prompt("2026-11-27", source, has_prior=True)
+    digest = hashlib.sha256(prompt.encode()).hexdigest()
+    plan = {
+        "condition": "baseline",
+        "web_access": "sees-last-forecast",
+        "blocked_domains": [],
+        "prior_snapshot": prior_meta,
+        "date": "2026-11-27",
+        "survey": source,
+        "prompt": prompt,
+        "prompt_sha256": digest,
+        "members": [{"key": "one", "model": "anthropic/m1", "label": "M1"}],
+    }
+    run.save(tmp_path / "plan.json", plan)
+    run.save(tmp_path / "one.json", {
+        "web_access": "sees-last-forecast",
+        "blocked_domains": [],
+        "prior_snapshot_sha256": prior_sha,
+        "model": "anthropic/m1",
+        "prompt_sha256": digest,
+        "response": response,
+    })
+    run.save(tmp_path / "ensemble.json", {
+        "condition": "baseline",
+        "web_access": "sees-last-forecast",
+        "blocked_domains": [],
+        "prior_snapshot": prior_meta,
+        "date": "2026-11-27",
+        "prompt_sha256": digest,
+        "models": ["anthropic/m1"],
+        "answers": response["answers"],
+    })
+
+    # Tampered prior snapshot fails closed inside summarize_run too.
+    (tmp_path / prior.PRIOR_FILE).write_text('{"tampered": true}\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="hash mismatch"):
+        summarize.summarize_run(
+            tmp_path,
+            harness_run=lambda **kw: {"answer": _fake_summary_answer(), "usage": {}, "evidence": []},
+        )
+    (tmp_path / prior.PRIOR_FILE).write_bytes(prior_bytes)
+
+    # Without excluded_questions, load_run still rejects a prompt missing the prior pointer.
+    bad_prompt = prior.build_prompt("2026-11-27", source, has_prior=False)
+    bad_digest = hashlib.sha256(bad_prompt.encode()).hexdigest()
+    plan["prompt"] = bad_prompt
+    plan["prompt_sha256"] = bad_digest
+    run.save(tmp_path / "plan.json", plan)
+    one = json.loads((tmp_path / "one.json").read_text())
+    one["prompt_sha256"] = bad_digest
+    run.save(tmp_path / "one.json", one)
+    ens = json.loads((tmp_path / "ensemble.json").read_text())
+    ens["prompt_sha256"] = bad_digest
+    run.save(tmp_path / "ensemble.json", ens)
+    with pytest.raises(ValueError, match="frozen prompt disagrees with prior forecast snapshot"):
+        load_run(tmp_path, source, sections)
+
+
+def test_load_run_rejects_mismatched_weekly_summary_and_validates_excluded_prior_prompt(tmp_path):
+    import hashlib
+    from rsi_dashboard import prior, summarize
+    from rsi_dashboard.results import load_run
+
+    source = run.SOURCE.read_text()
+    sections = parse(source)
+    excluded = ["Q1.1"]
+    open_sections = run.selected_sections(sections, excluded)
+    response = synthetic(open_sections)
+
+    prior_bytes = b'{"schema":"rsi-prior-ensemble-v1","forecast_date":"2026-11-20","questions":[]}\n'
+    prior_sha = hashlib.sha256(prior_bytes).hexdigest()
+    (tmp_path / prior.PRIOR_FILE).write_bytes(prior_bytes)
+    prior_meta = {"file": prior.PRIOR_FILE, "sha256": prior_sha, "forecast_date": "2026-11-20",
+                  "source_run": "prev", "source_conditions": ["full-web"], "questions": 0}
+
+    prompt = prior.build_prompt("2026-11-27", source, excluded, has_prior=True)
+    digest = hashlib.sha256(prompt.encode()).hexdigest()
+    plan = {
+        "condition": "baseline",
+        "web_access": "sees-last-forecast",
+        "blocked_domains": [],
+        "date": "2026-11-27",
+        "survey": source,
+        "excluded_questions": excluded,
+        "prior_snapshot": prior_meta,
+        "prompt": prompt,
+        "prompt_sha256": digest,
+        "members": [{"key": "one", "model": "anthropic/m1", "label": "M1"}],
+    }
+    run.save(tmp_path / "plan.json", plan)
+    run.save(tmp_path / "one.json", {
+        "web_access": "sees-last-forecast",
+        "blocked_domains": [],
+        "prior_snapshot_sha256": prior_sha,
+        "model": "anthropic/m1",
+        "prompt_sha256": digest,
+        "response": response,
+    })
+    run.save(tmp_path / "ensemble.json", {
+        "condition": "baseline",
+        "web_access": "sees-last-forecast",
+        "blocked_domains": [],
+        "prior_snapshot": prior_meta,
+        "date": "2026-11-27",
+        "prompt_sha256": digest,
+        "models": ["anthropic/m1"],
+        "answers": response["answers"],
+    })
+    loaded = load_run(tmp_path, source, sections)
+    assert "Q1.1" not in loaded["answers"] and "weekly_summary" not in loaded
+
+    # Corrupt/mismatched summary hash fails closed.
+    run.save(tmp_path / summarize.SUMMARY_FILE, {
+        "schema": summarize.SUMMARY_SCHEMA,
+        "date": "2026-11-27",
+        "prior_date": "2026-11-20",
+        "model": "anthropic/m1",
+        "model_label": "M1",
+        "source_prompt_sha256": "wrong",
+        **_fake_summary_answer(),
+    })
+    with pytest.raises(ValueError, match="does not match this run's prompt hash"):
+        load_run(tmp_path, source, sections)

@@ -342,6 +342,8 @@ class Runtime:
                    AIRO_PANEL_LOCK=str(panel_dir.parent / 'panel.lock'))
         if self.name == 'eeai':
             env['EEAI_RESULTS'] = str(self.state / 'economic-data')
+        elif self.name == 'rsi':
+            env['RSI_RESULTS'] = str(self.state / 'results')
         root = self.state / 'economic-data' if self.name == 'eeai' else self.state
         env['DASHBOARD_RESOLUTIONS_DB'] = str(root / 'resolutions.sqlite')
         return env

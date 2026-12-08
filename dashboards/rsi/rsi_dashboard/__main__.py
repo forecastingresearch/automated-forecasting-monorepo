@@ -2,9 +2,10 @@ import argparse
 from pathlib import Path
 
 from dashboard import page, site
-from .conditions import LABELS
+from .conditions import DEFAULT_CONDITION, LABELS
 from .results import load_runs
 from .instrument import SOURCE, parse, synthetic, validate
+from .summarize import synthetic_summary
 
 ROOT = Path(__file__).resolve().parent
 
@@ -38,8 +39,8 @@ def main():
     response = synthetic(sections) if args.synthetic else None
     if response:
         validate(sections, response)
-        runs.append({"id": "synthetic", "web_access": "full-web", "date": None, "answers": response["answers"], "models": [
-            {"id": "example", "label": "Example model", **response}]})
+        runs.append({"id": "synthetic", "web_access": DEFAULT_CONDITION, "date": None, "answers": response["answers"], "models": [
+            {"id": "example", "label": "Example model", **response}], "weekly_summary": synthetic_summary(sections)})
     out = args.site or Path("site-synthetic" if response else "site")
     html = page.render(ROOT / "web", {"SURVEY": {"instructions": instructions, "sections": sections, "conditions": LABELS, "runs": runs, "synthetic": bool(response)}})
     site.write_site(out, html)

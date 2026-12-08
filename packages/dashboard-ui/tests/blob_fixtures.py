@@ -68,15 +68,18 @@ def _rsi_arm(folder, plan, sections, shift):
 
 def rsi_results(root):
     """Run folders as rsi_dashboard.run writes them: an original-instrument run
-    with no recorded web access, then two paired runs a week apart."""
-    from rsi_dashboard.conditions import DOMAINS
+    with no recorded web access, two historical paired runs a week apart, then
+    a sees-last-forecast run with a pinned prior snapshot and weekly summary."""
+    from rsi_dashboard import prior, summarize
+    from rsi_dashboard.conditions import DOMAINS, HISTORICAL_PAIRED
     from rsi_dashboard.instrument import SOURCE, parse
     source = SOURCE.read_text(encoding="utf-8")
+    sections = parse(source)
     original = re.sub(r"### Q3\.5 .*?(?=## 4\.)", "", source, flags=re.S).replace(
         "19 forecasting questions", "18 forecasting questions")
 
-    def plan(day, survey):
-        prompt = f"Today is {day}.\n\n{survey.rstrip()}\n\nSubmit your answers using submit_forecast."
+    def plan(day, survey, *, has_prior=False):
+        prompt = prior.build_prompt(day, survey, has_prior=has_prior)
         return {"condition": "baseline", "date": day, "survey": survey, "prompt": prompt,
                 "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(), "members": RSI_MEMBERS}
 
@@ -85,12 +88,73 @@ def rsi_results(root):
     _rsi_arm(root / "20261106T093000.000000Z", dict(first, blocked_domains=[]), parse(original), 1)
     for shift, day in ((2, "2026-11-13"), (4, "2026-11-20")):
         folder = root / f"{day.replace('-', '')}T093000.000000Z"
-        paired = dict(plan(day, source), conditions=list(DOMAINS))
+        paired = dict(plan(day, source), conditions=list(HISTORICAL_PAIRED))
         _save(folder / "plan.json", paired)
-        for offset, access in enumerate(DOMAINS):
+        for offset, access in enumerate(HISTORICAL_PAIRED):
             arm = dict(paired, web_access=access, blocked_domains=DOMAINS[access])
             _save(folder / access / "plan.json", arm)
-            _rsi_arm(folder / access, arm, parse(source), shift + offset)
+            _rsi_arm(folder / access, arm, sections, shift + offset)
+
+    latest_day = "2026-11-27"
+    latest_folder = root / "20261127T093000.000000Z"
+    latest_folder.mkdir(parents=True, exist_ok=True)
+    prior_snapshot = prior.freeze(root, latest_folder, source, sections, exclude_run_id=latest_folder.name)
+    latest_plan = dict(
+        plan(latest_day, source, has_prior=True),
+        web_access="sees-last-forecast",
+        blocked_domains=[],
+        prior_snapshot=prior_snapshot,
+    )
+    _save(latest_folder / "plan.json", latest_plan)
+    responses = []
+    for index, member in enumerate(RSI_MEMBERS):
+        response = _rsi_response(sections, 5 + 2 * index)
+        responses.append(response)
+        _save(latest_folder / f"{member['key']}.json", {
+            "web_access": "sees-last-forecast",
+            "blocked_domains": [],
+            "prior_snapshot_sha256": prior_snapshot["sha256"],
+            "model": member["model"],
+            "prompt_sha256": latest_plan["prompt_sha256"],
+            "response": response,
+        })
+    from statistics import median
+    from rsi_dashboard.instrument import fields
+    answers = {q["id"]: {f: median(r["answers"][q["id"]][f] for r in responses) for f in fields(q)}
+               for s in sections for q in s["questions"]}
+    _save(latest_folder / "ensemble.json", {
+        "condition": "baseline",
+        "web_access": "sees-last-forecast",
+        "blocked_domains": [],
+        "prior_snapshot": prior_snapshot,
+        "date": latest_day,
+        "prompt_sha256": latest_plan["prompt_sha256"],
+        "models": [m["model"] for m in RSI_MEMBERS],
+        "answers": answers,
+    })
+    _save(latest_folder / summarize.SUMMARY_FILE, {
+        "schema": summarize.SUMMARY_SCHEMA,
+        "date": latest_day,
+        "prior_date": "2026-11-20",
+        "model": RSI_MEMBERS[0]["model"],
+        "model_label": RSI_MEMBERS[0]["label"],
+        "prompt_sha256": "0" * 64,
+        "source_prompt_sha256": latest_plan["prompt_sha256"],
+        "headline": "Fictional weekly synthesis: panel nudged 2030 fast-year odds up on new automation evidence.",
+        "overview": "Across section rationales, models cited incremental gains in autonomous coding agents while holding long-run catastrophe conditionals mostly steady.",
+        "developments": [
+            {
+                "title": "Autonomous AI R&D benchmarks",
+                "summary": "Panelists noted modest progress on open-ended research tasks, lifting near-term AL5 estimates.",
+                "questions": ["Q1.1", "Q1.3"],
+            },
+            {
+                "title": "Fast-year trajectory through 2030",
+                "summary": "Models updated Q3.2 upward relative to the prior ensemble while keeping 2027 odds restrained.",
+                "questions": ["Q3.1", "Q3.2"],
+            },
+        ],
+    })
     return root
 
 

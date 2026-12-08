@@ -17,23 +17,28 @@ describe("the model behind the page", () => {
       ["20261106T093000.000000Z", "2026-11-06", 1],
       ["20261113T093000.000000Z", "2026-11-13", 2],
       ["20261120T093000.000000Z", "2026-11-20", 2],
+      ["20261127T093000.000000Z", "2026-11-27", 1],
     ]);
-    const latest = history.latest!;
-    const [web, blocked] = latest.arms.map((arm) => arm.answers["Q3.2"]!.probability!);
-    expect(latest.answers["Q3.2"]).toEqual({ probability: (web! + blocked!) / 2 });
-    const quantiles = latest.answers["Q1.1"]!;
-    expect(quantiles.p50).toBe((latest.arms[0]!.answers["Q1.1"]!.p50! + latest.arms[1]!.answers["Q1.1"]!.p50!) / 2);
+    const paired = history.runs[3]!;
+    const [web, blocked] = paired.arms.map((arm) => arm.answers["Q3.2"]!.probability!);
+    expect(paired.answers["Q3.2"]).toEqual({ probability: (web! + blocked!) / 2 });
+    const quantiles = paired.answers["Q1.1"]!;
+    expect(quantiles.p50).toBe((paired.arms[0]!.answers["Q1.1"]!.p50! + paired.arms[1]!.answers["Q1.1"]!.p50!) / 2);
     expect(Object.keys(quantiles)).toEqual(["p10", "p50", "p90"]);
+    // Latest single-arm sees-last-forecast run carries its weekly summary.
+    expect(history.latest?.arms.map((arm) => arm.web_access)).toEqual(["sees-last-forecast"]);
+    expect(history.summaries).toHaveLength(1);
+    expect(history.summaries[0]!.summary.prior_date).toBe("2026-11-20");
   });
 
   it("never pools arms of different runs", () => {
     const runs = groupRuns(fixture("SURVEY.history").runs);
     expect(runs.flatMap((run) => run.arms.map((arm) => arm.id === run.id))).not.toContain(false);
-    expect(runs.reduce((count, run) => count + run.arms.length, 0)).toBe(6);
+    expect(runs.reduce((count, run) => count + run.arms.length, 0)).toBe(7);
   });
 
   it("finds the run exactly a week before the latest", () => {
-    expect(history.weekAgo?.date).toBe("2026-11-13");
+    expect(history.weekAgo?.date).toBe("2026-11-20");
     expect(buildModel(fixture("SURVEY.synthetic")).weekAgo).toBeUndefined();
     expect(buildModel(fixture("SURVEY.empty")).latest).toBeUndefined();
   });
@@ -97,11 +102,15 @@ describe("the model behind the page", () => {
     expect(where("2026-10-29-airo", "ensemble", "Q3.5")).toEqual([]);
     // A paired run: each arm's models and ensemble, then one median row.
     const paired = "20261120T093000.000000Z";
+    const pairedRun = history.runs.find((r) => r.id === paired)!;
     expect(where(paired, "example/alpha", "Q3.2").map((row) => row[2])).toEqual(["full-web", "fri-blocked"]);
     expect(where(paired, "ensemble", "Q3.2").map((row) => [row[2], row[10]])).toEqual([["full-web", "Baseline"], ["fri-blocked", "Baseline"]]);
     expect(where(paired, "median-across-ensembles", "Q3.2")).toEqual([
-      [paired, "2026-11-20", "all-conditions", "median-across-ensembles", "Q3.2", history.latest!.answers["Q3.2"]!.probability, undefined, undefined, undefined, "", "Median across condition ensembles", ""],
+      [paired, "2026-11-20", "all-conditions", "median-across-ensembles", "Q3.2", pairedRun.answers["Q3.2"]!.probability, undefined, undefined, undefined, "", "Median across condition ensembles", ""],
     ]);
+    // The new single-arm sees-last-forecast run:
+    const single = "20261127T093000.000000Z";
+    expect(where(single, "ensemble", "Q3.2").map((row) => row[2])).toEqual(["sees-last-forecast"]);
     expect(where("20261106T093000.000000Z", "ensemble", "Q1.1")[0]![2]).toBe("legacy");
     expect(csvText(rows).split("\r\n")).toHaveLength(rows.length);
   });

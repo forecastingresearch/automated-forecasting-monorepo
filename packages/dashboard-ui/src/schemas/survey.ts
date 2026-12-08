@@ -40,6 +40,22 @@ export const Model = s.object({
   question_rationales: s.optional(s.record(s.record(s.string))),
 });
 
+export const SummaryItem = s.object({
+  title: s.string,
+  summary: s.string,
+  questions: s.optional(s.array(s.string)),
+});
+
+export const WeeklySummary = s.object({
+  date: s.nullable(s.string),
+  prior_date: s.optional(s.nullable(s.string)),
+  model: s.string,
+  model_label: s.string,
+  headline: s.string,
+  overview: s.string,
+  developments: s.array(SummaryItem),
+});
+
 /** One web-access condition of one run; arms sharing an id are one paired run. */
 export const Arm = s.object({
   id: s.string,
@@ -51,6 +67,8 @@ export const Arm = s.object({
   models: s.array(Model),
   /** Set on a historical ensemble made another way; shown beside its numbers. */
   method: s.optional(s.string),
+  /** Optional LLM synthesis of key developments from the panel's weekly rationales. */
+  weekly_summary: s.optional(WeeklySummary),
 });
 
 export const SURVEY = s.object({
@@ -65,5 +83,7 @@ export type Answer = s.Infer<typeof Answer>;
 export type Question = s.Infer<typeof Question>;
 export type Section = s.Infer<typeof Section>;
 export type Model = s.Infer<typeof Model>;
+export type SummaryItem = s.Infer<typeof SummaryItem>;
+export type WeeklySummary = s.Infer<typeof WeeklySummary>;
 export type Arm = s.Infer<typeof Arm>;
 export type Survey = s.Infer<typeof SURVEY>;
