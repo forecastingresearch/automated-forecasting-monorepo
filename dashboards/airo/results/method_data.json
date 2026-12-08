@@ -11,29 +11,42 @@
   "k": 14,
   "chars": 103037,
   "panel": {
-    "set": "eci_topk",
+    "set": "eci_top4_1perlab",
+    "rule": "one_per_lab",
     "k": 4,
     "snapshot": "2026-10-01",
+    "weighting": {
+      "method": "eci_gap_exp",
+      "half_life": 5.0
+    },
     "members": [
       {
         "label": "Opus 5.5",
+        "lab": "Anthropic",
         "eci": 167.35,
-        "rank": 1
+        "rank": 1,
+        "weight": 0.457453
       },
       {
         "label": "GPT-6 Astra",
+        "lab": "OpenAI",
         "eci": 166.51,
-        "rank": 2
+        "rank": 2,
+        "weight": 0.407168
       },
       {
-        "label": "Sonnet 5.5",
-        "eci": 165.2,
-        "rank": 3
+        "label": "Gemini 3.1 Pro",
+        "lab": "Google DeepMind",
+        "eci": 154.84,
+        "rank": 31,
+        "weight": 0.080755
       },
       {
-        "label": "Fable 5.1",
-        "eci": 164.82,
-        "rank": 4
+        "label": "Grok 4.20",
+        "lab": "xAI",
+        "eci": 152.02,
+        "rank": 42,
+        "weight": 0.054625
       }
     ]
   }

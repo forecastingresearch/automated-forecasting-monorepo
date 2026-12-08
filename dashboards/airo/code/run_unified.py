@@ -99,7 +99,7 @@ from redlines import experiments  # noqa: E402
 from redlines.experiments import DEFAULT_VARIANT, VARIANTS, check_patterns  # noqa: E402
 from redlines.tools import FORECAST_TOOLS, BLOCK_ENV     # noqa: E402
 from fri_forecaster.tool_cli import DEFAULT_SEARCH, SEARCH_ENV, SEARCH_KEYS, search_name          # noqa: E402
-from redlines.registry import MODEL_SETS, panel_provenance  # noqa: E402
+from redlines.registry import MODEL_SETS, PANEL_SET, live_panel, panel_provenance  # noqa: E402
 from redlines.instrument import counting_windows  # noqa: E402
 from redlines.config import UNBATCHED                      # noqa: E402
 from redlines.questions import (horizon_label, horizon_sort_key,  # noqa: E402
@@ -1587,19 +1587,27 @@ def tally_spend(spent, rows):
 def select_models(model_set, args):
     """The models to call, and the provenance stamp their rows carry.
 
-    The default set is THE PANEL (redlines.registry.panel): the k highest-ECI
-    models the registry can run, re-ranked from the newest ECI snapshot every
-    run. Selecting it prints the snapshot's date and age, and the registry
-    WARNs on a stale snapshot, a tie at the cut, or a model the index ranks
-    above the cut that the registry cannot run. Rows stamp {set, k, snapshot}
-    so a panel change is legible in the series.
+    The default set is Rule B (redlines.registry.live_panel): top k by ECI,
+    at most one model per developer lab, with H=5 ECI weights. When 1+ top-k
+    labs lack a direct API key, alerts on missing keys and runs on the
+    remaining keyed labs from the top-k roster (never backfilling a 5th lab)
+    with renormalized H=5 weights.
     """
-    models = MODEL_SETS[model_set]()
-    prov = panel_provenance(model_set)
+    if model_set == PANEL_SET:
+        live_members, prov = live_panel(alert_deployment="airo")
+        models = [(m["label"], m["litellm_id"]) for m, _, _ in live_members]
+    else:
+        models = MODEL_SETS[model_set]()
+        prov = panel_provenance(model_set)
     if prov.get("members"):
-        print(f"    panel {prov['set']}: top {prov['k']} by ECI, snapshot {prov['snapshot']} "
-              f"({prov['age_days']} days old): "
-              + ", ".join(f"{m['label']} {m['eci']:g}" for m in prov["members"]))
+        if prov.get("weighting"):
+            print(f"    panel {prov['set']} ({prov.get('rule')}, H={prov['weighting']['half_life']:g}): "
+                  f"top {prov['k']} by ECI, snapshot {prov['snapshot']} ({prov['age_days']} days old): "
+                  + ", ".join(f"{m['label']} {m['eci']:g} (w={m['weight']:.3f})" for m in prov["members"]))
+        else:
+            print(f"    panel {prov['set']}: top {prov['k']} by ECI, snapshot {prov['snapshot']} "
+                  f"({prov['age_days']} days old): "
+                  + ", ".join(f"{m['label']} {m['eci']:g}" for m in prov["members"]))
     else:
         print(f"    model set {prov['set']}: " + ", ".join(l for l, _ in models))
     if args.models:
@@ -1610,7 +1618,25 @@ def select_models(model_set, args):
             sys.exit(f"--models {args.models!r} matched none of {have}")
     if args.smoke:
         models = models[:1]
-    stamp = {k: v for k, v in prov.items() if k in ("set", "k", "snapshot")}
+    if model_set == PANEL_SET:
+        stamp = {
+            "set": prov["set"],
+            "rule": prov["rule"],
+            "k": prov["k"],
+            "snapshot": prov["snapshot"],
+            "weighting": prov["weighting"],
+            "members": [
+                {"label": m["label"], "lab": m["lab"], "eci": m["eci"], "rank": m["rank"], "weight": m["weight"]}
+                for m in prov["members"]
+            ],
+        }
+        if prov.get("missing_keys"):
+            stamp["missing_keys"] = [
+                {"model": mk["model"], "lab": mk["lab"], "eci": mk["eci"], "env_vars": list(mk["env_vars"])}
+                for mk in prov["missing_keys"]
+            ]
+    else:
+        stamp = {k: v for k, v in prov.items() if k in ("set", "k", "snapshot")}
     return models, stamp
 
 

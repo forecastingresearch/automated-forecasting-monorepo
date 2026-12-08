@@ -122,13 +122,18 @@ def run_day(results, day, scope=None, conditions=POOLED, seen=None, dry_run=Fals
         seed_prior_baseline=False, retries=0, workers=4, scope=scope)
     models = [(label, "x/" + label) for label in labels()]
     stamp = {"set": "eci_topk", "k": len(models), "snapshot": record_snapshot()[0].isoformat()}
+    legacy_conds = []
+    for cid in conditions:
+        lc = {**AIRO["conditions"][cid], "model_set": "eci_topk"}
+        lc["sha256"] = experiments.condition_sha256(lc)
+        legacy_conds.append(lc)
     env = {"DASHBOARD_RESOLUTIONS_DB": str(results / "resolutions.sqlite")}
     with patch.dict(os.environ, env), patch.object(ru, "datetime", Clock), \
             patch.object(ru, "load_keys", lambda: None), \
             patch.object(ru, "select_models", lambda model_set, a: (models, stamp)), \
             patch.object(ru, "call_tools", fake_loop(day, seen)):
         os.environ.pop("AIRO_PAIRED_RATIONALE", None)
-        return ru.run(args, AIRO, [AIRO["conditions"][c] for c in conditions], ru.COMBINED, True)
+        return ru.run(args, AIRO, legacy_conds, ru.COMBINED, True)
 
 
 def day_rows(results, day, log="runs"):
@@ -215,10 +220,11 @@ class TestTheSchedule(unittest.TestCase):
                 self.assertEqual(experiments.asking(old, old["conditions"][cid], scope)["sha256"],
                                  experiments.asking(AIRO, c, scope)["sha256"], (cid, scope))
         # The five's hashes as main carried them before the run day moved (6fd65ef).
-        # They ran without a URL guard then; the self-lookup guard of 2026-12 is in
-        # today's hash, and without it each is what the stored rows carry.
+        # They ran without a URL guard and under legacy eci_topk then; without those
+        # changes each still matches what the stored rows carry.
         def unguarded(c):
-            return experiments.condition_sha256({**{k: c[k] for k in experiments.DEFAULTS}, "url_block_patterns": None})
+            return experiments.condition_sha256({**{k: c[k] for k in experiments.DEFAULTS},
+                                                 "model_set": "eci_topk", "url_block_patterns": None})
         self.assertEqual({c: unguarded(AIRO["conditions"][c])[:12] for c in POOLED}, PINNED)
         self.assertTrue(all(AIRO["conditions"][c]["sha256"][:12] != PINNED[c] for c in POOLED))
 
@@ -515,8 +521,10 @@ class TestTheRuns(SplitDays):
                     self.assertEqual(r["batch_size"], len(want))
                     self.assertEqual(r["run_date"], day.isoformat())
                     self.assertEqual({f["horizon"] for f in r["forecasts"]}, set(r["resolves_on"]))
+                    legacy_c = {**AIRO["conditions"][condition], "model_set": "eci_topk"}
+                    legacy_c["sha256"] = experiments.condition_sha256(legacy_c)
                     self.assertEqual(r["condition_sha256"],
-                                     experiments.asking(AIRO, AIRO["conditions"][condition], r["scope"])["sha256"])
+                                     experiments.asking(AIRO, legacy_c, r["scope"])["sha256"])
             # The series file and the instrument log hold the same rows: a scoped call has no scenario.
             self.assertEqual(len(day_rows(self.results, day)), len(day_rows(self.results, day, "instrument")))
 
@@ -540,7 +548,8 @@ class TestTheRuns(SplitDays):
             self.assertEqual({r["question_id"] for r in rows}, set(EVERY))
             self.assertEqual({(r["scenario"] or {}).get("id") for r in rows}, scenarios)
             self.assertEqual(len(rows), len(EVERY) * len(scenarios))
-            self.assertEqual({r["condition_sha256"] for r in rows}, {AIRO["conditions"]["none"]["sha256"]})
+            legacy_none = {**AIRO["conditions"]["none"], "model_set": "eci_topk"}
+            self.assertEqual({r["condition_sha256"] for r in rows}, {experiments.condition_sha256(legacy_none)})
             self.assertTrue(all(r["elicited"]["eci_forecast"]["p50"] == 172 for r in rows))
 
     def test_the_whole_survey_rows_are_what_a_run_before_the_split_wrote(self):

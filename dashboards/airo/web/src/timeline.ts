@@ -31,6 +31,25 @@ export const tlFmtFor = (q: { value_kind?: string } | null | undefined): ((v: Va
 // This is an explicit publication allowlist, not a fallback color registry.
 // Shadow/unknown conditions in retained snapshots must never reach the UI.
 export const TL_CONDITION_START = "2026-10-21";
+// Date AIRO switched from one-per-family unweighted median to Rule B
+// (top-4 by Epoch ECI, <=1 per lab, H=5 ECI-weighted mean).
+export const TL_RULE_B_START = "2026-12-08";
+export const TL_RULE_B_PANEL_SET = "eci_top4_1perlab";
+
+export const tlIsRuleB = (snapshot: { panel?: readonly string[] } | null | undefined): boolean =>
+  Boolean(snapshot?.panel?.includes(TL_RULE_B_PANEL_SET));
+
+/**
+ * X-axis day coordinate (days since epoch) for the Rule B methodology-change
+ * line. If a pre-Rule B reading exists on TL_RULE_B_START (Dec 8's 12:00 UTC
+ * run preceded the cutover), offset slightly after that dot so legacy runs sit
+ * cleanly to the left and Rule B runs sit to the right.
+ */
+export function tlRuleBLineDay(snapshots: readonly { date: string; panel?: readonly string[] }[]): number {
+  const base = Date.parse(TL_RULE_B_START + "T00:00:00Z") / 864e5;
+  const legacyOnStart = snapshots.some((s) => s.date === TL_RULE_B_START && !tlIsRuleB(s));
+  return legacyOnStart ? base + 0.75 : base;
+}
 export const TL_CONDITIONS: Record<string, { label: string; color: string }> = {
   none: { label: "Baseline", color: "#0969da" },
   independent: { label: "Independent", color: "#bc4c00" },

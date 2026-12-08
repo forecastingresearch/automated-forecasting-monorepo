@@ -786,11 +786,14 @@ def summarize(rows, policies=None, horizons=DEFAULT_HORIZONS, questions=None,
             out[qid][h] = {"models": models, "ensemble": {}, "n_models": 0,
                            "value_kind": "loss"}
 
+    from .registry import aggregate_values, row_weights
+    weights = row_weights(rows)
+
     for qid, byh in out.items():
         for h, entry in byh.items():
             models = entry["models"]
             entry["n_models"] = len(models)
-            entry["baseline_median"] = st.median(m["baseline"] for m in models.values())
+            entry["baseline_median"] = aggregate_values({lbl: m["baseline"] for lbl, m in models.items()}, weights)
             noises = [m["noise"] for m in models.values() if m["noise"]]
             entry["noise"] = ({"pp": st.median(n["pp"] for n in noises)
                                if all(n["pp"] is not None for n in noises) else None,
@@ -833,14 +836,14 @@ def summarize(rows, policies=None, horizons=DEFAULT_HORIZONS, questions=None,
                 e = {
                     "label": labels[cid], "leap_id": leap_ids[cid],
                     "n_models": len(per),
-                    "delta": st.median(v["delta"] for v in per.values()),
-                    "delta_pp": st.median(v["delta_pp"] for v in per.values())
+                    "delta": aggregate_values({lbl: v["delta"] for lbl, v in per.items()}, weights),
+                    "delta_pp": aggregate_values({lbl: v["delta_pp"] for lbl, v in per.items()}, weights)
                                 if all(v["delta_pp"] is not None for v in per.values()) else None,
-                    "dlogit": st.median(v["dlogit"] for v in per.values())
+                    "dlogit": aggregate_values({lbl: v["dlogit"] for lbl, v in per.items()}, weights)
                               if all(v["dlogit"] is not None for v in per.values()) else None,
-                    "ratio": st.median(v["ratio"] for v in per.values() if v["ratio"] is not None)
+                    "ratio": aggregate_values({lbl: v["ratio"] for lbl, v in per.items() if v["ratio"] is not None}, weights)
                              if any(v["ratio"] is not None for v in per.values()) else None,
-                    "p_median": st.median(v["p"] for v in per.values()),
+                    "p_median": aggregate_values({lbl: v["p"] for lbl, v in per.items()}, weights),
                     "raised": sum(1 for v in per.values() if v["delta"] > 0),
                     "lowered": sum(1 for v in per.values() if v["delta"] < 0),
                 }
@@ -857,8 +860,9 @@ def summarize(rows, policies=None, horizons=DEFAULT_HORIZONS, questions=None,
                 ci = ensemble_ci([v.get("logs") or [] for v in per.values()])
                 e["ci"] = [math.exp(ci[0]), math.exp(ci[1])] if ci else None
                 e["outside"] = _excludes_zero(ci)
-                e["ratio"] = (math.exp(st.median(math.log(v["ratio"]) for v in per.values() if v["ratio"]))
-                              if any(v["ratio"] for v in per.values()) else e["ratio"])
+                log_ratios = {lbl: math.log(v["ratio"]) for lbl, v in per.items() if v["ratio"]}
+                e["ratio"] = (math.exp(aggregate_values(log_ratios, weights))
+                              if log_ratios else e["ratio"])
                 if entry["value_kind"] == "loss":
                     e["repaired"] = sum(v.get("repaired", 0) for v in per.values())
                 entry["ensemble"][cid] = e

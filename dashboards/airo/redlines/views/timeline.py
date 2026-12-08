@@ -58,7 +58,7 @@ from datetime import date
 from ..questions import (horizon_sort_key, is_future, load_ladder,
                          severity_label)
 from ..rail import grouping as rail_grouping, panel_questions as rail_questions
-from ..registry import model_colors, published_panel
+from ..registry import aggregate_values, model_colors, published_panel, row_weights
 from ..runlog import (answered_horizons, grounding, load_runlog, pool,
                       pooled_rows, rows_by_day, series_rows)
 from ..runlog import instrument_info, complete_panel_rows, current_panel, elicitation_date, SERIES_START
@@ -182,12 +182,13 @@ def condition_legend(variants):
     return [{"id": c, "text": VARIANTS.get(variants.get(c) or config[c]["variant"])} for c in ids]
 
 
-def _prob_row(q, rail, by_day, days, horizons, var_cells=None):
+def _prob_row(q, rail, by_day, days, horizons, var_cells=None, day_weights=None):
     """One cross-cutting question: per model, lists aligned to `days` of the
-    pooled point, its draws and their min-max; and the ensemble median. No
-    interval since 2026-10-21 (project lead): a date's draws are its prompt
-    variants, not re-asks, so a t-interval over them is not a 95% CI.
-    `rerun` (the replicate-wise range of panel medians) is kept for the
+    pooled point, its draws and their min-max; and the ensemble aggregate
+    (unweighted median on legacy dates, Rule B H=5 ECI-weighted mean on Rule B
+    dates). No interval since 2026-10-21 (project lead): a date's draws are
+    its prompt variants, not re-asks, so a t-interval over them is not a 95%
+    CI. `rerun` (the replicate-wise range of panel medians) is kept for the
     table and tests."""
     series, declined = [], defaultdict(list)
     for label, color in MODEL_COLORS:
@@ -222,28 +223,32 @@ def _prob_row(q, rail, by_day, days, horizons, var_cells=None):
     median, rerun = {}, {}
     for h in horizons:
         med, band = [], []
-        for i in range(len(days)):
-            vals = [s["ps"][h][i] for s in series if s["ps"][h][i] is not None]
-            m = round(statistics.median(vals), 3) if vals else None
-            med.append(m)
+        for i, d in enumerate(days):
+            by_label = {s["label"]: s["ps"][h][i] for s in series if s["ps"][h][i] is not None}
+            w = (day_weights or {}).get(d)
+            agg = aggregate_values(by_label, w)
+            med.append(round(agg, 3) if agg is not None else None)
             band.append(rerun_band([s["draws"][h][i] for s in series
                                     if s["draws"][h][i]]))
         median[h], rerun[h] = med, band
-    # Conditions (redlines.experiments): per condition, its panel median and
-    # each model's answer, None on dates asked under one. On those dates the
-    # draws are the conditions, not re-asks, so the re-run band is dropped.
+    # Conditions (redlines.experiments): per condition, its panel aggregate
+    # (median on legacy dates, ECI-weighted mean on Rule B dates) and each
+    # model's answer, None on dates asked under one. On those dates the draws
+    # are the conditions, not re-asks, so the re-run band is dropped.
     variants, variant_models = {}, {}
     blank = lambda: {h: [None] * len(days) for h in horizons}
     for i, d in enumerate(days):
         per = (var_cells or {}).get((d, q["id"]))
         if not per:
             continue
+        w = (day_weights or {}).get(d)
         for h in horizons:
             rerun[h][i] = None
         for v, hs in per.items():
             for h in horizons:
                 ms = hs.get(h)
-                variants.setdefault(v, blank())[h][i] = round(statistics.median(ms.values()), 3) if ms else None
+                agg = aggregate_values(ms, w) if ms else None
+                variants.setdefault(v, blank())[h][i] = round(agg, 3) if agg is not None else None
                 variant_models.setdefault(v, blank())[h][i] = ms
     extra = {"variants": variants, "variantModels": variant_models} if variants else {}
     return {
@@ -259,7 +264,7 @@ def _prob_row(q, rail, by_day, days, horizons, var_cells=None):
     }
 
 
-def _loss_row(cause, rungs, by_day, days, horizons, spec):
+def _loss_row(cause, rungs, by_day, days, horizons, spec, day_weights=None):
     """One cause's deaths ladder folded to expected deaths, per day -- the same
     row Graph 1 shows (graph1._loss_series, run once per date), with the
     lists aligned to `days`."""
@@ -285,8 +290,12 @@ def _loss_row(cause, rungs, by_day, days, horizons, spec):
               if any(v is not None for h in horizons for v in e["ps"][h])]
     median, rerun = {}, {}
     for h in horizons:
-        vals = [[s["ps"][h][i] for s in series if s["ps"][h][i] is not None] for i in range(len(days))]
-        median[h] = [round(statistics.median(v), 1) if v else None for v in vals]
+        med = []
+        for i, d in enumerate(days):
+            by_label = {s["label"]: s["ps"][h][i] for s in series if s["ps"][h][i] is not None}
+            agg = aggregate_values(by_label, (day_weights or {}).get(d))
+            med.append(round(agg, 1) if agg is not None else None)
+        median[h] = med
         rerun[h] = [None] * len(days)
     lq = _loss_question(cause, spec)
     return {**lq, "value_kind": "loss", "horizons": horizons,
@@ -391,6 +400,7 @@ def build():
         })
 
     var_cells = condition_cells(rows)
+    day_weights = {d: row_weights(drows) for d, drows in by_day_rows.items()}
     # Cross-cutting questions as themselves; each incident cause as ONE
     # expected-loss row (since 2026-08-27, matching Graph 1 and the
     # Policy-levers tab), emitted at its first rung and never again.
@@ -419,9 +429,9 @@ def build():
             if q["cause"] in done:
                 continue
             done.add(q["cause"])
-            questions.append(_loss_row(q["cause"], rungs, current_by_day, days, horizons, spec))
+            questions.append(_loss_row(q["cause"], rungs, current_by_day, days, horizons, spec, day_weights))
             continue
-        questions.append(_prob_row(q, per_q[q["id"]], by_day, days, horizons, var_cells))
+        questions.append(_prob_row(q, per_q[q["id"]], by_day, days, horizons, var_cells, day_weights))
     for q in questions:
         for s in q["series"]:
             s["legacy"] = s["label"] not in current
