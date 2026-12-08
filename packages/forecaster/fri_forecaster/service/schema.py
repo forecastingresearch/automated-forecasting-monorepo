@@ -11,7 +11,13 @@ import threading
 from typing import Any
 import zipfile
 
-from .panel_resolver import ECI_WEIGHT_HALF_LIFE, PANEL_K, eci_weights, weighted_mean
+from .panel_resolver import (
+    ECI_WEIGHT_HALF_LIFE,
+    PANEL_K,
+    eci_weights,
+    validate_explicit_model_spec,
+    weighted_mean,
+)
 
 SCHEMA_VERSION = "1"
 ALLOWED_MODES = frozenset({"questions", "raw_prompt"})
@@ -96,7 +102,8 @@ def validate_job_spec(raw: Any) -> dict:
     rule = ens_raw.get("rule", "rule_b")
     if rule not in ALLOWED_ENSEMBLE_RULES:
         errors.append(f"ensemble.rule must be one of {sorted(ALLOWED_ENSEMBLE_RULES)}")
-    require_all_keys = ens_raw.get("require_all_keys", False)
+    default_require_all_keys = rule == "explicit"
+    require_all_keys = ens_raw.get("require_all_keys", default_require_all_keys)
     if not isinstance(require_all_keys, bool):
         errors.append("ensemble.require_all_keys must be a boolean")
     k = ens_raw.get("k", PANEL_K)
@@ -106,25 +113,26 @@ def validate_job_spec(raw: Any) -> dict:
         errors.append("OpenRouter routing is disallowed; direct lab APIs only")
     ensemble: dict[str, Any] = {
         "rule": rule,
-        "require_all_keys": bool(require_all_keys),
+        "require_all_keys": bool(require_all_keys) if isinstance(require_all_keys, bool) else default_require_all_keys,
         "k": int(k) if _is_int(k) else PANEL_K,
     }
     if rule == "explicit":
         raw_models = ens_raw.get("models")
-        if (
-            not isinstance(raw_models, list)
-            or not raw_models
-            or len(raw_models) > 8
-            or not all(isinstance(m, str) and "/" in m.strip() for m in raw_models)
-        ):
+        norm_models: list[str] = []
+        if not isinstance(raw_models, list) or not raw_models or len(raw_models) > 8:
             errors.append("ensemble.models must be a non-empty list of 1..8 'provider/model' strings when rule='explicit'")
-            norm_models: list[str] = []
         else:
-            norm_models = [m.strip() for m in raw_models]
-            for idx, m in enumerate(norm_models):
+            for idx, raw_m in enumerate(raw_models):
+                try:
+                    m = validate_explicit_model_spec(raw_m)
+                except ValueError as exc:
+                    errors.append(f"ensemble.models[{idx}]: {exc}")
+                    continue
                 prov = m.split("/", 1)[0].strip().lower()
                 if prov == "openrouter":
                     errors.append(f"ensemble.models[{idx}] ({m!r}): OpenRouter routing is disallowed; direct lab APIs only")
+                    continue
+                norm_models.append(m)
         ensemble["models"] = norm_models
         ensemble["k"] = len(norm_models) or 1
 

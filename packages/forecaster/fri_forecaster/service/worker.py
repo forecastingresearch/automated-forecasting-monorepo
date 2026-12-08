@@ -35,6 +35,7 @@ import time
 from fri_forecaster import baseline, harness, keys, tools
 
 from .auth import AuthError, CallerRegistry
+from .panel_resolver import is_safe_model_segment
 from .schema import aggregate_job_results, compile_job_call, write_job_artifacts, write_json_atomic
 from .server import DEFAULT_AIRO_CONFIG, DEFAULT_CALLERS_PATH, DEFAULT_JOBS_DIR, ForecastApp, load_service_config
 from .store import JobStore, pid_is_alive
@@ -231,6 +232,8 @@ def execute_job(
 
     def _run_one_model(member: dict) -> dict:
         mk = member["key"]
+        if not is_safe_model_segment(mk):
+            raise ValueError(f"Unsafe model_key {mk!r}")
         ckpt_path = models_dir / f"{mk}.json"
         if ckpt_path.is_file():
             try:

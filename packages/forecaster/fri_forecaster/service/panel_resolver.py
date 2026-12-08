@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import statistics
+from typing import Any
 
 from fri_forecaster import alert, eci, keys, panel
 
@@ -73,6 +75,51 @@ RESEARCH_BACKEND_KEYS = {
 }
 
 DISALLOWED_ROUTE_PROVIDERS = frozenset({"openrouter"})
+_EXPLICIT_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def is_safe_model_segment(segment: Any) -> bool:
+    """Return True iff `segment` is a path-safe provider/model identifier segment."""
+    return (
+        isinstance(segment, str)
+        and bool(_EXPLICIT_SEGMENT_RE.fullmatch(segment))
+        and ".." not in segment
+        and not segment.endswith(".")
+    )
+
+
+def validate_explicit_model_spec(raw_model: Any) -> str:
+    """Validate and normalize a single explicit `'provider/model'` spec string.
+
+    Accepts canonical 2-segment `'provider/model'` routes (plus the repository's
+    3-segment `'openai/responses/<model>'` and `'deepinfra/<org>/<model>'` routes,
+    and 3-segment `'openrouter/...'` only so callers can surface the explicit
+    OpenRouter-disallowed error when segments are otherwise clean). Raises
+    `ValueError` on empty, `.`/`..`, whitespace, backslash, extra-slash, or
+    path-unsafe segments.
+    """
+    if not isinstance(raw_model, str):
+        raise ValueError("explicit model entry must be a 'provider/model' string")
+    spec = raw_model.strip()
+    if "/" not in spec:
+        raise ValueError(f"invalid explicit model {raw_model!r}: expected 'provider/model'")
+    parts = spec.split("/")
+    if not all(is_safe_model_segment(part) for part in parts):
+        raise ValueError(
+            f"invalid explicit model {raw_model!r}: provider and model segments must be path-safe identifiers"
+        )
+    prov_low = parts[0].lower()
+    if len(parts) == 2:
+        return spec
+    if len(parts) == 3 and (
+        (prov_low == "openai" and parts[1] == "responses")
+        or prov_low == "deepinfra"
+        or prov_low in DISALLOWED_ROUTE_PROVIDERS
+    ):
+        return spec
+    raise ValueError(
+        f"invalid explicit model {raw_model!r}: expected 'provider/model' without extra '/' segments"
+    )
 
 
 def _lab_from_token(text: str | None) -> str | None:
@@ -470,6 +517,10 @@ def resolve_explicit_models(
 ) -> dict:
     """Resolve an explicit list of direct-lab `provider/id` models (never OpenRouter)
     and validate that each model's direct lab API key (and research key) is present."""
+    if not isinstance(models, (list, tuple)) or not models:
+        raise ValueError("explicit models must be a non-empty list of 'provider/model' strings")
+    validated_models = [validate_explicit_model_spec(raw_m) for raw_m in models]
+
     present = read_key_names(env=env, env_file=env_file)
     try:
         table = panel.models(auto, snapshot_dir)
@@ -482,16 +533,22 @@ def resolve_explicit_models(
 
     roster, members, missing_keys, unrunnable = [], [], [], []
     seen_keys: set[str] = set()
-    weight = round(1.0 / len(models), 6) if models else 0.0
-    for seat, raw_m in enumerate(models, start=1):
-        m_str = raw_m.strip()
+    weight = round(1.0 / len(validated_models), 6)
+    for seat, m_str in enumerate(validated_models, start=1):
         known = by_model.get(m_str)
         lab = canonical_lab(model=m_str) or m_str.split("/", 1)[0]
         env_var, routing = direct_env_var_for(model=m_str, lab=lab)
         has_key = bool(env_var and env_var in present)
-        key = known["key"] if known else m_str.rsplit("/", 1)[-1]
-        if key in seen_keys:
-            key = f"{key}-{seat}"
+        base_key = known["key"] if (known and known.get("key")) else m_str.rsplit("/", 1)[-1]
+        if not is_safe_model_segment(base_key):
+            raise ValueError(f"unsafe model key {base_key!r} derived from {m_str!r}")
+        key = base_key
+        suffix = seat
+        while key in seen_keys:
+            key = f"{base_key}-{suffix}"
+            suffix += 1
+        if not is_safe_model_segment(key):
+            raise ValueError(f"unsafe model key {key!r} derived from {m_str!r}")
         seen_keys.add(key)
         label = known["label"] if known else key
         epoch_name = known["epoch_name"] if known else label
@@ -562,11 +619,11 @@ def resolve_explicit_models(
             })
 
     check = {
-        "ok": not missing_keys and not unrunnable and len(members) == len(models),
+        "ok": not missing_keys and not unrunnable and len(members) == len(validated_models),
         "keys_ok": not missing_keys,
         "rule": "explicit",
         "set": "explicit",
-        "k": len(models),
+        "k": len(validated_models),
         "half_life": None,
         "snapshot": None,
         "snapshot_date": None,
