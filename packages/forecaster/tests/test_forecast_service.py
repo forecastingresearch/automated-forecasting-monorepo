@@ -1935,6 +1935,28 @@ class TestPR140Regressions(unittest.TestCase):
             self.assertEqual(body_d["job_id"], orig_job["job_id"])
             self.assertEqual(body_d["resolved_panel"], orig_panel["roster"])
 
+            # 6. Explicit direct-lab model selection (e.g. off-panel Sonnet 5.5 test) + OpenRouter rejection
+            exp_spec = _sample_questions_spec(idempotency_key="explicit-sonnet")
+            exp_spec["ensemble"] = {
+                "rule": "explicit",
+                "models": ["anthropic/claude-sonnet-5-5"],
+                "require_all_keys": True,
+            }
+            norm_exp = validate_job_spec(exp_spec)
+            self.assertEqual(norm_exp["ensemble"]["rule"], "explicit")
+            self.assertEqual(norm_exp["ensemble"]["models"], ["anthropic/claude-sonnet-5-5"])
+            self.assertEqual(norm_exp["ensemble"]["k"], 1)
+            code_e, body_e = app.handle_submit(caller, exp_spec)
+            self.assertEqual(code_e, 202, body_e)
+            self.assertEqual(len(body_e["resolved_panel"]), 1)
+            self.assertEqual(body_e["resolved_panel"][0]["key"], "claude-sonnet-5-5")
+
+            # Disallow OpenRouter even in explicit rule
+            bad_or = _sample_questions_spec(idempotency_key="explicit-or")
+            bad_or["ensemble"] = {"rule": "explicit", "models": ["openrouter/anthropic/claude-sonnet-5-5"]}
+            with self.assertRaises(SpecValidationError):
+                validate_job_spec(bad_or)
+
 
 if __name__ == "__main__":
     unittest.main()
