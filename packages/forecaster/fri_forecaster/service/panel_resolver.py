@@ -456,3 +456,131 @@ def resolve_rule_b_panel(
             f"Rule B panel is short: only {len(check['members'])} of {k} runnable models in {snap_path.name}"
         )
     return check
+
+
+def resolve_explicit_models(
+    models: list[str],
+    *,
+    snapshot_dir: str | Path | None = None,
+    auto: str | Path | None = None,
+    env: dict[str, str] | None = None,
+    env_file: str | Path | None = None,
+    require_all_keys: bool = True,
+    research_backend: str | None = "exa",
+) -> dict:
+    """Resolve an explicit list of direct-lab `provider/id` models (never OpenRouter)
+    and validate that each model's direct lab API key (and research key) is present."""
+    present = read_key_names(env=env, env_file=env_file)
+    try:
+        table = panel.models(auto, snapshot_dir)
+    except Exception:
+        table = list(panel.MODELS) + list(getattr(panel, "DIRECT_MODELS", ()))
+    by_model = {}
+    for row in table:
+        by_model[row["model"]] = row
+        by_model[panel.pi_model(row["model"])] = row
+
+    roster, members, missing_keys, unrunnable = [], [], [], []
+    seen_keys: set[str] = set()
+    weight = round(1.0 / len(models), 6) if models else 0.0
+    for seat, raw_m in enumerate(models, start=1):
+        m_str = raw_m.strip()
+        known = by_model.get(m_str)
+        lab = canonical_lab(model=m_str) or m_str.split("/", 1)[0]
+        env_var, routing = direct_env_var_for(model=m_str, lab=lab)
+        has_key = bool(env_var and env_var in present)
+        key = known["key"] if known else m_str.rsplit("/", 1)[-1]
+        if key in seen_keys:
+            key = f"{key}-{seat}"
+        seen_keys.add(key)
+        label = known["label"] if known else key
+        epoch_name = known["epoch_name"] if known else label
+        entry = {
+            "seat": seat,
+            "model": epoch_name,
+            "lab": lab,
+            "eci": None,
+            "rank": None,
+            "weight": weight,
+            "env_var": env_var,
+            "routing": routing,
+            "has_key": has_key,
+            "runnable": routing != "disallowed_openrouter" and has_key,
+            "key": key,
+            "pi_model": panel.pi_model(m_str),
+        }
+        roster.append(entry)
+        if routing == "disallowed_openrouter":
+            unrunnable.append({
+                **entry,
+                "message": f"{m_str} is routed via OpenRouter, which is disallowed; configure a direct lab API route",
+            })
+        elif not has_key:
+            need = env_var or f"direct API key for lab {lab}"
+            missing_keys.append({
+                **entry,
+                "message": f"{m_str} (lab {lab}; need {need})",
+            })
+        else:
+            members.append({
+                "key": key,
+                "label": label,
+                "epoch_name": epoch_name,
+                "model": m_str,
+                "pi_model": panel.pi_model(m_str),
+                "reasoning": panel.reasoning_for(m_str),
+                "seat": seat,
+                "lab": lab,
+                "eci": None,
+                "rank": None,
+                "weight": weight,
+                "env_var": env_var,
+                "routing": routing,
+            })
+
+    if members:
+        aw = round(1.0 / len(members), 6)
+        for m in members:
+            m["weight"] = aw
+
+    research_info = None
+    if research_backend:
+        rkey = RESEARCH_BACKEND_KEYS.get(research_backend)
+        r_present = bool(rkey and rkey in present) if rkey else True
+        research_info = {"backend": research_backend, "env_var": rkey, "has_key": r_present}
+        if rkey and not r_present:
+            missing_keys.append({
+                "seat": None,
+                "model": f"research:{research_backend}",
+                "lab": research_backend,
+                "eci": None,
+                "env_var": rkey,
+                "env_vars": [rkey],
+                "routing": "direct",
+                "has_key": False,
+                "message": f"research backend '{research_backend}' requires {rkey}",
+            })
+
+    check = {
+        "ok": not missing_keys and not unrunnable and len(members) == len(models),
+        "keys_ok": not missing_keys,
+        "rule": "explicit",
+        "set": "explicit",
+        "k": len(models),
+        "half_life": None,
+        "snapshot": None,
+        "snapshot_date": None,
+        "snapshot_age_days": None,
+        "warnings": [],
+        "roster": roster,
+        "members": members,
+        "missing_keys": missing_keys,
+        "unrunnable_with_key": unrunnable,
+        "research_key": research_info,
+        "present_key_names": sorted(present),
+    }
+    if require_all_keys and missing_keys:
+        raise MissingKeyError(format_missing_keys(missing_keys, "explicit"), missing_keys, check_result=check)
+    if unrunnable:
+        raise panel.PanelError("; ".join(item["message"] for item in unrunnable))
+    return check

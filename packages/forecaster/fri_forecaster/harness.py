@@ -294,9 +294,16 @@ def parse_events(lines):
     pi (0.99) puts a tool's args on tool_execution_start and its result on
     tool_execution_end: they are joined by toolCallId. A reply the provider
     refused (is_refusal) is an api_error like any failed reply, and is counted
-    apart: `refusals`, and `refused` when the last reply of the call was one."""
+    apart: `refusals`, and `refused` when the last reply of the call was one.
+    `provider_stream_diagnostic` records (appended from pi_tools.ts's
+    `provider_stream_event` hook) enrich refusal diagnostics with `stop_details`
+    (incl. `stop_details_category`) and `input_transformations`."""
     args_by_id = {}
     evidence, turns = [], 0
+    refusal_by_reply = {}
+    refusal_order = []
+    stream_diags = []
+    input_transforms = []
     usage = {"turns": 0, "input_tokens": 0, "output_tokens": 0, "cached_tokens": 0, "cost_usd": 0.0, "api_error": None,
              "refusals": 0, "refused": False}
     for line in lines:
@@ -316,17 +323,90 @@ def parse_events(lines):
                              "args": e.get("args") if e.get("args") is not None else args_by_id.get(e.get("toolCallId")),
                              "result": result,
                              "error": (result or {}).get("error") if isinstance(result, dict) else None})
+        if e.get("type") == "provider_stream_diagnostic":
+            stream_diags.append(e)
+            if e.get("input_transformations"):
+                input_transforms.append({
+                    "reply": e.get("reply"),
+                    "response_id": e.get("response_id"),
+                    "transformations": e["input_transformations"],
+                })
         if e.get("type") == "message_end" and (e.get("message") or {}).get("role") == "assistant":
-            u = (e["message"].get("usage") or {})
+            msg = e["message"]
+            u = (msg.get("usage") or {})
             turns += 1
             usage["input_tokens"] += int(u.get("input") or 0)
             usage["output_tokens"] += int(u.get("output") or 0)
             usage["cached_tokens"] += int(u.get("cacheRead") or 0)
             usage["cost_usd"] = round(usage["cost_usd"] + float(((u.get("cost") or {}).get("total")) or 0), 6)
-            if e["message"].get("stopReason") == "error":
-                usage["api_error"] = (e["message"].get("errorMessage") or "error")[:300]
-            usage["refused"] = is_refusal(e["message"])
-            usage["refusals"] += usage["refused"]
+            if msg.get("stopReason") == "error":
+                usage["api_error"] = (msg.get("errorMessage") or "error")[:300]
+            refused = is_refusal(msg)
+            usage["refused"] = refused
+            usage["refusals"] += refused
+            if refused:
+                rec = {
+                    "reply": turns,
+                    "response_id": msg.get("responseId"),
+                    "stop_reason": msg.get("rawStopReason"),
+                    "error_message": (msg.get("errorMessage") or "")[:300] or None,
+                }
+                refusal_by_reply[turns] = rec
+                refusal_order.append(rec)
+            for diag in msg.get("diagnostics") or []:
+                if isinstance(diag, dict) and diag.get("type") == "anthropic_input_transformations":
+                    tx = (diag.get("details") or {}).get("transformations") or []
+                    if tx:
+                        input_transforms.append({
+                            "reply": turns,
+                            "response_id": msg.get("responseId"),
+                            "transformations": tx,
+                        })
+    # Fold stream diagnostics into refusal_details by reply number or response_id.
+    by_resp = {r["response_id"]: r for r in refusal_order if r.get("response_id")}
+    for sd in stream_diags:
+        is_ref_diag = bool(sd.get("refusal") or sd.get("stop_details") is not None)
+        if not is_ref_diag:
+            continue
+        target = by_resp.get(sd.get("response_id")) or refusal_by_reply.get(sd.get("reply"))
+        if target is None:
+            target = {
+                "reply": sd.get("reply"),
+                "response_id": sd.get("response_id"),
+                "stop_reason": sd.get("stop_reason"),
+                "error_message": sd.get("error_message"),
+            }
+            refusal_order.append(target)
+            if sd.get("reply") is not None:
+                refusal_by_reply[sd["reply"]] = target
+            if sd.get("response_id"):
+                by_resp[sd["response_id"]] = target
+        if sd.get("response_id") and not target.get("response_id"):
+            target["response_id"] = sd["response_id"]
+        if sd.get("stop_reason") and not target.get("stop_reason"):
+            target["stop_reason"] = sd["stop_reason"]
+        if sd.get("stop_details") is not None:
+            target["stop_details"] = sd["stop_details"]
+        if sd.get("stop_details_category"):
+            target["stop_details_category"] = sd["stop_details_category"]
+        if sd.get("stop_details_explanation"):
+            target["stop_details_explanation"] = sd["stop_details_explanation"]
+        if sd.get("input_transformations"):
+            target["input_transformations"] = sd["input_transformations"]
+    if refusal_order:
+        usage["refusal_details"] = refusal_order
+    if input_transforms:
+        # Deduplicate identical (reply, response_id) transformation entries when both
+        # provider_stream_event and message_end.diagnostics saw the same reply.
+        dedup, seen_tx = [], set()
+        for item in input_transforms:
+            k = (item.get("reply"), item.get("response_id"))
+            if k in seen_tx:
+                continue
+            seen_tx.add(k)
+            dedup.append(item)
+        dedup.sort(key=lambda item: (item.get("reply") is None, item.get("reply") or 0))
+        usage["input_transformations"] = dedup
     usage["turns"] = turns
     usage["research_ok"] = sum(1 for ev in evidence if not ev["error"])
     usage["research_failed"] = sum(1 for ev in evidence if ev["error"])
@@ -436,7 +516,23 @@ def _call(*, model, system, prompt, workdir, cell_schema, key_fields, allowed_ke
         except subprocess.TimeoutExpired:
             rc = "timeout"
     secs = (datetime.now(timezone.utc) - t0).total_seconds()
-    evidence, usage = parse_events(open(events_path))
+    diag_path = os.path.join(workdir, "stream_diagnostics.jsonl")
+    if os.path.exists(diag_path):
+        diag_text = open(diag_path, encoding="utf-8").read()
+        if diag_text.strip():
+            needs_nl = os.path.exists(events_path) and os.path.getsize(events_path) > 0
+            if needs_nl:
+                with open(events_path, "rb") as ef:
+                    ef.seek(-1, os.SEEK_END)
+                    needs_nl = ef.read(1) != b"\n"
+            with open(events_path, "a", encoding="utf-8") as ef:
+                if needs_nl:
+                    ef.write("\n")
+                ef.write(diag_text)
+                if not diag_text.endswith("\n"):
+                    ef.write("\n")
+    with open(events_path, encoding="utf-8") as ef:
+        evidence, usage = parse_events(ef)
     usage["harness"] = "pi"
     usage["seconds"] = round(secs)
     cells, answer, delivery = collect(workdir, key_fields, allowed_keys)

@@ -33,6 +33,7 @@ from .panel_resolver import (
     MissingKeyError,
     PANEL_K,
     notify_missing_keys,
+    resolve_explicit_models,
     resolve_rule_b_panel,
 )
 from .schema import SpecValidationError, estimate_job_cost, validate_job_spec, write_json_atomic
@@ -140,7 +141,17 @@ class ForecastApp:
         payload = self.verifier.verify(token)
         return self.callers.authorize_payload(payload)
 
-    def _resolve_panel(self, *, k: int = PANEL_K, require_all_keys: bool = True, research_backend: str = "exa", send_alert: bool = False) -> dict:
+    def _resolve_panel(self, *, k: int = PANEL_K, require_all_keys: bool = True, research_backend: str = "exa",
+                       send_alert: bool = False, ensemble: dict | None = None) -> dict:
+        if ensemble and ensemble.get("rule") == "explicit":
+            return resolve_explicit_models(
+                list(ensemble.get("models") or []),
+                snapshot_dir=self.eci_dir,
+                env=self.env_override,
+                env_file=self.env_file,
+                require_all_keys=require_all_keys,
+                research_backend=research_backend,
+            )
         return resolve_rule_b_panel(
             snapshot_dir=self.eci_dir,
             k=k,
@@ -291,6 +302,7 @@ class ForecastApp:
                 require_all_keys=False,
                 research_backend=spec["research"]["backend"],
                 send_alert=False,
+                ensemble=spec["ensemble"],
             )
         except (FileNotFoundError, base_panel.PanelError) as exc:
             return 503, {"error": "panel_unavailable", "message": str(exc)}
@@ -353,6 +365,7 @@ class ForecastApp:
                 require_all_keys=spec["ensemble"]["require_all_keys"],
                 research_backend=spec["research"]["backend"],
                 send_alert=True,
+                ensemble=spec["ensemble"],
             )
         except MissingKeyError as exc:
             return 503, {

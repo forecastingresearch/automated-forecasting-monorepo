@@ -1565,5 +1565,175 @@ class UrlGuardPassthroughTest(PiCase):
         self.assertEqual((res["usage"]["research_ok"], res["usage"]["research_failed"]), (0, 2))
 
 
+class AnthropicScriptedModel:
+    """Minimal Anthropic Messages SSE endpoint for testing pi_tools.ts's
+    `provider_stream_event` hook (`stop_details.category` and
+    `input_transformations`) through the real pi binary."""
+
+    def __init__(self, turns):
+        self.turns = list(turns)
+        self.requests = []
+        parent = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                parent.requests.append(body)
+                idx = len(parent.requests) - 1
+                events = parent.turns[idx] if idx < len(parent.turns) else []
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for ev in events:
+                    self.wfile.write(f"event: {ev['type']}\ndata: {json.dumps(ev)}\n\n".encode())
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def close(self):
+        self.server.shutdown()
+
+
+@NEEDS_PI
+class ProviderStreamDiagnosticsTest(PiCase):
+    def test_anthropic_stop_details_and_input_transformations_logged_to_events_jsonl(self):
+        turn1_refusal = [
+            {
+                "type": "message_start",
+                "message": {
+                    "id": "msg_test_refusal_01",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "claude-sonnet-5-5",
+                    "content": [],
+                    "stop_reason": None,
+                    "stop_sequence": None,
+                    "usage": {"input_tokens": 200, "output_tokens": 1},
+                    "input_transformations": [
+                        {"type": "drop_block", "path": "messages[1].content[0]", "reason": "prefix_mismatch"},
+                    ],
+                },
+            },
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_stop", "index": 0},
+            {
+                "type": "message_delta",
+                "delta": {
+                    "stop_reason": "refusal",
+                    "stop_sequence": None,
+                    "stop_details": {
+                        "type": "refusal",
+                        "category": "frontier_llm",
+                        "explanation": "Blocked by classifier (test fixture)",
+                    },
+                },
+                "usage": {"output_tokens": 42},
+            },
+            {"type": "message_stop"},
+        ]
+        turn2_submit = [
+            {
+                "type": "message_start",
+                "message": {
+                    "id": "msg_test_submit_02",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "claude-sonnet-5-5",
+                    "content": [],
+                    "stop_reason": None,
+                    "stop_sequence": None,
+                    "usage": {"input_tokens": 220, "output_tokens": 1},
+                },
+            },
+            {
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {"type": "tool_use", "id": "toolu_1", "name": "submit_forecast", "input": {}},
+            },
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {
+                    "type": "input_json_delta",
+                    "partial_json": json.dumps({
+                        "forecasts": [{"k": "a", "probability": 0.4}, {"k": "b", "probability": 0.6}],
+                        "rationale": "recovered after refusal",
+                    }),
+                },
+            },
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": None}, "usage": {"output_tokens": 30}},
+            {"type": "message_stop"},
+        ]
+        turn3_done = [
+            {
+                "type": "message_start",
+                "message": {
+                    "id": "msg_test_done_03",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "claude-sonnet-5-5",
+                    "content": [],
+                    "stop_reason": None,
+                    "stop_sequence": None,
+                    "usage": {"input_tokens": 250, "output_tokens": 1},
+                },
+            },
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "done"}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 5}},
+            {"type": "message_stop"},
+        ]
+        server = AnthropicScriptedModel([turn1_refusal, turn2_submit, turn3_done])
+        self.addCleanup(server.close)
+        agent = os.path.join(self.tmp.name, "agent-anth")
+        os.makedirs(agent, exist_ok=True)
+        json.dump(
+            {
+                "providers": {
+                    "fake-anth": {
+                        "baseUrl": server.url,
+                        "api": "anthropic-messages",
+                        "apiKey": "x",
+                        "models": [{"id": "claude-sonnet-5-5", "contextWindow": 200000, "maxTokens": 16384}],
+                    }
+                }
+            },
+            open(os.path.join(agent, "models.json"), "w"),
+        )
+        res = harness.run(
+            model="fake-anth/claude-sonnet-5-5",
+            system="S",
+            prompt="P",
+            workdir=os.path.join(self.tmp.name, "w-anth"),
+            cell_schema=SCHEMA,
+            key_fields=["k"],
+            allowed_keys=["a", "b"],
+            tool_descriptions=DESC,
+            min_research=0,
+            max_turns=6,
+            thinking="off",
+            timeout=120,
+            env={"PI_CODING_AGENT_DIR": agent, "PI_OFFLINE": "1", "PI_TELEMETRY": "0"},
+        )
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        self.assertEqual(len(res["cells"]), 2)
+        self.assertEqual(res["usage"]["refusals"], 1)
+        self.assertFalse(res["usage"]["refused"])
+        self.assertTrue(os.path.exists(os.path.join(res["workdir"], "stream_diagnostics.jsonl")))
+        ev_types = [json.loads(ln).get("type") for ln in open(res["trace"], encoding="utf-8") if ln.strip()]
+        self.assertIn("provider_stream_diagnostic", ev_types)
+        det = res["usage"]["refusal_details"][0]
+        self.assertEqual(det["response_id"], "msg_test_refusal_01")
+        self.assertEqual(det["stop_details_category"], "frontier_llm")
+        self.assertEqual(det["stop_details"]["category"], "frontier_llm")
+        self.assertEqual(res["usage"]["input_transformations"][0]["transformations"][0]["type"], "drop_block")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1108,9 +1108,160 @@ export default function (pi: ExtensionAPI) {
       context_window: m.contextWindow ?? null, max_tokens: m.maxTokens ?? null, reasoning: !!m.reasoning }, null, 1));
   }
 
+  // Raw provider stream diagnostics: pi-ai drops Anthropic's `stop_details.category`
+  // inside mapStopReason() and skips `input_transformations` diagnostics when a
+  // turn throws on refusal/error. Subscribing to `provider_stream_event` captures
+  // both without patching pi, writing NDJSON records to stream_diagnostics.jsonl
+  // (which harness.py folds into events.jsonl and surfaces in usage).
+  type StreamMeta = {
+    provider?: string;
+    api?: string;
+    model?: string;
+    response_id?: string;
+    response_model?: string;
+    stop_reason?: string;
+    stop_details?: any;
+    input_transformations?: any[];
+    flushed: boolean;
+  };
+  let responseSeq = 0;
+  let streamMeta: StreamMeta | null = null;
+  function writeStreamDiagnostic(rec: Record<string, any>) {
+    appendFileSync(`${OUT}/stream_diagnostics.jsonl`, JSON.stringify({
+      type: "provider_stream_diagnostic",
+      ts: new Date().toISOString(),
+      ...rec,
+    }) + "\n");
+  }
+  function extractStopCategory(sd: any): string | null {
+    if (!sd || typeof sd !== "object") return null;
+    if (typeof sd.category === "string" && sd.category) return sd.category;
+    if (typeof sd.type === "string" && sd.type && sd.type !== "refusal") return sd.type;
+    return null;
+  }
+  function flushStreamMeta(sm: StreamMeta, extra?: Record<string, any>) {
+    sm.flushed = true;
+    const sd = sm.stop_details ?? null;
+    const rec: Record<string, any> = {
+      reply: responseSeq + 1,
+      provider: sm.provider ?? null,
+      api: sm.api ?? null,
+      model: sm.response_model ?? sm.model ?? null,
+      response_id: sm.response_id ?? extra?.response_id ?? null,
+      stop_reason: sm.stop_reason ?? extra?.raw_stop_reason ?? null,
+    };
+    if (sd != null) {
+      rec.stop_details = sd;
+      const cat = extractStopCategory(sd);
+      if (cat) rec.stop_details_category = cat;
+      if (typeof sd === "object" && typeof sd.explanation === "string" && sd.explanation) {
+        rec.stop_details_explanation = sd.explanation;
+      }
+    }
+    if (sm.input_transformations && sm.input_transformations.length > 0) {
+      rec.input_transformations = sm.input_transformations;
+    }
+    if (extra?.diagnostics && extra.diagnostics.length > 0) {
+      rec.diagnostics = extra.diagnostics;
+    }
+    if (extra?.error_message) rec.error_message = extra.error_message;
+    if (extra?.refusal !== undefined) rec.refusal = extra.refusal;
+    writeStreamDiagnostic(rec);
+  }
+
+  pi.on("provider_stream_event", async (event: any) => {
+    const raw = event?.data;
+    if (!raw || typeof raw !== "object") return;
+    if (raw.type === "message_start") {
+      const msg = raw.message || {};
+      const transforms = Array.isArray(msg.input_transformations) && msg.input_transformations.length
+        ? msg.input_transformations : undefined;
+      streamMeta = {
+        provider: event.provider,
+        api: event.api,
+        model: event.model,
+        response_id: typeof msg.id === "string" ? msg.id : undefined,
+        response_model: typeof msg.model === "string" ? msg.model : undefined,
+        input_transformations: transforms,
+        flushed: false,
+      };
+      return;
+    }
+    if (raw.type === "message_delta") {
+      if (!streamMeta) {
+        streamMeta = { provider: event.provider, api: event.api, model: event.model, flushed: false };
+      }
+      if (Array.isArray(raw.input_transformations) && raw.input_transformations.length) {
+        streamMeta.input_transformations = raw.input_transformations;
+      }
+      const delta = raw.delta || {};
+      if (typeof delta.stop_reason === "string" && delta.stop_reason) {
+        streamMeta.stop_reason = delta.stop_reason;
+      }
+      if (delta.stop_details != null) {
+        streamMeta.stop_details = delta.stop_details;
+      }
+      const isRefusalStop = REFUSAL_STOPS.has(String(streamMeta.stop_reason || "").toLowerCase().split(".").pop()!);
+      if (streamMeta.stop_details != null || isRefusalStop || (streamMeta.input_transformations?.length || 0) > 0) {
+        flushStreamMeta(streamMeta, isRefusalStop ? { refusal: true } : undefined);
+      }
+      return;
+    }
+    if (Array.isArray(raw.choices)) {
+      if (!streamMeta) {
+        streamMeta = { provider: event.provider, api: event.api, model: event.model, flushed: false };
+      }
+      if (typeof raw.id === "string" && raw.id && !streamMeta.response_id) {
+        streamMeta.response_id = raw.id;
+      }
+      for (const ch of raw.choices) {
+        const fr = ch?.finish_reason;
+        if (typeof fr === "string" && REFUSAL_STOPS.has(fr.toLowerCase().split(".").pop()!)) {
+          streamMeta.stop_reason = fr;
+          if (!streamMeta.flushed) flushStreamMeta(streamMeta, { refusal: true });
+        }
+      }
+      return;
+    }
+    if (Array.isArray(raw.candidates)) {
+      if (!streamMeta) {
+        streamMeta = { provider: event.provider, api: event.api, model: event.model, flushed: false };
+      }
+      for (const cand of raw.candidates) {
+        const fr = cand?.finishReason;
+        if (typeof fr === "string" && REFUSAL_STOPS.has(fr.toLowerCase().split(".").pop()!)) {
+          streamMeta.stop_reason = fr;
+          streamMeta.stop_details = { finishReason: fr, ...(cand.safetyRatings ? { safetyRatings: cand.safetyRatings } : {}) };
+          if (!streamMeta.flushed) flushStreamMeta(streamMeta, { refusal: true });
+        }
+      }
+    }
+  });
+
   pi.on("turn_end", async (event: any, ctx: any) => {
     const m = event?.message || {};
-    last = { stop: m.stopReason, error: m.errorMessage, refusal: isRefusal(m) };
+    const sm = streamMeta;
+    streamMeta = null;
+    const msgRefusal = isRefusal(m);
+    const msgDiags = Array.isArray(m.diagnostics) ? m.diagnostics : [];
+    const hasTransformDiag = msgDiags.some((d: any) => d?.type === "anthropic_input_transformations");
+    if ((!sm || !sm.flushed) && (msgRefusal || sm?.stop_details != null || (sm?.input_transformations?.length || 0) > 0 || hasTransformDiag)) {
+      const target: StreamMeta = sm || {
+        provider: ctx?.model?.provider,
+        api: ctx?.model?.api,
+        model: ctx?.model?.id,
+        flushed: false,
+      };
+      flushStreamMeta(target, {
+        response_id: m.responseId ?? null,
+        raw_stop_reason: m.rawStopReason ?? null,
+        error_message: m.errorMessage ? cap(String(m.errorMessage), 500) : undefined,
+        diagnostics: msgDiags.length ? msgDiags : undefined,
+        refusal: msgRefusal || undefined,
+      });
+    }
+    responseSeq += 1;
+    last = { stop: m.stopReason, error: m.errorMessage, refusal: msgRefusal };
     const errored = m.stopReason === "error" || m.stopReason === "aborted";
     // A reply the provider refused is not a turn the model took: it is bounded
     // by DEAD_LIMIT, not by max_turns.
