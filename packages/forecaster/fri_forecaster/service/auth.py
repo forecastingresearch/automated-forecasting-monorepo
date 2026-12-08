@@ -127,15 +127,20 @@ class JWKSProvider:
 
     def __init__(
         self,
-        team_domain: str,
+        team_domain: str = "",
         *,
+        jwks_url: str | None = None,
         ttl_seconds: float = DEFAULT_JWKS_TTL_SECONDS,
         min_refresh_interval: float = DEFAULT_JWKS_MIN_REFRESH_INTERVAL,
         fetcher=None,
         clock=time.monotonic,
     ):
         self.team_domain = _normalize_team_domain(team_domain)
-        self.url = f"https://{self.team_domain}/cdn-cgi/access/certs" if self.team_domain else ""
+        cleaned_url = (jwks_url or "").strip()
+        if cleaned_url:
+            self.url = cleaned_url
+        else:
+            self.url = f"https://{self.team_domain}/cdn-cgi/access/certs" if self.team_domain else ""
         self.ttl_seconds = float(ttl_seconds)
         self.min_refresh_interval = float(min_refresh_interval)
         self._fetcher = fetcher or _default_jwks_fetch
@@ -201,20 +206,32 @@ class AccessJWTVerifier:
         team_domain: str,
         expected_aud: str,
         *,
+        expected_iss: str | None = None,
+        jwks_url: str | None = None,
         jwks_provider: JWKSProvider | None = None,
         now_fn=time.time,
         min_rsa_bits: int = MIN_RSA_BITS,
     ):
         self.team_domain = _normalize_team_domain(team_domain)
         self.expected_aud = (expected_aud or "").strip()
-        self.expected_iss = f"https://{self.team_domain}" if self.team_domain else ""
-        self.jwks = jwks_provider or (JWKSProvider(self.team_domain) if self.team_domain else None)
+        if expected_iss is not None and expected_iss.strip():
+            self.expected_iss = expected_iss.strip()
+        else:
+            self.expected_iss = f"https://{self.team_domain}" if self.team_domain else ""
+        if jwks_provider is not None:
+            self.jwks = jwks_provider
+        elif jwks_url and jwks_url.strip():
+            self.jwks = JWKSProvider(self.team_domain, jwks_url=jwks_url.strip())
+        elif self.team_domain:
+            self.jwks = JWKSProvider(self.team_domain)
+        else:
+            self.jwks = None
         self._now = now_fn
         self._min_rsa_bits = min_rsa_bits
 
-    def verify(self, token: str) -> dict:
+    def verify(self, token: str, *, expected_nonce: str | None = None) -> dict:
         """Verify JWT string and return decoded payload dict, or raise AuthError."""
-        if not self.team_domain or not self.expected_aud or self.jwks is None:
+        if not self.expected_iss or not self.expected_aud or self.jwks is None:
             raise AuthError(403, "access_not_configured", "Cloudflare Access verification is not configured.")
         if not token or not isinstance(token, str):
             raise AuthError(401, "missing_token", "Authentication required (missing Cf-Access-Jwt-Assertion).")
@@ -269,6 +286,10 @@ class AccessJWTVerifier:
         signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
         if not verify_rs256(signing_input, signature, jwk, min_rsa_bits=self._min_rsa_bits):
             raise AuthError(403, "invalid_signature", "Access token signature verification failed.")
+        if expected_nonce is not None:
+            nonce = payload.get("nonce")
+            if not isinstance(nonce, str) or not hmac.compare_digest(nonce, expected_nonce):
+                raise AuthError(403, "invalid_nonce", "ID token nonce mismatch.")
         return payload
 
 
