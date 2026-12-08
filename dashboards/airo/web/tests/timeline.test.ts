@@ -1,7 +1,7 @@
 // The Timeline's derivations (src/timeline.ts), on hand-built questions: what
 // reaches the chart and its tooltip from a stored snapshot.
 import { describe, expect, it } from "vitest";
-import { tlForecastMatrix, tlModelMedians, tlPublicQuestion, tlVariants } from "../src/timeline.ts";
+import { TL_RULE_B_START, tlForecastMatrix, tlIsRuleB, tlModelMedians, tlPublicQuestion, tlRuleBLineDay, tlVariants } from "../src/timeline.ts";
 
 describe("timeline", () => {
   it("rejects shadow/unknown conditions in retained snapshots and aggregates", () => {
@@ -88,5 +88,17 @@ describe("timeline", () => {
       { label: "A", median: 2 },
       { label: "B", median: 4 },
     ]);
+  });
+
+  it("identifies Rule B snapshots and places the Dec 8 vertical line cleanly", () => {
+    const base = Date.parse(TL_RULE_B_START + "T00:00:00Z") / 864e5;
+    expect(tlIsRuleB({ panel: ["eci_topk"] })).toBe(false);
+    expect(tlIsRuleB({ panel: ["eci_top4_1perlab"] })).toBe(true);
+    // Latest point before Dec 8: line sits exactly on Dec 8.
+    expect(tlRuleBLineDay([{ date: "2026-12-04", panel: ["eci_topk"] }])).toBe(base);
+    // Legacy reading on Dec 8 (pre-cutover run): line sits just after Dec 8 so legacy dots sit left of the line.
+    expect(tlRuleBLineDay([{ date: "2026-12-08", panel: ["eci_topk"] }])).toBe(base + 0.75);
+    // Rule B reading on Dec 8 itself: line sits right at Dec 8.
+    expect(tlRuleBLineDay([{ date: "2026-12-08", panel: ["eci_top4_1perlab"] }])).toBe(base);
   });
 });

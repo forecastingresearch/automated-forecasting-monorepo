@@ -40,11 +40,12 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from redlines import eci, experiments
+from fri_forecaster import panel as forecaster_panel
+from redlines import eci, experiments, registry
 from redlines.conditional import PROTOCOL_LINEAGE, SELF_LOOKUP_GUARD_SINCE
 from redlines.instrument import CURRENT_INSTRUMENT, counting_windows
 from redlines.logs import iter_rows, log_files
-from redlines.registry import panel as select_panel
+from redlines.registry import LEGACY_PANEL_RULE, LEGACY_PANEL_SET, PANEL_RULE, PANEL_SET, panel as select_panel
 from redlines.superseded import is_superseded
 
 
@@ -75,8 +76,9 @@ def historical_inputs(rows, policies, conditions, run_day, exp=None, scopes=None
     stamps = {(r.get('panel', {}) or {}).get('snapshot') for r in rows}
     sizes = {(r.get('panel', {}) or {}).get('k') for r in rows}
     sets = {(r.get('panel', {}) or {}).get('set') for r in rows}
-    if len(stamps) != 1 or None in stamps or len(sizes) != 1 or sets != {'eci_topk'}:
+    if len(stamps) != 1 or None in stamps or len(sizes) != 1 or len(sets) != 1 or not (sets <= {LEGACY_PANEL_SET, PANEL_SET}):
         raise ValueError('Missing, mixed or unsupported recorded panel provenance')
+    panel_set = sets.pop()
     day = date.fromisoformat(stamps.pop())
     k = sizes.pop()
     if type(k) is not int or not 1 <= k <= 100 or day > run_day:
@@ -84,10 +86,36 @@ def historical_inputs(rows, policies, conditions, run_day, exp=None, scopes=None
     snapshot = eci.snapshot_path(day)
     if not snapshot.is_file():
         raise ValueError(f'Missing recorded Epoch snapshot: {snapshot.name}')
-    members = select_panel(k, (day, snapshot))
-    if len(members) != k:
-        raise ValueError('Recorded panel cannot be reconstructed completely')
-    labels = {m['label'] for m, _ in members}
+    if panel_set == PANEL_SET:
+        ranked = eci.ranked(snapshot)
+        ideal = forecaster_panel.rule_b_roster(ranked, k, table=registry._panel_rows())
+        by_epoch = {m['epoch_name']: m for m in registry.MODELS}
+        ideal_labels = {by_epoch[r['model']]['label'] for r, _ in ideal if r['model'] in by_epoch}
+        recorded_members_sets = {
+            tuple((m.get('label'), m.get('eci'), m.get('weight')) for m in ((r.get('panel') or {}).get('members') or ()))
+            for r in rows
+        }
+        if len(recorded_members_sets) != 1:
+            raise ValueError('Mixed recorded Rule B panel members')
+        recorded_members = recorded_members_sets.pop()
+        if recorded_members:
+            labels = {lbl for lbl, _, _ in recorded_members}
+            if not (1 <= len(labels) <= k) or not (labels <= ideal_labels):
+                raise ValueError('Recorded Rule B panel members disagree with snapshot top-k roster')
+            expected_ws = forecaster_panel.eci_weights([e for _, e, _ in recorded_members], half_life=registry.ECI_WEIGHT_HALF_LIFE)
+            for (_, _, recorded_w), expected_w in zip(recorded_members, expected_ws):
+                if recorded_w is None or abs(float(recorded_w) - expected_w) > 1e-4:
+                    raise ValueError('Recorded Rule B weights disagree with H=5 ECI weights')
+        else:
+            members = select_panel(k, (day, snapshot), rule=PANEL_RULE)
+            if len(members) != k:
+                raise ValueError('Recorded panel cannot be reconstructed completely')
+            labels = {m['label'] for m, _ in members}
+    else:
+        members = select_panel(k, (day, snapshot), rule=LEGACY_PANEL_RULE)
+        if len(members) != k:
+            raise ValueError('Recorded panel cannot be reconstructed completely')
+        labels = {m['label'] for m, _ in members}
 
     # Regenerate the moving ECI input in memory, without overwriting today's
     # scenario files or changing any recorded forecast/prompt.
@@ -151,7 +179,7 @@ def historical_inputs(rows, policies, conditions, run_day, exp=None, scopes=None
             current['url_block_patterns'],)
         for search in experiments.SEARCHES:
             for guard in guards:
-                candidate = {**current, 'search': search, 'url_block_patterns': guard}
+                candidate = {**current, 'model_set': panel_set, 'search': search, 'url_block_patterns': guard}
                 candidate['sha256'] = experiments.condition_sha256(candidate)
                 candidate = asking(candidate)
                 if candidate['sha256'] in hashes:

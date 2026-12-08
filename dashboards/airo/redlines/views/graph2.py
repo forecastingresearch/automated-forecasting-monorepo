@@ -41,7 +41,7 @@ from ..coherence import audit as full_audit
 from ..historical import markers as historical_markers
 from ..questions import (DAMAGES_AXIS, SEVERITY_AXIS, cause_category, horizon_label,
                          horizon_sort_key, ladder_index, load_ladder)
-from ..registry import model_colors as _model_colors
+from ..registry import aggregate_values, model_colors as _model_colors, row_weights
 from ..conditional import apply_or, level_or
 from ..runlog import current_rows, latest_pooled, load_runlog, instrument_info
 from ..runlog import latest_reading
@@ -145,6 +145,7 @@ def build(source_rows=None, include_history=True):
     present = {label for _, label in latest}
     model_colors = [(l, c) for l, c in model_colors if l in present]
     as_of = max((elicitation_date(r) for r in rows), default=None)
+    weights = row_weights(rows)
 
     # From the spec, not from questions[0]: the set has questions on different
     # horizon grids, and reading the first question's list silently truncated
@@ -173,7 +174,7 @@ def build(source_rows=None, include_history=True):
                             declines[label] = declines.get(label, 0) + 1
                     if not per:
                         continue
-                    med = round(statistics.median(per.values()), 4)
+                    med = round(aggregate_values(per, weights), 4)
                     rungs.append({"rung": r["short"], "value": _rung_value(r, leg),
                                   "label": q["severity"]["label"], "short": q["severity"]["short"],
                                   "qid": q["id"], "per_model": per,
@@ -241,7 +242,7 @@ def build(source_rows=None, include_history=True):
     history = []
     if include_history and rows:
         for day, day_rows in sorted(rows_by_day(instrument_rows(source_rows)).items()):
-            if day >= as_of or not latest_reading(day_rows, ladder, labels):
+            if day >= as_of or not latest_reading(day_rows, ladder):
                 continue
             previous = build(day_rows, include_history=False)
             history.append({"date": day, "instrumentInfo": previous["instrumentInfo"],

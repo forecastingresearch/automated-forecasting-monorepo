@@ -127,6 +127,41 @@ describe("the timeline", () => {
     fireEvent.click(strip);
     expect(tips()).toHaveLength(0);
   });
+
+  it("draws the red Rule B methodology-change line even when the latest point predates Dec 8, and updates labels once Rule B runs land", () => {
+    show("current");
+    const ruleB = document.querySelector<SVGGElement>('g[data-methodology-change="rule-b"]');
+    expect(ruleB).not.toBeNull();
+    const line = ruleB!.querySelector("line")!;
+    expect(line.getAttribute("stroke")).toBe("#cf222e");
+    expect(ruleB!.textContent).toContain("Dec 8, 2026");
+    expect(ruleB!.textContent).toContain("Rule B (1/lab, ECI-weighted)");
+    expect(ruleB!.querySelector("title")!.textContent).toContain("half-life 5");
+
+    // Once a Rule B snapshot lands, ensemble stat/legend/tooltip reflect Rule B.
+    cleanup();
+    const b = blobs("current");
+    const tl = structuredClone(b.TIMELINE!);
+    const prev = tl.snapshots[0]!;
+    tl.snapshots.push({ ...prev, date: "2026-12-11", label: "Dec 11", panel: ["eci_top4_1perlab"] });
+    for (const q of tl.questions) {
+      for (const h of q.horizons) {
+        q.median[h]!.push(q.median[h]![0]!);
+        q.rerun[h]!.push(null);
+        for (const s of q.series) {
+          s.ps[h]!.push(s.ps[h]![0]!);
+          s.lo[h]!.push(s.lo[h]![0]!);
+          s.hi[h]!.push(s.hi[h]![0]!);
+          s.draws[h]!.push(s.draws[h]![0]!);
+        }
+      }
+    }
+    render(<App data={airoData({ ...b, TIMELINE: tl })} />);
+    expect(document.body.textContent).toContain("Latest — ensemble (Rule B), by end of 2030");
+    const allStrips = strips();
+    fireEvent.mouseEnter(allStrips[allStrips.length - 1]!);
+    expect(tips()[0]!.textContent).toContain("weighted");
+  });
 });
 
 describe("the definitions dialog", () => {
@@ -180,6 +215,16 @@ describe("the FAQ", () => {
     expect(tips()[0]!.textContent).toContain("Tail skill (2-sim avg): ");
     fireEvent.mouseLeave(marks[0]!);
     expect(tips()).toHaveLength(0);
+  });
+
+  it("describes Rule B and shows member weights in the models FAQ item", () => {
+    show("current", "?tab=faq&faq=models");
+    const item = document.querySelector("#faq-models")!;
+    expect(item.textContent).toContain("Starting December 8, 2026, AIRO uses Rule B");
+    expect(item.textContent).toContain("at most one model per developer lab");
+    expect(item.textContent).toContain("half-life 5 ECI points");
+    expect(item.textContent).toContain("prior to December 8, 2026");
+    expect(item.textContent).toMatch(/ECI \d+, \d+%/);
   });
 });
 

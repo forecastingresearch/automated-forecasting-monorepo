@@ -2001,13 +2001,11 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         return deduped
 
     def ensemble_key_status(self):
-        """Read-only Rule B API-key preflight for non-AIRO dashboards.
+        """Read-only Rule B API-key preflight for all dashboards (AIRO, EEAI, RSI).
 
         Returns public-safe metadata (model/lab/ECI/env var names, never key
-        values or paths), or None for AIRO or when no ECI snapshot is present.
+        values or paths), or None when no ECI snapshot is present.
         """
-        if self.name == 'airo':
-            return None
         authority = self.queue_authority()
         panel_dir = authority / 'state' / 'data'
         if not panel_dir.is_dir():

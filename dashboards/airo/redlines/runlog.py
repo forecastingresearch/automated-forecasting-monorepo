@@ -170,11 +170,13 @@ def complete_panel_rows(rows, labels=None):
     scoped calls asked, each call having returned a row for every question it
     was handed (`batch_size`).
     """
-    from .registry import PANEL_K, published_panel
+    from .registry import PANEL_K, is_rule_b_rows, published_panel
     from .questions import questions_asked_on
     rows = instrument_rows(rows)
     labels = set(labels) if labels is not None else {m["label"] for m, _ in published_panel(rows=rows)}
-    if len(labels) != PANEL_K or not rows or any(not r.get("run_date") for r in rows):
+    rule_b = is_rule_b_rows(rows)
+    size_ok = (1 <= len(labels) <= PANEL_K) if rule_b else (len(labels) == PANEL_K)
+    if not size_ok or not rows or any(not r.get("run_date") for r in rows):
         return []
     if len({r["run_date"] for r in rows}) != 1:
         return []

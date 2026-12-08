@@ -73,10 +73,12 @@ def synthetic_rows():
     for c in AIRO["conditions"].values():
         if not c["publish"]:
             continue
+        legacy_c = {**c, "model_set": "eci_topk"}
+        legacy_c["sha256"] = experiments.condition_sha256(legacy_c)
         for label in labels:
             with patch.object(ru, "call_tools", fake_for(label, c["id"])):
                 rows += ru.run_one_joint(label, "x/" + label, g, b, h, RUN_ID, 0, spec, pol["conditions"], pol,
-                                         c, "airo", panel=panel, today=TODAY)
+                                         legacy_c, "airo", panel=panel, today=TODAY)
     return rows
 
 
@@ -136,10 +138,12 @@ class TestSideOnlyLaunch(unittest.TestCase):
                  if c["publish"] and not any(c.get(k) for k in ru.SIDE_UNSUPPORTED)]
         with patch.object(ru, "call_tools", fake), patch.dict(os.environ, {"DASHBOARD_RESOLUTIONS_DB": db}):
             for c in conds:
+                legacy_c = {**c, "model_set": "eci_topk"}
+                legacy_c["sha256"] = experiments.condition_sha256(legacy_c)
                 for label in labels:
                     if (label, c["id"]) not in drop:
                         rows += ru.run_one_joint(label, "x/" + label, g, b, h, RUN_ID, 0, spec, [], pol,
-                                                 c, "airo", panel=panel, today=TODAY)
+                                                 legacy_c, "airo", panel=panel, today=TODAY)
         side = results / "side_runs_combined"
         side.mkdir()
         (side / f"{RUN_ID}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
@@ -185,7 +189,7 @@ class TestSixthCallLaunch(unittest.TestCase):
 
     def test_replay_recovers_old_search_without_changing_current_config(self):
         old = [{**r, 'condition_sha256': experiments.condition_sha256(
-            {**AIRO['conditions'][r['condition']], 'search': 'tavily'})}
+            {**AIRO['conditions'][r['condition']], 'model_set': 'eci_topk', 'search': 'tavily'})}
             for r in self.rows if r.get('prompt')]
         current = {cid: {**c, 'search': 'exa'} for cid, c in AIRO['conditions'].items()}
         policies, recovered, labels, provenance = self.replay(old, current)
@@ -206,7 +210,7 @@ class TestSixthCallLaunch(unittest.TestCase):
             out = {**r, 'protocol': 'unified-joint-combined-v12'}
             if r['condition'] not in POOLED:
                 return out
-            c = {**AIRO['conditions'][r['condition']], 'url_block_patterns': None}
+            c = {**AIRO['conditions'][r['condition']], 'model_set': 'eci_topk', 'url_block_patterns': None}
             return {**{k: v for k, v in out.items() if k != 'url_block_patterns'},
                     'condition_sha256': experiments.condition_sha256(c)}
         old = [before(r) for r in self.rows]

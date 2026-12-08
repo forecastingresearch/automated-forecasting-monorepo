@@ -35,7 +35,7 @@ from ..runlog import instrument_info
 from ..config import XRISK_CANARIES_ROOT
 from ..questions import (all_questions, horizon_label, horizon_sort_key,
                          load_ladder, severity_label)
-from ..registry import model_colors
+from ..registry import aggregate_values, model_colors, row_weights
 from ..runlog import current_rows, latest_pooled, load_runlog
 
 CANARIES = XRISK_CANARIES_ROOT / "data"
@@ -106,6 +106,8 @@ def _bottom_line_rows():
         # headline a six-month forecast as the long-horizon number.
         h = max(per_h, key=lambda x: horizon_sort_key(x, spec))
         per = per_h[h]
+        q_rows = [r for (q, _), r in latest.items() if q == qid]
+        weights = row_weights(q_rows)
         seen_h.update(per_h)
         # The human baseline at the SAME horizon this row reports, for both
         # The human columns stay in the schema and stay empty. No panel has
@@ -120,14 +122,14 @@ def _bottom_line_rows():
             # The threshold as a rendered field, so the table never composes one.
             "severity": severity_label(meta),
             "horizon": horizon_label(h, spec),
-            "median": round(statistics.median(per.values()), 3),
+            "median": round(aggregate_values(per, weights), 3),
             "n_models": len(per),
             # Every horizon, not just the headline. n is per-horizon because a
             # model can answer 2100 and decline 6mo. Per-model values ride
             # along so the page's CSV export is the full grid — every model x
             # every question x every horizon (project lead, 2026-08-19) — not just
             # the medians the table shows.
-            "byHorizon": {hh: {"median": round(statistics.median(per_h[hh].values()), 3),
+            "byHorizon": {hh: {"median": round(aggregate_values(per_h[hh], weights), 3),
                                "n": len(per_h[hh]),
                                "models": {l: round(p, 3) for l, p in per_h[hh].items()}}
                           for hh in per_h},
