@@ -40,13 +40,13 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from fri_forecaster import panel as forecaster_panel
 from redlines import eci, experiments, registry
 from redlines.conditional import PROTOCOL_LINEAGE, SELF_LOOKUP_GUARD_SINCE
 from redlines.instrument import CURRENT_INSTRUMENT, counting_windows
 from redlines.logs import iter_rows, log_files
 from redlines.registry import LEGACY_PANEL_RULE, LEGACY_PANEL_SET, PANEL_RULE, PANEL_SET, panel as select_panel
 from redlines.superseded import is_superseded
+from fri_forecaster import panel as forecaster_panel  # noqa: E402  (on sys.path via redlines.eci)
 
 
 def recorded_scopes(rows, exp, conditions, run_day):
@@ -90,7 +90,10 @@ def historical_inputs(rows, policies, conditions, run_day, exp=None, scopes=None
         ranked = eci.ranked(snapshot)
         ideal = forecaster_panel.rule_b_roster(ranked, k, table=registry._panel_rows())
         by_epoch = {m['epoch_name']: m for m in registry.MODELS}
-        ideal_labels = {by_epoch[r['model']]['label'] for r, _ in ideal if r['model'] in by_epoch}
+        ideal_eci_by_label = {
+            by_epoch[r['model']]['label']: float(r['eci'])
+            for r, _ in ideal if r['model'] in by_epoch
+        }
         recorded_members_sets = {
             tuple((m.get('label'), m.get('eci'), m.get('weight')) for m in ((r.get('panel') or {}).get('members') or ()))
             for r in rows
@@ -100,11 +103,27 @@ def historical_inputs(rows, policies, conditions, run_day, exp=None, scopes=None
         recorded_members = recorded_members_sets.pop()
         if recorded_members:
             labels = {lbl for lbl, _, _ in recorded_members}
-            if not (1 <= len(labels) <= k) or not (labels <= ideal_labels):
+            if (len(labels) != len(recorded_members)
+                    or not (1 <= len(labels) <= k)
+                    or not (labels <= set(ideal_eci_by_label))):
                 raise ValueError('Recorded Rule B panel members disagree with snapshot top-k roster')
-            expected_ws = forecaster_panel.eci_weights([e for _, e, _ in recorded_members], half_life=registry.ECI_WEIGHT_HALF_LIFE)
+            snapshot_ecis = []
+            for lbl, recorded_eci, _ in recorded_members:
+                expected_eci = ideal_eci_by_label[lbl]
+                if (recorded_eci is None
+                        or isinstance(recorded_eci, bool)
+                        or not isinstance(recorded_eci, (int, float))
+                        or not math.isfinite(recorded_eci)
+                        or abs(float(recorded_eci) - expected_eci) > 1e-6):
+                    raise ValueError(f'Recorded Rule B ECI score disagrees with snapshot for {lbl}')
+                snapshot_ecis.append(expected_eci)
+            expected_ws = forecaster_panel.eci_weights(snapshot_ecis, half_life=registry.ECI_WEIGHT_HALF_LIFE)
             for (_, _, recorded_w), expected_w in zip(recorded_members, expected_ws):
-                if recorded_w is None or abs(float(recorded_w) - expected_w) > 1e-4:
+                if (recorded_w is None
+                        or isinstance(recorded_w, bool)
+                        or not isinstance(recorded_w, (int, float))
+                        or not math.isfinite(recorded_w)
+                        or abs(float(recorded_w) - expected_w) > 1e-4):
                     raise ValueError('Recorded Rule B weights disagree with H=5 ECI weights')
         else:
             members = select_panel(k, (day, snapshot), rule=PANEL_RULE)

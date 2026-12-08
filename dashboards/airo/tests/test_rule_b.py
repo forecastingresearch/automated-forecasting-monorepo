@@ -1,10 +1,14 @@
 """AIRO Rule B tests: top-4 <=1/lab selection, keyed-subset degradation with
 missing-key alerting, H=5 ECI-weighted aggregation on Rule B dates, and strict
 preservation of legacy unweighted medians on pre-Rule B dates."""
+import contextlib
 import csv
 import importlib.util
+import io
 import json
 import math
+import os
+import re
 import statistics
 import subprocess
 import sys
@@ -314,6 +318,112 @@ class TestAiroRuleBAggregationAndHistory(unittest.TestCase):
             )
             self.assertNotEqual(proc_bad.returncode, 0)
             self.assertIn("weights disagree", out.read_text())
+
+            # Tamper recorded ECI (even with self-consistent fake weights) -> must reject against snapshot!
+            fake_ecis = [200.0, 100.0][:len(subset)]
+            fake_ws = fpanel.eci_weights(fake_ecis, half_life=5.0)
+            bad_eci_rows = [dict(r, panel={**r["panel"], "members": [
+                {**mm, "eci": fe, "weight": round(fw, 6)}
+                for mm, fe, fw in zip(r["panel"]["members"], fake_ecis, fake_ws)
+            ]}) for r in rows]
+            log_file.write_text("".join(json.dumps(r) + "\n" for r in bad_eci_rows))
+            proc_bad_eci = subprocess.run(
+                [sys.executable, str(REPO / "code" / "validate_launch_run.py"),
+                 "--results", str(res), "--date", day.isoformat(), "--out", str(out)],
+                capture_output=True, text=True, cwd=REPO,
+            )
+            self.assertNotEqual(proc_bad_eci.returncode, 0)
+            self.assertIn("ECI score disagrees with snapshot", out.read_text())
+
+            # Missing (None) recorded ECI -> must fail cleanly as ValueError, never TypeError!
+            none_eci_rows = [dict(r, panel={**r["panel"], "members": [
+                {**mm, "eci": None} for mm in r["panel"]["members"]
+            ]}) for r in rows]
+            log_file.write_text("".join(json.dumps(r) + "\n" for r in none_eci_rows))
+            proc_none_eci = subprocess.run(
+                [sys.executable, str(REPO / "code" / "validate_launch_run.py"),
+                 "--results", str(res), "--date", day.isoformat(), "--out", str(out)],
+                capture_output=True, text=True, cwd=REPO,
+            )
+            self.assertNotEqual(proc_none_eci.returncode, 0)
+            self.assertNotIn("TypeError", proc_none_eci.stderr)
+            self.assertIn("ECI score disagrees with snapshot", out.read_text())
+
+    def test_standalone_bare_python_imports_without_installed_fri_forecaster(self):
+        """Standalone scripts must work under bare python3 (-S, no PYTHONPATH / editable install)."""
+        bare_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        # 1. validate_launch_run.py --help (relied on by code/publish_dashboard.sh)
+        proc = subprocess.run(
+            [sys.executable, "-S", str(REPO / "code" / "validate_launch_run.py"), "--help"],
+            capture_output=True, text=True, cwd=REPO, env=bare_env,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("--results", proc.stdout)
+
+        # 2. Embedded UNRUNNABLE python snippet in code/refresh_panel.sh
+        script_text = (REPO / "code" / "refresh_panel.sh").read_text(encoding="utf-8")
+        m = re.search(r'UNRUNNABLE="\$\("\$PY" -c \'([^\']+)\'\)"', script_text)
+        self.assertIsNotNone(m, "Could not locate embedded UNRUNNABLE python snippet in refresh_panel.sh")
+        snippet_imports = "\n".join(
+            line for line in m.group(1).splitlines()
+            if line.startswith(("import ", "from "))
+        )
+        self.assertIn("from redlines import", snippet_imports)
+        self.assertIn("from fri_forecaster import", snippet_imports)
+        proc_snippet = subprocess.run(
+            [sys.executable, "-S", "-c", snippet_imports],
+            capture_output=True, text=True, cwd=REPO, env=bare_env,
+        )
+        self.assertEqual(proc_snippet.returncode, 0, proc_snippet.stdout + proc_snippet.stderr)
+
+    def test_registry_cli_respects_rule_b_no_backfill_when_unkeyed_lab_unregistered(self):
+        """`python -m redlines.registry` must not backfill a 5th lab when a top-4 lab is unkeyed."""
+        from fri_forecaster import keys
+        with tempfile.TemporaryDirectory() as tmp:
+            snap_dir = Path(tmp)
+            snap_path = snap_dir / "epoch_capabilities_index_2026-12-08.csv"
+            _write_published_csv(snap_path, [
+                ("Claude Opus 5.5", 173.0, "Anthropic"),
+                ("GPT-6 Astra", 171.0, "OpenAI"),
+                ("Gemini 3.1 Pro", 168.0, "Google DeepMind"),
+                ("Kimi K2.5", 165.0, "Moonshot AI"),          # 4th lab: unkeyed & not in MODELS
+                ("Grok 4.20", 163.0, "xAI"),                  # 5th lab: keyed, must NOT backfill
+            ])
+            held = lambda provider: provider in ("anthropic", "openai", "google", "xai")
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(eci, "SNAPSHOT_DIR", snap_dir), \
+                    mock.patch.object(keys, "held", held), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                registry.main(["4"])
+            emitted = [line.split("\t")[0] for line in out.getvalue().splitlines()]
+            self.assertEqual(emitted, ["Claude Opus 5.5", "GPT-6 Astra", "Gemini 3.1 Pro"])
+            self.assertNotIn("Grok 4.20", emitted)
+            self.assertIn("Kimi K2.5", err.getvalue())
+
+    def test_registry_cli_respects_rule_b_no_backfill_when_unkeyed_lab_in_models(self):
+        """Unkeyed top-4 lab present in MODELS (e.g. Muse Wonder) is omitted once without backfill."""
+        from fri_forecaster import keys
+        with tempfile.TemporaryDirectory() as tmp:
+            snap_dir = Path(tmp)
+            snap_path = snap_dir / "epoch_capabilities_index_2026-12-08.csv"
+            _write_published_csv(snap_path, [
+                ("Claude Opus 5.5", 173.0, "Anthropic"),
+                ("GPT-6 Astra", 171.0, "OpenAI"),
+                ("Gemini 3.1 Pro", 168.0, "Google DeepMind"),
+                ("Muse Wonder", 164.0, "Meta AI"),            # 4th lab: in MODELS, unkeyed
+                ("Grok 4.20", 163.0, "xAI"),                  # 5th lab: keyed, must NOT backfill
+            ])
+            held = lambda provider: provider in ("anthropic", "openai", "google", "xai")
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(eci, "SNAPSHOT_DIR", snap_dir), \
+                    mock.patch.object(keys, "held", held), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                registry.main(["4"])
+            emitted = [line.split("\t")[0] for line in out.getvalue().splitlines()]
+            self.assertEqual(emitted, ["Claude Opus 5.5", "GPT-6 Astra", "Gemini 3.1 Pro"])
+            self.assertNotIn("Grok 4.20", emitted)
+            notes = [line for line in err.getvalue().splitlines() if "Muse Wonder" in line]
+            self.assertEqual(len(notes), 1, err.getvalue())
 
 
 if __name__ == "__main__":

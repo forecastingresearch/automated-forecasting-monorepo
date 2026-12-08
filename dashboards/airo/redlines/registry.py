@@ -674,13 +674,13 @@ def model_colors() -> list[tuple[str, str]]:
 
 
 def main(argv=None):
-    """`python -m redlines.registry [K]`: the panel's top K runnable models (default
-    PANEL_K), best first, one per line as `<Epoch name> TAB <pi model id> TAB <lab>`:
-    the panel as forecastbench.names sync reads it, so a ForecastBench round on
-    this machine runs the same ensemble as the AIRO runs do, less any model
-    whose lab's key the caller's keys file lacks. Exits 1 when a model in the
-    index's top PANEL_K cannot be run though its key is held: no other model
-    stands in."""
+    """`python -m redlines.registry [K]`: the Rule B panel's keyed runnable models
+    from the top K labs (default PANEL_K, <=1 per lab, no backfill), best first,
+    one per line as `<Epoch name> TAB <pi model id> TAB <lab>`: the panel as
+    forecastbench.names sync reads it, so a ForecastBench round on this machine
+    runs the same ensemble as the AIRO runs do, less any model whose lab's key
+    the caller's keys file lacks. Exits 1 when a model in the index's top PANEL_K
+    cannot be run though its key is held: no other model stands in."""
     from .pi_loop import pi_model
     argv = sys.argv[1:] if argv is None else argv
     k = int(argv[0]) if argv else PANEL_K
@@ -690,7 +690,15 @@ def main(argv=None):
         print(f"NOTE: {note}", file=sys.stderr)
     if problems:
         sys.exit("FATAL: the ensemble cannot be seated, and no other model stands in: " + "; ".join(problems))
-    for m, r in panel(k):
+    try:
+        members, prov = live_panel(k, held=keys.held, warn=False)
+    except _panel.PanelError as exc:
+        sys.exit(f"FATAL: {exc}")
+    seen_omitted = set(omitted)
+    for item in prov.get("missing_keys") or ():
+        if item["message"] not in seen_omitted:
+            print(f"NOTE: {item['message']}", file=sys.stderr)
+    for m, r, _ in members:
         model = pi_model(m["litellm_id"])
         if not keys.held(model.split("/", 1)[0]):   # a row from another keys file (AIRO's), no key in this one
             print(f"NOTE: {r['model']} is left out of the ensemble: no API key for {model.split('/', 1)[0]} here", file=sys.stderr)

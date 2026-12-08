@@ -384,7 +384,9 @@ class TestPanelForARound(unittest.TestCase):
         from fri_forecaster import keys
         from redlines import registry
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(registry, "panel", lambda k=4: self.ROWS[:k]), \
+        with mock.patch.object(registry, "live_panel",
+                               lambda k=4, **kw: ([(m, r, 1.0 / len(self.ROWS[:k])) for m, r in self.ROWS[:k]],
+                                                  {"missing_keys": []})), \
                 mock.patch.object(registry, "unseated", lambda: unseated), \
                 mock.patch.object(keys, "held", held), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
