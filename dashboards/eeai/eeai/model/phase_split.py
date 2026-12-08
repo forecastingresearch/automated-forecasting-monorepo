@@ -43,6 +43,7 @@ from . import instrument as I
 from . import spec as M
 
 COMPLETE = 0.9
+PHASE1_MAX_TURNS = 60
 PHASE_MAX_TURNS = 40
 PHASE_TIMEOUT = 3 * 3600
 
@@ -686,6 +687,8 @@ def build_batch_prompt(
         + (f", which is {max(1, I.SETS_PER_CALL // per_cell)} components that have {per_cell} sets each" if per_cell > 1 else "")
         + f". A call with more than {I.MAX_CELLS_PER_CALL} cells is refused whole, and a reply that runs past the "
         "output limit is cut off and nothing in it is received, so keep each call well within these sizes. "
+        "Do not precompute the entire batch before your first submit_cells call: work out and deliver one small "
+        "piece (a few components) per reply so your reasoning and tool call stay well under the per-reply output limit. "
         "Each component comes with every year and scenario it asks for; a later cell for a component replaces "
         "the earlier one. submit_cells saves accepted cells to disk and replies with how many have been received "
         "and what is still missing. Saved cells need not be sent again. "
@@ -897,6 +900,8 @@ def make_forecastd_runner(
                     usage[k] = parsed_usage[k]
         if "cost_usd" not in usage or not usage["cost_usd"]:
             usage["cost_usd"] = float(model_entry.get("cost_usd") or info.get("total_cost_usd") or 0.0)
+        if "research_cost_usd" not in usage or not usage["research_cost_usd"]:
+            usage["research_cost_usd"] = float(model_entry.get("research_cost_usd") or 0.0)
         usage["forecastd_job_id"] = job_id
         usage["forecastd_status"] = info.get("status")
         fatal = model_entry.get("error") if model_entry.get("status") not in ("succeeded", None) else None
@@ -1006,7 +1011,7 @@ def run_phase1(
             submit_forecast=submit_forecast,
             env=env,
             harness_run=harness_run,
-            max_turns=PHASE_MAX_TURNS,
+            max_turns=PHASE1_MAX_TURNS,
             timeout=PHASE_TIMEOUT,
             flat_context=None,
         )
@@ -1052,6 +1057,7 @@ def run_phase1(
         "evidence": evidence,
         "refusal_details": refusal_details,
         "cost_usd": round(sum(float(u.get("cost_usd") or 0.0) for u in usage), 6),
+        "research_cost_usd": round(sum(float(u.get("research_cost_usd") or 0.0) for u in usage), 6),
         "attempts": attempts,
         "completed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
@@ -1203,6 +1209,7 @@ def run_batch(
             "evidence": evidence,
             "refusal_details": refusal_details,
             "cost_usd": round(sum(float(x.get("cost_usd") or 0.0) for x in usage), 6),
+            "research_cost_usd": round(sum(float(x.get("research_cost_usd") or 0.0) for x in usage), 6),
             "attempts": (prior or {}).get("attempts", 0) + attempts,
             "completed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
@@ -1275,6 +1282,7 @@ def assemble_rows(
         "grounded": hits > 0,
         "usage": usage,
         "cost_usd": round(sum(float(u.get("cost_usd") or 0.0) for u in usage), 6),
+        "research_cost_usd": round(sum(float(u.get("research_cost_usd") or 0.0) for u in usage), 6),
         "attempts": attempts_by,
         "values": values,
         "values_asked": M.n_sets(spec),

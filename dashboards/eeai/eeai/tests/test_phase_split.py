@@ -103,6 +103,7 @@ class TestPhaseSplitPlanning(unittest.TestCase):
         self.assertIn("sA.office:", mix_prompt)
         self.assertNotIn("get_cells", mix_prompt)
         self.assertNotIn("older calls are cut down", mix_prompt)
+        self.assertIn("Do not precompute the entire batch before your first submit_cells call", mix_prompt)
         for advice in ("base rate", "superforecast", "think step", "reference class"):
             self.assertNotIn(advice, mix_prompt.lower())
 
@@ -139,6 +140,8 @@ class TestPhaseSplitExecution(unittest.TestCase):
             )
             self.assertEqual(len(seen_calls), 23)  # Phase 1 + 22 Phase 2 batches
             self.assertTrue(all(c["flat_context"] is None for c in seen_calls))
+            self.assertEqual(seen_calls[0]["max_turns"], PS.PHASE1_MAX_TURNS)
+            self.assertTrue(all(c["max_turns"] == PS.PHASE_MAX_TURNS for c in seen_calls[1:]))
             self.assertEqual(len(rows), 1471)
             call = rows[0]["call"]
             self.assertEqual(call["split"], "phase")
