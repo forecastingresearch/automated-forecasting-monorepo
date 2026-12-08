@@ -1,6 +1,21 @@
 import { csvText } from "@fri/dashboard-ui";
 import { describe, expect, it } from "vitest";
-import { buildModel, csvRows, format, groupRuns, implied, interval, median, modelRange, modelsOf, weekChange, withInterval } from "../src/model.ts";
+import {
+  buildModel,
+  csvRows,
+  format,
+  groupRuns,
+  implied,
+  interval,
+  isSeesLastForecast,
+  median,
+  METHODOLOGY_CHANGE_DATE,
+  methodologyChangeTime,
+  modelRange,
+  modelsOf,
+  weekChange,
+  withInterval,
+} from "../src/model.ts";
 import { fixture } from "./fixtures.ts";
 
 const history = buildModel(fixture("SURVEY.history"));
@@ -113,5 +128,18 @@ describe("the model behind the page", () => {
     expect(where(single, "ensemble", "Q3.2").map((row) => row[2])).toEqual(["sees-last-forecast"]);
     expect(where("20261106T093000.000000Z", "ensemble", "Q1.1")[0]![2]).toBe("legacy");
     expect(csvText(rows).split("\r\n")).toHaveLength(rows.length);
+  });
+
+  it("identifies sees-last-forecast runs and places the Dec 8 methodology-change line cleanly", () => {
+    const base = Date.parse(METHODOLOGY_CHANGE_DATE);
+    const arm = (web_access: string) => ({ id: "r", date: "2026-12-08", web_access, answers: {}, models: [] });
+    expect(isSeesLastForecast({ arms: [arm("full-web"), arm("fri-blocked")] })).toBe(false);
+    expect(isSeesLastForecast({ arms: [arm("sees-last-forecast")] })).toBe(true);
+    // Latest point before Dec 8: line sits exactly on Dec 8.
+    expect(methodologyChangeTime([{ date: "2026-12-04", arms: [arm("full-web")] }])).toBe(base);
+    // Pre-change run on Dec 8 itself: offset slightly after so legacy dots sit to the left.
+    expect(methodologyChangeTime([{ date: "2026-12-08", arms: [arm("full-web")] }])).toBe(base + 0.75 * 86_400_000);
+    // Sees-last-forecast run on Dec 8 itself: line sits right on Dec 8.
+    expect(methodologyChangeTime([{ date: "2026-12-08", arms: [arm("sees-last-forecast")] }])).toBe(base);
   });
 });

@@ -66,11 +66,12 @@ export function App({ survey: blob }: { survey: survey.Survey }) {
         <section className="method">
           <div className="label">Method</div>
           <p>
-            Each week, up to four frontier LLMs (at most one per lab, selected using the Epoch Capability Index and aggregated by ECI-weighted mean) research
-            and update each question given the previous week’s ensemble forecast, explaining which evidence moved or confirmed their judgments. An LLM
-            synthesizes the panel’s weekly rationales into the summary above. Earlier paired runs answered the survey under both full web access and with
-            forecastingresearch.org excluded, combined by taking the median across condition ensembles. Code and data:{" "}
-            <a href={REPOSITORY + "/tree/main/dashboards/rsi"}>GitHub</a>.
+            Starting December 8, 2026, each weekly run asks up to four frontier LLMs (at most one per lab, selected using the Epoch Capability Index and
+            aggregated by ECI-weighted mean) to research and update each question given the previous week’s ensemble forecast, explaining which evidence
+            moved or confirmed their judgments. An LLM synthesizes the panel’s weekly rationales into the summary above. Runs prior to December 8, 2026
+            (to the left of the red methodology-change line on the chart) used paired arms—answering under both full web access and with
+            forecastingresearch.org excluded, combined by taking the median across condition ensembles—and those historical forecasts remain unchanged.
+            Code and data: <a href={REPOSITORY + "/tree/main/dashboards/rsi"}>GitHub</a>.
           </p>
         </section>
         <footer>

@@ -1,11 +1,50 @@
 import { AxisX, ChartFrame, Dot, GridY, HitTarget, Legend, Line, linear, time, useAnchoredTooltip } from "@fri/dashboard-ui";
 import { Fragment } from "react";
 import { Comparison } from "./Comparison.tsx";
-import { format, type Model, type Run } from "./model.ts";
+import { format, methodologyChangeTime, type Model, type Run } from "./model.ts";
 
 const QUESTION = "Q3.2";
 const INK = "#102b23";
 const FAINT = "#9aa5a1";
+const METHODOLOGY_CHANGE_COLOR = "#cf222e";
+const X_MIN = 56;
+const X_MAX = 710;
+const Y_TOP = 18;
+const Y_BOTTOM = 194;
+const GRID_X2 = 724;
+const LABEL_WIDTH = 184;
+const TOP_LABEL_Y = 29;
+const BOTTOM_LABEL_Y = 158;
+
+function bandCollides(
+  points: readonly (readonly [number, number])[],
+  segments: readonly (readonly [number, number])[],
+  xMin: number,
+  xMax: number,
+  yMin: number,
+  yMax: number,
+): boolean {
+  for (const [px, py] of points) {
+    if (px >= xMin && px <= xMax && py >= yMin && py <= yMax) return true;
+  }
+  for (let i = 0; i < segments.length - 1; i++) {
+    const [x0, y0] = segments[i]!;
+    const [x1, y1] = segments[i + 1]!;
+    const segLeft = Math.min(x0, x1);
+    const segRight = Math.max(x0, x1);
+    if (segRight < xMin || segLeft > xMax) continue;
+    if (x1 === x0) {
+      if (Math.max(y0, y1) >= yMin && Math.min(y0, y1) <= yMax) return true;
+      continue;
+    }
+    const t0 = Math.max(0, Math.min(1, (Math.max(segLeft, xMin) - x0) / (x1 - x0)));
+    const t1 = Math.max(0, Math.min(1, (Math.min(segRight, xMax) - x0) / (x1 - x0)));
+    const sy0 = y0 + t0 * (y1 - y0);
+    const sy1 = y0 + t1 * (y1 - y0);
+    if (Math.max(sy0, sy1) >= yMin && Math.min(sy0, sy1) <= yMax) return true;
+  }
+  return false;
+}
 
 /** How the headline probability has moved, run by run, with each condition's ensemble behind it. */
 export function History({ model }: { model: Model }) {
@@ -15,8 +54,15 @@ export function History({ model }: { model: Model }) {
   if (!runs.length) return <p>Forecast history will appear after the first run.</p>;
 
   const times = runs.map((run) => time(run.date || "2000-01-01"));
-  const x = linear([times[0]!, times.at(-1)!], [56, 710], 380);
-  const y = linear([0, 100], [194, 18]);
+  const hasDatedRuns = !model.synthetic && runs.some((run) => run.date != null);
+  const changeTime = methodologyChangeTime(runs);
+  const firstTime = Math.min(...times);
+  const lastTime = Math.max(...times);
+  const showMethodologyChange = hasDatedRuns && changeTime >= firstTime;
+  const axisEnd = showMethodologyChange ? Math.max(lastTime, changeTime) : lastTime;
+
+  const x = linear([firstTime, axisEnd], [X_MIN, X_MAX], 380);
+  const y = linear([0, 100], [Y_BOTTOM, Y_TOP]);
   const dateOf = (run: Run) => run.date || "Example";
 
   // Runs on the same day share an x: one hover target shows them together.
@@ -30,13 +76,67 @@ export function History({ model }: { model: Model }) {
   const ends = [...new Set([0, runs.length - 1])].filter((index) => !index || times[index] !== times[0]);
   const shown = tooltip.active != null ? grouped[tooltip.active] : undefined;
   const hasPairedRuns = runs.some((run) => run.arms.length > 1);
+  const linePoints = runs.map((run, index) => [x(times[index]!), y(value(run.answers)!)] as const);
+  const allPoints = grouped.flatMap(({ cx, cluster }) =>
+    cluster.flatMap((run) => [
+      [cx, y(value(run.answers)!)] as const,
+      ...run.arms
+        .map((arm) => value(arm.answers))
+        .filter((p): p is number => p != null)
+        .map((p) => [cx, y(p)] as const),
+    ]),
+  );
+
+  const changeX = x(changeTime);
+  const changeFlip = changeX + LABEL_WIDTH + 6 > GRID_X2;
+  const changeTextX = changeFlip ? changeX - 8 : changeX + 8;
+  const changeAnchor = changeFlip ? "end" : "start";
+  const labelLeft = changeFlip ? changeX - LABEL_WIDTH - 4 : changeX + 4;
+  const labelRight = changeFlip ? changeX - 4 : changeX + LABEL_WIDTH + 4;
+  const topCollides = showMethodologyChange && bandCollides(allPoints, linePoints, labelLeft - 8, labelRight + 8, Y_TOP - 4, 70);
+  const bottomCollides = showMethodologyChange && bandCollides(allPoints, linePoints, labelLeft - 8, labelRight + 8, 140, Y_BOTTOM + 4);
+  const changeTextY = topCollides && !bottomCollides ? BOTTOM_LABEL_Y : TOP_LABEL_Y;
+
+  const legendItems = [
+    { label: "Ensemble forecast" },
+    ...(hasPairedRuns ? [{ label: "Condition ensembles (paired runs)" }] : []),
+    ...(showMethodologyChange ? [{ label: "Methodology change (Dec 8, 2026)", color: METHODOLOGY_CHANGE_COLOR }] : []),
+  ];
 
   return (
     <>
       <ChartFrame width={760} height={230} className="history-chart" label={`${QUESTION} probability by run date, condition medians and overall median`}>
-        <GridY values={[0, 25, 50, 75, 100]} y={y} x1={48} x2={724} format={(p) => p + "%"} stroke="#d6ded9" fill="#4a5e57" />
+        <GridY values={[0, 25, 50, 75, 100]} y={y} x1={48} x2={GRID_X2} format={(p) => p + "%"} stroke="#d6ded9" fill="#4a5e57" />
         <AxisX y={222} labels={ends.map((index) => ({ x: x(times[index]!), text: dateOf(runs[index]!) }))} />
-        <Line points={runs.map((run, index) => [x(times[index]!), y(value(run.answers)!)] as const)} stroke={INK} />
+        {showMethodologyChange && (
+          <g data-methodology-change="sees-last-forecast">
+            <title>
+              Dec 8, 2026: Switched from paired runs (full web access + forecastingresearch.org excluded) to single-arm sees-last-forecast runs where models see the prior ensemble forecast; earlier runs remain unchanged.
+            </title>
+            <line
+              x1={changeX}
+              x2={changeX}
+              y1={Y_TOP}
+              y2={Y_BOTTOM}
+              stroke={METHODOLOGY_CHANGE_COLOR}
+              strokeWidth="1.75"
+              strokeDasharray="4 3"
+              strokeLinecap="round"
+            />
+            <text x={changeTextX} y={changeTextY} textAnchor={changeAnchor} fill={METHODOLOGY_CHANGE_COLOR} fontSize="11.5" pointerEvents="none">
+              <tspan x={changeTextX} fontWeight="600">
+                Dec 8, 2026
+              </tspan>
+              <tspan x={changeTextX} dy="13">
+                Methodology change:
+              </tspan>
+              <tspan x={changeTextX} dy="13">
+                Sees last forecast (single arm)
+              </tspan>
+            </text>
+          </g>
+        )}
+        <Line points={linePoints} stroke={INK} />
         {grouped.map(({ cx, cluster }, index) => {
           const marks = cluster.map((run) => ({
             run,
@@ -79,13 +179,7 @@ export function History({ model }: { model: Model }) {
           </>
         )}
       </div>
-      <Legend
-        items={
-          hasPairedRuns
-            ? [{ label: "Ensemble forecast" }, { label: "Condition ensembles (paired runs)" }]
-            : [{ label: "Ensemble forecast" }]
-        }
-      />
+      <Legend items={legendItems} />
     </>
   );
 }

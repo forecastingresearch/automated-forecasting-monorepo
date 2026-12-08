@@ -61,6 +61,7 @@ describe("the synthetic preview", () => {
     expect(document.getElementById("example")!.hidden).toBe(false);
     expect(document.getElementById("updated")!.textContent).toBe("Example values");
     expect(texts(".history-chart .chart-axis")).toEqual(["Example"]);
+    expect(document.querySelector('[data-methodology-change="sees-last-forecast"]')).toBeNull();
     expect(texts("#implied strong")).toEqual(["Expert AGI by 2050 · 50%", "AI catastrophe by 2050 · 50%"]);
   });
 });
@@ -147,7 +148,72 @@ describe("with a history of runs", () => {
     ]);
     // Per run: a grey dot for each arm, a dark one for the ensemble.
     expect(chart.querySelectorAll("circle")).toHaveLength(1 + 1 + 1 + 1 + 2 + 1 + 2 + 1 + 1 + 1);
-    expect(texts(".chart-legend span")).toEqual(["Ensemble forecast", "Condition ensembles (paired runs)"]);
+    expect(texts(".chart-legend span")).toEqual(["Ensemble forecast", "Condition ensembles (paired runs)", "Methodology change (Dec 8, 2026)"]);
+  });
+
+  it("draws the red Dec 8 methodology-change line today, between Dec 4 and Dec 11+, and adapts label placement", () => {
+    show("SURVEY.history");
+    const marker = document.querySelector<SVGGElement>('g[data-methodology-change="sees-last-forecast"]');
+    expect(marker).not.toBeNull();
+    const line = marker!.querySelector("line")!;
+    expect(line.getAttribute("stroke")).toBe("#cf222e");
+    expect(line.getAttribute("stroke-dasharray")).toBe("4 3");
+    const xBeforeCutover = Number(line.getAttribute("x1"));
+    expect(xBeforeCutover).toBeGreaterThanOrEqual(56);
+    expect(xBeforeCutover).toBeLessThanOrEqual(710);
+    expect(marker!.textContent).toContain("Dec 8, 2026");
+    expect(marker!.textContent).toContain("Methodology change:");
+    expect(marker!.textContent).toContain("Sees last forecast (single arm)");
+    expect(marker!.querySelector("title")!.textContent).toContain("sees-last-forecast");
+    expect(document.querySelector(".method")!.textContent).toContain("December 8, 2026");
+    expect(document.querySelector(".method")!.textContent).toContain("red methodology-change line");
+
+    // Once Friday Dec 11 lands, the red line sits strictly between Dec 4 and Dec 11.
+    cleanup();
+    const withDec11 = fixture("SURVEY.history");
+    const templateArm = withDec11.runs[withDec11.runs.length - 1]!;
+    const dec4Arm = structuredClone(templateArm);
+    dec4Arm.id = "20261204T020000.000000Z";
+    dec4Arm.date = "2026-12-04";
+    dec4Arm.web_access = "full-web";
+    delete dec4Arm.weekly_summary;
+    const dec11Arm = structuredClone(templateArm);
+    dec11Arm.id = "20261211T020000.000000Z";
+    dec11Arm.date = "2026-12-11";
+    dec11Arm.web_access = "sees-last-forecast";
+    withDec11.runs.push(dec4Arm, dec11Arm);
+    render(<App survey={withDec11} />);
+    const dec11Marker = document.querySelector<SVGGElement>('g[data-methodology-change="sees-last-forecast"]')!;
+    const dec11LineX = Number(dec11Marker.querySelector("line")!.getAttribute("x1"));
+    const targets = [...document.querySelectorAll(".cluster-target")];
+    const dec4X = Number(targets[targets.length - 2]!.getAttribute("x")) + 15;
+    const dec11X = Number(targets[targets.length - 1]!.getAttribute("x")) + 15;
+    expect(dec11LineX).toBeGreaterThan(dec4X);
+    expect(dec11LineX).toBeLessThan(dec11X);
+    expect(dec11Marker.querySelector("text")!.getAttribute("text-anchor")).toBe("end");
+
+    // With later 2027 runs, the label flips to the right of the red line.
+    cleanup();
+    const withFuture = structuredClone(withDec11);
+    const febArm = structuredClone(dec11Arm);
+    febArm.id = "20270205T020000.000000Z";
+    febArm.date = "2027-02-05";
+    withFuture.runs.push(febArm);
+    render(<App survey={withFuture} />);
+    const futureText = document.querySelector<SVGTextElement>('g[data-methodology-change="sees-last-forecast"] text')!;
+    expect(futureText.getAttribute("text-anchor")).toBe("start");
+
+    // When nearby dots sit near the top of the chart, the label drops to the bottom band.
+    cleanup();
+    const highProb = structuredClone(withDec11);
+    for (const run of highProb.runs) {
+      if (run.date === "2026-12-04" || run.date === "2026-12-11") {
+        run.answers["Q3.2"]!.probability = 88;
+      }
+    }
+    render(<App survey={highProb} />);
+    const lowLabelY = Number(document.querySelector<SVGTextElement>('g[data-methodology-change="sees-last-forecast"] text')!.getAttribute("y"));
+    expect(lowLabelY).toBeGreaterThan(140);
   });
 
   it("compares the models of both historical paired runs and sees-last-forecast runs in the chart's tooltip", () => {
