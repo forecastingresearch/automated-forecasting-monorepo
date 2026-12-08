@@ -13,8 +13,9 @@ probabilities, the rationales, the prompts, the research evidence, the cost.
 
 A call that delivers less than COMPLETE of what it asked is asked again for
 the missing components only, so a call that stops partway does not pay twice.
-The call runs with the harness's flat_context (FLAT_CONTEXT): delivered cells
-are cut down to their ids and rationales once saved, and compaction is the
+The call runs with the harness's flat_context (FLAT_CONTEXT): the latest
+delivery stays whole, older ones are cut down to their ids and rationales, the
+model can read saved cells back with get_cells, and compaction is the
 harness's own ledger, which carries the rationales. A call the harness stops because it cannot go on
 (a full context, reply after reply failing) says so: `fatal` in its usage.
 The call gets the model's own turn and time limits (config.MODEL_MAX_TURNS,

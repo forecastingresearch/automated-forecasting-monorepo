@@ -105,7 +105,9 @@ class TestInstrument(unittest.TestCase):
                        f"about {I.SETS_PER_CALL} sets of quantiles, which is {I.SETS_PER_CALL // per_cell} components "
                        f"that have {per_cell} sets each",
                        "is refused whole", "is cut off and nothing in it is received",
-                       "cut down to their ids and rationales", "every call must carry whole cells","When nothing is missing, call submit_forecast ONCE"):
+                       "Your latest call stays whole", "older calls are cut down to their ids and rationales",
+                       "only repeats them unchanged is refused", "every call must carry whole cells",
+                       "get_cells reads saved cells back", "When nothing is missing, call submit_forecast ONCE"):
             self.assertIn(needle, prompt)
         for gone in ("as many calls as you like", "any cells not yet delivered"):
             self.assertNotIn(gone, prompt + submit_cells["description"] + submit_forecast["description"])
