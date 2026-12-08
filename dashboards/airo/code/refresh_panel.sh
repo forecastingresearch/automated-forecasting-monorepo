@@ -53,8 +53,8 @@ PANEL="$(panel_labels)"
 # whose lab's key is not held is left out of the ensemble (a NOTE, stderr) and
 # pages a soft missing-key alert under Rule B.
 UNRUNNABLE="$("$PY" -c 'import sys
-from fri_forecaster import panel as fpanel
 from redlines import eci, registry
+from fri_forecaster import panel as fpanel
 problems, omitted = registry.unseated()
 print("\n".join(problems))
 for o in omitted:
