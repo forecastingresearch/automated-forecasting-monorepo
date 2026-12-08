@@ -19,9 +19,12 @@ from .panel_resolver import (
     PANEL_SET_RULE_B,
     RULE_LAB,
     eci_weights,
+    is_safe_model_segment,
     notify_missing_keys,
+    resolve_explicit_models,
     resolve_rule_b_panel,
     validate_ensemble_keys,
+    validate_explicit_model_spec,
     weighted_mean,
 )
 from .schema import SpecValidationError, aggregate_job_results, compile_job_call, estimate_job_cost, validate_job_spec
@@ -47,9 +50,12 @@ __all__ = [
     "compile_job_call",
     "eci_weights",
     "estimate_job_cost",
+    "is_safe_model_segment",
     "notify_missing_keys",
+    "resolve_explicit_models",
     "resolve_rule_b_panel",
     "validate_ensemble_keys",
+    "validate_explicit_model_spec",
     "validate_job_spec",
     "weighted_mean",
 ]
