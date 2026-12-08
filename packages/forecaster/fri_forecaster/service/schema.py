@@ -18,7 +18,7 @@ ALLOWED_MODES = frozenset({"questions", "raw_prompt"})
 ALLOWED_ANSWER_TYPES = frozenset({"binary", "percentile", "numeric", "categorical"})
 ALLOWED_RESEARCH_BACKENDS = frozenset({"exa", "tavily", "keenable"})
 ALLOWED_BATCH_MODES = frozenset({"batched", "per_question"})
-ALLOWED_ENSEMBLE_RULES = frozenset({"rule_b"})
+ALLOWED_ENSEMBLE_RULES = frozenset({"rule_b", "explicit"})
 
 DEFAULT_QUANTILES = (0.1, 0.25, 0.5, 0.75, 0.9)
 DEFAULT_MAX_TURNS = 100
@@ -104,11 +104,29 @@ def validate_job_spec(raw: Any) -> dict:
         errors.append("ensemble.k must be an integer between 1 and 8")
     if ens_raw.get("allow_openrouter") or ens_raw.get("provider") == "openrouter":
         errors.append("OpenRouter routing is disallowed; direct lab APIs only")
-    ensemble = {
+    ensemble: dict[str, Any] = {
         "rule": rule,
         "require_all_keys": bool(require_all_keys),
         "k": int(k) if _is_int(k) else PANEL_K,
     }
+    if rule == "explicit":
+        raw_models = ens_raw.get("models")
+        if (
+            not isinstance(raw_models, list)
+            or not raw_models
+            or len(raw_models) > 8
+            or not all(isinstance(m, str) and "/" in m.strip() for m in raw_models)
+        ):
+            errors.append("ensemble.models must be a non-empty list of 1..8 'provider/model' strings when rule='explicit'")
+            norm_models: list[str] = []
+        else:
+            norm_models = [m.strip() for m in raw_models]
+            for idx, m in enumerate(norm_models):
+                prov = m.split("/", 1)[0].strip().lower()
+                if prov == "openrouter":
+                    errors.append(f"ensemble.models[{idx}] ({m!r}): OpenRouter routing is disallowed; direct lab APIs only")
+        ensemble["models"] = norm_models
+        ensemble["k"] = len(norm_models) or 1
 
     # Research settings
     res_raw = raw.get("research") if raw.get("research") is not None else {}
