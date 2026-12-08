@@ -419,9 +419,13 @@ def test_summary_rejects_openrouter_and_degrades_gracefully_in_scheduled_run(tmp
     assert alerts[0][0][:2] == ("rsi", "weekly summary failed")
     assert alerts[0][1]["severity"] == "notice"
 
-    # OpenRouter override is rejected hard.
+    # OpenRouter and non-direct-lab overrides are rejected hard.
     with pytest.raises(ValueError, match="OpenRouter"):
         summarize.summarize_run(out, model_override="openrouter/anthropic/claude")
+    with pytest.raises(ValueError, match="direct lab API"):
+        summarize.summarize_run(out, model_override="deepinfra/meta-llama/Llama-3.3-70B")
+    with pytest.raises(ValueError, match="direct lab API"):
+        summarize.summarize_run(out, model_override="claude-opus-5-5")
 
     # Standalone summarize backfills weekly_summary.json cleanly.
     rec = summarize.summarize_run(
@@ -430,6 +434,79 @@ def test_summary_rejects_openrouter_and_degrades_gracefully_in_scheduled_run(tmp
     )
     assert rec["headline"] == _fake_summary_answer()["headline"]
     assert (out / summarize.SUMMARY_FILE).is_file()
+
+
+def test_summarize_run_verifies_prior_snapshot_and_load_run_checks_prompt_prior_agreement(tmp_path):
+    import hashlib
+    from rsi_dashboard import prior, summarize
+    from rsi_dashboard.results import load_run
+
+    source = run.SOURCE.read_text()
+    sections = parse(source)
+    response = synthetic(sections)
+
+    prior_bytes = b'{"schema":"rsi-prior-ensemble-v1","forecast_date":"2026-11-20","questions":[]}\n'
+    prior_sha = hashlib.sha256(prior_bytes).hexdigest()
+    (tmp_path / prior.PRIOR_FILE).write_bytes(prior_bytes)
+    prior_meta = {"file": prior.PRIOR_FILE, "sha256": prior_sha, "forecast_date": "2026-11-20",
+                  "source_run": "prev", "source_conditions": ["full-web"], "questions": 0}
+
+    prompt = prior.build_prompt("2026-11-27", source, has_prior=True)
+    digest = hashlib.sha256(prompt.encode()).hexdigest()
+    plan = {
+        "condition": "baseline",
+        "web_access": "sees-last-forecast",
+        "blocked_domains": [],
+        "prior_snapshot": prior_meta,
+        "date": "2026-11-27",
+        "survey": source,
+        "prompt": prompt,
+        "prompt_sha256": digest,
+        "members": [{"key": "one", "model": "anthropic/m1", "label": "M1"}],
+    }
+    run.save(tmp_path / "plan.json", plan)
+    run.save(tmp_path / "one.json", {
+        "web_access": "sees-last-forecast",
+        "blocked_domains": [],
+        "prior_snapshot_sha256": prior_sha,
+        "model": "anthropic/m1",
+        "prompt_sha256": digest,
+        "response": response,
+    })
+    run.save(tmp_path / "ensemble.json", {
+        "condition": "baseline",
+        "web_access": "sees-last-forecast",
+        "blocked_domains": [],
+        "prior_snapshot": prior_meta,
+        "date": "2026-11-27",
+        "prompt_sha256": digest,
+        "models": ["anthropic/m1"],
+        "answers": response["answers"],
+    })
+
+    # Tampered prior snapshot fails closed inside summarize_run too.
+    (tmp_path / prior.PRIOR_FILE).write_text('{"tampered": true}\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="hash mismatch"):
+        summarize.summarize_run(
+            tmp_path,
+            harness_run=lambda **kw: {"answer": _fake_summary_answer(), "usage": {}, "evidence": []},
+        )
+    (tmp_path / prior.PRIOR_FILE).write_bytes(prior_bytes)
+
+    # Without excluded_questions, load_run still rejects a prompt missing the prior pointer.
+    bad_prompt = prior.build_prompt("2026-11-27", source, has_prior=False)
+    bad_digest = hashlib.sha256(bad_prompt.encode()).hexdigest()
+    plan["prompt"] = bad_prompt
+    plan["prompt_sha256"] = bad_digest
+    run.save(tmp_path / "plan.json", plan)
+    one = json.loads((tmp_path / "one.json").read_text())
+    one["prompt_sha256"] = bad_digest
+    run.save(tmp_path / "one.json", one)
+    ens = json.loads((tmp_path / "ensemble.json").read_text())
+    ens["prompt_sha256"] = bad_digest
+    run.save(tmp_path / "ensemble.json", ens)
+    with pytest.raises(ValueError, match="frozen prompt disagrees with prior forecast snapshot"):
+        load_run(tmp_path, source, sections)
 
 
 def test_load_run_rejects_mismatched_weekly_summary_and_validates_excluded_prior_prompt(tmp_path):

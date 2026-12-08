@@ -156,6 +156,7 @@ def main():
     out = (args.resume or args.out / now.strftime("%Y%m%dT%H%M%S.%fZ")).resolve()
     prior_dir = _prior_results_dir(args)
     selected_conditions = None
+    existing_prior = None
     if not args.resume:
         survey = args.instrument.read_text(encoding="utf-8")
         sections = parse(survey)
@@ -186,8 +187,14 @@ def main():
             prior_snapshot = None
             if selected_conditions == ["sees-last-forecast"]:
                 prior_snapshot = prior.freeze(
-                    prior_dir, out, survey, sections, excluded=excluded, exclude_run_id=out.name,
+                    prior_dir, out, survey, sections, excluded=excluded,
+                    exclude_run_id=out.name, prior_data=existing_prior,
                 )
+                if prior_snapshot is None and not args.allow_no_prior:
+                    raise ValueError(
+                        f"sees-last-forecast requires a prior completed run in {prior_dir} "
+                        "(pass --allow-no-prior to bootstrap without one)"
+                    )
             prompt = prior.build_prompt(today, survey, excluded, has_prior=prior_snapshot is not None)
             plan = {"condition": "baseline", "search": search_name(), "date": today, "survey": survey, "prompt": prompt,
                     "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(), "system_prompt": baseline.SYSTEM,

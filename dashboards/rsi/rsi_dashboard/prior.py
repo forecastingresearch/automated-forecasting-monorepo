@@ -83,13 +83,15 @@ def latest_ensemble(results_dir, survey, sections, *, exclude_run_id=None):
     }
 
 
-def freeze(results_dir, out_dir, survey, sections, *, excluded=(), exclude_run_id=None):
+def freeze(results_dir, out_dir, survey, sections, *, excluded=(), exclude_run_id=None, prior_data=None):
     """Freeze the latest completed RSI ensemble into `out_dir / PRIOR_FILE`.
 
     Returns public metadata (no absolute paths), or None when `results_dir` has
     no prior completed run.
     """
-    prior = latest_ensemble(results_dir, survey, sections, exclude_run_id=exclude_run_id)
+    prior = prior_data if prior_data is not None else latest_ensemble(
+        results_dir, survey, sections, exclude_run_id=exclude_run_id,
+    )
     if prior is None:
         return None
     open_sections = selected_sections(sections, excluded)

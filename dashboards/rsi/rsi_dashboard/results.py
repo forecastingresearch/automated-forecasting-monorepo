@@ -46,6 +46,8 @@ def load_run(folder, source, sections):
         prior.verify_frozen(folder, prior_snapshot)
     elif ensemble.get("prior_snapshot") is not None:
         raise ValueError(f"{folder}: unexpected prior forecast snapshot on ensemble")
+    if (prior.PRIOR_SENTENCE in plan["prompt"]) != (prior_snapshot is not None):
+        raise ValueError(f"{folder}: frozen prompt disagrees with prior forecast snapshot")
     date.fromisoformat(plan["date"])
     members = plan["members"]
     ids = [m["model"] for m in members]

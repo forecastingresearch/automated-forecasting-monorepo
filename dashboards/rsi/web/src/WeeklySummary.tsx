@@ -73,10 +73,10 @@ export function WeeklySummary({ model, open }: { model: Model; open: OpenQuestio
           <p className="weekly-summary-overview">{summary.overview}</p>
 
           <ul className="weekly-summary-list">
-            {summary.developments.map((item) => {
+            {summary.developments.map((item, index) => {
               const validQuestions = (item.questions ?? []).filter((qid) => model.questions.has(qid));
               return (
-                <li key={item.title} className="weekly-summary-item">
+                <li key={`${index}-${item.title}`} className="weekly-summary-item">
                   <div className="weekly-summary-item-head">
                     <strong>{item.title}</strong>
                     {validQuestions.length > 0 && (

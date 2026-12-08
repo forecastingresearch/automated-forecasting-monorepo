@@ -14,7 +14,8 @@ from pathlib import Path
 
 from fri_forecaster import harness, keys, panel
 
-from .instrument import fields, original_survey, parse, selected_sections
+from . import prior
+from .instrument import fields, parse, selected_sections
 
 SUMMARY_FILE = "weekly_summary.json"
 SUMMARY_SCHEMA = "rsi-weekly-summary-v1"
@@ -210,19 +211,26 @@ def _save_json(path, record):
     tmp.replace(path)
 
 
+def _require_direct_lab_model(model_id):
+    prov = keys.route_provider(model_id)
+    if prov == "openrouter":
+        raise ValueError("OpenRouter models are disallowed; use a direct lab API model")
+    if prov not in keys.LABS:
+        raise ValueError(
+            f"Summary model must use a direct lab API provider ({', '.join(keys.LABS)}); got {model_id!r}"
+        )
+
+
 def _select_summary_model(plan, model_override=None):
     if model_override:
-        prov = keys.route_provider(model_override)
-        if prov == "openrouter":
-            raise ValueError("OpenRouter models are disallowed; use a direct lab API model")
+        _require_direct_lab_model(model_override)
         return model_override, model_override
     members = plan.get("members") or []
     if not members:
         raise ValueError("Run plan has no panel members to select a summarizer model")
     top = members[0]
     model = top["model"]
-    if keys.route_provider(model) == "openrouter":
-        raise ValueError("OpenRouter models are disallowed; use a direct lab API model")
+    _require_direct_lab_model(model)
     return model, top.get("label") or model
 
 
@@ -253,10 +261,9 @@ def summarize_run(run_dir, *, model_override=None, harness_run=None, force=False
 
     prior_payload = None
     prior_meta = plan.get("prior_snapshot")
-    if isinstance(prior_meta, dict) and prior_meta.get("file"):
-        prior_path = out / prior_meta["file"]
-        if prior_path.is_file():
-            prior_payload = json.loads(prior_path.read_text(encoding="utf-8"))
+    if prior_meta is not None:
+        prior_path = prior.verify_frozen(out, prior_meta)
+        prior_payload = json.loads(prior_path.read_text(encoding="utf-8"))
 
     prompt = build_summary_prompt(
         plan["date"], sections, ensemble["answers"], member_records, prior_payload=prior_payload,
@@ -341,7 +348,7 @@ def _latest_run_dir(results_dir):
     for folder in sorted(p for p in root.iterdir() if p.is_dir()):
         if (folder / "ensemble.json").is_file() and (folder / "plan.json").is_file():
             plan = json.loads((folder / "plan.json").read_text(encoding="utf-8"))
-            if original_survey(plan["survey"]) or plan.get("survey"):
+            if plan.get("survey") and plan.get("date"):
                 candidates.append((plan["date"], folder.name, folder))
     if not candidates:
         raise ValueError(f"No completed single-condition runs found in {results_dir}")
