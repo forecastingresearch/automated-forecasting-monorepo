@@ -1,4 +1,4 @@
-import { AxisX, ChartFrame, Dot, GridY, HitTarget, Legend, Line, linear, time, useAnchoredTooltip } from "@fri/dashboard-ui";
+import { AxisX, ChartFrame, GridY, HitTarget, Legend, linear, time, useAnchoredTooltip } from "@fri/dashboard-ui";
 import { Fragment } from "react";
 import { Comparison } from "./Comparison.tsx";
 import { format, methodologyChangeTime, type Model, type Run } from "./model.ts";
@@ -6,6 +6,7 @@ import { format, methodologyChangeTime, type Model, type Run } from "./model.ts"
 const QUESTION = "Q3.2";
 const INK = "#102b23";
 const FAINT = "#9aa5a1";
+const GRID = "#d6ded9";
 const METHODOLOGY_CHANGE_COLOR = "#cf222e";
 const METHODOLOGY_CHANGE_LABEL = "Methodology change";
 const METHODOLOGY_CHANGE_TOOLTIP = "Ensemble sees prior forecast.";
@@ -17,38 +18,14 @@ const GRID_X2 = 724;
 const LABEL_WIDTH = 122;
 const TOP_LABEL_Y = 35;
 const BOTTOM_LABEL_Y = 175;
+const DOT_RADIUS = 4.5;
+const ACTIVE_RING_RADIUS = 8.5;
 
-function bandCollides(
-  points: readonly (readonly [number, number])[],
-  segments: readonly (readonly [number, number])[],
-  xMin: number,
-  xMax: number,
-  yMin: number,
-  yMax: number,
-): boolean {
-  for (const [px, py] of points) {
-    if (px >= xMin && px <= xMax && py >= yMin && py <= yMax) return true;
-  }
-  for (let i = 0; i < segments.length - 1; i++) {
-    const [x0, y0] = segments[i]!;
-    const [x1, y1] = segments[i + 1]!;
-    const segLeft = Math.min(x0, x1);
-    const segRight = Math.max(x0, x1);
-    if (segRight < xMin || segLeft > xMax) continue;
-    if (x1 === x0) {
-      if (Math.max(y0, y1) >= yMin && Math.min(y0, y1) <= yMax) return true;
-      continue;
-    }
-    const t0 = Math.max(0, Math.min(1, (Math.max(segLeft, xMin) - x0) / (x1 - x0)));
-    const t1 = Math.max(0, Math.min(1, (Math.min(segRight, xMax) - x0) / (x1 - x0)));
-    const sy0 = y0 + t0 * (y1 - y0);
-    const sy1 = y0 + t1 * (y1 - y0);
-    if (Math.max(sy0, sy1) >= yMin && Math.min(sy0, sy1) <= yMax) return true;
-  }
-  return false;
+function bandCollides(points: readonly (readonly [number, number])[], xMin: number, xMax: number, yMin: number, yMax: number): boolean {
+  return points.some(([px, py]) => px >= xMin && px <= xMax && py >= yMin && py <= yMax);
 }
 
-/** How the headline probability has moved, run by run, with each condition's ensemble behind it. */
+/** How the headline probability has moved, run by run, plotted as dots (matching AIRO) with paired condition ensembles behind them. */
 export function History({ model }: { model: Model }) {
   const tooltip = useAnchoredTooltip<number | "methodology-change">("forecast-tooltip");
   const value = (answers: Run["answers"]) => answers[QUESTION]?.probability;
@@ -76,17 +53,19 @@ export function History({ model }: { model: Model }) {
   });
   const grouped = Array.from(clusters, ([cx, cluster]) => ({ cx, cluster }));
   const ends = [...new Set([0, runs.length - 1])].filter((index) => !index || times[index] !== times[0]);
+  const labelledXs = new Set(ends.map((index) => x(times[index]!)));
   const shown = typeof tooltip.active === "number" ? grouped[tooltip.active] : undefined;
   const showMethodologyTooltip = tooltip.active === "methodology-change";
   const hasPairedRuns = runs.some((run) => run.arms.length > 1);
-  const linePoints = runs.map((run, index) => [x(times[index]!), y(value(run.answers)!)] as const);
   const allPoints = grouped.flatMap(({ cx, cluster }) =>
     cluster.flatMap((run) => [
       [cx, y(value(run.answers)!)] as const,
-      ...run.arms
-        .map((arm) => value(arm.answers))
-        .filter((p): p is number => p != null)
-        .map((p) => [cx, y(p)] as const),
+      ...(run.arms.length > 1
+        ? run.arms
+            .map((arm) => value(arm.answers))
+            .filter((p): p is number => p != null)
+            .map((p) => [cx, y(p)] as const)
+        : []),
     ]),
   );
 
@@ -96,8 +75,8 @@ export function History({ model }: { model: Model }) {
   const changeAnchor = changeFlip ? "end" : "start";
   const labelLeft = changeFlip ? changeX - LABEL_WIDTH - 4 : changeX + 4;
   const labelRight = changeFlip ? changeX - 4 : changeX + LABEL_WIDTH + 4;
-  const topCollides = showMethodologyChange && bandCollides(allPoints, linePoints, labelLeft - 8, labelRight + 8, Y_TOP - 4, 52);
-  const bottomCollides = showMethodologyChange && bandCollides(allPoints, linePoints, labelLeft - 8, labelRight + 8, 158, Y_BOTTOM + 4);
+  const topCollides = showMethodologyChange && bandCollides(allPoints, labelLeft - 8, labelRight + 8, Y_TOP - 4, 52);
+  const bottomCollides = showMethodologyChange && bandCollides(allPoints, labelLeft - 8, labelRight + 8, 158, Y_BOTTOM + 4);
   const changeTextY = topCollides && !bottomCollides ? BOTTOM_LABEL_Y : TOP_LABEL_Y;
 
   const legendItems = [
@@ -109,7 +88,20 @@ export function History({ model }: { model: Model }) {
   return (
     <>
       <ChartFrame width={760} height={230} className="history-chart" label={`${QUESTION} probability by run date, condition medians and overall median`}>
-        <GridY values={[0, 25, 50, 75, 100]} y={y} x1={48} x2={GRID_X2} format={(p) => p + "%"} stroke="#d6ded9" fill="#4a5e57" />
+        <GridY values={[0, 25, 50, 75, 100]} y={y} x1={48} x2={GRID_X2} format={(p) => p + "%"} stroke={GRID} fill="#4a5e57" />
+        {grouped.map(({ cx }) => (
+          <line
+            key={`date-line-${cx}`}
+            className="chart-date-line"
+            x1={cx}
+            x2={cx}
+            y1={Y_TOP}
+            y2={Y_BOTTOM}
+            stroke={GRID}
+            strokeWidth={1}
+            opacity={labelledXs.has(cx) ? 0.65 : 0.45}
+          />
+        ))}
         <AxisX y={222} labels={ends.map((index) => ({ x: x(times[index]!), text: dateOf(runs[index]!) }))} />
         {showMethodologyChange && (
           <g
@@ -138,11 +130,11 @@ export function History({ model }: { model: Model }) {
             </text>
           </g>
         )}
-        <Line points={linePoints} stroke={INK} />
         {grouped.map(({ cx, cluster }, index) => {
+          const isActive = tooltip.active === index;
           const marks = cluster.map((run) => ({
             run,
-            arms: run.arms.map((arm) => value(arm.answers)).filter((p) => p != null),
+            arms: run.arms.length > 1 ? run.arms.map((arm) => value(arm.answers)).filter((p): p is number => p != null) : [],
             overall: value(run.answers)!,
           }));
           const values = marks.flatMap((mark) => [...mark.arms, mark.overall]);
@@ -150,12 +142,57 @@ export function History({ model }: { model: Model }) {
           const bottom = y(Math.min(...values)) + 14;
           return (
             <Fragment key={cx}>
+              {isActive && (
+                <line
+                  className="chart-active-line"
+                  x1={cx}
+                  x2={cx}
+                  y1={Y_TOP}
+                  y2={Y_BOTTOM}
+                  stroke={FAINT}
+                  strokeWidth={1}
+                  strokeDasharray="3 3"
+                  opacity={0.75}
+                  pointerEvents="none"
+                />
+              )}
               {marks.map((mark) => (
                 <Fragment key={mark.run.id}>
+                  {isActive && (
+                    <circle
+                      className="chart-active-ring"
+                      cx={cx}
+                      cy={y(mark.overall)}
+                      r={ACTIVE_RING_RADIUS}
+                      fill="none"
+                      stroke={INK}
+                      strokeOpacity={0.3}
+                      strokeWidth={1.75}
+                      pointerEvents="none"
+                    />
+                  )}
                   {mark.arms.map((p, n) => (
-                    <Dot key={n} x={cx} y={y(p)} r={5} fill={FAINT} />
+                    <circle
+                      key={n}
+                      className="chart-dot chart-dot-arm"
+                      cx={cx}
+                      cy={y(p)}
+                      r={DOT_RADIUS}
+                      fill={FAINT}
+                      fillOpacity={0.85}
+                      pointerEvents="none"
+                    />
                   ))}
-                  <Dot x={cx} y={y(mark.overall)} fill={INK} />
+                  <circle
+                    className="chart-dot chart-dot-ensemble"
+                    cx={cx}
+                    cy={y(mark.overall)}
+                    r={DOT_RADIUS}
+                    fill={INK}
+                    stroke="#ffffff"
+                    strokeWidth={1}
+                    pointerEvents="none"
+                  />
                 </Fragment>
               ))}
               <HitTarget label={`${dateOf(cluster[0]!)} · Compare forecasts`} x={cx - 15} y={top} width={30} height={bottom - top} rx={8} {...tooltip.target(index)} />

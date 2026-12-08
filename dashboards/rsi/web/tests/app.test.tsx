@@ -133,22 +133,35 @@ describe("with a history of runs", () => {
     expect(document.getElementById("weekly-summary-body")!.textContent).toContain("Prior week overview text.");
   });
 
-  it("draws one point per run and one hover target per date", () => {
+  it("draws dots only (no connecting line), date hairlines, and one hover target per date", () => {
     show("SURVEY.history");
     const chart = document.querySelector(".history-chart")!;
     expect(chart.getAttribute("viewBox")).toBe("0 0 760 230");
-    expect(chart.querySelector("polyline")!.getAttribute("points")!.split(" ")).toHaveLength(5);
+    expect(chart.querySelector("polyline")).toBeNull();
+    expect(chart.querySelectorAll(".chart-date-line")).toHaveLength(5);
     expect(texts(".chart-axis", chart)).toEqual(["2026-10-29", "2026-11-27"]);
-    expect([...chart.querySelectorAll(".cluster-target")].map((rect) => rect.getAttribute("aria-label"))).toEqual([
+    const targets = [...chart.querySelectorAll(".cluster-target")];
+    expect(targets.map((rect) => rect.getAttribute("aria-label"))).toEqual([
       "2026-10-29 · Compare forecasts",
       "2026-11-06 · Compare forecasts",
       "2026-11-13 · Compare forecasts",
       "2026-11-20 · Compare forecasts",
       "2026-11-27 · Compare forecasts",
     ]);
-    // Per run: a grey dot for each arm, a dark one for the ensemble.
-    expect(chart.querySelectorAll("circle")).toHaveLength(1 + 1 + 1 + 1 + 2 + 1 + 2 + 1 + 1 + 1);
+    // Per run: a dark dot for the ensemble, plus grey dots only for paired runs (>1 arm).
+    expect(chart.querySelectorAll(".chart-dot-ensemble")).toHaveLength(5);
+    expect(chart.querySelectorAll(".chart-dot-arm")).toHaveLength(2 + 2);
+    expect(chart.querySelectorAll("circle")).toHaveLength(5 + 4);
     expect(texts(".chart-legend span")).toEqual(["Ensemble forecast", "Condition ensembles (paired runs)", "Methodology change (Dec 8, 2026)"]);
+    // Hovering a date renders the active dashed guide and focus halo ring (matching AIRO).
+    expect(chart.querySelector(".chart-active-line")).toBeNull();
+    expect(chart.querySelector(".chart-active-ring")).toBeNull();
+    fireEvent.pointerEnter(targets[3]!);
+    expect(chart.querySelectorAll(".chart-active-line")).toHaveLength(1);
+    expect(chart.querySelectorAll(".chart-active-ring")).toHaveLength(1);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(chart.querySelector(".chart-active-line")).toBeNull();
+    expect(chart.querySelector(".chart-active-ring")).toBeNull();
   });
 
   it("draws the red Dec 8 methodology-change line today, between Dec 4 and Dec 11+, and adapts label placement", () => {
