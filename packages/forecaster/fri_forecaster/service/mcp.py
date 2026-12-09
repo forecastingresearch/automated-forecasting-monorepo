@@ -31,8 +31,8 @@ REQUIRED WORKFLOW:
 2. Show the user the parsed canonical questions (ids, types, horizons, resolution criteria), active ensemble models, estimated USD cost, and their remaining monthly budget. Flag any missing resolution dates, units, or ambiguous wording before spending.
 3. If the questions come from an already-published FRI survey or dashboard, set `block_domains` / `block_url_patterns` so models do not look up FRI's own published forecasts.
 4. Wait for explicit user confirmation before calling `submit_forecast`. If the estimate exceeds the user's auto-approve threshold (default $50), ask explicitly before setting `confirm_over_budget=true`.
-5. Forecasting runs are asynchronous and can take minutes to hours — never assume a short timeout. Poll `get_forecast_job` (or `list_forecast_jobs`) to report queue position, per-model status, elapsed time, and cost so far.
-6. Once complete, call `get_forecast_result`. For large surveys or downstream Python analysis, use the short-lived `download_urls` (valid 15 min) with `curl -fsSL -o result.csv "<url>"` to save artifacts directly to disk.
+5. After `submit_forecast` succeeds, IMMEDIATELY return the `job_id`, queue position, and estimated cost to the user and STOP — do NOT sleep, wait, or poll in a blocking loop unless the user explicitly asks you to wait. Runs execute asynchronously on `forecast-prod` (minutes to hours); tell the user they can ask "check on my forecast" anytime later.
+6. When the user checks back, call `get_forecast_job` (or `list_forecast_jobs`) for live per-model progress and cost so far, and `get_forecast_result` once complete. For large surveys or downstream Python analysis, use the short-lived `download_urls` (valid 15 min) with `curl -fsSL -o result.csv "<url>"` to save artifacts directly to disk.
 """
 
 _QUESTION_ITEM_SCHEMA: dict[str, Any] = {
@@ -146,7 +146,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "submit_forecast",
-        "description": "Enqueue an asynchronous frontier ensemble forecast job on forecast-prod. Always run estimate_forecast and get explicit user confirmation first.",
+        "description": "Enqueue an asynchronous frontier ensemble forecast job on forecast-prod. Always run estimate_forecast and get explicit user confirmation first. Returns immediately with job_id; report job_id to the user and stop instead of sleeping/polling unless they asked you to wait.",
         "inputSchema": {
             "type": "object",
             "required": ["project", "title", "questions"],
@@ -432,7 +432,7 @@ def handle_mcp_request(app, caller: AuthenticatedCaller, message: Any) -> dict |
             "1. Extract each question into canonical format (`id`, `question`, `answer_type` in binary/percentile/numeric/categorical, `resolution_criteria`, `background`, `horizons`, and `quantiles`/`options`/`unit` as needed).\n"
             "2. Call `estimate_forecast` (free) and `forecast_usage`.\n"
             "3. Present the parsed question table (flagging any missing resolution dates, units, or vague wording), active ensemble models, estimated USD cost, and my remaining monthly budget — then STOP and ask for my confirmation before calling `submit_forecast`.\n"
-            "4. Once I confirm, call `submit_forecast`, monitor with `get_forecast_job`, and when finished call `get_forecast_result` and save `result.csv` locally using the signed download URL."
+            "4. Once I confirm, call `submit_forecast`, immediately report the `job_id` and stop (do not sleep or poll in a loop unless I explicitly ask you to wait). When I check back later, call `get_forecast_job` / `get_forecast_result` and save `result.csv` locally using the signed download URL."
         )
         return _jsonrpc_result(
             req_id,
@@ -480,7 +480,14 @@ def _dispatch_tool(app, caller: AuthenticatedCaller, name: str, args: dict) -> t
 
     if name == "submit_forecast":
         spec = _build_questions_spec(args, allow_confirm=True)
-        return app.handle_submit(caller, spec)
+        code, data = app.handle_submit(caller, spec)
+        if code == 202 and isinstance(data, dict):
+            data = dict(data)
+            data["next_step"] = (
+                "Job is running asynchronously on forecast-prod. Report this job_id to the user immediately and stop; "
+                "do NOT sleep or poll in a loop unless the user explicitly asked you to wait."
+            )
+        return code, data
 
     if name == "list_forecast_jobs":
         query = {}
