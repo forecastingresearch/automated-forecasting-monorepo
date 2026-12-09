@@ -175,7 +175,7 @@ describe("with a history of runs", () => {
     expect(chart.querySelectorAll(".chart-dot-ensemble")).toHaveLength(5);
     expect(chart.querySelectorAll(".chart-dot-arm")).toHaveLength(2 + 2);
     expect(chart.querySelectorAll("circle")).toHaveLength(5 + 4);
-    expect(texts("#history .chart-legend span")).toEqual(["Ensemble forecast", "Condition ensembles (paired runs)", "Methodology change (8 Dec 2026)"]);
+    expect(texts("#history .chart-legend span")).toEqual(["Ensemble forecast", "Condition ensembles (paired runs)"]);
     // Hovering a date renders the active dashed guide and focus halo ring (matching AIRO).
     expect(chart.querySelector(".chart-active-line")).toBeNull();
     fireEvent.pointerEnter(targets[3]!);
@@ -193,30 +193,10 @@ describe("with a history of runs", () => {
     expect(texts("#history tbody tr").at(-2)).toBe("20 Nov 2026" + "33.5%" + "Full web access and FRI domain excluded");
   });
 
-  it("draws the red Dec 8 methodology-change line today, between Dec 4 and Dec 11+, and adapts label placement", () => {
+  it("hides the methodology-change line until a run after Dec 8, then draws it between Dec 4 and Dec 11, and adapts label placement", () => {
     show("SURVEY.history");
-    const marker = document.querySelector<SVGGElement>('g[data-methodology-change="sees-last-forecast"]');
-    expect(marker).not.toBeNull();
-    const line = marker!.querySelector("line")!;
-    expect(line.getAttribute("stroke")).toBe("#cf222e");
-    expect(line.getAttribute("stroke-dasharray")).toBe("4 3");
-    const xBeforeCutover = Number(line.getAttribute("x1"));
-    expect(xBeforeCutover).toBeGreaterThanOrEqual(56);
-    expect(xBeforeCutover).toBeLessThanOrEqual(710);
-    expect(marker!.querySelector("text")!.textContent).toBe("Methodology change");
-    expect(marker!.querySelector("title")!.textContent).toBe("Ensemble sees prior forecast.");
-    const tooltip = document.getElementById("forecast-tooltip")!;
-    expect(tooltip.hidden).toBe(true);
-    fireEvent.pointerEnter(marker!);
-    expect(tooltip.hidden).toBe(false);
-    expect(tooltip.textContent).toBe("Ensemble sees prior forecast.");
-    expect(marker!.getAttribute("aria-describedby")).toBe("forecast-tooltip");
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(tooltip.hidden).toBe(true);
-    fireEvent.focus(marker!);
-    expect(tooltip.hidden).toBe(false);
-    fireEvent.blur(marker!);
-    expect(tooltip.hidden).toBe(true);
+    expect(document.querySelector('g[data-methodology-change="sees-last-forecast"]')).toBeNull();
+    expect(document.querySelector("#featured svg")!.textContent).not.toContain("Method change");
 
     // Once Friday Dec 11 lands, the red line sits strictly between Dec 4 and Dec 11.
     cleanup();
@@ -233,8 +213,29 @@ describe("with a history of runs", () => {
     dec11Arm.web_access = "sees-last-forecast";
     withDec11.runs.push(dec4Arm, dec11Arm);
     render(<App survey={withDec11} now={NOW} />);
-    const dec11Marker = document.querySelector<SVGGElement>('g[data-methodology-change="sees-last-forecast"]')!;
-    const dec11LineX = Number(dec11Marker.querySelector("line")!.getAttribute("x1"));
+    const marker = document.querySelector<SVGGElement>('g[data-methodology-change="sees-last-forecast"]');
+    expect(marker).not.toBeNull();
+    const line = marker!.querySelector("line")!;
+    expect(line.getAttribute("stroke")).toBe("#cf222e");
+    expect(line.getAttribute("stroke-dasharray")).toBe("4 3");
+    expect(document.querySelector("#featured svg")!.textContent).toContain("Method change");
+    expect(texts("#history .chart-legend span")).toContain("Methodology change (8 Dec 2026)");
+    expect(marker!.querySelector("text")!.textContent).toBe("Methodology change");
+    expect(marker!.querySelector("title")!.textContent).toBe("Ensemble sees prior forecast.");
+    const tooltip = document.getElementById("forecast-tooltip")!;
+    expect(tooltip.hidden).toBe(true);
+    fireEvent.pointerEnter(marker!);
+    expect(tooltip.hidden).toBe(false);
+    expect(tooltip.textContent).toBe("Ensemble sees prior forecast.");
+    expect(marker!.getAttribute("aria-describedby")).toBe("forecast-tooltip");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(tooltip.hidden).toBe(true);
+    fireEvent.focus(marker!);
+    expect(tooltip.hidden).toBe(false);
+    fireEvent.blur(marker!);
+    expect(tooltip.hidden).toBe(true);
+    const dec11Marker = marker!;
+    const dec11LineX = Number(line.getAttribute("x1"));
     const targets = [...document.querySelectorAll("#history .cluster-target")];
     const dec4X = Number(targets[targets.length - 2]!.getAttribute("x")) + 15;
     const dec11X = Number(targets[targets.length - 1]!.getAttribute("x")) + 15;

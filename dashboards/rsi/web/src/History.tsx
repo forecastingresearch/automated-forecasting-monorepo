@@ -50,14 +50,12 @@ export function historyLegend(model: Model, id: string): LegendItem[] {
   return [
     { label: "Ensemble forecast" },
     ...(runs.some((run) => run.arms.length > 1) ? [{ label: "Condition ensembles (paired runs)" }] : []),
-    ...(showsChange(model, runs) ? [{ label: `Methodology change (${formatDate(METHODOLOGY_CHANGE_DATE)})`, color: METHODOLOGY_CHANGE_COLOR }] : []),
+    ...(changeOf(model, runs) != null ? [{ label: `Methodology change (${formatDate(METHODOLOGY_CHANGE_DATE)})`, color: METHODOLOGY_CHANGE_COLOR }] : []),
   ];
 }
 
-function showsChange(model: Model, runs: Run[]): boolean {
-  const dated = runs.filter((run) => run.date != null);
-  return !model.synthetic && dated.length > 0 && methodologyChangeTime(runs) >= Math.min(...dated.map((run) => time(run.date!)));
-}
+/** Where the methodology-change line sits, or null when the chart has none. */
+const changeOf = (model: Model, runs: Run[]) => (model.synthetic ? null : methodologyChangeTime(runs));
 
 /**
  * How one question's ensemble forecast has moved, run by run, plotted as dots
@@ -69,18 +67,17 @@ export function History({ model, id, tooltipId = "forecast-tooltip" }: { model: 
   if (!runs.length) return <p className="definition">Forecast history will appear after the first run.</p>;
 
   const times = runs.map((run) => time(run.date || "2000-01-01"));
-  const changeTime = methodologyChangeTime(runs);
+  const changeTime = changeOf(model, runs);
   const firstTime = Math.min(...times);
   const lastTime = Math.max(...times);
-  const showMethodologyChange = showsChange(model, runs);
-  const axisEnd = showMethodologyChange ? Math.max(lastTime, changeTime) : lastTime;
+  const showMethodologyChange = changeTime != null;
 
   const scale = runs.some((run) => run.answers[id]?.probability != null) ? "probability" : unit(model, id) === "%" ? "percent" : "other";
   const grid = gridOf(
     runs.flatMap((run) => [run.answers, ...run.arms.map((arm) => arm.answers)].map((answers) => value(answers, id)).filter((v): v is number => v != null)),
     scale,
   );
-  const x = linear([firstTime, axisEnd], [X_MIN, X_MAX], 380);
+  const x = linear([firstTime, lastTime], [X_MIN, X_MAX], 380);
   const y = linear([grid[0]!, grid.at(-1)!], [Y_BOTTOM, Y_TOP]);
   const dateOf = (run: Run) => (run.date ? formatDate(run.date) : "Example");
 
@@ -108,7 +105,7 @@ export function History({ model, id, tooltipId = "forecast-tooltip" }: { model: 
     ]),
   );
 
-  const changeX = x(changeTime);
+  const changeX = changeTime == null ? 0 : x(changeTime);
   const changeFlip = changeX + LABEL_WIDTH + 6 > GRID_X2;
   const changeTextX = changeFlip ? changeX - 8 : changeX + 8;
   const changeAnchor = changeFlip ? "end" : "start";

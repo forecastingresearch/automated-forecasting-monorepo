@@ -120,6 +120,7 @@ function FeaturedFastYear({ model, open }: { model: Model; open: OpenQuestion })
   if (!latest || now == null) return null;
   const before = model.weekAgo && point(model.weekAgo.answers[FAST_YEAR]);
   const runs = runsWith(model, FAST_YEAR).filter((run) => run.date);
+  const changeTime = model.synthetic ? null : methodologyChangeTime(runs);
   const delta = before == null ? null : Number((now - before).toFixed(2));
   const crossesChange = model.weekAgo?.date != null && latest.date != null && model.weekAgo.date < METHODOLOGY_CHANGE_DATE && latest.date >= METHODOLOGY_CHANGE_DATE;
   const say =
@@ -143,7 +144,7 @@ function FeaturedFastYear({ model, open }: { model: Model; open: OpenQuestion })
             domain={[0, 100]}
             format={(v) => format(model, v, FAST_YEAR)}
             label="Probability of a public fast year by the end of 2030, by run"
-            change={model.synthetic ? undefined : { t: methodologyChangeTime(runs), label: "Method change" }}
+            change={changeTime == null ? undefined : { t: changeTime, label: "Method change" }}
           />
         )
       }

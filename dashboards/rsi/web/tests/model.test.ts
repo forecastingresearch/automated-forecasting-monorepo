@@ -7,9 +7,7 @@ import {
   groupRuns,
   implied,
   interval,
-  isSeesLastForecast,
   median,
-  METHODOLOGY_CHANGE_DATE,
   methodologyChangeTime,
   modelRange,
   modelsOf,
@@ -133,16 +131,13 @@ describe("the model behind the page", () => {
     expect(csvText(rows).split("\r\n")).toHaveLength(rows.length);
   });
 
-  it("identifies sees-last-forecast runs and places the Dec 8 methodology-change line cleanly", () => {
-    const base = Date.parse(METHODOLOGY_CHANGE_DATE);
-    const arm = (web_access: string) => ({ id: "r", date: "2026-12-08", web_access, answers: {}, models: [] });
-    expect(isSeesLastForecast({ arms: [arm("full-web"), arm("fri-blocked")] })).toBe(false);
-    expect(isSeesLastForecast({ arms: [arm("sees-last-forecast")] })).toBe(true);
-    // Latest point before Dec 8: line sits exactly on Dec 8.
-    expect(methodologyChangeTime([{ date: "2026-12-04", arms: [arm("full-web")] }])).toBe(base);
-    // Pre-change run on Dec 8 itself: offset slightly after so legacy dots sit to the left.
-    expect(methodologyChangeTime([{ date: "2026-12-08", arms: [arm("full-web")] }])).toBe(base + 0.75 * 86_400_000);
-    // Sees-last-forecast run on Dec 8 itself: line sits right on Dec 8.
-    expect(methodologyChangeTime([{ date: "2026-12-08", arms: [arm("sees-last-forecast")] }])).toBe(base);
+  it("places the methodology-change line between the last run before Dec 8 and the first after it", () => {
+    // No run on or after Dec 8 yet: no line.
+    expect(methodologyChangeTime([{ date: "2026-12-04" }])).toBeNull();
+    // Midway between the last run before Dec 8 and the first run after it.
+    const runs = ["2026-11-27", "2026-12-04", "2026-12-11", "2026-12-18"].map((date) => ({ date }));
+    expect(methodologyChangeTime(runs)).toBe(Date.parse("2026-12-04") + 3.5 * 86_400_000);
+    // Only runs after Dec 8: the line sits on the first of them.
+    expect(methodologyChangeTime([{ date: "2026-12-11" }])).toBe(Date.parse("2026-12-11"));
   });
 });
