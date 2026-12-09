@@ -202,11 +202,14 @@ def atomic_write_env(path: Path, content: str, *, force: bool = False) -> bool:
             except OSError:
                 pass
 
-    if not path.parent.exists():
-        path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-        os.chmod(path.parent, 0o700)
+    try:
+        if not path.parent.exists():
+            path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            os.chmod(path.parent, 0o700)
 
-    tmp_path = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
+        tmp_path = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
+    except OSError as exc:
+        raise SyncError(f"Failed to prepare env file directory {path.parent}: {exc}") from exc
     fd = -1
     try:
         fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -226,6 +229,8 @@ def atomic_write_env(path: Path, content: str, *, force: bool = False) -> bool:
         finally:
             os.close(dir_fd)
         return True
+    except OSError as exc:
+        raise SyncError(f"Failed to write env file {path}: {exc}") from exc
     finally:
         if fd >= 0:
             try:
@@ -519,6 +524,20 @@ def sync_secrets(
     environ: Mapping[str, str] | None = None,
     http_open: Callable[..., Any] = _default_http_open,
 ) -> SyncResult:
+    def _safe_resolve_env(config_env_file: str | Path | None = None) -> tuple[Path | None, SyncError | None]:
+        try:
+            return (
+                resolve_env_file(
+                    cli_env_file=env_file,
+                    config_env_file=config_env_file,
+                    airo_config=airo_config,
+                    environ=env,
+                ),
+                None,
+            )
+        except SyncError as exc:
+            return None, exc
+
     env = os.environ if environ is None else environ
     cfg: dict[str, Any] = {}
     cfg_exists = False
@@ -529,48 +548,53 @@ def sync_secrets(
             try:
                 cfg = _load_config_file(cfg_file)
             except SyncError as exc:
-                target_env = resolve_env_file(
-                    cli_env_file=env_file,
-                    airo_config=airo_config,
-                    environ=env,
-                )
-                if best_effort and _has_usable_local_env(target_env):
+                fallback_env, _ = _safe_resolve_env()
+                if best_effort and fallback_env is not None and _has_usable_local_env(fallback_env):
                     return SyncResult(
                         status="fallback",
-                        env_file=str(target_env),
+                        env_file=str(fallback_env),
                         reason=str(exc),
                     )
-                return SyncResult(status="error", env_file=str(target_env), reason=str(exc))
+                return SyncResult(
+                    status="error",
+                    env_file=str(fallback_env) if fallback_env is not None else "",
+                    reason=str(exc),
+                )
 
-    target_env = resolve_env_file(
-        cli_env_file=env_file,
-        config_env_file=cfg.get("env_file"),
-        airo_config=airo_config,
-        environ=env,
-    )
-
-    # Explicit opt-out or completely unconfigured -> graceful no-op.
+    # Explicit opt-out or completely unconfigured -> graceful no-op before touching airo_config.
     env_project = (env.get("FRI_SECRETS_GCP_PROJECT") or "").strip() or None
     cfg_enabled = cfg.get("enabled", True) if cfg_exists else False
     configured_project = project or cfg.get("project") or env_project
 
     if cfg_exists and cfg.get("enabled") is False:
+        resolved_env, _ = _safe_resolve_env(cfg.get("env_file"))
         return SyncResult(
             status="skipped",
-            env_file=str(target_env),
+            env_file=str(resolved_env) if resolved_env is not None else "",
             reason="disabled_in_config",
         )
     if not cfg_exists and not configured_project:
+        resolved_env, _ = _safe_resolve_env()
         return SyncResult(
             status="skipped",
-            env_file=str(target_env),
+            env_file=str(resolved_env) if resolved_env is not None else "",
             reason="not_configured",
         )
     if cfg_exists and not cfg_enabled and not configured_project:
+        resolved_env, _ = _safe_resolve_env(cfg.get("env_file"))
         return SyncResult(
             status="skipped",
-            env_file=str(target_env),
+            env_file=str(resolved_env) if resolved_env is not None else "",
             reason="not_configured",
+        )
+
+    target_env, resolve_err = _safe_resolve_env(cfg.get("env_file"))
+    if resolve_err is not None or target_env is None:
+        return SyncResult(
+            status="error",
+            env_file="",
+            project=str(configured_project) if configured_project else None,
+            reason=str(resolve_err or "Could not resolve target env_file"),
         )
 
     eff_prefix = prefix if prefix is not None else str(cfg.get("prefix", DEFAULT_PREFIX))

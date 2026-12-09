@@ -36,9 +36,12 @@ service-account JSON key on disk.
 
 ## Safe Rollout Order
 
-1. **Merge and deploy this release to `forecast-prod`** (`dashboard-deploy.yml`
-   with `dashboard=airo`). Because `/etc/fri-dashboards/secrets-sync.json` does
-   not exist yet, this is a safe no-op.
+1. **Merge PR to `main` (and pull `main` on your Mac).** Deploying to
+   `forecast-prod` before running bootstrap is a safe no-op because
+   `/etc/fri-dashboards/secrets-sync.json` does not exist yet; the bootstrap
+   script also installs the stdlib-only `sync_gcp_secrets.py` directly to
+   `/usr/local/lib/fri-dashboards/sync_gcp_secrets.py` so it works regardless of
+   which dashboard release is active on `forecast-prod`.
 2. **Run the 2-minute bootstrap from an operator workstation (Mac) with `gcloud`:**
 
    ```sh
@@ -50,8 +53,10 @@ service-account JSON key on disk.
      --install-systemd \
      --dry-run
 
-   # Execute bootstrap (enables API, uploads existing keys, grants minimal IAM,
-   # installs /etc/fri-dashboards/secrets-sync.json + systemd timer, and verifies):
+   # Execute bootstrap (enables API, auto-detects VM service user/group & env path
+   # via sudo, uploads existing keys, grants minimal IAM, installs
+   # /usr/local/lib/fri-dashboards/sync_gcp_secrets.py +
+   # /etc/fri-dashboards/secrets-sync.json + systemd timer, and verifies):
    packages/ops/bootstrap_gcp_secrets.sh \
      --project <gcp-project> \
      --zone <gcp-zone> \

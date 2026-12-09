@@ -549,6 +549,34 @@ if args[:2] == ["secrets", "add-iam-policy-binding"]:
     state_file.write_text(json.dumps(state), encoding="utf-8")
     sys.exit(0)
 
+if args[:2] == ["compute", "ssh"]:
+    assert "--tunnel-through-iap" in args, f"missing --tunnel-through-iap: {args}"
+    cmd_idx = args.index("--command")
+    remote_cmd = args[cmd_idx + 1]
+    assert remote_cmd == "sudo python3 -", f"expected sudo python3 -, got: {remote_cmd!r}"
+    stdin_script = sys.stdin.read()
+    ssh_scripts_dir = Path(os.environ["GCLOUD_SSH_SCRIPTS_DIR"])
+    ssh_scripts_dir.mkdir(parents=True, exist_ok=True)
+    idx = len(list(ssh_scripts_dir.glob("*.py")))
+    (ssh_scripts_dir / f"{idx:02d}.py").write_text(stdin_script, encoding="utf-8")
+    if "remote_env" in stdin_script and "airo_root" in stdin_script:
+        # Discovery call: return JSON metadata as forecast-prod would
+        print(os.environ["GCLOUD_SSH_DISCOVER_JSON"])
+        sys.exit(0)
+    if "sys.stdout.buffer.write(p.read_bytes())" in stdin_script:
+        # Pull call: emit remote env file bytes
+        sys.stdout.write(Path(os.environ["GCLOUD_SSH_REMOTE_ENV"]).read_text(encoding="utf-8"))
+        sys.exit(0)
+    if "REMOTE_HELPER" in stdin_script and "REMOTE_SYNC_CFG" in stdin_script:
+        # Apply + verify call: verify script syntax & expected markers without needing root
+        compile(stdin_script, "<remote-apply>", "exec")
+        assert '"sudo", "-u", SVC_USER' in stdin_script
+        assert '"env", f"FORECASTER_ENV_FILE={REMOTE_ENV_FILE}"' in stdin_script
+        print("stubbed remote apply + verify OK")
+        sys.exit(0)
+    sys.stderr.write(f"unexpected ssh script:\n{stdin_script[:300]}\n")
+    sys.exit(3)
+
 sys.stderr.write(f"unexpected gcloud call: {args}\n")
 sys.exit(2)
 """
@@ -808,4 +836,152 @@ def test_production_cli_sync_secrets_rejects_non_airo_dashboard(tmp_path):
     )
     assert proc.returncode != 0
     assert "AIRO runtime" in proc.stderr
+
+
+def test_bootstrap_script_full_remote_ssh_uses_sudo_and_auto_detects_owner(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gcloud_bin = bin_dir / "gcloud"
+    gcloud_bin.write_text(GCLOUD_STUB, encoding="utf-8")
+    gcloud_bin.chmod(0o755)
+
+    state_file = tmp_path / "gcloud-state.json"
+    log_file = tmp_path / "gcloud.log"
+    ssh_scripts_dir = tmp_path / "ssh-scripts"
+    remote_env = tmp_path / "remote.env"
+    secret_ant = "sk-ant-remote-pull-secret-777"
+    secret_oai = "sk-proj-remote-pull-secret-666"
+    remote_env.write_text(
+        f"ANTHROPIC_API_KEY={secret_ant}\nOPENAI_API_KEY={secret_oai}\n",
+        encoding="utf-8",
+    )
+    remote_env.chmod(0o600)
+
+    discover_json = json.dumps({
+        "airo_root": "/srv/forecast/airo",
+        "env_file": "/srv/forecast/airo/home/.config/fri-forecaster/env",
+        "user": "fri_svc",
+        "group": "fri_grp",
+    })
+
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "GCLOUD_STATE": str(state_file),
+        "GCLOUD_LOG": str(log_file),
+        "GCLOUD_SSH_SCRIPTS_DIR": str(ssh_scripts_dir),
+        "GCLOUD_SSH_DISCOVER_JSON": discover_json,
+        "GCLOUD_SSH_REMOTE_ENV": str(remote_env),
+    }
+
+    res = subprocess.run(
+        [
+            str(OPS / "bootstrap_gcp_secrets.sh"),
+            "--project",
+            "demo-project-123",
+            "--zone",
+            "us-west1-b",
+            "--extra-keys",
+            "META_API_KEY",
+            "--install-systemd",
+            "--yes",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res.returncode == 0, res.stderr + res.stdout
+    # Zero secret leakage anywhere in stdout, stderr, gcloud log, or SSH scripts!
+    assert secret_ant not in res.stdout + res.stderr
+    assert secret_oai not in res.stdout + res.stderr
+    assert secret_ant not in log_file.read_text(encoding="utf-8")
+    assert secret_oai not in log_file.read_text(encoding="utf-8")
+
+    # Verify auto-detected service user/group and all 3 SSH scripts (discover, pull, apply+verify)
+    assert "owner: fri_svc:fri_grp" in res.stdout
+    scripts = sorted(ssh_scripts_dir.glob("*.py"))
+    assert len(scripts) == 3
+    for script_file in scripts:
+        text = script_file.read_text(encoding="utf-8")
+        assert secret_ant not in text
+        assert secret_oai not in text
+
+    apply_script = scripts[2].read_text(encoding="utf-8")
+    assert "SVC_USER = 'fri_svc'" in apply_script
+    assert "SVC_GROUP = 'fri_grp'" in apply_script
+    assert "INSTALL_SYSTEMD = True" in apply_script
+    assert "REMOTE_HELPER = Path('/usr/local/lib/fri-dashboards/sync_gcp_secrets.py')" in apply_script
+
+    # Decode embedded secrets-sync.json from apply script and confirm env_file + extra META_API_KEY
+    cfg_b64_line = next(line for line in apply_script.splitlines() if line.startswith("CFG_BYTES = base64.b64decode("))
+    cfg_b64 = cfg_b64_line.split("'", 2)[1]
+    embedded_cfg = json.loads(base64.b64decode(cfg_b64).decode("utf-8"))
+    assert embedded_cfg["env_file"] == "/srv/forecast/airo/home/.config/fri-forecaster/env"
+    assert embedded_cfg["keys"] == ["ANTHROPIC_API_KEY", "META_API_KEY", "OPENAI_API_KEY"]
+
+    # Decode embedded systemd service unit and confirm dynamic User=/Group= and standalone helper path
+    svc_b64_line = next(line for line in apply_script.splitlines() if line.startswith("SERVICE_BYTES = base64.b64decode("))
+    svc_b64 = svc_b64_line.split("'", 2)[1]
+    embedded_svc = base64.b64decode(svc_b64).decode("utf-8")
+    assert "User=fri_svc" in embedded_svc
+    assert "Group=fri_grp" in embedded_svc
+    assert "/usr/local/lib/fri-dashboards/sync_gcp_secrets.py --config /etc/fri-dashboards/secrets-sync.json --best-effort" in embedded_svc
+
+    # Verify uploaded secrets and IAM bindings
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state["secrets"] == {
+        "fri-forecaster-ANTHROPIC_API_KEY": [secret_ant],
+        "fri-forecaster-OPENAI_API_KEY": [secret_oai],
+    }
+    assert len(state["iam"]) == 2
+
+
+def test_unreadable_airo_config_and_write_oserror_handled_cleanly(tmp_path):
+    # 1. Unreadable airo.json while Secret Manager is unconfigured -> still graceful skipped no-op.
+    bad_airo = tmp_path / "airo.json"
+    bad_airo.write_text("{not valid json", encoding="utf-8")
+    res_skip = sgs.sync_secrets(
+        config_path=tmp_path / "missing-secrets-sync.json",
+        airo_config=bad_airo,
+        environ={},
+    )
+    assert res_skip.status == "skipped"
+    assert res_skip.reason == "not_configured"
+
+    # 2. Unreadable/invalid airo.json ignored when secrets-sync.json explicitly sets env_file.
+    env_file = tmp_path / "explicit.env"
+    cfg = tmp_path / "secrets-sync.json"
+    cfg.write_text(
+        json.dumps({
+            "enabled": True,
+            "project": "demo-proj",
+            "env_file": str(env_file),
+            "keys": ["ANTHROPIC_API_KEY"],
+        }),
+        encoding="utf-8",
+    )
+    http_open, _ = _make_mock_http(secrets={"fri-forecaster-ANTHROPIC_API_KEY": "sk-ant-ok"})
+    res_ok = sgs.sync_secrets(config_path=cfg, airo_config=bad_airo, environ={}, http_open=http_open)
+    assert res_ok.status == "synced"
+    assert fc_keys.parse_env(env_file) == {"ANTHROPIC_API_KEY": "sk-ant-ok"}
+
+    # 3. Unwritable env directory returns clean SyncResult error (no unhandled OSError traceback).
+    ro_dir = tmp_path / "readonly"
+    ro_dir.mkdir(mode=0o500)
+    try:
+        ro_env = ro_dir / "env"
+        res_err = sgs.sync_secrets(
+            config_path=None,
+            project="demo-proj",
+            keys=["ANTHROPIC_API_KEY"],
+            env_file=ro_env,
+            environ={},
+            http_open=http_open,
+        )
+        assert res_err.status == "error"
+        assert "Failed to write env file" in (res_err.reason or "")
+    finally:
+        ro_dir.chmod(0o700)
+
 
