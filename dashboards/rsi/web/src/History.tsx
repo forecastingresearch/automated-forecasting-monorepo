@@ -1,9 +1,9 @@
-import { AxisX, ChartFrame, GridY, HitTarget, Legend, linear, time, useAnchoredTooltip } from "@fri/dashboard-ui";
+import { AxisX, ChartFrame, GridY, HitTarget, type LegendItem, linear, ticks, time, useAnchoredTooltip } from "@fri/dashboard-ui";
+import { formatDate } from "@fri/dashboard-ui/shell";
 import { Fragment } from "react";
 import { Comparison } from "./Comparison.tsx";
-import { format, methodologyChangeTime, type Model, type Run } from "./model.ts";
+import { format, METHODOLOGY_CHANGE_DATE, methodologyChangeTime, type Model, point, type Run, unit } from "./model.ts";
 
-const QUESTION = "Q3.2";
 const INK = "#102b23";
 const FAINT = "#9aa5a1";
 const GRID = "#d6ded9";
@@ -25,24 +25,64 @@ function bandCollides(points: readonly (readonly [number, number])[], xMin: numb
   return points.some(([px, py]) => px >= xMin && px <= xMax && py >= yMin && py <= yMax);
 }
 
-/** How the headline probability has moved, run by run, plotted as dots (matching AIRO) with paired condition ensembles behind them. */
-export function History({ model }: { model: Model }) {
-  const tooltip = useAnchoredTooltip<number | "methodology-change">("forecast-tooltip");
-  const value = (answers: Run["answers"]) => answers[QUESTION]?.probability;
-  const runs = model.runs.filter((run) => value(run.answers) != null);
-  if (!runs.length) return <p>Forecast history will appear after the first run.</p>;
+/**
+ * Gridlines for the values: 0 to 100 for a probability; from 0 for another
+ * percentage (a share); otherwise rounded steps around the values (an index).
+ */
+function gridOf(values: number[], scale: "probability" | "percent" | "other"): number[] {
+  if (scale === "probability") return [0, 25, 50, 75, 100];
+  const low = scale === "percent" ? 0 : Math.min(...values);
+  const high = Math.max(...values);
+  const step = ticks(Math.max(high - low, Math.abs(high) / 10, 1), 4)[1]!;
+  const start = Math.floor(low / step) * step;
+  const count = Math.max(1, Math.ceil((high - start) / step));
+  return Array.from({ length: count + 1 }, (_, index) => Number((start + index * step).toPrecision(12)));
+}
+
+const value = (answers: Run["answers"], id: string) => point(answers[id]);
+
+/** The runs that answered a question. */
+export const runsWith = (model: Model, id: string) => model.runs.filter((run) => value(run.answers, id) != null);
+
+/** What the history chart's marks mean. */
+export function historyLegend(model: Model, id: string): LegendItem[] {
+  const runs = runsWith(model, id);
+  return [
+    { label: "Ensemble forecast" },
+    ...(runs.some((run) => run.arms.length > 1) ? [{ label: "Condition ensembles (paired runs)" }] : []),
+    ...(showsChange(model, runs) ? [{ label: `Methodology change (${formatDate(METHODOLOGY_CHANGE_DATE)})`, color: METHODOLOGY_CHANGE_COLOR }] : []),
+  ];
+}
+
+function showsChange(model: Model, runs: Run[]): boolean {
+  const dated = runs.filter((run) => run.date != null);
+  return !model.synthetic && dated.length > 0 && methodologyChangeTime(runs) >= Math.min(...dated.map((run) => time(run.date!)));
+}
+
+/**
+ * How one question's ensemble forecast has moved, run by run, plotted as dots
+ * (matching AIRO) with paired condition ensembles behind them.
+ */
+export function History({ model, id, tooltipId = "forecast-tooltip" }: { model: Model; id: string; tooltipId?: string }) {
+  const tooltip = useAnchoredTooltip<number | "methodology-change">(tooltipId);
+  const runs = runsWith(model, id);
+  if (!runs.length) return <p className="definition">Forecast history will appear after the first run.</p>;
 
   const times = runs.map((run) => time(run.date || "2000-01-01"));
-  const hasDatedRuns = !model.synthetic && runs.some((run) => run.date != null);
   const changeTime = methodologyChangeTime(runs);
   const firstTime = Math.min(...times);
   const lastTime = Math.max(...times);
-  const showMethodologyChange = hasDatedRuns && changeTime >= firstTime;
+  const showMethodologyChange = showsChange(model, runs);
   const axisEnd = showMethodologyChange ? Math.max(lastTime, changeTime) : lastTime;
 
+  const scale = runs.some((run) => run.answers[id]?.probability != null) ? "probability" : unit(model, id) === "%" ? "percent" : "other";
+  const grid = gridOf(
+    runs.flatMap((run) => [run.answers, ...run.arms.map((arm) => arm.answers)].map((answers) => value(answers, id)).filter((v): v is number => v != null)),
+    scale,
+  );
   const x = linear([firstTime, axisEnd], [X_MIN, X_MAX], 380);
-  const y = linear([0, 100], [Y_BOTTOM, Y_TOP]);
-  const dateOf = (run: Run) => run.date || "Example";
+  const y = linear([grid[0]!, grid.at(-1)!], [Y_BOTTOM, Y_TOP]);
+  const dateOf = (run: Run) => (run.date ? formatDate(run.date) : "Example");
 
   // Runs on the same day share an x: one hover target shows them together.
   const clusters = new Map<number, Run[]>();
@@ -56,13 +96,12 @@ export function History({ model }: { model: Model }) {
   const labelledXs = new Set(ends.map((index) => x(times[index]!)));
   const shown = typeof tooltip.active === "number" ? grouped[tooltip.active] : undefined;
   const showMethodologyTooltip = tooltip.active === "methodology-change";
-  const hasPairedRuns = runs.some((run) => run.arms.length > 1);
   const allPoints = grouped.flatMap(({ cx, cluster }) =>
     cluster.flatMap((run) => [
-      [cx, y(value(run.answers)!)] as const,
+      [cx, y(value(run.answers, id)!)] as const,
       ...(run.arms.length > 1
         ? run.arms
-            .map((arm) => value(arm.answers))
+            .map((arm) => value(arm.answers, id))
             .filter((p): p is number => p != null)
             .map((p) => [cx, y(p)] as const)
         : []),
@@ -79,16 +118,10 @@ export function History({ model }: { model: Model }) {
   const bottomCollides = showMethodologyChange && bandCollides(allPoints, labelLeft - 8, labelRight + 8, 158, Y_BOTTOM + 4);
   const changeTextY = topCollides && !bottomCollides ? BOTTOM_LABEL_Y : TOP_LABEL_Y;
 
-  const legendItems = [
-    { label: "Ensemble forecast" },
-    ...(hasPairedRuns ? [{ label: "Condition ensembles (paired runs)" }] : []),
-    ...(showMethodologyChange ? [{ label: "Methodology change (Dec 8, 2026)", color: METHODOLOGY_CHANGE_COLOR }] : []),
-  ];
-
   return (
     <>
-      <ChartFrame width={760} height={230} className="history-chart" label={`${QUESTION} probability by run date, condition medians and overall median`}>
-        <GridY values={[0, 25, 50, 75, 100]} y={y} x1={48} x2={GRID_X2} format={(p) => p + "%"} stroke={GRID} fill="#4a5e57" />
+      <ChartFrame width={760} height={230} className="history-chart" label={`${id} ensemble forecast by run date`}>
+        <GridY values={grid} y={y} x1={48} x2={GRID_X2} format={(v) => format(model, v, id)} stroke={GRID} fill="#4a5e57" />
         {grouped.map(({ cx }) => (
           <line
             key={`date-line-${cx}`}
@@ -109,7 +142,7 @@ export function History({ model }: { model: Model }) {
             className="methodology-change-target"
             tabIndex={0}
             role="button"
-            aria-label="Methodology change (Dec 8, 2026)"
+            aria-label={`Methodology change (${formatDate(METHODOLOGY_CHANGE_DATE)})`}
             {...tooltip.target("methodology-change")}
           >
             <title>{METHODOLOGY_CHANGE_TOOLTIP}</title>
@@ -134,8 +167,8 @@ export function History({ model }: { model: Model }) {
           const isActive = tooltip.active === index;
           const marks = cluster.map((run) => ({
             run,
-            arms: run.arms.length > 1 ? run.arms.map((arm) => value(arm.answers)).filter((p): p is number => p != null) : [],
-            overall: value(run.answers)!,
+            arms: run.arms.length > 1 ? run.arms.map((arm) => value(arm.answers, id)).filter((p): p is number => p != null) : [],
+            overall: value(run.answers, id)!,
           }));
           const values = marks.flatMap((mark) => [...mark.arms, mark.overall]);
           const top = y(Math.max(...values)) - 14;
@@ -210,16 +243,15 @@ export function History({ model }: { model: Model }) {
                 {shown.cluster.length > 1 && <div className="label">{run.id}</div>}
                 <strong>
                   {(run.method ? "Historical ensemble · " : run.arms.length > 1 ? "Median across ensembles · " : "Ensemble · ") +
-                    format(model, value(run.answers), QUESTION)}
+                    format(model, value(run.answers, id), id)}
                 </strong>
-                <Comparison model={model} run={run} id={QUESTION} />
+                <Comparison model={model} run={run} id={id} />
                 {run.method && <small>{run.method}</small>}
               </Fragment>
             ))}
           </>
         )}
       </div>
-      <Legend items={legendItems} />
     </>
   );
 }

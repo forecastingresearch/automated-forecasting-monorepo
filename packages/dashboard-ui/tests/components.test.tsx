@@ -126,16 +126,22 @@ describe("Download", () => {
 
 function Page({ onClose }: { onClose?: () => void }) {
   const [content, setContent] = useState<DialogContent | null>(null);
-  const open = (label: string) => (event: { currentTarget: HTMLElement }) =>
+  const show = (label: string, opener?: HTMLElement): void =>
     setContent({
       label,
       title: <em>{label} title</em>,
-      opener: event.currentTarget,
+      opener,
       views: [
         { name: "Forecasts", render: () => <p>{label} forecasts</p> },
         { name: "Definition", render: () => <p>{label} definition</p> },
       ],
+      steps: {
+        previous: label === "Q1.2" ? { label: "Q1.1 title", go: () => show("Q1.1") } : undefined,
+        next: label === "Q1.1" ? { label: "Q1.2 title", go: () => show("Q1.2") } : undefined,
+        position: label === "Q1.1" ? "1 of 2" : "2 of 2",
+      },
     });
+  const open = (label: string) => (event: { currentTarget: HTMLElement }) => show(label, event.currentTarget);
   return (
     <>
       <button onClick={open("Q1.1")}>open one</button>
@@ -152,6 +158,7 @@ function Page({ onClose }: { onClose?: () => void }) {
 }
 
 describe("Dialog", () => {
+  const texts = (selector: string) => [...document.querySelectorAll(selector)].map((node) => node.textContent);
   const dialog = () => document.querySelector<HTMLDialogElement>("#question-dialog")!;
   const pressed = () => [...document.querySelectorAll("#question-views button")].map((button) => `${button.textContent}:${button.getAttribute("aria-pressed")}`);
 
@@ -190,10 +197,24 @@ describe("Dialog", () => {
   it("closes on a click on the backdrop, not on a click inside", () => {
     render(<Page />);
     fireEvent.click(screen.getByText("open one"));
-    fireEvent.click(document.querySelector(".question-shell")!);
+    fireEvent.click(document.querySelector(".question-body")!);
     expect(dialog().open).toBe(true);
     fireEvent.click(dialog());
     expect(dialog().open).toBe(false);
+  });
+
+  it("steps to the next and previous question and keeps the view that is open", () => {
+    render(<Page />);
+    fireEvent.click(screen.getByText("open one"));
+    expect(texts(".question-steps")).toEqual(["1 of 2NextQ1.2 title"]);
+    fireEvent.click(screen.getByText("Definition"));
+    fireEvent.click(screen.getByText("Q1.2 title"));
+    expect(document.querySelector("#question-id")!.textContent).toBe("Q1.2");
+    expect(pressed()).toEqual(["Forecasts:false", "Definition:true"]);
+    expect(document.querySelector("#question-content")!.textContent).toBe("Q1.2 definition");
+    expect(texts(".question-steps")).toEqual(["PreviousQ1.1 title2 of 2"]);
+    fireEvent.click(screen.getByText("Q1.1 title"));
+    expect(document.querySelector("#question-id")!.textContent).toBe("Q1.1");
   });
 
   it("starts every opening on the first view, whatever was showing before", () => {

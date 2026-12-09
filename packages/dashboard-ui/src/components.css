@@ -282,6 +282,9 @@ table.comparison td {
   letter-spacing: normal;
   font: inherit;
 }
+.comparison th {
+  text-align: left;
+}
 .comparison td,
 .comparison thead th:not(:first-child) {
   text-align: right;
@@ -321,83 +324,6 @@ table.comparison td {
 .survey-text {
   white-space: pre-line;
   overflow-wrap: anywhere;
-}
-
-/* --- Dialog --- */
-body:has(#question-dialog[open]) {
-  overflow: hidden;
-}
-#question-dialog {
-  width: 100%;
-  max-width: none;
-  height: 90dvh;
-  max-height: 90dvh;
-  padding: 0;
-  border: 0;
-  border-block: 1px solid var(--line-strong);
-  color: var(--ink);
-  background: #fff;
-  overscroll-behavior: contain;
-}
-#question-dialog::backdrop {
-  background: var(--scrim);
-}
-.question-shell {
-  max-width: 1024px;
-  margin: auto;
-  padding: 0 clamp(18px, 5vw, 64px) 40px;
-}
-.question-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  position: sticky;
-  top: 0;
-  background: #fff;
-  padding: 16px 0;
-  z-index: 1;
-}
-#question-close {
-  border: 0;
-  background: var(--panel);
-  color: var(--ink);
-  font: 500 13px var(--font-mono);
-  padding: 7px 12px;
-  border-radius: var(--radius-small);
-}
-#question-title {
-  font-size: clamp(22px, 3vw, 34px);
-  max-width: 42ch;
-}
-#question-views {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  border-bottom: 1px solid var(--rule);
-  margin: 20px 0;
-}
-#question-views button {
-  border: 0;
-  background: transparent;
-  border-bottom: 2px solid transparent;
-  color: var(--ink-soft);
-  padding: 8px 10px;
-  font: 500 14px var(--font-ui);
-}
-#question-views button[aria-pressed="true"] {
-  color: var(--ink);
-  border-color: var(--ink);
-}
-#question-dialog button {
-  cursor: pointer;
-}
-@media (max-width: 640px) {
-  #question-dialog {
-    height: 100dvh;
-    max-height: 100dvh;
-    margin: 0;
-  }
 }
 
 @media (prefers-reduced-motion: no-preference) {

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { type FileContent, saveFile } from "../csv.ts";
+import { cx } from "../cx.ts";
 
 /**
  * The "Download the data" control. Give it `href` for a file published beside
@@ -12,22 +13,24 @@ export function Download({
   file,
   disabled,
   id,
+  className,
 }: {
   children: ReactNode;
   href?: string;
   file?: () => FileContent;
   disabled?: boolean;
   id?: string;
+  className?: string;
 }) {
   if (href !== undefined && !disabled) {
     return (
-      <a className="download" id={id} href={href} download>
+      <a className={cx("download", className)} id={id} href={href} download>
         {children}
       </a>
     );
   }
   return (
-    <button className="download" id={id} type="button" disabled={disabled} onClick={() => file && saveFile(file())}>
+    <button className={cx("download", className)} id={id} type="button" disabled={disabled} onClick={() => file && saveFile(file())}>
       {children}
     </button>
   );

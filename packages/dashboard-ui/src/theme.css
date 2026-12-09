@@ -36,6 +36,14 @@
   --warn-bg: #fdeee2;
   --warn-ink: #c4561b;
   --warn-line: #e96b26;
+  --band: #102b23; /* the title band and primary buttons */
+  --on-band: #ffffff;
+  /* Series colours, in order: one per condition, scenario or cause. */
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+  --series-5: #e87ba4;
 
   /* Type */
   --font-body: "Season Sans", system-ui, sans-serif;
@@ -65,6 +73,7 @@
 
   --line: #d6ded9;
   --line-soft: #d6ded9;
+  --warn-ink: #8a3a0c;
 
   --font-body: "DM Sans", system-ui, sans-serif;
   --font-heading: Lora, Georgia, serif;

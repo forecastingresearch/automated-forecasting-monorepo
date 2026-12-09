@@ -126,6 +126,9 @@ describe("the model behind the page", () => {
     // The new single-arm sees-last-forecast run:
     const single = "20261127T093000.000000Z";
     expect(where(single, "ensemble", "Q3.2").map((row) => row[2])).toEqual(["sees-last-forecast"]);
+    // A single-condition run's ensemble row is its forecast: no median row repeats it.
+    expect(where(single, "median-across-ensembles", "Q3.2")).toEqual([]);
+    expect(where("20261106T093000.000000Z", "median-across-ensembles", "Q3.2")).toEqual([]);
     expect(where("20261106T093000.000000Z", "ensemble", "Q1.1")[0]![2]).toBe("legacy");
     expect(csvText(rows).split("\r\n")).toHaveLength(rows.length);
   });

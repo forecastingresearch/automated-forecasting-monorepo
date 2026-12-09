@@ -92,7 +92,7 @@ stack; put the font files in `dashboards/airo/web/fonts/` to see the real face.
 | `loadBlob(name, schema)` | The only way a page reads its data. Returns a checked, typed value. |
 | `s` | The schema combinators blob schemas are written with (`s.object`, `s.array`, `s.record`, `s.optional`, `s.nullable`, …). |
 | `Card`, `Panel`, `Eyebrow`, `Stat`, `Toggle`, `Legend` | Layout pieces. |
-| `Dialog`, `opensDialog` | The full-width detail dialog opened from a card or a table row, with tabs. |
+| `Dialog`, `opensDialog` | The question dialog opened from a card or a table row: value, chart, tabs, and Previous and Next through a set of questions. |
 | `PointTooltip`, `useHoverTooltip` | The floating tooltip surface (Popper places it, React renders it): open while mounted beside an element or an SVG point, or shown on hover and focus. |
 | `ModelTable`, `Rationales` | Each model beside the ensemble; a model's reasoning per condition. |
 | `Download`, `csvText`, `saveFile` | A link to a published file, or a CSV made in the browser. |
@@ -103,9 +103,11 @@ stack; put the font files in `dashboards/airo/web/fonts/` to see the real face.
 | `useAnchoredTooltip` | A tooltip anchored to a chart mark: hover, focus, keyboard, Escape. |
 | `useContainerWidth`, `useNarrow` | A chart lays itself out in the width its column has; a layout follows the viewport. |
 | `safeUrl` | The guard every link whose address comes from data goes through: http(s) or nothing. |
+| `@fri/dashboard-ui/shell` | The dashboard shell: `Shell` (top bar, picker, title band with the last run, view tabs, footer), `ChartCard`, `ForecastCard`, `Featured`, `Spark`, `DataPage`, `AboutPage`, and the page address (`useRoute`, `openQuestion`). A dashboard describes itself in one `Site` object. |
 | `@fri/dashboard-ui/theme.css` | Design tokens. `:root` is FRI's sans look (AIRO, EEAI); `<html data-theme="serif">` is RSI's. |
 | `@fri/dashboard-ui/components.css` | Styles for the components above, written against the tokens. |
-| `@fri/dashboard-ui/fonts/dm-mono.css` | DM Mono 400 and 500 packed into the page (AIRO; RSI packs its own three families). A page that imports it carries the OFL notice in its `index.html`. |
+| `@fri/dashboard-ui/shell.css` | Styles for the shell. |
+| `@fri/dashboard-ui/fonts/dm-mono.css`, `dm-sans.css`, `lora.css` | DM Mono 400 and 500, DM Sans 300 to 700 and Lora 400 to 700, packed into the page. A page that imports one carries its OFL notice in its `index.html`. |
 | `@fri/dashboard-ui/schemas` | The blob schemas: `survey` (RSI), `eeai`, `airo` (13 blobs). |
 
 Components take colours and fonts from the tokens only. To restyle every
@@ -232,7 +234,9 @@ src/
   schema.ts          the schema combinators
   schemas/           survey.ts, eeai.ts, airo.ts (airo/: one file per blob)
   theme.css          tokens          components.css   component styles
-  fonts/             dm-mono.css: the mono face, packed
+  shell.css          shell styles
+  fonts/             dm-mono.css, dm-sans.css, lora.css: the three families, packed
+  shell/             Shell, cards, pages (Data, About), Spark, Menu, route.ts (page addresses), site.ts (the Site type)
   components/        Card, Dialog, Download, HoverHint, Legend, ModelTable, Panel, Rationales, Toggle, Tooltip
   charts/            Chart.tsx (frame and marks), scale.ts, useAnchoredTooltip.ts
   responsive.ts      useContainerWidth, useNarrow          url.ts   safeUrl

@@ -217,7 +217,8 @@ export function csvRows(model: Model): Cell[][] {
       }
     }
   }
-  for (const run of model.runs.filter((r) => !r.method)) {
+  // A single-condition run's ensemble row already is its forecast.
+  for (const run of model.runs.filter((r) => !r.method && r.arms.length > 1)) {
     for (const section of model.sections) {
       for (const q of section.questions) {
         const a = run.answers[q.id];
