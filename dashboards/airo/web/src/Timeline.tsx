@@ -71,8 +71,6 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
   const xDay = (day: number) => (span === 0 ? (pad.l + W - pad.r) / 2 : pad.l + ((day - day0) / span) * (W - pad.l - pad.r));
   const changeDay = Date.parse(TL_CONDITION_START + "T00:00:00Z") / 864e5;
   const showChange = n > 0 && changeDay >= day0 && changeDay <= axisEnd;
-  const ruleBDay = tlRuleBLineDay(snapshots);
-  const showRuleB = n > 0 && ruleBDay >= day0 && ruleBDay <= axisEnd;
   const isBaseline = (i: number) => snapshots[i]!.date < TL_CONDITION_START;
   const x = (i: number) => xDay(days[i]!);
   const xs = snapshots.map((_, i) => x(i));
@@ -168,7 +166,10 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
   // Right-margin label: the latest ensemble aggregate, kept above the date labels.
   const endLabel = li >= 0 ? { v: med[li]!, y: Math.min(y(med[li]!), H - pad.b - 2), xi: li } : null;
   const endLabelX = endLabel ? Math.max(x(endLabel.xi), ...variantDots.filter((d) => d.i === endLabel.xi).map((d) => d.cx)) + 10 : 0;
-  const ruleBX = xDay(ruleBDay);
+  const plottedSnapshots = snapshots.filter((_, i) => med[i] != null || variants.some((v) => v.vals[i] != null));
+  const ruleBDay = tlRuleBLineDay(plottedSnapshots);
+  const showRuleB = ruleBDay != null && ruleBDay >= day0 && ruleBDay <= axisEnd;
+  const ruleBX = ruleBDay != null ? xDay(ruleBDay) : 0;
   const ruleBFlip = ruleBX + 175 > W - 8;
   const ruleBTextX = ruleBFlip ? ruleBX - 8 : ruleBX + 8;
   const ruleBAnchor = ruleBFlip ? "end" : "start";
@@ -244,11 +245,13 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
         )}
         {showRuleB && (
           <g data-methodology-change="rule-b">
-            <title>Dec 8, 2026: Switched ensemble to Rule B — top 4 models by Epoch ECI (at most 1 per lab), weighted by ECI gap (half-life 5 points).</title>
+            <title>
+              From Dec 11, 2026: Switched ensemble to Rule B — top 4 models by Epoch ECI (at most 1 per lab), weighted by ECI gap (half-life 5 points). Runs through Dec 8, 2026 use the prior unweighted median.
+            </title>
             <line x1={ruleBX} x2={ruleBX} y1={pad.t} y2={H - pad.b} stroke="#cf222e" strokeWidth="1.75" strokeDasharray="4 3" strokeLinecap="round" />
             <text x={ruleBTextX} y={ruleBTextY} textAnchor={ruleBAnchor} fill="#cf222e" fontSize="11" pointerEvents="none">
               <tspan x={ruleBTextX} fontWeight="600">
-                Dec 8, 2026
+                From Dec 11, 2026
               </tspan>
               <tspan x={ruleBTextX} dy="14">
                 Methodology change:
@@ -505,7 +508,7 @@ function TimelinePanelCurrent({
           <LegendDot
             color="var(--ink)"
             label={hasRuleB ? "Ensemble" : "Ensemble median"}
-            title={hasRuleB ? "ECI-weighted mean (Rule B) from Dec 8, 2026; unweighted median before." : undefined}
+            title={hasRuleB ? "ECI-weighted mean (Rule B) from Dec 11, 2026; unweighted median through Dec 8, 2026." : undefined}
             hollow
           />
           {!variants.some((v) => v.id === "none") && snapshots.some((s, i) => s.date < TL_CONDITION_START && med[i] != null) && (
