@@ -104,7 +104,7 @@ function Forecasts({ model, open }: { model: Model; open: OpenQuestion }) {
         <section>
           <div className="section-head">
             <h2>Derived forecasts</h2>
-            <span className="sub">Computed from the answers above, not asked</span>
+            <span className="sub">Computed from the forecasts above</span>
           </div>
           <Derived model={model} />
         </section>
@@ -140,10 +140,10 @@ function FeaturedFastYear({ model, open }: { model: Model; open: OpenQuestion })
       chart={
         runs.length > 0 && (
           <Spark
-            points={runs.map((run) => ({ t: Date.parse(run.date!), v: point(run.answers[FAST_YEAR])!, date: formatDate(run.date!) }))}
+            points={runs.map((run) => ({ t: Date.parse(run.date!), v: point(run.answers[FAST_YEAR])!, date: run.date! }))}
             domain={[0, 100]}
             format={(v) => format(model, v, FAST_YEAR)}
-            label="Probability of a public fast year by the end of 2030, by run"
+            label="Probability of a public fast year by the end of 2030, last six runs"
             change={changeTime == null ? undefined : { t: changeTime, label: "Method change" }}
           />
         )
