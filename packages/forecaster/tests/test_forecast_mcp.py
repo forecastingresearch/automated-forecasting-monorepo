@@ -701,6 +701,7 @@ class ForecastMCPTest(unittest.TestCase):
 
         _, _, sub_resp = self._mcp_call(at, {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "submit_forecast", "arguments": q_args}})
         self.assertFalse(sub_resp["result"]["isError"])
+        self.assertIn("do NOT sleep or poll", sub_resp["result"]["structuredContent"]["next_step"])
         job_id = sub_resp["result"]["structuredContent"]["job_id"]
 
         # Owner isolation: Nadja cannot see Otto's job
