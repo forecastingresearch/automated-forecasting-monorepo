@@ -23,7 +23,8 @@
  *   closed with 403.
  * - The active manifest must name the dashboard this Worker serves.
  * - Paths are resolved strictly against the active release manifest (no R2
- *   prefix traversal or arbitrary key lookup).
+ *   prefix traversal or arbitrary key lookup). The shell's page addresses
+ *   (PAGE_ROUTE) serve the manifest's index.html; other unknown paths are 404.
  */
 
 export const HOST_DASHBOARDS = {
@@ -36,6 +37,11 @@ export const KNOWN_DASHBOARDS = new Set(["airo", "rsi", "eeai"]);
 // Dashboards that must never be served without access. Keep in step with
 // PRIVATE_DASHBOARDS in packages/ops/publish_r2.py.
 export const PRIVATE_DASHBOARDS = new Set(["eeai"]);
+
+// The dashboard shell's page addresses. Each dashboard is one page that reads its
+// address, so these serve index.html. Keep in step with PAGE_ROUTE in
+// packages/ops/production.py and with packages/dashboard-ui/src/shell/route.ts.
+export const PAGE_ROUTE = /^(forecasts(\/[a-z0-9-]+)?|data|about)$/;
 
 const MANIFEST_CACHE_MS = 3000;
 const JWKS_CACHE_MS = 5 * 60 * 1000;
@@ -323,6 +329,7 @@ export default {
     const bypassCache =
       relPath === "release.json" ||
       relPath === "index.html" ||
+      PAGE_ROUTE.test(relPath) ||
       request.headers.get("Cache-Control") === "no-cache";
     const manifest = await loadManifest(env.FRI_SITES, dashboard, bypassCache);
     if (!manifest) {
@@ -331,14 +338,17 @@ export default {
 
     const files = manifest.files;
     const has = (key) => Object.prototype.hasOwnProperty.call(files, key);
-    const entry = has(relPath) ? files[relPath] : undefined;
-    const resolvedPath = relPath;
-    if (!entry && !url.pathname.endsWith("/")) {
+    let resolvedPath = relPath;
+    if (!has(relPath) && !url.pathname.endsWith("/")) {
       const dirIndex = `${relPath}/index.html`;
       if (has(dirIndex)) {
         return Response.redirect(`${url.origin}${url.pathname}/${url.search}`, 301);
       }
     }
+    if (!has(relPath) && PAGE_ROUTE.test(relPath.replace(/\/?index\.html$/, ""))) {
+      resolvedPath = "index.html";
+    }
+    const entry = has(resolvedPath) ? files[resolvedPath] : undefined;
     if (!entry || typeof entry.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(entry.sha256)) {
       return new Response("Not Found", { status: 404 });
     }
