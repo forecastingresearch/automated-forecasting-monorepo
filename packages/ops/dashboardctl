@@ -8,9 +8,24 @@ import re
 import sys
 import subprocess
 
+def is_dashboard_config(path):
+    """Return True for dashboard runtime configs (and unreadable/invalid JSON so they fail loudly)."""
+    if path.is_dir():
+        return False
+    try:
+        settings = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return True
+    if not isinstance(settings, dict):
+        return False
+    if "dashboard" in settings:
+        return True
+    return path.stem == "airo" and isinstance(settings.get("root"), str) and bool(settings["root"].strip())
+
+
 directory = Path(os.environ.get("DASHBOARD_CONFIG_DIR", "/etc/fri-dashboards"))
 if sys.argv[1:] == ["tick-all"]:
-    configs = sorted(directory.glob("*.json"))
+    configs = [path for path in sorted(directory.glob("*.json")) if is_dashboard_config(path)]
     if not configs:
         sys.exit(f"No dashboard installations under {directory}")
 
@@ -26,7 +41,7 @@ if len(sys.argv) < 3 or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", sys.argv[1]):
 name = sys.argv[1]
 config = directory / (name + ".json")
 settings = json.loads(config.read_text())
-if settings.get("dashboard", "airo") != name:
+if not isinstance(settings, dict) or settings.get("dashboard", "airo") != name:
     sys.exit("dashboard name differs from its runtime configuration")
 current = Path(settings["root"]).expanduser() / "current"
 code = current / "code" if current.exists() else Path(settings["bootstrap_code"])
