@@ -890,7 +890,7 @@ class MCPOAuthService:
 </div>
 <p>Permissions granted:</p>
 <ul>
-  <li>Check active Rule B ensemble health, your spend so far, and remaining budget</li>
+  <li>Check ensemble health, your spend so far, and remaining budget</li>
   <li>Estimate, submit, monitor, cancel, and download results for your own forecast jobs</li>
 </ul>
 <form method="POST" action="/oauth/consent">
@@ -900,7 +900,7 @@ class MCPOAuthService:
     <button type="submit" name="decision" value="deny">Deny</button>
   </div>
 </form>
-<div class="foot">Forecasting Research Institute &middot; forecast-prod Rule B engine</div>
+<div class="foot">Forecasting Research Institute &middot; automated forecasting service</div>
 """
         return OAuthResponse(
             200,

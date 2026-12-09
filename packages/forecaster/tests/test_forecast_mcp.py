@@ -344,6 +344,9 @@ class ForecastMCPTest(unittest.TestCase):
         cb_qs = urllib.parse.urlencode({"code": "cf-code-abc", "state": upstream_state})
         code, hdrs, raw = _raw_http(self.port, "GET", f"/oauth/callback?{cb_qs}", host="mcp.fri-edge.org")
         self.assertEqual(code, 200, raw.decode())
+        consent_html = raw.decode("utf-8")
+        self.assertIn("Check ensemble health", consent_html)
+        self.assertNotIn("Rule B", consent_html)
         self.assertIn("default-src 'none'", hdrs["content-security-policy"])
         self.assertEqual(hdrs["x-frame-options"], "DENY")
         cookie_val = hdrs["set-cookie"].split(";", 1)[0]
@@ -625,6 +628,8 @@ class ForecastMCPTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(resp["result"]["protocolVersion"], "2025-11-25")
         self.assertIn("estimate_forecast", resp["result"]["instructions"])
+        self.assertIn("block_domains", resp["result"]["instructions"])
+        self.assertNotIn("Rule B", resp["result"]["instructions"])
 
         code, _, resp = self._mcp_call(at, {"jsonrpc": "2.0", "method": "notifications/initialized"})
         self.assertEqual(code, 202)
@@ -640,6 +645,11 @@ class ForecastMCPTest(unittest.TestCase):
         # tools/list + prompts/list + prompts/get
         code, _, resp = self._mcp_call(at, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         self.assertEqual(code, 200)
+        tools_by_name = {t["name"]: t for t in resp["result"]["tools"]}
+        self.assertNotIn("batch_mode", tools_by_name["estimate_forecast"]["inputSchema"]["properties"])
+        self.assertNotIn("batch_mode", tools_by_name["submit_forecast"]["inputSchema"]["properties"])
+        for t in resp["result"]["tools"]:
+            self.assertNotIn("Rule B", t["description"])
         names = [t["name"] for t in resp["result"]["tools"]]
         self.assertEqual(
             names,
