@@ -347,6 +347,22 @@ test("a directory without a trailing slash redirects; a manifest entry with a ba
   assert.equal((await get(env, "https://airo.forecastingresearch.org/evil.txt")).status, 404);
 });
 
+test("the shell's page addresses serve index.html; other unknown paths stay 404", async () => {
+  const env = { ...AIRO, FRI_SITES: sharedBucket() };
+  const host = "https://airo.forecastingresearch.org";
+  for (const path of ["/forecasts", "/forecasts/capability", "/forecasts/policy?q=2", "/data", "/data/", "/about"]) {
+    const response = await get(env, host + path);
+    assert.equal(response.status, 200, path);
+    assert.equal(response.headers.get("ETag"), `"${SHA("a")}"`, path);
+    assert.equal(response.headers.get("Cache-Control"), "public, max-age=0, must-revalidate", path);
+  }
+  for (const path of ["/forecasts/a/b", "/datas", "/about.html", "/Data", "/forecasts/x.csv"]) {
+    assert.equal((await get(env, host + path)).status, 404, path);
+  }
+  // A real file keeps its own address: data/forecasts.csv is the CSV, not the page.
+  assert.equal((await get(env, host + "/data/forecasts.csv")).headers.get("ETag"), `"${SHA("c")}"`);
+});
+
 test("HEAD, ETag revalidation and a missing blob", async () => {
   const bucket = sharedBucket();
   const env = { ...AIRO, FRI_SITES: bucket };
