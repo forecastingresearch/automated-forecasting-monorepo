@@ -881,6 +881,7 @@ body:has(#question-dialog[open]) {
   min-height: 44px;
 }
 .question-body {
+  flex-grow: 1;
   overflow: auto;
   padding: 18px 24px 26px;
   display: flex;

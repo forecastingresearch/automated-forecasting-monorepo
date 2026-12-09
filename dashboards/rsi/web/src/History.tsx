@@ -13,11 +13,9 @@ const METHODOLOGY_CHANGE_TOOLTIP = "Ensemble sees prior forecast.";
 const X_MIN = 56;
 const X_MAX = 710;
 const Y_TOP = 18;
-const Y_BOTTOM = 194;
 const GRID_X2 = 724;
 const LABEL_WIDTH = 122;
 const TOP_LABEL_Y = 35;
-const BOTTOM_LABEL_Y = 175;
 const DOT_RADIUS = 4.5;
 const ACTIVE_RING_RADIUS = 8.5;
 
@@ -61,7 +59,9 @@ const changeOf = (model: Model, runs: Run[]) => (model.synthetic ? null : method
  * How one question's ensemble forecast has moved, run by run, plotted as dots
  * (matching AIRO) with paired condition ensembles behind them.
  */
-export function History({ model, id, tooltipId = "forecast-tooltip" }: { model: Model; id: string; tooltipId?: string }) {
+export function History({ model, id, tooltipId = "forecast-tooltip", height = 230 }: { model: Model; id: string; tooltipId?: string; height?: number }) {
+  // The plot ends 36 units above the bottom edge; the run dates sit below it.
+  const yBottom = height - 36;
   const tooltip = useAnchoredTooltip<number | "methodology-change">(tooltipId);
   const runs = runsWith(model, id);
   if (!runs.length) return <p className="definition">Forecast history will appear after the first run.</p>;
@@ -78,7 +78,7 @@ export function History({ model, id, tooltipId = "forecast-tooltip" }: { model: 
     scale,
   );
   const x = linear([firstTime, lastTime], [X_MIN, X_MAX], 380);
-  const y = linear([grid[0]!, grid.at(-1)!], [Y_BOTTOM, Y_TOP]);
+  const y = linear([grid[0]!, grid.at(-1)!], [yBottom, Y_TOP]);
   const dateOf = (run: Run) => (run.date ? formatDate(run.date) : "Example");
 
   // Runs on the same day share an x: one hover target shows them together.
@@ -112,12 +112,12 @@ export function History({ model, id, tooltipId = "forecast-tooltip" }: { model: 
   const labelLeft = changeFlip ? changeX - LABEL_WIDTH - 4 : changeX + 4;
   const labelRight = changeFlip ? changeX - 4 : changeX + LABEL_WIDTH + 4;
   const topCollides = showMethodologyChange && bandCollides(allPoints, labelLeft - 8, labelRight + 8, Y_TOP - 4, 52);
-  const bottomCollides = showMethodologyChange && bandCollides(allPoints, labelLeft - 8, labelRight + 8, 158, Y_BOTTOM + 4);
-  const changeTextY = topCollides && !bottomCollides ? BOTTOM_LABEL_Y : TOP_LABEL_Y;
+  const bottomCollides = showMethodologyChange && bandCollides(allPoints, labelLeft - 8, labelRight + 8, yBottom - 36, yBottom + 4);
+  const changeTextY = topCollides && !bottomCollides ? yBottom - 19 : TOP_LABEL_Y;
 
   return (
     <>
-      <ChartFrame width={760} height={230} className="history-chart" label={`${id} ensemble forecast by run date`}>
+      <ChartFrame width={760} height={height} className="history-chart" label={`${id} ensemble forecast by run date`}>
         <GridY values={grid} y={y} x1={48} x2={GRID_X2} format={(v) => format(model, v, id)} stroke={GRID} fill="#4a5e57" />
         {grouped.map(({ cx }) => (
           <line
@@ -126,13 +126,13 @@ export function History({ model, id, tooltipId = "forecast-tooltip" }: { model: 
             x1={cx}
             x2={cx}
             y1={Y_TOP}
-            y2={Y_BOTTOM}
+            y2={yBottom}
             stroke={GRID}
             strokeWidth={1}
             opacity={labelledXs.has(cx) ? 0.65 : 0.45}
           />
         ))}
-        <AxisX y={222} labels={ends.map((index) => ({ x: x(times[index]!), text: dateOf(runs[index]!) }))} />
+        <AxisX y={height - 8} labels={ends.map((index) => ({ x: x(times[index]!), text: dateOf(runs[index]!) }))} />
         {showMethodologyChange && (
           <g
             data-methodology-change="sees-last-forecast"
@@ -147,13 +147,13 @@ export function History({ model, id, tooltipId = "forecast-tooltip" }: { model: 
               x1={changeX}
               x2={changeX}
               y1={Y_TOP}
-              y2={Y_BOTTOM}
+              y2={yBottom}
               stroke={METHODOLOGY_CHANGE_COLOR}
               strokeWidth="1.75"
               strokeDasharray="4 3"
               strokeLinecap="round"
             />
-            <rect x={changeX - 7} y={Y_TOP} width={14} height={Y_BOTTOM - Y_TOP} fill="transparent" />
+            <rect x={changeX - 7} y={Y_TOP} width={14} height={yBottom - Y_TOP} fill="transparent" />
             <rect className="methodology-label-hit" x={labelLeft} y={changeTextY - 13} width={LABEL_WIDTH} height={19} rx={4} fill="transparent" />
             <text x={changeTextX} y={changeTextY} textAnchor={changeAnchor} fill={METHODOLOGY_CHANGE_COLOR} fontSize="11.5" fontWeight="500">
               {METHODOLOGY_CHANGE_LABEL}
@@ -178,7 +178,7 @@ export function History({ model, id, tooltipId = "forecast-tooltip" }: { model: 
                   x1={cx}
                   x2={cx}
                   y1={Y_TOP}
-                  y2={Y_BOTTOM}
+                  y2={yBottom}
                   stroke={FAINT}
                   strokeWidth={1}
                   strokeDasharray="3 3"

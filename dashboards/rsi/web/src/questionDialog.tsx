@@ -86,7 +86,7 @@ export function questionDialog(model: Model, id: string, go: (id: string) => voi
     title: <SurveyText text={q.label} />,
     value: answer ? format(model, point(answer), id) : undefined,
     meta: answer && latest ? ["Ensemble forecast", latest.date ? "run of " + formatDate(latest.date) : "example run", range && "P10 to P90: " + range.replace("–", " to ")].filter(Boolean).join(" · ") : undefined,
-    chart: answer ? <History model={model} id={id} tooltipId="question-tooltip" /> : undefined,
+    chart: answer ? <History model={model} id={id} tooltipId="question-tooltip" height={150} /> : undefined,
     views,
     steps: { previous: step(ids[index - 1]) || undefined, next: step(ids[index + 1]) || undefined, position: `${index + 1} of ${ids.length}` },
   };
