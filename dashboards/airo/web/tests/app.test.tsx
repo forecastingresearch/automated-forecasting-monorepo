@@ -128,35 +128,64 @@ describe("the timeline", () => {
     expect(tips()).toHaveLength(0);
   });
 
-  it("draws the red Rule B methodology-change line even when the latest point predates Dec 8, and updates labels once Rule B runs land", () => {
+  it("hides the Rule B line while all runs precede Dec 11, then draws it at the midpoint between Dec 8 and Dec 11", () => {
+    const appendSnapshot = (
+      tl: NonNullable<ReturnType<typeof blobs>["TIMELINE"]>,
+      snapshot: { date: string; label: string; panel: string[] },
+    ) => {
+      const prev = tl.snapshots[0]!;
+      tl.snapshots.push({ ...prev, ...snapshot });
+      for (const q of tl.questions) {
+        for (const h of q.horizons) {
+          q.median[h]!.push(q.median[h]![0]!);
+          q.rerun[h]!.push(null);
+          for (const s of q.series) {
+            s.ps[h]!.push(s.ps[h]![0]!);
+            s.lo[h]!.push(s.lo[h]![0]!);
+            s.hi[h]!.push(s.hi[h]![0]!);
+            s.draws[h]!.push(s.draws[h]![0]!);
+          }
+        }
+      }
+    };
+
+    // Baseline fixture (latest run Sep 10): Rule B line is hidden.
     show("current");
+    expect(document.querySelector('g[data-methodology-change="rule-b"]')).toBeNull();
+
+    // Latest run on Tue Dec 8 (last Rule A run): Rule B line stays hidden.
+    cleanup();
+    const b = blobs("current");
+    const tlDec8 = structuredClone(b.TIMELINE!);
+    appendSnapshot(tlDec8, { date: "2026-12-08", label: "Dec 8", panel: ["eci_topk"] });
+    render(<App data={airoData({ ...b, TIMELINE: tlDec8 })} />);
+    expect(document.querySelector('g[data-methodology-change="rule-b"]')).toBeNull();
+
+    // Once Fri Dec 11 (first Rule B run) lands, render the line at the exact midpoint between Dec 8 and Dec 11.
+    cleanup();
+    const tlDec11 = structuredClone(tlDec8);
+    appendSnapshot(tlDec11, { date: "2026-12-11", label: "Dec 11", panel: ["eci_top4_1perlab"] });
+    render(<App data={airoData({ ...b, TIMELINE: tlDec11 })} />);
     const ruleB = document.querySelector<SVGGElement>('g[data-methodology-change="rule-b"]');
     expect(ruleB).not.toBeNull();
     const line = ruleB!.querySelector("line")!;
     expect(line.getAttribute("stroke")).toBe("#cf222e");
-    expect(ruleB!.textContent).toContain("Dec 8, 2026");
+    expect(ruleB!.textContent).toContain("From Dec 11, 2026");
     expect(ruleB!.textContent).toContain("Rule B (1/lab, ECI-weighted)");
+    expect(ruleB!.querySelector("text")!.textContent).not.toContain("Dec 8, 2026");
     expect(ruleB!.querySelector("title")!.textContent).toContain("half-life 5");
+    expect(ruleB!.querySelector("title")!.textContent).toContain("through Dec 8, 2026");
 
-    // Once a Rule B snapshot lands, ensemble stat/legend/tooltip reflect Rule B.
-    cleanup();
-    const b = blobs("current");
-    const tl = structuredClone(b.TIMELINE!);
-    const prev = tl.snapshots[0]!;
-    tl.snapshots.push({ ...prev, date: "2026-12-11", label: "Dec 11", panel: ["eci_top4_1perlab"] });
-    for (const q of tl.questions) {
-      for (const h of q.horizons) {
-        q.median[h]!.push(q.median[h]![0]!);
-        q.rerun[h]!.push(null);
-        for (const s of q.series) {
-          s.ps[h]!.push(s.ps[h]![0]!);
-          s.lo[h]!.push(s.lo[h]![0]!);
-          s.hi[h]!.push(s.hi[h]![0]!);
-          s.draws[h]!.push(s.draws[h]![0]!);
-        }
-      }
-    }
-    render(<App data={airoData({ ...b, TIMELINE: tl })} />);
+    // Verify the red line's SVG x-coordinate is the exact midpoint between the Dec 8 and Dec 11 median circles.
+    const svg = ruleB!.closest("svg")!;
+    const medianCircles = [...svg.querySelectorAll<SVGCircleElement>("circle")];
+    const dec8X = Number(medianCircles[1]!.getAttribute("cx"));
+    const dec11X = Number(medianCircles[2]!.getAttribute("cx"));
+    const lineX = Number(line.getAttribute("x1"));
+    expect(lineX).toBeCloseTo((dec8X + dec11X) / 2, 6);
+    expect(lineX).toBeGreaterThan(dec8X);
+    expect(lineX).toBeLessThan(dec11X);
+
     expect(document.body.textContent).toContain("Latest — ensemble (Rule B), by end of 2030");
     const allStrips = strips();
     fireEvent.mouseEnter(allStrips[allStrips.length - 1]!);
