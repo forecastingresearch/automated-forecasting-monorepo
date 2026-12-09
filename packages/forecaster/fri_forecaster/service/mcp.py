@@ -1,6 +1,6 @@
 """Stateless Streamable HTTP MCP (JSON-RPC 2.0) handler for `fri-forecastd`.
 
-Exposes FRI's shared `forecast-prod` Rule B forecasting engine directly to coding agents
+Exposes FRI's shared `forecast-prod` forecasting engine directly to coding agents
 (Claude Code Desktop & CLI, Codex, Cursor, Antigravity) and Claude Desktop/Web with zero
 local installs.
 """
@@ -24,14 +24,15 @@ MAX_INLINE_RESULT_BYTES = 120_000
 
 SERVER_INSTRUCTIONS = """\
 You are connected to FRI's shared automated forecasting service (`forecast-prod`).
-All jobs run on FRI's default Rule B ensemble (top 4 frontier models by Epoch ECI, at most 1 per lab, H=5 ECI-weighted, direct lab APIs + Exa web research).
+All jobs run on FRI's default frontier ensemble (top 4 models by Epoch ECI, at most 1 per lab, ECI-weighted, direct lab APIs + Exa web research), with each model running the full instrument in a single agentic session.
 
 REQUIRED WORKFLOW:
 1. Before submitting any paid job, ALWAYS call `estimate_forecast` (and `forecast_usage` if helpful) first.
-2. Show the user the parsed canonical questions (ids, types, horizons, resolution criteria), active Rule B models, estimated USD cost, and their remaining monthly budget.
-3. Wait for explicit user confirmation before calling `submit_forecast`. If the estimate exceeds the user's auto-approve threshold (default $50), ask explicitly before setting `confirm_over_budget=true`.
-4. Forecasting runs are asynchronous and can take minutes to hours — never assume a short timeout. Poll `get_forecast_job` (or `list_forecast_jobs`) to report queue position, per-model status, elapsed time, and cost so far.
-5. Once complete, call `get_forecast_result`. For large surveys or downstream Python analysis, use the short-lived `download_urls` (valid 15 min) with `curl -fsSL -o result.csv "<url>"` to save artifacts directly to disk.
+2. Show the user the parsed canonical questions (ids, types, horizons, resolution criteria), active ensemble models, estimated USD cost, and their remaining monthly budget. Flag any missing resolution dates, units, or ambiguous wording before spending.
+3. If the questions come from an already-published FRI survey or dashboard, set `block_domains` / `block_url_patterns` so models do not look up FRI's own published forecasts.
+4. Wait for explicit user confirmation before calling `submit_forecast`. If the estimate exceeds the user's auto-approve threshold (default $50), ask explicitly before setting `confirm_over_budget=true`.
+5. Forecasting runs are asynchronous and can take minutes to hours — never assume a short timeout. Poll `get_forecast_job` (or `list_forecast_jobs`) to report queue position, per-model status, elapsed time, and cost so far.
+6. Once complete, call `get_forecast_result`. For large surveys or downstream Python analysis, use the short-lived `download_urls` (valid 15 min) with `curl -fsSL -o result.csv "<url>"` to save artifacts directly to disk.
 """
 
 _QUESTION_ITEM_SCHEMA: dict[str, Any] = {
@@ -86,7 +87,7 @@ _QUESTION_ITEM_SCHEMA: dict[str, Any] = {
 MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "forecast_health",
-        "description": "Check forecast-prod health, the active Rule B frontier ensemble roster (models, labs, ECI scores, weights, API key readiness), and global queue counts.",
+        "description": "Check ensemble health, the active frontier ensemble roster (models, labs, ECI scores, weights, API key readiness), and global queue counts.",
         "inputSchema": {
             "type": "object",
             "properties": {},
@@ -109,7 +110,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "estimate_forecast",
-        "description": "FREE preflight check: validates your canonical questions, resolves the active Rule B ensemble, estimates USD cost, and checks remaining monthly budget. Always call this before submit_forecast.",
+        "description": "FREE preflight check: validates your canonical questions, resolves the active frontier ensemble, estimates USD cost, and checks remaining monthly budget. Always call this before submit_forecast.",
         "inputSchema": {
             "type": "object",
             "required": ["project", "title", "questions"],
@@ -129,11 +130,6 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "items": _QUESTION_ITEM_SCHEMA,
                     "description": "Canonical list of forecasting questions (1..200).",
                 },
-                "batch_mode": {
-                    "type": "string",
-                    "enum": ["batched", "per_question"],
-                    "description": "Execution batching mode (default 'batched').",
-                },
                 "block_domains": {
                     "type": "array",
                     "items": {"type": "string"},
@@ -150,7 +146,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "submit_forecast",
-        "description": "Enqueue an asynchronous Rule B ensemble forecast job on forecast-prod. Always run estimate_forecast and get explicit user confirmation first.",
+        "description": "Enqueue an asynchronous frontier ensemble forecast job on forecast-prod. Always run estimate_forecast and get explicit user confirmation first.",
         "inputSchema": {
             "type": "object",
             "required": ["project", "title", "questions"],
@@ -172,11 +168,6 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "idempotency_key": {
                     "type": "string",
                     "description": "Optional deduplication key ([A-Za-z0-9._:-]{1,128}) so retries never double-submit.",
-                },
-                "batch_mode": {
-                    "type": "string",
-                    "enum": ["batched", "per_question"],
-                    "description": "Execution batching mode (default 'batched').",
                 },
                 "block_domains": {
                     "type": "array",
@@ -257,7 +248,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
 MCP_PROMPTS: list[dict[str, Any]] = [
     {
         "name": "forecast_instrument",
-        "description": "Convert a survey instrument (Google Doc, CSV, Markdown, JSON, or notes) into a canonical Rule B forecast job with free cost preview before running.",
+        "description": "Convert a survey instrument (Google Doc, CSV, Markdown, JSON, or notes) into a canonical forecast job with free cost preview before running.",
         "arguments": [
             {
                 "name": "project",
@@ -305,7 +296,7 @@ def _build_questions_spec(args: dict, *, allow_confirm: bool) -> dict:
             "block_url_patterns": args.get("block_url_patterns") or [],
         },
         "execution": {
-            "batch_mode": args.get("batch_mode") or "batched",
+            "batch_mode": "batched",
             "confirm_over_budget": bool(args.get("confirm_over_budget", False)) if allow_confirm else False,
         },
     }
@@ -434,13 +425,13 @@ def handle_mcp_request(app, caller: AuthenticatedCaller, message: Any) -> dict |
         project = pargs.get("project") or "<short-lowercase-slug>"
         notes = pargs.get("notes") or ""
         prompt_text = (
-            "Please convert my forecasting instrument into canonical Rule B forecast questions and run it on FRI's forecast-prod service.\n"
+            "Please convert my forecasting instrument into canonical forecast questions and run it on FRI's automated forecasting service.\n"
             f"- Project slug: `{project}`\n"
             f"{('- Notes: ' + notes + chr(10)) if notes else ''}"
             "Steps:\n"
             "1. Extract each question into canonical format (`id`, `question`, `answer_type` in binary/percentile/numeric/categorical, `resolution_criteria`, `background`, `horizons`, and `quantiles`/`options`/`unit` as needed).\n"
             "2. Call `estimate_forecast` (free) and `forecast_usage`.\n"
-            "3. Present the parsed question table, active Rule B models, estimated USD cost, and my remaining monthly budget — then STOP and ask for my confirmation before calling `submit_forecast`.\n"
+            "3. Present the parsed question table (flagging any missing resolution dates, units, or vague wording), active ensemble models, estimated USD cost, and my remaining monthly budget — then STOP and ask for my confirmation before calling `submit_forecast`.\n"
             "4. Once I confirm, call `submit_forecast`, monitor with `get_forecast_job`, and when finished call `get_forecast_result` and save `result.csv` locally using the signed download URL."
         )
         return _jsonrpc_result(
