@@ -7,7 +7,9 @@ service behind an outbound-only Cloudflare Tunnel and Cloudflare Access.
 
 - **Direct lab APIs only:** Forecasting runs read keys strictly from the
   production keys file (`<airo_root>/home/.config/fri-forecaster/env`) and never
-  use OpenRouter or consumer CLI logins.
+  use OpenRouter or consumer CLI logins. On Compute Engine, that `0600` file can
+  optionally be synced from GCP Secret Manager via the VM's attached service
+  account (see [GCP_SECRETS.md](GCP_SECRETS.md)).
 - **Zero keys on clients:** `cos-main` (and future coworker clients) hold only
   `FORECAST_API_URL`, `CF_ACCESS_CLIENT_ID`, and `CF_ACCESS_CLIENT_SECRET`.
 - **Loopback + JWT defense-in-depth:** `fri-forecastd` binds strictly to

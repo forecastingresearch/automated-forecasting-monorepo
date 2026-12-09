@@ -2078,6 +2078,20 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
             status.update(self.economic_status(release, site, jobs, enabled, receipts, now))
         print(json.dumps(status, indent=2))
 
+    def sync_secrets(self, *, config_path=None, dry_run=False, best_effort=False):
+        import sync_gcp_secrets
+        cfg_path = config_path or sync_gcp_secrets.DEFAULT_CONFIG_PATH
+        result = sync_gcp_secrets.sync_secrets(
+            config_path=cfg_path,
+            airo_config=self.config_path,
+            env_file=self.home / '.config/fri-forecaster/env',
+            dry_run=dry_run,
+            best_effort=best_effort,
+        )
+        stream = sys.stderr if result.status in ('error', 'fallback') else sys.stdout
+        print(sync_gcp_secrets._format_human_summary(result), file=stream)
+        return result.status != 'error'
+
     def serve(self):
         runtime = self
         class Handler(SimpleHTTPRequestHandler):
@@ -2103,7 +2117,7 @@ def main():
     parser.add_argument('--config', default=os.environ.get('AIRO_RUNTIME_CONFIG', str(Path.home() / '.config/airo/runtime.json')))
     parser.add_argument('command', choices=['deploy', 'rollback', 'status', 'tick', 'worker', 'serve', 'smoke', 'probe', 'prune', 'storage', 'build-release',
                                             'configure-forecastbench', 'forecastbench-status', 'check-forecastbench-upload', 'run-dashboard', 'republish',
-                                            'doctor', 'refresh', 'backup'])
+                                            'doctor', 'refresh', 'backup', 'sync-secrets'])
     parser.add_argument('--upload-prefix', help='configure-forecastbench: gs://bucket/team-prefix/binary; key JSON on stdin')
     parser.add_argument('--once', action='store_true', help='worker: make one pass without waiting')
     parser.add_argument('--lane', choices=('forecast', 'refresh'), help='worker: select a scheduled job lane')
@@ -2119,7 +2133,9 @@ def main():
     publication.add_argument('--publish-data', action='store_true', help='Rebuild and validate forecast data as part of deployment; never launches forecast jobs')
     parser.add_argument('--run-id', help='unique durable receipt ID (required for a paid manual run)')
     parser.add_argument('--verify', action='store_true', help='refresh: require verification of the served publication')
-    parser.add_argument('--dry-run', action='store_true', help='probe: match new panel models to API ids without calling them')
+    parser.add_argument('--dry-run', action='store_true', help='probe/sync-secrets: check without calling models or writing env file')
+    parser.add_argument('--best-effort', action='store_true', help='sync-secrets: keep existing local env file and exit 0 if Secret Manager is unavailable')
+    parser.add_argument('--secrets-config', help='sync-secrets: override path to secrets-sync.json')
     parser.add_argument('--retry', metavar='RUN_ID', help='refresh: retry publication of a failed verified-refresh candidate')
     args = parser.parse_args()
     config = json.loads(Path(args.config).read_text())
@@ -2132,15 +2148,19 @@ def main():
     if args.command != 'refresh' and (args.verify or args.retry):
         parser.error('--verify and --retry apply to EEAI refresh')
     read_only = config.get('dashboard') == 'eeai' and args.command in ('doctor', 'status')
-    if args.dry_run and args.command != 'probe':
-        parser.error('--dry-run applies to probe')
+    if args.dry_run and args.command not in ('probe', 'sync-secrets'):
+        parser.error('--dry-run applies to probe and sync-secrets')
+    if (args.best_effort or args.secrets_config) and args.command != 'sync-secrets':
+        parser.error('--best-effort and --secrets-config apply to sync-secrets')
+    if args.command == 'sync-secrets' and config.get('dashboard', 'airo') != 'airo':
+        parser.error('sync-secrets is managed by the AIRO runtime')
     if args.once and args.command != 'worker':
         parser.error('--once applies to worker')
     if (args.command == 'worker') != bool(args.lane):
         parser.error('--lane is required for worker and applies only to worker')
     if args.history and args.command != 'forecastbench-status':
         parser.error('--history applies to forecastbench-status')
-    runtime = Runtime(config, config_path=args.config, read_only=read_only or args.command == 'forecastbench-status')
+    runtime = Runtime(config, config_path=args.config, read_only=read_only or args.command in ('forecastbench-status', 'sync-secrets'))
     if args.command == 'deploy': runtime.deploy(args.commit, keep_publication=args.keep_publication, publish_data=args.publish_data, wait=args.wait)
     elif args.command == 'build-release':
         runtime.build_release(args.release, args.commit, keep_publication=args.keep_publication,
@@ -2165,6 +2185,9 @@ def main():
     elif args.command == 'forecastbench-status': runtime.forecastbench_status(args.due, args.history)
     elif args.command == 'doctor': raise SystemExit(0 if runtime.doctor() else 1)
     elif args.command == 'probe': raise SystemExit(0 if runtime.probe_panel(args.dry_run) else 1)
+    elif args.command == 'sync-secrets':
+        ok = runtime.sync_secrets(config_path=args.secrets_config, dry_run=args.dry_run, best_effort=args.best_effort)
+        raise SystemExit(0 if ok else 1)
     elif args.command == 'refresh':
         try:
             ok = runtime.refresh(args.run_id, args.retry)
