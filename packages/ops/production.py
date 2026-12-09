@@ -1635,10 +1635,14 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         directory = Path(os.environ.get('DASHBOARD_CONFIG_DIR', '/etc/fri-dashboards'))
         runtimes = [self]
         for path in sorted(directory.glob('*.json')):
-            if path.stem == self.name:
+            if path.stem == self.name or path.is_dir():
                 continue
             try:
                 config = json.loads(path.read_text())
+                if not isinstance(config, dict) or (
+                        'dashboard' not in config
+                        and not (path.stem == 'airo' and isinstance(config.get('root'), str) and config['root'].strip())):
+                    continue
                 if config.get('dashboard', 'airo') != path.stem:
                     raise ValueError('Dashboard differs from its runtime configuration')
                 runtime = Runtime(config, config_path=path)
