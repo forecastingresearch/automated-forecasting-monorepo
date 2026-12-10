@@ -161,33 +161,25 @@ class TestPublishedFormat(unittest.TestCase):
 
 class TestPanel(unittest.TestCase):
     def test_panel_is_the_top_k_runnable_models_of_the_latest_snapshot(self):
+        from fri_forecaster import panel as fpanel
         members = registry.panel()
         self.assertEqual(len(members), registry.PANEL_K)
         self.assertEqual(registry.PANEL_K, 4)
-        by_epoch = {m["epoch_name"]: m for m in registry.MODELS}
+        by_epoch = {m["epoch_name"]: {**m, "model": m["litellm_id"]} for m in registry.MODELS}
         want, seated = [], set()
         for r in eci.ranked():
             m = by_epoch.get(r["model"])
-            if m is None or m["family"] in seated:
+            if m is None:
                 continue
-            want.append(r["model"]); seated.add(m["family"])
+            lab = fpanel._record_lab(r, m)
+            if lab in seated:
+                continue
+            want.append(r["model"]); seated.add(lab)
             if len(want) == registry.PANEL_K:
                 break
         self.assertEqual([m["epoch_name"] for m, _ in members], want)
         ecis = [r["eci"] for _, r in members]
         self.assertEqual(ecis, sorted(ecis, reverse=True))
-        # On the 2026-08-28 snapshot, the ECI top-4 arm (docs/eci-top4-arm.md).
-        if eci.latest()[0] == date(2026, 8, 28):
-            self.assertEqual([m["label"] for m, _ in members],
-                             ["Fable 5", "GPT-5.5 Pro", "Opus 5", "GPT-5.6 Sol"])
-        # On the 2026-09-08 snapshot (the project lead's pick): Fable 5 passed
-        # over for Fable 5.1, GPT-5.5 Pro over GPT-5.6 Sol on the tie.
-        if eci.latest()[0] == date(2026, 9, 8):
-            self.assertEqual([m["label"] for m, _ in members],
-                             ["GPT-6 Astra", "Fable 5.1", "Opus 5", "GPT-5.5 Pro"])
-            warns = registry.panel_warnings()
-            self.assertTrue(any("passed over Claude Fable 5 (163)" in w and "Claude Fable 5.1" in w for w in warns), warns)
-            self.assertTrue(any("tie at the cut: GPT-5.5 Pro" in w and "GPT-5.6 Sol" in w for w in warns), warns)
         # The staleness WARN is part of the panel's warnings exactly when the
         # snapshot is stale today -- no more, no less.
         warns = registry.panel_warnings()
@@ -200,40 +192,44 @@ class TestPanel(unittest.TestCase):
                 ("Kimi K3", 170),               # not in the registry: skipped, named
                 ("Claude Fable 5", 165),
                 ("GPT-5.5 Pro", 164),
-                ("Claude Opus 5", 163),
+                ("Gemini 3.1 Pro", 163),
                 ("GPT-5.6 Terra", 162),         # not in the registry, above the cut
-                ("GPT-5.6 Sol", 161),
-                ("GPT-5.5", 161),               # tied with the cut, out on rank
+                ("Grok 4.20", 161),
+                ("DeepSeek-V3", 161),           # tied with the cut (different lab), out on rank
                 ("Claude Opus 4.8", 158),
             ])
             buf = io.StringIO()
             with redirect_stderr(buf):
                 members = registry.panel(snapshot=snap)
             warns = registry.panel_warnings(snapshot=snap)
-        self.assertEqual([m["label"] for m, _ in members], ["Fable 5", "GPT-5.5 Pro", "Opus 5", "GPT-5.6 Sol"])
-        self.assertTrue(any("Kimi K3" in w and "GPT-5.6 Terra" in w and "cannot run" in w for w in warns), warns)
-        self.assertTrue(any("tie at the cut" in w and "GPT-5.5" in w for w in warns), warns)
+        self.assertEqual([m["label"] for m, _ in members], ["Fable 5", "GPT-5.5 Pro", "Gemini 3.1 Pro", "Grok 4.20"])
+        self.assertTrue(any("Kimi K3" in w and "cannot run" in w for w in warns), warns)
+        self.assertTrue(any("tie at the cut" in w and "DeepSeek-V3" in w for w in warns), warns)
         for w in warns:
             self.assertIn(f"WARN: {w}", buf.getvalue())
 
-    def test_one_seat_per_family(self):
+    def test_one_seat_per_lab_and_legacy_one_seat_per_family(self):
         with tempfile.TemporaryDirectory() as tmp:
             snap = _snapshot(tmp, "2026-09-06", [
                 ("Claude Fable 5.1", 170),
-                ("Claude Fable 5", 169),        # same family as the seat above: passed over
-                ("Claude Opus 5", 165),
+                ("Claude Fable 5", 169),        # same lab/family: passed over
+                ("Claude Opus 5", 165),         # same lab (Anthropic): passed over under Rule B
                 ("Claude Opus 4.8", 164),       # ditto
                 ("GPT-5.5 Pro", 163),
-                ("GPT-5.6 Sol", 162),           # takes the fourth seat
-                ("GPT-5.5", 160),
+                ("GPT-5.6 Sol", 162),           # same lab (OpenAI): passed over under Rule B
+                ("Gemini 3.1 Pro", 161),
+                ("Grok 4.20", 160),
             ])
             with redirect_stderr(io.StringIO()):
-                members = registry.panel(snapshot=snap)
+                rule_b = registry.panel(snapshot=snap)
+                legacy = registry.panel(snapshot=snap, rule=registry.LEGACY_PANEL_RULE)
             warns = registry.panel_warnings(snapshot=snap)
-        self.assertEqual([m["label"] for m, _ in members], ["Fable 5.1", "Opus 5", "GPT-5.5 Pro", "GPT-5.6 Sol"])
-        self.assertTrue(any("passed over Claude Fable 5 (169)" in w and "claude-fable" in w and "Claude Fable 5.1" in w for w in warns), warns)
-        self.assertTrue(any("passed over Claude Opus 4.8 (164)" in w for w in warns), warns)
-        self.assertEqual(len({m["family"] for m, _ in members}), len(members))
+        self.assertEqual([m["label"] for m, _ in rule_b], ["Fable 5.1", "GPT-5.5 Pro", "Gemini 3.1 Pro", "Grok 4.20"])
+        self.assertTrue(any("passed over Claude Opus 5 (165)" in w and "Anthropic" in w for w in warns), warns)
+        self.assertTrue(any("passed over GPT-5.6 Sol (162)" in w and "OpenAI" in w for w in warns), warns)
+        # Legacy one-seat-per-family rule remains preserved for historical runs.
+        self.assertEqual([m["label"] for m, _ in legacy], ["Fable 5.1", "Opus 5", "GPT-5.5 Pro", "GPT-5.6 Sol"])
+        self.assertEqual(len({m["family"] for m, _ in legacy}), len(legacy))
         for m in registry.MODELS:
             self.assertTrue(m["family"], m["key"])
 
@@ -248,33 +244,58 @@ class TestPanel(unittest.TestCase):
 
     def test_the_sets_and_the_default(self):
         self.assertEqual(registry.DEFAULT_MODEL_SET, registry.PANEL_SET)
-        self.assertEqual(set(registry.MODEL_SETS), {"eci_topk", "frontier5"})
-        self.assertEqual(registry.MODEL_SETS["eci_topk"](),
+        self.assertEqual(registry.PANEL_SET, "eci_top4_1perlab")
+        self.assertEqual(set(registry.MODEL_SETS), {"eci_top4_1perlab", "eci_topk", "frontier5"})
+        self.assertEqual(registry.MODEL_SETS["eci_top4_1perlab"](),
                          [(m["label"], m["litellm_id"]) for m, _ in registry.panel()])
+        self.assertEqual(registry.MODEL_SETS["eci_topk"](),
+                         [(m["label"], m["litellm_id"]) for m, _ in registry.panel(rule=registry.LEGACY_PANEL_RULE)])
         self.assertEqual([l for l, _ in registry.frontier_models()],
                          ["Fable 5", "GPT-5.5", "Opus 4.8", "Gemini 3.1 Pro", "Grok 4.20"])
         prov = registry.panel_provenance()
-        self.assertEqual({"set", "k", "snapshot", "age_days", "members"}, set(prov))
+        self.assertEqual({"set", "rule", "k", "snapshot", "age_days", "weighting", "members"}, set(prov))
+        self.assertEqual(prov["set"], "eci_top4_1perlab")
+        self.assertEqual(prov["rule"], "one_per_lab")
+        self.assertEqual(prov["weighting"], {"method": "eci_gap_exp", "half_life": 5.0})
         self.assertEqual(prov["snapshot"], eci.latest()[0].isoformat())
         self.assertEqual(len(prov["members"]), registry.PANEL_K)
+        self.assertAlmostEqual(sum(m["weight"] for m in prov["members"]), 1.0, places=5)
         self.assertEqual(registry.panel_provenance("frontier5"), {"set": "frontier5"})
 
     def test_runner_defaults_to_the_panel_and_stamps_it(self):
         import importlib.util
+        from unittest import mock
         spec = importlib.util.spec_from_file_location("run_unified", REPO / "code" / "run_unified.py")
         ru = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(ru)
         from redlines import experiments
-        self.assertEqual(experiments.DEFAULTS["model_set"], "eci_topk")
+        self.assertEqual(experiments.DEFAULTS["model_set"], "eci_top4_1perlab")
         args = SimpleNamespace(models=None, smoke=False)
+        fake_members = [
+            (registry.MODELS[0], {"eci": 172.0, "rank": 1, "organization": "Anthropic"}, 0.6),
+            (registry.MODELS[1], {"eci": 170.0, "rank": 2, "organization": "OpenAI"}, 0.4),
+        ]
+        fake_prov = {
+            "set": "eci_top4_1perlab", "rule": "one_per_lab", "k": 4,
+            "snapshot": eci.latest()[0].isoformat(), "age_days": 0,
+            "weighting": {"method": "eci_gap_exp", "half_life": 5.0},
+            "members": [
+                {"label": fake_members[0][0]["label"], "lab": "Anthropic", "eci": 172.0, "rank": 1, "weight": 0.6},
+                {"label": fake_members[1][0]["label"], "lab": "OpenAI", "eci": 170.0, "rank": 2, "weight": 0.4},
+            ],
+            "missing_keys": [],
+        }
         with redirect_stderr(io.StringIO()):
             import contextlib
-            with contextlib.redirect_stdout(io.StringIO()) as out:
-                models, stamp = ru.select_models("eci_topk", args)
-        self.assertEqual(len(models), registry.PANEL_K)
-        self.assertEqual(stamp, {"set": "eci_topk", "k": registry.PANEL_K,
-                                 "snapshot": eci.latest()[0].isoformat()})
-        self.assertIn("panel eci_topk: top 4 by ECI, snapshot", out.getvalue())
+            with mock.patch.object(ru, "live_panel", return_value=(fake_members, fake_prov)), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                models, stamp = ru.select_models("eci_top4_1perlab", args)
+        self.assertEqual(len(models), 2)
+        self.assertEqual(stamp["set"], "eci_top4_1perlab")
+        self.assertEqual(stamp["rule"], "one_per_lab")
+        self.assertEqual(stamp["weighting"], {"method": "eci_gap_exp", "half_life": 5.0})
+        self.assertEqual(len(stamp["members"]), 2)
+        self.assertIn("panel eci_top4_1perlab", out.getvalue())
         args = SimpleNamespace(models="fable 5", smoke=False)
         with contextlib.redirect_stdout(io.StringIO()):
             models, stamp = ru.select_models("frontier5", args)
@@ -285,18 +306,25 @@ class TestPanel(unittest.TestCase):
 class TestPublishedPanel(unittest.TestCase):
     def test_the_views_panel_is_the_one_the_rows_were_chosen_as(self):
         """A fetched snapshot moves panel() at once; the views follow the
-        snapshot stamped on the newest rows, so they neither blank nor recolor
-        before the first run on the new panel lands."""
+        snapshot and rule stamped on the newest rows, so they neither blank nor
+        recolor before the first run on the new panel lands."""
         old = [{"panel": {"set": "eci_topk", "k": 4, "snapshot": "2026-09-08"},
                 "run_date": "2026-09-18", "elicited_at": "2026-09-18T12:00:00Z"}]
         new = old + [{"panel": {"set": "eci_topk", "k": 4, "snapshot": "2026-10-01"},
                       "run_date": "2026-10-02", "elicited_at": "2026-10-02T12:00:00Z"}]
+        rule_b = new + [{"panel": {"set": "eci_top4_1perlab", "rule": "one_per_lab", "k": 4, "snapshot": "2026-10-01"},
+                         "run_date": "2026-12-11", "elicited_at": "2026-12-11T12:00:00Z"}]
         with redirect_stderr(io.StringIO()):
             self.assertEqual([m["label"] for m, _ in registry.published_panel(rows=old)],
                              ["GPT-6 Astra", "Fable 5.1", "Opus 5", "GPT-5.5 Pro"])
             self.assertEqual([m["label"] for m, _ in registry.published_panel(rows=new)],
-                             [m["label"] for m, _ in registry.panel(snapshot=(date(2026, 10, 1),
-                              eci.snapshot_path(date(2026, 10, 1))))])
+                             [m["label"] for m, _ in registry.panel(
+                                 snapshot=(date(2026, 10, 1), eci.snapshot_path(date(2026, 10, 1))),
+                                 rule=registry.LEGACY_PANEL_RULE)])
+            self.assertEqual([m["label"] for m, _ in registry.published_panel(rows=rule_b)],
+                             [m["label"] for m, _ in registry.panel(
+                                 snapshot=(date(2026, 10, 1), eci.snapshot_path(date(2026, 10, 1))),
+                                 rule=registry.PANEL_RULE)])
         self.assertIsNone(registry.snapshot_of([{"panel": {"set": "frontier5"}}]))
         self.assertIsNone(registry.snapshot_of([{"panel": {"snapshot": "1999-01-01"}}]))   # file not in data/
 
@@ -356,7 +384,9 @@ class TestPanelForARound(unittest.TestCase):
         from fri_forecaster import keys
         from redlines import registry
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(registry, "panel", lambda k=4: self.ROWS[:k]), \
+        with mock.patch.object(registry, "live_panel",
+                               lambda k=4, **kw: ([(m, r, 1.0 / len(self.ROWS[:k])) for m, r in self.ROWS[:k]],
+                                                  {"missing_keys": []})), \
                 mock.patch.object(registry, "unseated", lambda: unseated), \
                 mock.patch.object(keys, "held", held), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):

@@ -1,0 +1,530 @@
+"""Stateless Streamable HTTP MCP (JSON-RPC 2.0) handler for `fri-forecastd`.
+
+Exposes FRI's shared `forecast-prod` forecasting engine directly to coding agents
+(Claude Code Desktop & CLI, Codex, Cursor, Antigravity) and Claude Desktop/Web with zero
+local installs.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from .auth import AuthError, AuthenticatedCaller
+
+SERVER_NAME = "fri-forecast"
+SERVER_VERSION = "1.0.0"
+SUPPORTED_PROTOCOL_VERSIONS = (
+    "2025-03-26",
+    "2025-06-18",
+    "2025-11-25",
+    "2026-07-28",
+)
+DEFAULT_PROTOCOL_VERSION = "2025-11-25"
+MAX_INLINE_RESULT_BYTES = 120_000
+
+SERVER_INSTRUCTIONS = """\
+You are connected to FRI's shared automated forecasting service (`forecast-prod`).
+All jobs run on FRI's default frontier ensemble (top 4 models by Epoch ECI, at most 1 per lab, ECI-weighted, direct lab APIs + Exa web research), with each model running the full instrument in a single agentic session.
+
+REQUIRED WORKFLOW:
+1. Before submitting any paid job, ALWAYS call `estimate_forecast` (and `forecast_usage` if helpful) first.
+2. Show the user the parsed canonical questions (ids, types, horizons, resolution criteria), active ensemble models, estimated USD cost, and their remaining monthly budget. Flag any missing resolution dates, units, or ambiguous wording before spending.
+3. If the questions come from an already-published FRI survey or dashboard, set `block_domains` / `block_url_patterns` so models do not look up FRI's own published forecasts.
+4. Wait for explicit user confirmation before calling `submit_forecast`. If the estimate exceeds the user's auto-approve threshold (default $50), ask explicitly before setting `confirm_over_budget=true`.
+5. After `submit_forecast` succeeds, IMMEDIATELY return the `job_id`, queue position, and estimated cost to the user and STOP — do NOT sleep, wait, or poll in a blocking loop unless the user explicitly asks you to wait. Runs execute asynchronously on `forecast-prod` (minutes to hours); tell the user they can ask "check on my forecast" anytime later.
+6. When the user checks back, call `get_forecast_job` (or `list_forecast_jobs`) for live per-model progress and cost so far, and `get_forecast_result` once complete. For large surveys or downstream Python analysis, use the short-lived `download_urls` (valid 15 min) with `curl -fsSL -o result.csv "<url>"` to save artifacts directly to disk.
+"""
+
+_QUESTION_ITEM_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["id", "question", "answer_type"],
+    "properties": {
+        "id": {
+            "type": "string",
+            "description": "Short unique slug for this question (e.g. 'q1', 'gdp_2030'). Matches [A-Za-z0-9._-]{1,128}.",
+        },
+        "question": {
+            "type": "string",
+            "description": "Clear, unambiguous forecasting question text.",
+        },
+        "answer_type": {
+            "type": "string",
+            "enum": ["binary", "percentile", "numeric", "categorical"],
+            "description": "binary (probability 0..1), percentile (quantiles), numeric (point estimate), or categorical (probabilities over options).",
+        },
+        "resolution_criteria": {
+            "type": "string",
+            "description": "How and by what source/date the question resolves.",
+        },
+        "background": {
+            "type": "string",
+            "description": "Optional brief context or baseline numbers.",
+        },
+        "horizons": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Optional forecast horizons (e.g. ['2027-12-31', '2030-12-31']). Defaults to ['default'].",
+        },
+        "quantiles": {
+            "type": "array",
+            "items": {"type": "number"},
+            "description": "For answer_type='percentile': strictly increasing quantiles in (0, 1). Defaults to [0.1, 0.25, 0.5, 0.75, 0.9].",
+        },
+        "options": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Required for answer_type='categorical': >=2 mutually exclusive option labels.",
+        },
+        "unit": {
+            "type": "string",
+            "description": "Optional unit for numeric/percentile questions (e.g. '%', 'USD billions').",
+        },
+        "min_value": {"type": "number", "description": "Optional lower bound for numeric/percentile."},
+        "max_value": {"type": "number", "description": "Optional upper bound for numeric/percentile."},
+    },
+}
+
+MCP_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "forecast_health",
+        "description": "Check ensemble health, the active frontier ensemble roster (models, labs, ECI scores, weights, API key readiness), and global queue counts.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "forecast_usage",
+        "description": "Check your current month-to-date USD spend, in-flight reserved spend, remaining monthly budget, auto-approve limit, active concurrent jobs, global queue depth, and spend by project.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "month": {
+                    "type": "string",
+                    "description": "Optional UTC month in YYYY-MM format (defaults to current UTC month).",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "estimate_forecast",
+        "description": "FREE preflight check: validates your canonical questions, resolves the active frontier ensemble, estimates USD cost, and checks remaining monthly budget. Always call this before submit_forecast.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["project", "title", "questions"],
+            "properties": {
+                "project": {
+                    "type": "string",
+                    "description": "Lowercase project slug (e.g. 'airo', 'eeai', 'bio-survey'). Matches [a-z0-9][a-z0-9_-]{0,63}.",
+                },
+                "title": {
+                    "type": "string",
+                    "description": "Human-readable title for this forecast run (<= 300 chars).",
+                },
+                "questions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 200,
+                    "items": _QUESTION_ITEM_SCHEMA,
+                    "description": "Canonical list of forecasting questions (1..200).",
+                },
+                "block_domains": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional hostnames to exclude from Exa web research (e.g. to prevent self-lookup).",
+                },
+                "block_url_patterns": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional regex patterns to exclude from Exa web research.",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "submit_forecast",
+        "description": "Enqueue an asynchronous frontier ensemble forecast job on forecast-prod. Always run estimate_forecast and get explicit user confirmation first. Returns immediately with job_id; report job_id to the user and stop instead of sleeping/polling unless they asked you to wait.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["project", "title", "questions"],
+            "properties": {
+                "project": {
+                    "type": "string",
+                    "description": "Lowercase project slug matching [a-z0-9][a-z0-9_-]{0,63}.",
+                },
+                "title": {
+                    "type": "string",
+                    "description": "Human-readable title for this forecast run (<= 300 chars).",
+                },
+                "questions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 200,
+                    "items": _QUESTION_ITEM_SCHEMA,
+                },
+                "idempotency_key": {
+                    "type": "string",
+                    "description": "Optional deduplication key ([A-Za-z0-9._:-]{1,128}) so retries never double-submit.",
+                },
+                "block_domains": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                },
+                "block_url_patterns": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                },
+                "confirm_over_budget": {
+                    "type": "boolean",
+                    "description": "Set true ONLY after the user explicitly confirms a job estimated above their auto_approve_usd limit (default $50).",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "list_forecast_jobs",
+        "description": "List your forecast jobs with status, estimated cost, actual cost so far, timestamps, and errors.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string", "description": "Optional project slug filter."},
+                "status": {
+                    "type": "string",
+                    "enum": ["queued", "running", "succeeded", "partial", "failed", "canceled"],
+                    "description": "Optional job status filter.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "description": "Maximum number of jobs to return (default 20).",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_forecast_job",
+        "description": "Get detailed live status for one job: queue position, per-model status/elapsed_sec/cost_usd/research_cost_usd/tokens/errors, available artifacts, and short-lived download URLs.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["job_id"],
+            "properties": {
+                "job_id": {"type": "string", "description": "Job ID returned by submit_forecast or list_forecast_jobs."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cancel_forecast_job",
+        "description": "Cancel one of your queued or running forecast jobs (preserves any completed model checkpoints).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["job_id"],
+            "properties": {
+                "job_id": {"type": "string", "description": "Job ID to cancel."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_forecast_result",
+        "description": "Fetch the canonical ECI-weighted ensemble forecast results, rationales, per-model breakdown, total cost, and short-lived signed download URLs (result.csv, evidence.json, events.jsonl, bundle.zip) for a finished job.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["job_id"],
+            "properties": {
+                "job_id": {"type": "string", "description": "Finished job ID."},
+            },
+            "additionalProperties": False,
+        },
+    },
+]
+
+MCP_PROMPTS: list[dict[str, Any]] = [
+    {
+        "name": "forecast_instrument",
+        "description": "Convert a survey instrument (Google Doc, CSV, Markdown, JSON, or notes) into a canonical forecast job with free cost preview before running.",
+        "arguments": [
+            {
+                "name": "project",
+                "description": "Short lowercase project slug for cost tracking (e.g. 'bio-survey').",
+                "required": False,
+            },
+            {
+                "name": "notes",
+                "description": "Optional context, horizons, or domain blocklist instructions.",
+                "required": False,
+            },
+        ],
+    }
+]
+
+
+def _jsonrpc_result(req_id: Any, result: dict) -> dict:
+    return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def _jsonrpc_error(req_id: Any, code: int, message: str, data: Any = None) -> dict:
+    err: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        err["data"] = data
+    return {"jsonrpc": "2.0", "id": req_id, "error": err}
+
+
+def _build_questions_spec(args: dict, *, allow_confirm: bool) -> dict:
+    if not isinstance(args, dict):
+        return {}
+    spec: dict[str, Any] = {
+        "schema_version": "1",
+        "project": args.get("project"),
+        "title": args.get("title"),
+        "mode": "questions",
+        "questions": args.get("questions"),
+        "ensemble": {
+            "rule": "rule_b",
+            "require_all_keys": False,
+        },
+        "research": {
+            "backend": "exa",
+            "min_research": 0,
+            "block_domains": args.get("block_domains") or [],
+            "block_url_patterns": args.get("block_url_patterns") or [],
+        },
+        "execution": {
+            "batch_mode": "batched",
+            "confirm_over_budget": bool(args.get("confirm_over_budget", False)) if allow_confirm else False,
+        },
+    }
+    if args.get("idempotency_key"):
+        spec["idempotency_key"] = args["idempotency_key"]
+    return spec
+
+
+def _attach_download_urls(app, caller: AuthenticatedCaller, job_id: str, artifacts: list[str]) -> dict[str, str]:
+    oauth = getattr(app, "mcp_oauth", None)
+    if oauth is None or not artifacts:
+        return {}
+    return {
+        name: oauth.create_artifact_url(job_id=job_id, caller_id=caller.caller_id, artifact_name=name)
+        for name in artifacts
+    }
+
+
+def _compact_result_if_large(payload: dict) -> dict:
+    """Keep inline MCP tool responses well within LLM context limits while preserving aggregates and download URLs."""
+    raw = json.dumps(payload)
+    if len(raw.encode("utf-8")) <= MAX_INLINE_RESULT_BYTES:
+        return payload
+    trimmed = dict(payload)
+    if isinstance(trimmed.get("models"), list):
+        compact_models = []
+        for m in trimmed["models"]:
+            if not isinstance(m, dict):
+                continue
+            compact_models.append({
+                k: m.get(k)
+                for k in (
+                    "model_key",
+                    "label",
+                    "epoch_name",
+                    "lab",
+                    "eci",
+                    "weight",
+                    "status",
+                    "elapsed_sec",
+                    "cost_usd",
+                    "research_cost_usd",
+                    "usage",
+                    "error",
+                )
+                if k in m
+            })
+        trimmed["models"] = compact_models
+    trimmed["truncated_for_context"] = True
+    trimmed["truncation_note"] = (
+        "Per-model raw cells/evidence were omitted to keep MCP response compact. "
+        "Download the full artifacts via `download_urls` (valid 15 minutes)."
+    )
+    return trimmed
+
+
+def _tool_response(status_code: int, payload: dict) -> dict:
+    is_error = status_code >= 400
+    text = json.dumps(payload, indent=2)
+    return {
+        "content": [{"type": "text", "text": text}],
+        "structuredContent": payload,
+        "isError": is_error,
+    }
+
+
+def handle_mcp_request(app, caller: AuthenticatedCaller, message: Any) -> dict | None:
+    """Handle one MCP JSON-RPC 2.0 request/notification. Returns response dict, or None for notifications."""
+    if not isinstance(message, dict):
+        return _jsonrpc_error(None, -32600, "Invalid Request: body must be a JSON object.")
+
+    jsonrpc = message.get("jsonrpc")
+    method = message.get("method")
+    req_id = message.get("id")
+    has_id = "id" in message
+    params = message.get("params")
+
+    if jsonrpc != "2.0" or not isinstance(method, str) or not method:
+        return _jsonrpc_error(req_id if has_id else None, -32600, "Invalid JSON-RPC 2.0 request.")
+
+    # Notifications have no `id` -> return None (HTTP 202 Accepted)
+    if not has_id or method.startswith("notifications/"):
+        return None
+
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
+        return _jsonrpc_error(req_id, -32602, "Invalid params: expected JSON object.")
+
+    if method == "initialize":
+        req_ver = params.get("protocolVersion")
+        version = req_ver if isinstance(req_ver, str) and req_ver in SUPPORTED_PROTOCOL_VERSIONS else DEFAULT_PROTOCOL_VERSION
+        return _jsonrpc_result(
+            req_id,
+            {
+                "protocolVersion": version,
+                "capabilities": {
+                    "tools": {"listChanged": False},
+                    "prompts": {"listChanged": False},
+                },
+                "serverInfo": {
+                    "name": SERVER_NAME,
+                    "version": SERVER_VERSION,
+                },
+                "instructions": SERVER_INSTRUCTIONS,
+            },
+        )
+
+    if method == "ping":
+        return _jsonrpc_result(req_id, {})
+
+    if method == "tools/list":
+        return _jsonrpc_result(req_id, {"tools": MCP_TOOLS})
+
+    if method == "prompts/list":
+        return _jsonrpc_result(req_id, {"prompts": MCP_PROMPTS})
+
+    if method == "resources/list":
+        return _jsonrpc_result(req_id, {"resources": []})
+
+    if method == "prompts/get":
+        name = params.get("name")
+        if name != "forecast_instrument":
+            return _jsonrpc_error(req_id, -32602, f"Unknown prompt: {name!r}")
+        pargs = params.get("arguments") or {}
+        project = pargs.get("project") or "<short-lowercase-slug>"
+        notes = pargs.get("notes") or ""
+        prompt_text = (
+            "Please convert my forecasting instrument into canonical forecast questions and run it on FRI's automated forecasting service.\n"
+            f"- Project slug: `{project}`\n"
+            f"{('- Notes: ' + notes + chr(10)) if notes else ''}"
+            "Steps:\n"
+            "1. Extract each question into canonical format (`id`, `question`, `answer_type` in binary/percentile/numeric/categorical, `resolution_criteria`, `background`, `horizons`, and `quantiles`/`options`/`unit` as needed).\n"
+            "2. Call `estimate_forecast` (free) and `forecast_usage`.\n"
+            "3. Present the parsed question table (flagging any missing resolution dates, units, or vague wording), active ensemble models, estimated USD cost, and my remaining monthly budget — then STOP and ask for my confirmation before calling `submit_forecast`.\n"
+            "4. Once I confirm, call `submit_forecast`, immediately report the `job_id` and stop (do not sleep or poll in a loop unless I explicitly ask you to wait). When I check back later, call `get_forecast_job` / `get_forecast_result` and save `result.csv` locally using the signed download URL."
+        )
+        return _jsonrpc_result(
+            req_id,
+            {
+                "description": "Guided workflow to parse, estimate, confirm, and run an FRI forecast instrument.",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": {"type": "text", "text": prompt_text},
+                    }
+                ],
+            },
+        )
+
+    if method == "tools/call":
+        tool_name = params.get("name")
+        tool_args = params.get("arguments") or {}
+        if not isinstance(tool_name, str) or not tool_name:
+            return _jsonrpc_error(req_id, -32602, "tools/call requires string 'name'.")
+        if not isinstance(tool_args, dict):
+            return _jsonrpc_error(req_id, -32602, "tools/call 'arguments' must be a JSON object.")
+
+        try:
+            status_code, payload = _dispatch_tool(app, caller, tool_name, tool_args)
+        except AuthError as exc:
+            status_code, payload = exc.status_code, {"error": exc.code, "message": exc.message}
+        return _jsonrpc_result(req_id, _tool_response(status_code, payload))
+
+    return _jsonrpc_error(req_id, -32601, f"Method not found: {method}")
+
+
+def _dispatch_tool(app, caller: AuthenticatedCaller, name: str, args: dict) -> tuple[int, dict]:
+    if name == "forecast_health":
+        return app.handle_health(caller)
+
+    if name == "forecast_usage":
+        query: dict[str, list[str]] = {}
+        if args.get("month"):
+            query["month"] = [str(args["month"])]
+        return app.handle_usage(caller, query)
+
+    if name == "estimate_forecast":
+        spec = _build_questions_spec(args, allow_confirm=False)
+        return app.handle_estimate(caller, spec)
+
+    if name == "submit_forecast":
+        spec = _build_questions_spec(args, allow_confirm=True)
+        code, data = app.handle_submit(caller, spec)
+        if code == 202 and isinstance(data, dict):
+            data = dict(data)
+            data["next_step"] = (
+                "Job is running asynchronously on forecast-prod. Report this job_id to the user immediately and stop; "
+                "do NOT sleep or poll in a loop unless the user explicitly asked you to wait."
+            )
+        return code, data
+
+    if name == "list_forecast_jobs":
+        query = {}
+        if args.get("project"):
+            query["project"] = [str(args["project"])]
+        if args.get("status"):
+            query["status"] = [str(args["status"])]
+        limit = args.get("limit", 20)
+        query["limit"] = [str(limit)]
+        return app.handle_list_jobs(caller, query)
+
+    if name == "get_forecast_job":
+        job_id = str(args.get("job_id") or "").strip()
+        code, data = app.handle_get_job(caller, job_id)
+        if code == 200:
+            dl = _attach_download_urls(app, caller, job_id, data.get("artifacts") or [])
+            if dl:
+                data = dict(data)
+                data["download_urls"] = dl
+                data["download_urls_ttl_sec"] = 900
+        return code, data
+
+    if name == "cancel_forecast_job":
+        job_id = str(args.get("job_id") or "").strip()
+        return app.handle_cancel_job(caller, job_id)
+
+    if name == "get_forecast_result":
+        job_id = str(args.get("job_id") or "").strip()
+        code, data = app.handle_get_result(caller, job_id)
+        if code == 200:
+            artifacts = app._available_artifacts(job_id)
+            dl = _attach_download_urls(app, caller, job_id, artifacts)
+            out = dict(data)
+            if dl:
+                out["download_urls"] = dl
+                out["download_urls_ttl_sec"] = 900
+            return code, _compact_result_if_large(out)
+        return code, data
+
+    return 400, {"error": "unknown_tool", "message": f"Unknown tool: {name}"}

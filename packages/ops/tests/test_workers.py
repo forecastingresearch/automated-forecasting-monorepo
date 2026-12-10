@@ -204,6 +204,28 @@ def test_bad_dashboard_config_does_not_block_other_workers(runtime, monkeypatch,
     assert [member.name for member in runtime.worker_runtimes()] == ['airo', 'rsi']
 
 
+def test_worker_runtimes_silently_ignores_non_dashboard_configs(runtime, monkeypatch, tmp_path, capsys):
+    directory = tmp_path / 'config'
+    directory.mkdir()
+    monkeypatch.setenv('DASHBOARD_CONFIG_DIR', str(directory))
+    primary = directory / 'airo.json'
+    production.write_json(primary, runtime.config)
+    for name in ('eeai', 'rsi'):
+        production.write_json(directory / f'{name}.json', {
+            'dashboard': name, 'root': str(tmp_path / name), 'socket': str(tmp_path / f'{name}.sock'),
+            'path': '/usr/bin:/bin', 'panel_runtime_config': str(primary)})
+    secrets_sync = json.loads((Path(__file__).parents[1] / 'examples/secrets-sync.json.example').read_text())
+    production.write_json(directory / 'secrets-sync.json', secrets_sync)
+    production.write_json(directory / 'cf-access.json', {
+        'CF-Access-Client-Id': 'service-id.access', 'CF-Access-Client-Secret': 'service-secret'})
+    production.write_json(directory / 'backup.json', {'root': '/var/backups'})
+    (directory / 'list.json').write_text(json.dumps(['not', 'a', 'dict']))
+    (directory / 'nested.json').mkdir()
+
+    assert [member.name for member in runtime.worker_runtimes()] == ['airo', 'eeai', 'rsi']
+    assert capsys.readouterr().err == ''
+
+
 def test_worker_recovers_only_unpinned_manual_receipts_in_its_lane(runtime, monkeypatch):
     paid = receipt(runtime, 'paid')
     refresh = receipt(runtime, 'refresh')

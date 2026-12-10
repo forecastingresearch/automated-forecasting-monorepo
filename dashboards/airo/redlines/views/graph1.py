@@ -48,7 +48,7 @@ from ..questions import (horizon_label, horizon_sort_key, human_baselines,
                          load_human_baselines, load_ladder, resolves_on,
                          severity_label)
 from ..rail import grouping as rail_grouping, panel_questions as rail_questions
-from ..registry import model_colors
+from ..registry import aggregate_values, model_colors, row_weights
 from ..runlog import answered_horizons, current_rows, grounding, latest_pooled, load_runlog, instrument_info
 from ..runlog import latest_reading
 from ..runlog import elicitation_date
@@ -109,11 +109,14 @@ def _human_series(qid, horizons, doc):
             for i, (p, g) in enumerate(keys)]
 
 
-def _ensemble(series, horizons, kind="probability"):
-    """(median, ci) across a question's model series, per horizon.
+def _ensemble(series, horizons, kind="probability", weights=None):
+    """(ensemble, ci) across a question's model series, per horizon.
+
+    Uses unweighted median on legacy dates (`weights is None`) and Rule B H=5
+    ECI-weighted mean when `weights` is provided.
 
     The CI is the Conditional-on tab's band: the median across models of
-    each model's own 95% interval, placed on the ensemble median.
+    each model's own 95% interval, placed on the ensemble aggregate.
     Re-elicitation uncertainty -- how far the same models move when merely
     asked again -- not model disagreement, which the dots show. Empty at a
     horizon with a single draw per model.
@@ -124,9 +127,9 @@ def _ensemble(series, horizons, kind="probability"):
     """
     median, ci = {}, {}
     for h in horizons:
-        vals = [s["ps"][h] for s in series if h in s["ps"]]
-        if vals:
-            median[h] = round(statistics.median(vals), 3)
+        by_label = {s["label"]: s["ps"][h] for s in series if h in s["ps"]}
+        if by_label:
+            median[h] = round(aggregate_values(by_label, weights), 3)
         if h not in median:
             continue
         if kind == "probability":
@@ -244,6 +247,7 @@ def build():
     # The run date every rolling horizon is measured from. A "within 6 months"
     # point means nothing on a time axis without it.
     as_of = max((elicitation_date(r) for r in rows), default=None)
+    weights = row_weights(rows)
 
     hdoc = load_human_baselines()
     rungs = ladder_rungs(spec)
@@ -267,7 +271,7 @@ def build():
                 continue
             done.add(q["cause"])
             series, declined = _loss_series(q["cause"], rungs, latest, horizons)
-            median, ci = _ensemble(series, horizons, kind="loss")
+            median, ci = _ensemble(series, horizons, kind="loss", weights=weights)
             lq = _loss_question(q["cause"], spec)
             questions.append({
                 **lq,
@@ -308,7 +312,7 @@ def build():
             if ps:
                 series.append({"label": label, "color": color, "ps": ps,
                                "draws": draws, "ci": ci, "ciOr": ci_or})
-        median, ci = _ensemble(series, horizons)
+        median, ci = _ensemble(series, horizons, weights=weights)
 
         questions.append({
             "id": q["id"],

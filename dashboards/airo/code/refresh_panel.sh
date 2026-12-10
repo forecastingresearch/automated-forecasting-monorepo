@@ -27,7 +27,12 @@ PY="${REDLINES_PY:-$HOME/Projects/xrisk-canaries/.venv/bin/python}"
 cd "$REPO"
 
 panel_labels() {
-    "$PY" -c 'from redlines import registry; print(", ".join(m["label"] for m, _ in registry.panel()))'
+    "$PY" -c 'from redlines import registry
+try:
+    members, _ = registry.live_panel(warn=False)
+    print(", ".join(m["label"] for m, _, _ in members))
+except Exception:
+    print(", ".join(m["label"] for m, _ in registry.panel()))'
 }
 PREV_PANEL="$(panel_labels 2>/dev/null || true)"
 if ! "$PY" -m redlines.eci --fetch; then
@@ -45,8 +50,20 @@ fi
 "$PY" code/check_eci_snapshot.py --rebuild
 PANEL="$(panel_labels)"
 # A top model that cannot be run, though its lab's key is held (stdout); one
-# whose lab's key is not held is left out of the ensemble (a NOTE, stderr).
-UNRUNNABLE="$("$PY" -c 'import sys; from redlines import registry; problems, omitted = registry.unseated(); print("\n".join(problems)); [print("NOTE:", o, file=sys.stderr) for o in omitted]')"
+# whose lab's key is not held is left out of the ensemble (a NOTE, stderr) and
+# pages a soft missing-key alert under Rule B.
+UNRUNNABLE="$("$PY" -c 'import sys
+from redlines import eci, registry
+from fri_forecaster import panel as fpanel
+problems, omitted = registry.unseated()
+print("\n".join(problems))
+for o in omitted:
+    print("NOTE:", o, file=sys.stderr)
+if omitted:
+    _, path = eci.latest()
+    check = fpanel.validate_ensemble_keys(eci.ranked(path), registry._panel_rows(), registry.PANEL_K, path.name, rule=registry.PANEL_RULE)
+    if check["missing_keys"]:
+        fpanel.notify_missing_keys("airo", check["missing_keys"], path.name)')"
 echo "panel: $PANEL"
 if [ -n "$PREV_PANEL" ] && [ "$PANEL" != "$PREV_PANEL" ]; then
     notify "ensemble changed" "Was: $PREV_PANEL

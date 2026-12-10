@@ -66,7 +66,7 @@ export function PromptDisclosure() {
   );
 }
 
-// "A, B, C and D", names in bold, ECI in the faint ink.
+// "A, B, C and D", names in bold, ECI (and Rule B weight when present) in faint ink.
 export function PanelMembers() {
   const P = useData().METHOD?.panel;
   if (!P || !P.members || !P.members.length) return null;
@@ -78,7 +78,11 @@ export function PanelMembers() {
         <Fragment key={m.label}>
           {i > 0 ? (i === ms.length - 1 ? " and " : ", ") : ""}
           <strong style={{ color: "var(--ink)" }}>{m.label}</strong>
-          <span style={{ color: "var(--ink-faint)" }}> (ECI {Math.round(m.eci)})</span>
+          <span style={{ color: "var(--ink-faint)" }}>
+            {" "}
+            (ECI {Math.round(m.eci)}
+            {m.weight != null ? `, ${Math.round(m.weight * 100)}%` : ""})
+          </span>
         </Fragment>
       ))}
       .
@@ -191,8 +195,8 @@ export function FaqPanel({ onDefinitions }: { onDefinitions?: () => void }) {
         {item("disempowerment", "What does human disempowerment mean?", <HumanDisempowermentDefinition />)}
 
         {item("models", "Which models are in the ensemble?", <>
-          <p>We select the four highest-scoring eligible models on the Epoch Capabilities Index (ECI), keeping one model per family (e.g., if Fable 5.1 is ranked 2 and Fable 5 is ranked 3, we select only Fable 5.1). Each model gives one forecast per question and condition in a run. Current charts require a complete four-model run on one elicitation date. We show each model's forecast and their unweighted median.</p>
-          <p>Conditional multipliers take the median of the models' log-ratios, then exponentiate it. With four models, this is the geometric midpoint of the two middle ratios. Probability and ECI summaries use the ordinary median.</p>
+          <p>Starting December 8, 2026, AIRO uses Rule B: we select the top four scored models on the Epoch Capabilities Index (ECI) with at most one model per developer lab, and aggregate their forecasts with an ECI-weighted mean whose weights decay exponentially with half-life 5 ECI points below the top model (<em>w</em><sub><em>i</em></sub> &prop; 2<sup>&minus;(ECI<sub>max</sub> &minus; ECI<sub><em>i</em></sub>)/5</sup>). If a top-four lab lacks a configured direct API key, the run proceeds with the remaining keyed labs from that top-four roster using renormalized weights (never backfilling with a fifth lab). Conditional multipliers take the ECI-weighted geometric mean of the models' ratios.</p>
+          <p>Runs prior to December 8, 2026 (to the left of the red methodology-change line on the timeline) selected one model per model family and aggregated with the unweighted median (or geometric midpoint of the two middle ratios for conditional multipliers); those historical points remain unchanged.</p>
           <PanelMembers />
           <p>We will periodically update the models we use on this dashboard as the top-ECI models change.</p>
           <p>The forecasting graphs use this current panel. Earlier timeline points from models that have left the panel remain visible in grey. Benchmark figures use the models evaluated in those studies, so their model sets can differ.</p>

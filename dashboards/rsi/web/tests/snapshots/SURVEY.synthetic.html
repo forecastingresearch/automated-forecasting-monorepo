@@ -90,6 +90,21 @@
 </button>
 </article>
 </section>
+<section id="weekly-summary" class="weekly-summary" aria-label="Weekly summary of key developments">
+<button type="button" class="weekly-summary-toggle" aria-expanded="false" aria-controls="weekly-summary-body">
+<span class="weekly-summary-lead">
+<span class="label">Weekly summary · Example</span>
+<span class="weekly-summary-headline">Synthetic preview: example weekly synthesis of panel rationales.</span>
+</span>
+<span class="weekly-summary-action">
+<span>Key developments</span>
+<svg aria-hidden="true" class="weekly-summary-chevron" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75">
+<path d="M4 6l4 4 4-4">
+</path>
+</svg>
+</span>
+</button>
+</section>
 <section id="history">
 <h2>Public fast year by end of 2030</h2>
 <svg viewBox="0 0 760 230" class="chart history-chart" role="group" aria-label="Q3.2 probability by run date, condition medians and overall median">
@@ -108,12 +123,10 @@
 <line class="chart-grid" x1="48" x2="724" y1="18" y2="18" stroke="#d6ded9">
 </line>
 <text class="chart-tick" x="4" y="22" fill="#4a5e57" font-size="12">100%</text>
+<line class="chart-date-line" x1="380" x2="380" y1="18" y2="194" stroke="#d6ded9" stroke-width="1" opacity="0.65">
+</line>
 <text class="chart-axis" x="380" y="222" text-anchor="middle" font-size="12">Example</text>
-<polyline class="chart-line" points="380,106" fill="none" stroke="#102b23" stroke-width="2">
-</polyline>
-<circle class="chart-dot" cx="380" cy="106" r="5" fill="#9aa5a1">
-</circle>
-<circle class="chart-dot" cx="380" cy="106" r="3.5" fill="#102b23">
+<circle class="chart-dot chart-dot-ensemble" cx="380" cy="106" r="4.5" fill="#102b23" stroke="#ffffff" stroke-width="1" pointer-events="none">
 </circle>
 <rect class="cluster-target" tabindex="0" role="button" aria-label="Example · Compare forecasts" x="365" y="92" width="30" height="28" rx="8">
 </rect>
@@ -121,8 +134,7 @@
 <div class="forecast-tooltip" id="forecast-tooltip" role="tooltip" hidden="">
 </div>
 <div class="chart-legend">
-<span>Median across ensembles</span>
-<span>Condition ensemble medians</span>
+<span>Ensemble forecast</span>
 </div>
 </section>
 <section>
@@ -420,7 +432,7 @@
 </section>
 <section class="method">
 <div class="label">Method</div>
-<p>Each week, four frontier LLMs selected using the Epoch Capability Index research and forecast each question. Each model answers the same survey twice: once with full web access and once with forecastingresearch.org and its subdomains excluded. We take the median across models within each condition, then the median of the two condition medians for the headline forecast. Code and data: <a href="https://github.com/forecastingresearch/automated-forecasting-monorepo/tree/main/dashboards/rsi">GitHub</a>.</p>
+<p>Starting December 8, 2026, each weekly run asks up to four frontier LLMs (at most one per lab, selected using the Epoch Capability Index and aggregated by ECI-weighted mean) to research and update each question given the previous week’s ensemble forecast, explaining which evidence moved or confirmed their judgments. An LLM synthesizes the panel’s weekly rationales into the summary above. Runs prior to December 8, 2026 (to the left of the red methodology-change line on the chart) used paired arms—answering under both full web access and with forecastingresearch.org excluded, combined by taking the median across condition ensembles—and those historical forecasts remain unchanged. Code and data: <a href="https://github.com/forecastingresearch/automated-forecasting-monorepo/tree/main/dashboards/rsi">GitHub</a>.</p>
 </section>
 <footer>
 <a href="https://forecastingresearch.org/">FRI</a>

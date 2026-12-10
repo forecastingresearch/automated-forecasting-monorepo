@@ -20,7 +20,7 @@ import urllib.error
 import urllib.request
 import zipfile
 
-from fri_forecaster import eci, harness
+from fri_forecaster import eci, harness, panel as base_panel
 from fri_forecaster.service import (
     AccessJWTVerifier,
     AuthError,
@@ -32,7 +32,9 @@ from fri_forecaster.service import (
     aggregate_job_results,
     eci_weights,
     estimate_job_cost,
+    resolve_explicit_models,
     resolve_rule_b_panel,
+    validate_explicit_model_spec,
     validate_job_spec,
     weighted_mean,
 )
@@ -1956,6 +1958,216 @@ class TestPR140Regressions(unittest.TestCase):
             bad_or["ensemble"] = {"rule": "explicit", "models": ["openrouter/anthropic/claude-sonnet-5-5"]}
             with self.assertRaises(SpecValidationError):
                 validate_job_spec(bad_or)
+
+    def test_explicit_ensemble_segment_validation_and_require_all_keys_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            eci_dir = root / "eci"
+            eci_dir.mkdir()
+            jobs_dir = root / "jobs"
+            jobs_dir.mkdir()
+            _write_published_eci_snapshot(eci_dir)
+
+            full_env = {
+                "ANTHROPIC_API_KEY": "k1",
+                "OPENAI_API_KEY": "k2",
+                "GEMINI_API_KEY": "k3",
+                "XAI_API_KEY": "k4",
+                "META_API_KEY": "k5",
+                "DEEPINFRA_API_KEY": "k6",
+                "EXA_API_KEY": "k7",
+            }
+            store = JobStore(jobs_dir / "queue.db")
+            app = ForecastApp(
+                store=store,
+                jobs_dir=jobs_dir,
+                callers=CallerRegistry(data=_sample_callers_config()),
+                verifier=AccessJWTVerifier(
+                    self.team, self.aud, jwks_provider=JWKSProvider(self.team, fetcher=lambda _u: {"keys": [self.rsa.jwk]})
+                ),
+                eci_dir=eci_dir,
+                env_override=dict(full_env),
+                alert_deployment=None,
+            )
+            caller = app.callers.authorize_payload({"common_name": "cos-main-svc-token-id"})
+
+            # 1. Invalid / path-unsafe explicit model specs must fail cleanly with ValueError
+            # in both schema validation (SpecValidationError <: ValueError) and panel resolution,
+            # and return HTTP 400 invalid_spec through handle_submit.
+            invalid_specs = [
+                "anthropic/..",
+                "anthropic/.",
+                "../claude-sonnet-5-5",
+                "./claude-sonnet-5-5",
+                "anthropic/",
+                "/claude-sonnet-5-5",
+                "/",
+                "",
+                "claude-sonnet-5-5",
+                "anthropic/foo bar",
+                "anthropic /claude-sonnet-5-5",
+                "anthropic/ claude-sonnet-5-5",
+                "anthropic//claude-sonnet-5-5",
+                "anthropic/../claude-sonnet-5-5",
+                "anthropic/foo/bar",
+                "anthropic/foo\\bar",
+                "anthropic/.hidden",
+                "anthropic/trailing.",
+                "anthropic/foo..bar",
+                "anthropic/-flag",
+                "anthropic/foo:bar",
+                "openai/responses/..",
+                "openrouter/..",
+            ]
+            for idx, bad_model in enumerate(invalid_specs):
+                with self.subTest(bad_model=bad_model):
+                    with self.assertRaises(ValueError):
+                        validate_explicit_model_spec(bad_model)
+                    with self.assertRaises(ValueError):
+                        resolve_explicit_models([bad_model], snapshot_dir=eci_dir, env=full_env)
+                    bad_spec = _sample_questions_spec(idempotency_key=f"bad-seg-{idx}")
+                    bad_spec["ensemble"] = {"rule": "explicit", "models": [bad_model]}
+                    with self.assertRaises(SpecValidationError) as ctx:
+                        validate_job_spec(bad_spec)
+                    self.assertIsInstance(ctx.exception, ValueError)
+                    code, err = app.handle_submit(caller, bad_spec)
+                    self.assertEqual(code, 400, f"expected 400 for {bad_model!r}, got {code}: {err}")
+                    self.assertEqual(err["error"], "invalid_spec")
+
+            # Corrupt auto_models.json row with unsafe key ('..') is also rejected with ValueError
+            bad_auto = root / "bad_auto_models.json"
+            bad_auto.write_text(
+                json.dumps([{"key": "..", "family": "x", "label": "X", "model": "anthropic/custom-x", "epoch_name": "X"}]),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                resolve_explicit_models(["anthropic/custom-x"], snapshot_dir=eci_dir, auto=bad_auto, env=full_env)
+
+            # All real panel.MODELS + DIRECT_MODELS routes (dots, hyphens, uppercase, underscores,
+            # openai/responses/..., deepinfra/<org>/<model>) pass validation and resolution cleanly.
+            all_real_routes = [row["model"] for row in list(base_panel.MODELS) + list(base_panel.DIRECT_MODELS)]
+            all_real_routes.extend([
+                "anthropic/claude-haiku-4.5",
+                "fake-anth/claude_test_model_1",
+                "z.ai/glm-5.0",
+            ])
+            real_env = {**full_env, "ZAI_API_KEY": "kz"}
+            for route in all_real_routes:
+                with self.subTest(valid_route=route):
+                    s = _sample_questions_spec()
+                    s["ensemble"] = {"rule": "explicit", "models": [route]}
+                    norm = validate_job_spec(s)
+                    self.assertEqual(norm["ensemble"]["models"], [route])
+                    resolved = resolve_explicit_models(
+                        [route],
+                        snapshot_dir=eci_dir,
+                        env=real_env,
+                        require_all_keys=(not route.startswith("fake-anth/")),
+                    )
+                    if not route.startswith("fake-anth/"):
+                        self.assertEqual(len(resolved["members"]), 1)
+
+            # 2. require_all_keys default behavior:
+            # 2a. Non-explicit rules default require_all_keys to False (and preserve True override)
+            s_omitted_ens = _sample_questions_spec()
+            del s_omitted_ens["ensemble"]
+            self.assertIs(validate_job_spec(s_omitted_ens)["ensemble"]["require_all_keys"], False)
+
+            s_rule_b_default = _sample_questions_spec()
+            s_rule_b_default["ensemble"] = {"rule": "rule_b"}
+            self.assertIs(validate_job_spec(s_rule_b_default)["ensemble"]["require_all_keys"], False)
+
+            s_rule_b_true = _sample_questions_spec()
+            s_rule_b_true["ensemble"] = {"rule": "rule_b", "require_all_keys": True}
+            self.assertIs(validate_job_spec(s_rule_b_true)["ensemble"]["require_all_keys"], True)
+
+            # 2b. Explicit rule defaults require_all_keys to True when omitted
+            s_exp_default = _sample_questions_spec(idempotency_key="exp-default-req-keys")
+            s_exp_default["ensemble"] = {
+                "rule": "explicit",
+                "models": ["anthropic/claude-sonnet-5-5", "openai/gpt-5.5"],
+            }
+            norm_exp_default = validate_job_spec(s_exp_default)
+            self.assertIs(norm_exp_default["ensemble"]["require_all_keys"], True)
+
+            # With OPENAI_API_KEY missing and require_all_keys omitted on rule='explicit',
+            # handle_submit must fail fast with 503 missing_api_key (never silently dropping gpt-5.5).
+            app.env_override = {"ANTHROPIC_API_KEY": "k1", "EXA_API_KEY": "k7"}
+            code_m1, err_m1 = app.handle_submit(caller, s_exp_default)
+            self.assertEqual(code_m1, 503)
+            self.assertEqual(err_m1["error"], "missing_api_key")
+            self.assertEqual([m["env_var"] for m in err_m1["missing_keys"]], ["OPENAI_API_KEY"])
+            self.assertIsNone(store.get_job_by_idempotency_key(caller.caller_id, "exp-default-req-keys"))
+
+            # With model key present but EXA_API_KEY missing and require_all_keys omitted on rule='explicit',
+            # handle_submit must also fail fast with 503 missing_api_key.
+            s_exp_no_exa = _sample_questions_spec(idempotency_key="exp-missing-exa")
+            s_exp_no_exa["ensemble"] = {"rule": "explicit", "models": ["anthropic/claude-sonnet-5-5"]}
+            app.env_override = {"ANTHROPIC_API_KEY": "k1"}
+            code_m2, err_m2 = app.handle_submit(caller, s_exp_no_exa)
+            self.assertEqual(code_m2, 503)
+            self.assertEqual(err_m2["error"], "missing_api_key")
+            self.assertEqual([m["env_var"] for m in err_m2["missing_keys"]], ["EXA_API_KEY"])
+
+            # 2c. Explicit caller override require_all_keys=False is preserved
+            s_exp_false = _sample_questions_spec(idempotency_key="exp-override-false")
+            s_exp_false["ensemble"] = {
+                "rule": "explicit",
+                "models": ["anthropic/claude-sonnet-5-5", "openai/gpt-5.5"],
+                "require_all_keys": False,
+            }
+            norm_exp_false = validate_job_spec(s_exp_false)
+            self.assertIs(norm_exp_false["ensemble"]["require_all_keys"], False)
+            app.env_override = {"ANTHROPIC_API_KEY": "k1", "EXA_API_KEY": "k7"}
+            code_ok, body_ok = app.handle_submit(caller, s_exp_false)
+            self.assertEqual(code_ok, 202, body_ok)
+            stored_job = store.get_job(body_ok["job_id"])
+            self.assertEqual([m["key"] for m in stored_job["panel"]["members"]], ["claude-sonnet-5-5"])
+
+            # 3. Defense-in-depth in worker.execute_job against forged unsafe member['key'] in store
+            forged_panel = {
+                "rule": "explicit",
+                "set": "explicit",
+                "k": 1,
+                "half_life": None,
+                "snapshot": None,
+                "roster": [{"seat": 1, "model": "Sonnet 5.5", "lab": "Anthropic", "eci": None, "weight": 1.0}],
+                "members": [{
+                    "key": "..",
+                    "label": "Bad",
+                    "epoch_name": "Bad",
+                    "model": "anthropic/claude-sonnet-5-5",
+                    "pi_model": "anthropic/claude-sonnet-5-5",
+                    "lab": "Anthropic",
+                    "eci": None,
+                    "weight": 1.0,
+                }],
+            }
+            forged_job, _ = store.create_job(
+                caller_id=caller.caller_id,
+                caller_name=caller.name,
+                spec=validate_job_spec(_sample_questions_spec(idempotency_key="forged-unsafe-key")),
+                panel_info=forged_panel,
+                estimated_cost_usd=1.0,
+                monthly_budget_usd=500.0,
+            )
+            while True:
+                claimed = store.claim_next_job(
+                    global_max_concurrent=4, caller_max_concurrent_fn=lambda _: 4, worker_pid=os.getpid()
+                )
+                if claimed is None or claimed["job_id"] == forged_job["job_id"]:
+                    break
+            called_models: list[str] = []
+            st = execute_job(
+                forged_job["job_id"],
+                store=store,
+                jobs_dir=jobs_dir,
+                baseline_runner=lambda m, p, **kw: (called_models.append(m) or {"rc": 0, "cells": {}}),
+            )
+            self.assertEqual(st, "failed")
+            self.assertEqual(called_models, [])
+            forged_done = store.get_job(forged_job["job_id"])
+            self.assertIn("Unsafe model_key", forged_done["models"][0]["error"])
 
 
 if __name__ == "__main__":

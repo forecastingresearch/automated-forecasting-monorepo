@@ -1,7 +1,7 @@
 // The Timeline's derivations (src/timeline.ts), on hand-built questions: what
 // reaches the chart and its tooltip from a stored snapshot.
 import { describe, expect, it } from "vitest";
-import { tlForecastMatrix, tlModelMedians, tlPublicQuestion, tlVariants } from "../src/timeline.ts";
+import { TL_RULE_B_START, tlForecastMatrix, tlIsRuleB, tlModelMedians, tlPublicQuestion, tlRuleBLineDay, tlVariants } from "../src/timeline.ts";
 
 describe("timeline", () => {
   it("rejects shadow/unknown conditions in retained snapshots and aggregates", () => {
@@ -88,5 +88,39 @@ describe("timeline", () => {
       { label: "A", median: 2 },
       { label: "B", median: 4 },
     ]);
+  });
+
+  it("hides the Rule B line before Dec 11 and places it at the midpoint between last pre-cutoff and first post-cutoff runs", () => {
+    const day = (date: string) => Date.parse(date + "T00:00:00Z") / 864e5;
+    expect(TL_RULE_B_START).toBe("2026-12-11");
+    expect(tlIsRuleB({ panel: ["eci_topk"] })).toBe(false);
+    expect(tlIsRuleB({ panel: ["eci_top4_1perlab"] })).toBe(true);
+    // No runs or all runs before Dec 11 (including the pre-cutover Dec 8 run): marker hidden.
+    expect(tlRuleBLineDay([])).toBeNull();
+    expect(tlRuleBLineDay([{ date: "2026-12-04", panel: ["eci_topk"] }])).toBeNull();
+    expect(
+      tlRuleBLineDay([
+        { date: "2026-12-04", panel: ["eci_topk"] },
+        { date: "2026-12-08", panel: ["eci_topk"] },
+      ]),
+    ).toBeNull();
+    // Once Dec 11 lands: exact midpoint between Dec 8 (last Rule A run) and Dec 11 (first Rule B run).
+    expect(
+      tlRuleBLineDay([
+        { date: "2026-12-04", panel: ["eci_topk"] },
+        { date: "2026-12-08", panel: ["eci_topk"] },
+        { date: "2026-12-11", panel: ["eci_top4_1perlab"] },
+      ]),
+    ).toBe((day("2026-12-08") + day("2026-12-11")) / 2);
+    // Later Rule B runs keep the marker anchored between Dec 8 and Dec 11.
+    expect(
+      tlRuleBLineDay([
+        { date: "2026-12-08", panel: ["eci_topk"] },
+        { date: "2026-12-11", panel: ["eci_top4_1perlab"] },
+        { date: "2026-12-15", panel: ["eci_top4_1perlab"] },
+      ]),
+    ).toBe((day("2026-12-08") + day("2026-12-11")) / 2);
+    // Only post-cutoff runs: line sits on the first post-cutoff run.
+    expect(tlRuleBLineDay([{ date: "2026-12-11", panel: ["eci_top4_1perlab"] }])).toBe(day("2026-12-11"));
   });
 });

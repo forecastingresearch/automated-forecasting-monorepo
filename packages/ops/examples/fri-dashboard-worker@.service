@@ -8,6 +8,8 @@ Type=simple
 User=forecast
 Group=forecast
 UMask=0077
+# Optional GCP Secret Manager sync (graceful no-op until /etc/fri-dashboards/secrets-sync.json exists).
+ExecStartPre=-/usr/local/bin/dashboardctl airo sync-secrets --best-effort
 ExecStart=/usr/local/bin/dashboardctl airo worker --lane %i
 Restart=always
 RestartSec=2s

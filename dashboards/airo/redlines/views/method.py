@@ -97,5 +97,5 @@ def build(today=None):
         "cells": cells,
         "k": len(scenarios) + 1,
         "chars": len(prompt),
-        "panel": {k: v for k, v in prov.items() if k != "age_days"},
+        "panel": {k: v for k, v in prov.items() if k not in ("age_days", "warnings", "missing_keys")},
     }

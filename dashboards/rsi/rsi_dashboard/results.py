@@ -6,8 +6,9 @@ from statistics import median
 
 from fri_forecaster import panel as forecaster_panel
 
-from .conditions import DOMAINS
-from .instrument import fields, original_survey, parse, selected_sections, survey_prompt, validate
+from . import prior, summarize
+from .conditions import DOMAINS, HISTORICAL_PAIRED
+from .instrument import fields, original_survey, parse, selected_sections, validate
 
 
 def read(path):
@@ -26,9 +27,10 @@ def load_run(folder, source, sections):
             or digest != plan["prompt_sha256"]
             or digest != ensemble["prompt_sha256"] or plan["date"] != ensemble["date"]):
         raise ValueError(f"{folder}: instrument or run metadata mismatch")
+    prior_snapshot = plan.get("prior_snapshot")
     if "excluded_questions" in plan:
         excluded = plan["excluded_questions"]
-        expected = f"Today is {plan['date']}.\n\n{survey_prompt(plan['survey'], excluded)}\n\nSubmit your answers using submit_forecast."
+        expected = prior.build_prompt(plan["date"], plan["survey"], excluded, has_prior=prior_snapshot is not None)
         if expected != plan["prompt"]:
             raise ValueError(f"{folder}: eligibility differs from the frozen prompt")
         sections = selected_sections(sections, excluded)
@@ -38,18 +40,29 @@ def load_run(folder, source, sections):
     if ((access is not None and access not in DOMAINS) or domains != expected_domains
             or ensemble.get("web_access") != access or ensemble.get("blocked_domains", []) != domains):
         raise ValueError(f"{folder}: inconsistent web access condition")
+    if prior_snapshot is not None:
+        if ensemble.get("prior_snapshot") != prior_snapshot:
+            raise ValueError(f"{folder}: inconsistent prior forecast snapshot metadata")
+        prior.verify_frozen(folder, prior_snapshot)
+    elif ensemble.get("prior_snapshot") is not None:
+        raise ValueError(f"{folder}: unexpected prior forecast snapshot on ensemble")
+    if (prior.PRIOR_SENTENCE in plan["prompt"]) != (prior_snapshot is not None):
+        raise ValueError(f"{folder}: frozen prompt disagrees with prior forecast snapshot")
     date.fromisoformat(plan["date"])
     members = plan["members"]
     ids = [m["model"] for m in members]
     if not ids or len(set(ids)) != len(ids) or ids != ensemble["models"]:
         raise ValueError(f"{folder}: inconsistent panel")
     models = []
+    prior_sha = prior_snapshot["sha256"] if prior_snapshot is not None else None
     for member in members:
         record = read(folder / (member["key"] + ".json"))
         if record["model"] != member["model"] or record["prompt_sha256"] != digest:
             raise ValueError(f"{folder}: mismatched model receipt")
         if record.get("web_access") != access or record.get("blocked_domains", []) != domains:
             raise ValueError(f"{folder}: mismatched model web access condition")
+        if record.get("prior_snapshot_sha256") != prior_sha:
+            raise ValueError(f"{folder}: mismatched model prior forecast snapshot")
         response = record["response"]
         validate(sections, response)
         models.append({"id": member["model"], "label": member.get("label", member["model"]),
@@ -65,8 +78,14 @@ def load_run(folder, source, sections):
                    for s in sections for q in s["questions"]}
     if answers != ensemble["answers"]:
         raise ValueError(f"{folder}: ensemble disagrees with model receipts")
-    return {"id": folder.parent.name if plan.get("conditions") else folder.name,
-            "web_access": access or "legacy", "date": plan["date"], "answers": answers, "models": models}
+    run_record = {"id": folder.parent.name if plan.get("conditions") else folder.name,
+                  "web_access": access or "legacy", "date": plan["date"], "answers": answers, "models": models}
+    summary_path = folder / summarize.SUMMARY_FILE
+    if summary_path.is_file():
+        run_record["weekly_summary"] = summarize.validate_summary_record(
+            read(summary_path), expected_date=plan["date"], expected_source_sha=digest,
+        )
+    return run_record
 
 
 # The original delivery used per-question rationales and five prompts per model.
@@ -112,7 +131,7 @@ def load_runs(root, source, sections, publication=False):
             continue
         plan = read(plan_path)
         conditions = plan.get("conditions")
-        if conditions and conditions != list(DOMAINS):
+        if conditions and list(conditions) != list(HISTORICAL_PAIRED):
             raise ValueError(f"{folder}: unexpected paired conditions")
         for access in conditions or [None]:
             part = folder / access if access else folder

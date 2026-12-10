@@ -154,6 +154,11 @@ class ForecastClient:
         _, data = self._request_json("GET", "/v1/health")
         return data
 
+    def usage(self, *, month: str | None = None) -> dict:
+        qs = f"?{urllib.parse.urlencode({'month': month})}" if month else ""
+        _, data = self._request_json("GET", f"/v1/usage{qs}")
+        return data
+
     def estimate(self, spec: dict) -> dict:
         _, data = self._request_json("POST", "/v1/jobs/estimate", spec)
         return data
@@ -259,6 +264,9 @@ def main(argv=None) -> int:
 
     sub.add_parser("health", help="Check service health, Rule B panel, and key names")
 
+    p_usage = sub.add_parser("usage", help="Show monthly spend, remaining budget, active jobs, and per-project cost")
+    p_usage.add_argument("--month", default=None, help="Optional UTC month in YYYY-MM format")
+
     p_est = sub.add_parser("estimate", help="Free preflight validation, Rule B panel, and USD cost estimate")
     p_est.add_argument("spec", help="Path to ForecastJobSpec JSON file")
 
@@ -314,6 +322,10 @@ def main(argv=None) -> int:
     try:
         if args.cmd == "health":
             _write_json_output(client.health(), None)
+            return 0
+
+        if args.cmd == "usage":
+            _write_json_output(client.usage(month=args.month), None)
             return 0
 
         if args.cmd == "estimate":

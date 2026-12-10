@@ -92,14 +92,19 @@ def test_every_published_blob_has_a_schema():
 
 def test_rsi_builds_match_the_survey_schema(built):
     """The empty page, the synthetic preview, and real run folders (a legacy
-    run, paired runs, the October delivery) through `python -m rsi_dashboard`."""
+    run, historical paired runs, a sees-last-forecast run with summary, and the
+    October delivery) through `python -m rsi_dashboard`."""
     blobs = {name: blob for name, blob in built.items() if name.startswith("SURVEY.")}
     assert set(blobs) == {"SURVEY.empty", "SURVEY.synthetic", "SURVEY.history"}
     for name, blob in blobs.items():
         check(name, blob)
     history = blobs["SURVEY.history"]
-    assert [run["web_access"] for run in history["runs"]] == ["full-web", "legacy", "full-web", "fri-blocked", "full-web", "fri-blocked"]
+    assert [run["web_access"] for run in history["runs"]] == [
+        "full-web", "legacy", "full-web", "fri-blocked", "full-web", "fri-blocked", "sees-last-forecast",
+    ]
     assert history["runs"][0]["method"] and "question_rationales" in history["runs"][0]["models"][0]
+    assert history["runs"][-1]["weekly_summary"]["headline"]
+    assert blobs["SURVEY.synthetic"]["runs"][0]["weekly_summary"]["headline"]
     assert blobs["SURVEY.empty"]["runs"] == [] and blobs["SURVEY.synthetic"]["synthetic"] is True
 
 

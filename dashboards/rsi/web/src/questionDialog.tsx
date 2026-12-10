@@ -1,6 +1,6 @@
 import { type DialogContent, type DialogView, Rationales } from "@fri/dashboard-ui";
 import { Comparison } from "./Comparison.tsx";
-import { access, format, interval, type Model, modelsOf, point } from "./model.ts";
+import { accessLabel, format, interval, type Model, modelsOf, point } from "./model.ts";
 import { SurveyBlocks, SurveyText } from "./SurveyText.tsx";
 
 /** What the dialog shows for one question: its forecasts, its definition, the models' reasons. */
@@ -20,7 +20,7 @@ export function questionDialog(model: Model, id: string, opener: HTMLElement): D
         return (
           <>
             <div className="question-median">
-              <span className="label">Median across ensembles</span>
+              <span className="label">{latest.arms.length > 1 ? "Median across ensembles" : "Ensemble forecast"}</span>
               <strong>{format(model, point(answer), id)}</strong>
               {range && <small>{"P10–P90 · " + range}</small>}
             </div>
@@ -61,7 +61,7 @@ export function questionDialog(model: Model, id: string, opener: HTMLElement): D
           models={modelsOf(latest)}
           columns={(modelId) =>
             latest.arms.map((arm) => ({
-              heading: model.labels[access(arm)],
+              heading: accessLabel(model, arm),
               text: arm.models.find((m) => m.id === modelId)?.rationales?.[section.id] || "—",
             }))
           }

@@ -15,7 +15,20 @@ import { type AxisScale, CountingWindow, ForecastUnavailable, LegendDot, Panel, 
 import { useData } from "./data.ts";
 import { fmtTick, horizonLabel, linearTicks, linearTop } from "./format.ts";
 import { ForecastRationales } from "./Rationales.tsx";
-import { TL_CONDITION_START, TL_CONDITIONS, tlFmt, tlFmtD, tlFmtFor, tlFmtLoss, tlFmtRatio, tlForecastMatrix, tlPublicQuestion, tlVariants } from "./timeline.ts";
+import {
+  TL_CONDITION_START,
+  TL_CONDITIONS,
+  tlFmt,
+  tlFmtD,
+  tlFmtFor,
+  tlFmtLoss,
+  tlFmtRatio,
+  tlForecastMatrix,
+  tlIsRuleB,
+  tlPublicQuestion,
+  tlRuleBLineDay,
+  tlVariants,
+} from "./timeline.ts";
 
 type Question = airo.Timeline["questions"][number];
 type Snapshot = airo.Timeline["snapshots"][number];
@@ -150,9 +163,20 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
   );
 
   const li = med.map((v, i) => (v != null ? i : -1)).reduce((a, b) => Math.max(a, b), -1);
-  // Right-margin label: the latest median, kept above the date labels.
+  // Right-margin label: the latest ensemble aggregate, kept above the date labels.
   const endLabel = li >= 0 ? { v: med[li]!, y: Math.min(y(med[li]!), H - pad.b - 2), xi: li } : null;
+  const endLabelX = endLabel ? Math.max(x(endLabel.xi), ...variantDots.filter((d) => d.i === endLabel.xi).map((d) => d.cx)) + 10 : 0;
+  const plottedSnapshots = snapshots.filter((_, i) => med[i] != null || variants.some((v) => v.vals[i] != null));
+  const ruleBDay = tlRuleBLineDay(plottedSnapshots);
+  const showRuleB = ruleBDay != null && ruleBDay >= day0 && ruleBDay <= axisEnd;
+  const ruleBX = ruleBDay != null ? xDay(ruleBDay) : 0;
+  const ruleBFlip = ruleBX + 175 > W - 8;
+  const ruleBTextX = ruleBFlip ? ruleBX - 8 : ruleBX + 8;
+  const ruleBAnchor = ruleBFlip ? "end" : "start";
+  const ruleBTopCollides = !narrow && endLabel != null && endLabel.y < pad.t + 64 && Math.abs(endLabelX - ruleBTextX) < 180;
+  const ruleBTextY = ruleBTopCollides ? H - pad.b - 38 : pad.t + 14;
   const hvMed = hv != null ? med[hv] : null;
+  const hvRuleB = hv != null && tlIsRuleB(snapshots[hv]);
 
   return (
     <div
@@ -206,7 +230,7 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
           </text>
         )}
         {showChange && (
-          <g>
+          <g data-methodology-change="prompts">
             <line x1={xDay(changeDay)} x2={xDay(changeDay)} y1={pad.t} y2={H - pad.b} stroke="#cf222e" strokeWidth="1.5" strokeDasharray="1 4" strokeLinecap="round" />
             <text x={xDay(changeDay) + 8} y={H - pad.b - 38} fill="#cf222e" fontSize="11" pointerEvents="none">
               <tspan x={xDay(changeDay) + 8}>Oct 21, 2026</tspan>
@@ -219,15 +243,27 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
             </text>
           </g>
         )}
+        {showRuleB && (
+          <g data-methodology-change="rule-b">
+            <title>
+              From Dec 11, 2026: Switched ensemble to Rule B — top 4 models by Epoch ECI (at most 1 per lab), weighted by ECI gap (half-life 5 points). Runs through Dec 8, 2026 use the prior unweighted median.
+            </title>
+            <line x1={ruleBX} x2={ruleBX} y1={pad.t} y2={H - pad.b} stroke="#cf222e" strokeWidth="1.75" strokeDasharray="4 3" strokeLinecap="round" />
+            <text x={ruleBTextX} y={ruleBTextY} textAnchor={ruleBAnchor} fill="#cf222e" fontSize="11" pointerEvents="none">
+              <tspan x={ruleBTextX} fontWeight="600">
+                From Dec 11, 2026
+              </tspan>
+              <tspan x={ruleBTextX} dy="14">
+                Methodology change:
+              </tspan>
+              <tspan x={ruleBTextX} dy="14">
+                Rule B (1/lab, ECI-weighted)
+              </tspan>
+            </text>
+          </g>
+        )}
         {!narrow && endLabel && (
-          <text
-            x={Math.max(x(endLabel.xi), ...variantDots.filter((d) => d.i === endLabel.xi).map((d) => d.cx)) + 10}
-            y={endLabel.y + 4}
-            fontSize="11.5"
-            fill="var(--ink)"
-            className="mono"
-            fontWeight="700"
-          >
+          <text x={endLabelX} y={endLabel.y + 4} fontSize="11.5" fill="var(--ink)" className="mono" fontWeight="700">
             {horizonLabel(h)} {fmtV(endLabel.v)}
           </text>
         )}
@@ -293,7 +329,7 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
                   <th scope="col">
                     Condition
                     <br />
-                    median
+                    {hvRuleB ? "weighted" : "median"}
                   </th>
                   {matrix.models.map((m) => (
                     <th scope="col" key={m.label}>
@@ -343,8 +379,9 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
 function TimelineTable({ q, horizon, snapshots }: { q: Question; horizon: string; snapshots: Snapshot[] }) {
   const loss = q.value_kind === "loss";
   const fmtV = tlFmtFor(q);
+  const hasRuleB = snapshots.some(tlIsRuleB);
   const rows = [
-    { label: "Ensemble median", color: "var(--ink)", vals: q.median[horizon] || [], bold: true },
+    { label: hasRuleB ? "Ensemble" : "Ensemble median", color: "var(--ink)", vals: q.median[horizon] || [], bold: true },
     ...q.series.map((s) => ({ label: s.label, color: "var(--ink-soft)", vals: s.ps[horizon] || [], bold: false })),
   ];
   // Change first -> last: percentage points for a probability, a ratio for a loss.
@@ -446,6 +483,8 @@ function TimelinePanelCurrent({
   const staleAt = li >= 0 && li < snapshots.length - 1 ? snapshots[li]!.label : null;
 
   const variants = tlVariants(q, hz, snapshots, TL.variants);
+  const hasRuleB = snapshots.some(tlIsRuleB);
+  const latestIsRuleB = li >= 0 && tlIsRuleB(snapshots[li]);
 
   // Who declined, per date, for the chip under the question -- Graph 1's
   // chip is per model; here a model can decline on one date and not another.
@@ -466,7 +505,12 @@ function TimelinePanelCurrent({
       {/* No rail: the chart takes the panel's full width, as Graph 2's does. */}
       <div style={{ marginTop: 16, minWidth: 0 }}>
         <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 6, alignItems: "center" }}>
-          <LegendDot color="var(--ink)" label="Ensemble median" hollow />
+          <LegendDot
+            color="var(--ink)"
+            label={hasRuleB ? "Ensemble" : "Ensemble median"}
+            title={hasRuleB ? "ECI-weighted mean (Rule B) from Dec 11, 2026; unweighted median through Dec 8, 2026." : undefined}
+            hollow
+          />
           {!variants.some((v) => v.id === "none") && snapshots.some((s, i) => s.date < TL_CONDITION_START && med[i] != null) && (
             <LegendDot color={TL_CONDITIONS.none!.color} label="Baseline" />
           )}
@@ -508,7 +552,11 @@ function TimelinePanelCurrent({
         )}
 
         <div style={{ display: "flex", gap: 22, marginTop: 12, paddingTop: 14, borderTop: "1px solid var(--line-soft)", flexWrap: "wrap", alignItems: "flex-start" }}>
-          <Stat label={(staleAt ? "As of " + staleAt : "Latest") + " — ensemble median, " + horizonLabel(hz)} value={fmtV(latest)} color="var(--ink)" />
+          <Stat
+            label={(staleAt ? "As of " + staleAt : "Latest") + (latestIsRuleB ? " — ensemble (Rule B), " : " — ensemble median, ") + horizonLabel(hz)}
+            value={fmtV(latest)}
+            color="var(--ink)"
+          />
           <Stat
             label={"Change since " + snapshots[0]!.label}
             value={loss ? tlFmtRatio(delta) : tlFmtD(delta)}

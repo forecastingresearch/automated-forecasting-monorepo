@@ -36,7 +36,7 @@ from ..config import REPO_ROOT
 from ..runlog import elicitation_date
 from ..runlog import instrument_info
 from ..questions import all_questions, load_ladder
-from ..registry import model_colors
+from ..registry import aggregate_values, model_colors, row_weights
 from .conditional import DEFAULT_HORIZONS, _variant, current_forecast_rows
 
 # The variants, in the order the toggle offers them (the toggle appears only
@@ -163,7 +163,9 @@ def _forecasts(rows, spec, colors):
             "n": len(arms),
             "calls": [{"arm": arm, **{f: _r(arms[arm][f]) for f in fields}} for arm in sorted(arms)],
         })
-    ens = ({f: _r(st.median(m[f] for m in models)) for f in fields} if models else None)
+    weights = row_weights(rows)
+    ens = ({f: _r(aggregate_values({m["label"]: m[f] for m in models}, weights)) for f in fields}
+           if models else None)
     return models, ens
 
 

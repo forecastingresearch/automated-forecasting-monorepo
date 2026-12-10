@@ -15,12 +15,19 @@ export const METHOD = s.object({
   chars: s.number,
   panel: s.object({
     set: s.string,
+    rule: s.optional(s.string),
     k: s.number,
     snapshot: s.string,
+    weighting: s.optional(s.object({
+      method: s.string,
+      half_life: s.number,
+    })),
     members: s.array(s.object({
       label: s.string,
+      lab: s.optional(s.string),
       eci: s.number,
       rank: s.number,
+      weight: s.optional(s.number),
     })),
   }),
 });
