@@ -286,7 +286,9 @@ class ForecastApp:
         return None
 
     def _capabilities_payload(self) -> dict:
-        sandbox = ws_mod.detect_sandbox_backend()
+        # Require bwrap (mount + network namespace isolation) for the shared multi-key service;
+        # never silently degrade to unshare -Urn, which lacks mount-namespace filesystem isolation.
+        sandbox = ws_mod.detect_sandbox_backend("bwrap")
         return {
             "modes": sorted(ALLOWED_MODES),
             "pinned_pi_version": harness.PINNED_PI_VERSION,
@@ -294,7 +296,7 @@ class ForecastApp:
             "workspace_sandbox": sandbox,
             "bwrap_available": bool(shutil.which("bwrap")),
             "unshare_available": bool(shutil.which("unshare")),
-            "workspace_ready": sandbox is not None,
+            "workspace_ready": sandbox == "bwrap",
         }
 
     def handle_health(self, caller: AuthenticatedCaller) -> tuple[int, dict]:
@@ -453,10 +455,10 @@ class ForecastApp:
                     "insufficient_scope",
                     f"Caller '{caller.name}' lacks required scope 'workspace' (or 'raw_prompt').",
                 )
-            if spec["workspace"].get("allow_python", True) and ws_mod.detect_sandbox_backend() is None:
+            if spec["workspace"].get("allow_python", True) and ws_mod.detect_sandbox_backend("bwrap") != "bwrap":
                 return 503, {
                     "error": "sandbox_unavailable",
-                    "message": "Workspace Python sandbox (bwrap or unshare -Urn) is unavailable on this host.",
+                    "message": "Workspace Python sandbox requires working unprivileged bwrap (mount + network isolation).",
                 }
 
         # Fast path: check idempotency key via indexed lookup before key/budget checks on client retry.

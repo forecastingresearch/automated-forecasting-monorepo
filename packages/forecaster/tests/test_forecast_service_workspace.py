@@ -255,8 +255,15 @@ def test_health_capabilities_and_scope_gating(tmp_path, monkeypatch):
         est = ws_client.estimate(_sample_workspace_spec())
         assert est["ok"] is True
 
-        # Fail-closed 503 if sandbox backend is unavailable
-        monkeypatch.setattr(ws_mod, "detect_sandbox_backend", lambda preferred=None: None)
+        # Fail-closed 503 if bwrap is unavailable (even if unshare -Urn would succeed!)
+        monkeypatch.setattr(
+            ws_mod,
+            "detect_sandbox_backend",
+            lambda preferred=None: None if preferred == "bwrap" else "unshare",
+        )
+        health_no_bwrap = cos_client.health()
+        assert health_no_bwrap["capabilities"]["workspace_ready"] is False
+        assert health_no_bwrap["capabilities"]["workspace_sandbox"] is None
         with pytest.raises(ClientAPIError) as exc_info3:
             cos_client.submit(_sample_workspace_spec())
         assert exc_info3.value.status_code == 503
