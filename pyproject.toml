@@ -14,7 +14,7 @@
 #
 # The dashboards' frontends are an npm workspace (package.json):
 # packages/dashboard-ui is the shared UI, dashboards/rsi/web the RSI page,
-# dashboards/airo/web the AIRO page. Its
+# dashboards/airo/web the AIRO page, dashboards/eeai/web the EEAI page. Its
 # Python tests (the builders against the frontends' blob schemas) run with the rest.
 
 [tool.pytest.ini_options]

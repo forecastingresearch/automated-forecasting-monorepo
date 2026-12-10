@@ -342,7 +342,7 @@ class TestRunAndBuild(unittest.TestCase):
             self.assertEqual(have, ["eeai-data.zip", "index.html", "web/img/fri-logo.svg"])
             page = (site / "index.html").read_text(encoding="utf-8")
             self.assertIn('"download": "eeai-data.zip"', page)
-            self.assertIn("web/img/fri-logo.svg", page)
+            self.assertIn('<div id="root"></div>', page)
 
     def test_the_download_holds_every_number(self):
         import csv, io, tempfile, zipfile

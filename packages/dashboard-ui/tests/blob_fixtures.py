@@ -329,7 +329,7 @@ def fixtures():
     return {**survey_fixtures(), **eeai_fixtures(), **airo_fixtures()}
 
 
-TRACKED = ("SURVEY.empty", "SURVEY.synthetic", "SURVEY.history", "EEAI.synthetic", *(f"{name}.current" for name in AIRO_LIVE))
+TRACKED = ("SURVEY.empty", "SURVEY.synthetic", "SURVEY.history", "EEAI.empty", "EEAI.synthetic", *(f"{name}.current" for name in AIRO_LIVE))
 
 
 def text(blob):

@@ -25,6 +25,11 @@ def test_private_columns_cannot_enter_public_summary(tmp_path):
         human.load(summary)
 
 
+def test_every_public_figure_has_at_least_ten_respondents():
+    # The page shows n beside each figure. A small group could identify a respondent.
+    assert min(int(row["respondents"]) for row in human.load()[1]) >= 10
+
+
 def test_truncated_private_input_preserves_previous_summary(tmp_path):
     path = tmp_path / "economic.csv"
     fields = ["target_variable_id", "target_year", "scenario", "percentile", "cohort", "value",

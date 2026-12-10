@@ -70,8 +70,8 @@ dashboards/eeai/eeai/web/fonts/
 
 # The frontend workspace (package.json): installed packages, and Vite's caches.
 # The built pages (dashboards/rsi/rsi_dashboard/web/index.html,
-# dashboards/airo/web/demo/index.html) ARE tracked: production reads them and
-# never runs Node.
+# dashboards/airo/web/demo/index.html, dashboards/eeai/eeai/web/index.html) ARE
+# tracked: production reads them and never runs Node.
 node_modules/
 .vite/
 *.tsbuildinfo

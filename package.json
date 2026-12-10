@@ -5,7 +5,8 @@
   "workspaces": [
     "packages/dashboard-ui",
     "dashboards/rsi/web",
-    "dashboards/airo/web"
+    "dashboards/airo/web",
+    "dashboards/eeai/web"
   ],
   "engines": {
     "node": ">=22.18"
@@ -13,6 +14,7 @@
   "scripts": {
     "dev": "npm run dev --workspace @fri/rsi-web",
     "dev:airo": "npm run dev --workspace @fri/airo-web",
+    "dev:eeai": "npm run dev --workspace @fri/eeai-web",
     "typecheck": "npm run typecheck --workspaces",
     "test": "npm run test --workspaces",
     "build": "npm run build --workspaces",

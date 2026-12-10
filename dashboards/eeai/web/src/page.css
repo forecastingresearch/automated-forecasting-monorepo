@@ -1,0 +1,376 @@
+/*
+ * EEAI's own styles, on top of the shell (shell.css): the scenario colours,
+ * the charts and their tooltip, the survey dots, the AI progress bars and the
+ * dialog's tables. Other colours and the fonts come from theme.css.
+ */
+:root {
+  /* The scenario colours: checked for colour-blind separation on white, and
+     every scenario line is also labelled. */
+  --slow: #d9703a;
+  --moderate: #2f9e6e;
+  --rapid: #5b4bd5;
+  --uncond: #3d4a8f;
+  --range: rgba(91, 107, 200, 0.14); /* the unconditional 80% range */
+  --chart-ground: #fff; /* what a chart is drawn on (.plot) */
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+/* React's mount point adds no box of its own. */
+#root {
+  display: contents;
+}
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- Sections of cards --- */
+.section-head .sub {
+  margin-top: 2px;
+}
+.year-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  color: var(--ink-soft);
+}
+.year-choice select {
+  font: 400 13.5px var(--font-body);
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 8px;
+  min-height: 34px;
+}
+.section-legend {
+  margin-bottom: 14px;
+}
+.section-legend .chart-legend,
+.plot > .chart-legend {
+  font-size: 13.5px;
+  gap: 6px 16px;
+}
+.plot > .chart-legend {
+  margin: 8px 4px 6px;
+}
+/* The dialog's chart names each forecast line at its end from 620px (charts.ts): the legend then leaves those out. */
+#question-dialog .plot {
+  container-type: inline-size;
+}
+@container (min-width: 620px) {
+  .plot > .chart-legend > span:has(.series) {
+    display: none;
+  }
+}
+/* The human panels' marks, as the charts draw them. */
+.survey-dot {
+  display: inline-block;
+  width: 15px;
+  height: 15px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  margin-right: 0.4rem;
+  vertical-align: -3px;
+}
+.survey-dot.superforecaster {
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--ink);
+  background: var(--uncond);
+  vertical-align: -1px;
+}
+/* A card row's scenario colour. */
+.key {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-right: 7px;
+}
+/* A card with its tooltip open lies over its neighbours. */
+.forecast-card:has(.tip:not([hidden])) {
+  position: relative;
+  z-index: 2;
+}
+/* A card's small chart is drawn on the card itself; the featured card and the dialog keep the white box. */
+.forecast-card:not(.featured) > .plot {
+  --chart-ground: var(--panel);
+  background: none;
+  border: 0;
+  padding: 0;
+}
+/* Three cards across leave a chart too small to read on a tablet. */
+@media (min-width: 761px) and (max-width: 1000px) {
+  .grid3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.page > .in > .chart-card > .empty {
+  margin-top: 0;
+}
+
+/* --- Charts (charts.ts) --- */
+.eeai-chart {
+  position: relative;
+}
+.eeai-chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.eeai-chart svg.zooming {
+  overflow: hidden;
+  pointer-events: none;
+}
+.eeai-chart text {
+  font-family: var(--font-body);
+  fill: var(--ink-soft);
+  font-size: 12px;
+}
+.eeai-chart text.end {
+  fill: var(--ink);
+  font-size: 12.5px;
+}
+.chart-empty {
+  color: var(--ink-soft);
+  padding: 26px 0 6px;
+}
+.tip {
+  /* As wide as its columns need: wider than a small chart, never wider than the window. */
+  width: max-content;
+  max-width: min(440px, calc(100vw - 16px));
+  position: absolute;
+  pointer-events: none;
+  background: #202c27;
+  color: #fff;
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  z-index: 5;
+  box-shadow: 0 8px 28px #102b2326;
+}
+.tip b {
+  font-weight: 600;
+}
+.tip i {
+  font-style: normal;
+  opacity: 0.75;
+}
+.tip-row {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+}
+.tip .who {
+  display: grid;
+  gap: 2px 8px;
+  margin-top: 3px;
+  text-align: right;
+  justify-items: end;
+}
+.tip .who > :first-child,
+.tip .who > i:not(:has(u)),
+.tip .tip-label {
+  justify-self: start;
+  text-align: left;
+}
+.tip .who > i,
+.tip-range {
+  white-space: nowrap;
+}
+.tip-range {
+  display: block;
+}
+/* A small phone has no room for three ranges side by side on one line each. */
+@media (max-width: 440px) {
+  .tip-range {
+    white-space: normal;
+  }
+}
+.tip .who u {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 5px;
+  text-decoration: none;
+}
+.tip .who .source-group {
+  grid-column: 1 / -1;
+  justify-self: stretch;
+  text-align: left;
+  margin: 5px 0 2px;
+  padding-top: 5px;
+  border-top: 1px solid #ffffff38;
+  color: #d4e2da;
+}
+/* A group of sources, and the date of its figures: "Model forecasts  last updated 11 Nov 2026". */
+.source-group {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.065em;
+}
+.source-group .forecast-date {
+  display: inline;
+  margin-left: 10px;
+  text-transform: none;
+  letter-spacing: normal;
+}
+.tip-number {
+  justify-self: stretch;
+  min-width: 0;
+  text-align: right;
+}
+.tip-number small {
+  display: block;
+  font-size: 0.85em;
+  line-height: 1.2;
+  opacity: 0.8;
+}
+.tip-value {
+  white-space: nowrap;
+}
+/* The date of a figure, and a human figure's respondents. */
+.forecast-date,
+.sample-size {
+  display: block;
+  font: 400 11.5px/1.3 var(--font-body);
+  color: var(--ink-soft);
+}
+.tip .forecast-date {
+  color: #ddd;
+}
+
+/* --- AI progress --- */
+.scenario-bars {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding: 4px 6px 8px;
+}
+.scenario-bars figure {
+  margin: 0;
+  min-width: 0;
+}
+.scenario-bars figcaption {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.scenario-bars figcaption b {
+  font-weight: 600;
+}
+.scenario-bar {
+  display: flex;
+  height: 30px;
+  border-radius: 6px;
+  overflow: hidden;
+  gap: 2px;
+  margin-top: 8px;
+}
+.scenario-bar button {
+  min-width: 2px;
+  border: 0;
+  padding: 0;
+  cursor: help;
+  color: #fff;
+  font: 600 13px var(--font-body);
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+/* A share is printed in its segment, unless the segment is too narrow for it. */
+@container (max-width: 48px) {
+  .scenario-bar span {
+    display: none;
+  }
+}
+.scenario-bar button:is(:hover, :focus-visible) {
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+.shell .scenario-label {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+  cursor: help;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.scenario-tip b {
+  display: block;
+  font-weight: 600;
+}
+.table th[scope="row"] {
+  font-weight: 400;
+}
+
+/* --- The dialog's tables: one per target year --- */
+#question-content .table-wrap + .table-wrap {
+  margin-top: 16px;
+}
+#question-content .table thead th:first-child {
+  color: var(--ink);
+  font-size: 16px;
+}
+.table .source-group th,
+.table thead th.source-group {
+  color: var(--link);
+  padding-bottom: 5px;
+}
+.table thead th.source-group {
+  font-size: 11px;
+  font-weight: 600;
+  border-bottom: 0;
+}
+/* Every year's table has the same columns, so the figures line up from one
+   year to the next. A range too long for its column goes under its figure. */
+.year-table {
+  table-layout: fixed;
+  min-width: 720px;
+}
+.year-table th:first-child {
+  width: 22%;
+}
+/* Slow and moderate have no 80% range, so their columns are narrower. */
+.year-table thead th:is(:nth-child(3), :nth-child(4)) {
+  width: 14%;
+}
+.year-table td.n {
+  white-space: normal;
+}
+.year-table .part {
+  white-space: nowrap;
+}
+#question-content .survey-text {
+  margin: 0 0 10px;
+}
+
+/* Motion: the forecasts (not the record or the axes) fade in when a control
+   redraws a chart. None for a reader who asks for less. */
+@keyframes eeai-fade {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .eeai-chart svg .fc,
+  .eeai-chart svg text.end {
+    animation: eeai-fade 0.32s ease both;
+  }
+  .eeai-chart.still svg .fc,
+  .eeai-chart.still svg text.end,
+  .eeai-chart svg.zooming .fc {
+    animation: none;
+  }
+}

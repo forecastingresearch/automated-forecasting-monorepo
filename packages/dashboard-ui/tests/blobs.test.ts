@@ -30,10 +30,10 @@ describe("blob schemas", () => {
     expect(() => BLOBS[name]!.parse(read(file), name)).not.toThrow();
   });
 
-  it("has a fixture for RSI's page in each of its states, for EEAI's, and for each AIRO blob a run changes", () => {
+  it("has a fixture for RSI's and EEAI's pages in each of their states, and for each AIRO blob a run changes", () => {
     const live = ["CAPABILITY", "CONDITIONAL", "DATABANK", "GRAPH1", "GRAPH2", "METHOD", "RATIONALES", "TIMELINE"];
     expect(fixtures.sort()).toEqual(
-      [...live.map((name) => `${name}.current.json`), "EEAI.synthetic.json", "SURVEY.empty.json", "SURVEY.history.json", "SURVEY.synthetic.json"].sort(),
+      [...live.map((name) => `${name}.current.json`), "EEAI.empty.json", "EEAI.synthetic.json", "SURVEY.empty.json", "SURVEY.history.json", "SURVEY.synthetic.json"].sort(),
     );
     // A complete run: every model and question the empty tracked page lacks.
     expect(read("TIMELINE.current.json").snapshots).toHaveLength(1);

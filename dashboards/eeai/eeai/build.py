@@ -275,8 +275,9 @@ def main(args):
         out.write_text(page(blob), encoding="utf-8")
     else:
         # The whole site in one folder: the page as index.html, the download
-        # (written below), and the files the page links to (the logo; the
-        # licensed fonts when a box has them under eeai/web/fonts).
+        # (written below), and the asset folders production lists for EEAI
+        # (packages/ops/dashboard_projects.py). The page packs its own fonts
+        # and logo and links to neither folder.
         from dashboard import site as kit
         out = kit.write_site(Path(args.site) if args.site else config.SITE, page(blob),
                              assets={f"web/{sub}": config.PAGE_DIR / sub for sub in ("img", "fonts")}) / "index.html"

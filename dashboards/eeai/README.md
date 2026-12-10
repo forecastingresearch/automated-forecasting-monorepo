@@ -20,7 +20,7 @@ eeai/
   export.py            the download (eeai-data.zip)
   synthetic.py         made-up answers, for the page and the tests
   data/                questions.json, history.csv (tracked); source/ (FRI's documents, not tracked)
-  web/                 the page's source: chunks, manifest, img/; fonts/ (licensed, not tracked)
+  web/                 the built page (index.html, from ../web), manifest, img/
   tests/               pytest eeai/tests
   results/             the run files (not tracked)
   site/                the built site (not tracked)
@@ -92,10 +92,25 @@ reads them (`fri_forecaster/keys.py`).
 
 ## The page
 
-`python3 -m eeai build` writes `eeai/site/`: `index.html` (assembled from
-`eeai/web/` by the dashboard kit, `packages/dashboard`), `eeai-data.zip`, and the logo and fonts the
-page links to. The folder is self-contained; any static web server can serve
-it. The panel's number is the median across models of each value. The page
+The page is a React app on the dashboards' shared shell (`packages/dashboard-ui`).
+Its source is `web/` beside this package (`dashboards/eeai/web`). `npm run build`
+there writes `eeai/web/index.html`, which is tracked: the Python build reads it
+and never runs Node. After a change to `web/src`, build and commit the result.
+`npm run dev:eeai` (from the repository root) serves the page with the
+synthetic fixture.
+
+`python3 -m eeai build` writes `eeai/site/`: `index.html` (`eeai/web/index.html`
+with the data spliced in by the dashboard kit, `packages/dashboard`),
+`eeai-data.zip`, and `web/img/`. The folder is self-contained; a static web
+server can serve it if it also answers `/forecasts`, `/data` and `/about` with
+`index.html`. The page's number is the ensemble forecast: a mean of the models'
+values weighted by Epoch Capabilities Index score (runs on the earlier panel
+rule keep their median across models). The page data names no rule for a run,
+so the page reads it from the run's numbers: a run whose every ensemble value
+is the median of its models' values is a median run. The About page gives the
+rule of the published runs. When the runs change from the median to the
+weighted mean, About and each History view give the date of the first
+weighted run as "Methodology update". The page
 draws what is asked: points at each date, joined to the latest data by
 straight lines. A recorded outcome appears alongside the forecast. The table
 shows the signed error for unconditional forecasts and for the realized AI
@@ -108,24 +123,26 @@ controls apply across both chart areas. A fresh visit opens on the long-term vie
 years after the latest run. Long-term shows the original 2030 and 2050
 targets. History includes a year selector within the chosen window.
 The page address preserves these choices (for example,
-`#split=1&term=long&horizon=2030&history=hero`).
+`/forecasts?shown=uncond&horizon=near&year=2028&history=headline`; a default is
+left out). `?question=<id>` opens a question's dialog. The other pages are
+`/data` and `/about`. An old link (`#split=1&term=long&horizon=2030&history=hero`)
+goes to the address that now holds its settings.
 
 Hover a target year to compare the available model and human forecasts on one
-axis. Each tooltip row gives the forecast date. Human forecasts use the
+axis. The tooltip gives the date the model forecasts were last updated. Human forecasts use the
 October 2025–February 2026 fieldwork period reported in the
 [study methods](https://forecastingresearch.org/research/economic-effects-of-ai).
 In the conditional view, hovering a scenario line reveals its elicited 80%
 interval where available. Open any forecast card for all forecast tables, the question definition and rationales.
 
-Motion is small and optional: the modal fades in and out, the control just
-used presses in, and the forecasts (not the record or the axes) fade in when a
-control redraws a chart. A reader who asks for reduced motion gets none.
+Motion is small and optional: the modal fades in, and the forecasts (not the
+record or the axes) fade in when a control redraws a chart. A reader who asks for reduced motion gets none.
 
 One control switches every chart between the unconditional forecast and the
 forecasts conditional on AI progress (the three scenarios, with no
 unconditional line). `eeai-data.zip` (`eeai/export.py`) holds the forecasts, rationales and AI progress answers as CSV,
-the questions, the history and the run files. The page's "Download data"
-buttons serve it.
+the questions, the history and the run files. The page's "Download" button
+serves it, and the Data page lists its files.
 
 ## Economic data and resolution
 
@@ -226,7 +243,7 @@ superforecasters, with one vote per eligible respondent. Both use the lower
 median at an exact half-weight tie. All marks share the target year’s x-coordinate. Hovering anywhere along that
 year shows the model and human estimates together, including respondent counts. The run-history chart gives the original survey
 its own labeled position. Forecast details include counts and elicited ranges.
-The AI progress probability table uses the same two panels and their respective
+The AI progress bars and table use the same two panels and their respective
 weighted and equal-weight means.
 
 The build reads `eeai/data/human_forecasts.csv`. The page and the download
