@@ -344,6 +344,7 @@ def execute_job(
                         readonly=ro_list,
                         allow_python=bool(ws_cfg.get("allow_python", True)),
                         python_timeout=py_timeout,
+                        sandbox_backend="bwrap",
                     )
                     if ws_cfg.get("validate_script"):
                         extra_kwargs["submit_validator"] = {
@@ -355,6 +356,7 @@ def execute_job(
                                 "args": list(ws_cfg.get("validate_args") or ()),
                                 "readonly": ro_list,
                                 "timeout_seconds": py_timeout,
+                                "sandbox_backend": "bwrap",
                             },
                         }
                 res = run_fn(
@@ -420,6 +422,7 @@ def execute_job(
                         args=list(ws_cfg.get("validate_args") or ()),
                         readonly=list(ws_cfg.get("readonly") or ()),
                         timeout_seconds=float(ws_cfg.get("python_timeout_sec") or workspace.DEFAULT_PYTHON_TIMEOUT),
+                        sandbox_backend="bwrap",
                     )
                     validation_ok = len(validation_problems) == 0
                 except Exception as exc:
