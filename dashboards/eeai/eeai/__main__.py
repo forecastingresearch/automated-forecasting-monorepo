@@ -126,8 +126,9 @@ def _model_parser(sub):
                    help="a test: one model outside the panel (e.g. anthropic/claude-sonnet-5-5); never published")
     r.add_argument("--resume", metavar="RUN_ID", help="add the models an earlier run file lacks (or resume phase-split checkpoints)")
     r.add_argument("--run-id", help="explicit run id (useful with --split phase and --checkpoint-dir)")
-    r.add_argument("--split", choices=splits, help="a few calls per model instead of one ('phase' for Phase 1/Phase 2)")
+    r.add_argument("--split", choices=splits, help="a few calls per model instead of one ('phase' for Phase 1/Phase 2, 'workspace' for Forecast-in-Environment)")
     r.add_argument("--checkpoint-dir", help="directory for per-batch phase-split checkpoints")
+    r.add_argument("--workspace-dir", help="directory for --split workspace files (preserved across retries)")
     r.add_argument("--batches", help="comma-separated Phase 2 batch ids to run (e.g. output.01,mix.01 for smoke tests)")
     r.add_argument("--batch-workers", type=int, default=4, help="parallel Phase 2 batch workers within each stage")
     r.add_argument("--backend", choices=("local", "forecastd"), default="local",
@@ -164,6 +165,18 @@ def cmd_model(args):
         if not I.load_baselines():
             print("##### data/model/baselines.csv is missing: the prompt below offers the PLACEHOLDER economy #####")
         total = {"input_tokens": 0, "output_tokens": 0}
+        if args.split == "workspace":
+            from .model import workspace_adapter as WA
+            ws_prompt = WA.build_minimal_prompt(spec, today)
+            readme = WA.render_workspace_readme(spec, record, today)
+            print(f"##### workspace: {M.n_sets(spec)} quantile sets, 211 rationales; "
+                  f"prompt {len(ws_prompt):,} chars (~{len(ws_prompt) // 4:,} tokens), "
+                  f"README.md {len(readme):,} chars (~{len(readme) // 4:,} tokens) #####")
+            if args.show:
+                print(ws_prompt)
+                print("\n===== WORKSPACE README.md =====\n")
+                print(readme)
+            return 0
         if args.split == "phase":
             from .model import phase_split
             p1_prompt, p1_keys = phase_split.build_phase1_prompt(spec, record, today)

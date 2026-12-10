@@ -51,8 +51,15 @@ def _blocked(env):
 
 
 def ask(member, spec, record, today, run_id, *, split=None, panel=None, retries=1, harness_run=None, env=None,
-        synthetic=False, checkpoint_dir=None, batch_workers=4, only_batches=None, call_runner=None, force=False):
+        synthetic=False, checkpoint_dir=None, batch_workers=4, only_batches=None, call_runner=None, force=False,
+        workspace_dir=None):
     """Every call for one model. -> rows, one per component, the first carrying `call`."""
+    if split == "workspace":
+        from . import workspace_adapter
+        return workspace_adapter.ask_workspace(
+            member, spec, record, today, run_id, panel=panel, retries=retries,
+            harness_run=harness_run, env=env, synthetic=synthetic, workspace_dir=workspace_dir,
+        )
     if split == "phase":
         from . import phase_split
         return phase_split.ask_phase_split(
@@ -191,6 +198,7 @@ def main(args):
     only_batches_raw = getattr(args, "batches", None)
     only_batches = [b.strip() for b in only_batches_raw.split(",") if b.strip()] if only_batches_raw else None
     checkpoint_dir = getattr(args, "checkpoint_dir", None)
+    workspace_dir = getattr(args, "workspace_dir", None)
     batch_workers = int(getattr(args, "batch_workers", 4) or 4)
     force = bool(getattr(args, "force", False))
     harness_run = None
@@ -246,7 +254,8 @@ def main(args):
     def one(member):
         rows = ask(member, spec, record, today, run_id, split=args.split, panel=provenance, retries=args.retries,
                    harness_run=harness_run, call_runner=call_runner, env={SEARCH_ENV: search}, synthetic=args.synthetic,
-                   checkpoint_dir=checkpoint_dir, batch_workers=batch_workers, only_batches=only_batches, force=force)
+                   checkpoint_dir=checkpoint_dir, batch_workers=batch_workers, only_batches=only_batches, force=force,
+                   workspace_dir=workspace_dir)
         if only_batches is None:
             with lock, open(path, "a", encoding="utf-8") as f:
                 for r in rows:
