@@ -89,11 +89,16 @@ def call(fn, args, sleep=time.sleep):
     return res
 
 
-def validate(file, function, value, kwargs=None):
-    spec = importlib.util.spec_from_file_location("forecaster_validator", file)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return {"problems": [str(p) for p in (getattr(module, function)(value, **(kwargs or {})) or [])]}
+def validate(function, value, file=None, module=None, kwargs=None):
+    if bool(file) == bool(module):
+        raise ValueError("validate requires exactly one of 'file' or 'module'")
+    if module:
+        mod = importlib.import_module(module)
+    else:
+        spec = importlib.util.spec_from_file_location("forecaster_validator", file)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    return {"problems": [str(p) for p in (getattr(mod, function)(value, **(kwargs or {})) or [])]}
 
 
 def load_cells(workdir):

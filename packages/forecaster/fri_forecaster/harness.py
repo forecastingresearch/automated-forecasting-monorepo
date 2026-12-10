@@ -30,12 +30,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 EXT = os.path.join(HERE, "pi_tools.ts")
 TOOL_CLI = os.path.join(HERE, "tool_cli.py")
 RESEARCH_TOOLS = ("web_search", "read_page")
-# PINNED: pi 0.99.2, which knows the panel models and whose extension API
-# pi_tools.ts is written against; older pis know none of the panel models and
-# load a different typebox. package.json pins it: `npm ci` in a checkout puts
-# it where REPO_PI looks. Override with FORECASTER_PI (a `pi` executable or a
-# cli.js run under node). Never a `pi` from PATH: it is rarely this version.
-PINNED_PI_VERSION = "0.99.2"
+# PINNED: pi 1.7.0, which knows the panel models, fixes the 0.99.2 13k
+# compaction-summary cap bug, and whose extension API pi_tools.ts is written
+# against; older pis know none of the panel models and load a different
+# typebox. package.json pins it: `npm ci` in a checkout puts it where REPO_PI
+# looks. Override with FORECASTER_PI (a `pi` executable or a cli.js run under
+# node). Never a `pi` from PATH: it is rarely this version.
+PINNED_PI_VERSION = "1.7.0"
 REPO_PI = os.path.join(os.path.dirname(HERE), "node_modules", "@earendil-works", "pi-coding-agent",
                        "dist", "bundle", "cli.js")
 DEFAULT_PI = os.environ.get("FORECASTER_PI") or (REPO_PI if os.path.exists(REPO_PI) else None)
@@ -56,7 +57,7 @@ AGENT_DIR = os.path.join(tempfile.gettempdir(), "fri-forecaster-agent")
 # "out of extra usage" 400 on bursts, 2026-10-14). Retries wait this many
 # seconds times the attempt number.
 RETRY_BACKOFF = 20
-# What pi 0.99.2 gives a model that a models.json entry defines without
+# What pi gives a model that a models.json entry defines without
 # contextWindow and maxTokens (provider-composer.js, modelFromJson). A model pi
 # does not know at all, named with --model and no entry, is given the limits of
 # its provider's default model instead (model-resolver.js, buildFallbackModel).
@@ -102,7 +103,7 @@ def key_of(cell, key_fields):
 # The loop's optional settings (pi_tools.ts's header says what each does).
 # Unset, a call runs the default loop: the ForecastBench driver's.
 LOOP_OPTIONS = ("floor_counts", "coverage", "withhold_final", "warn_missing_keys", "max_turns", "debrief",
-                "flat_context")
+                "flat_context", "submit_validator")
 
 RESERVED_TOOL_NAMES = frozenset({"web_search", "read_page", "submit_cells", "submit_forecast", "get_cells"})
 EXTRA_TOOL_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
@@ -305,7 +306,7 @@ def parse_events(lines):
     stream_diags = []
     input_transforms = []
     usage = {"turns": 0, "input_tokens": 0, "output_tokens": 0, "cached_tokens": 0, "cost_usd": 0.0, "api_error": None,
-             "refusals": 0, "refused": False}
+             "refusals": 0, "refused": False, "compactions": 0, "compaction_failures": 0}
     for line in lines:
         if not line.strip():
             continue
@@ -323,6 +324,11 @@ def parse_events(lines):
                              "args": e.get("args") if e.get("args") is not None else args_by_id.get(e.get("toolCallId")),
                              "result": result,
                              "error": (result or {}).get("error") if isinstance(result, dict) else None})
+        if e.get("type") == "compaction_end":
+            if e.get("result"):
+                usage["compactions"] += 1
+            elif not e.get("aborted"):
+                usage["compaction_failures"] += 1
         if e.get("type") == "provider_stream_diagnostic":
             stream_diags.append(e)
             if e.get("input_transformations"):

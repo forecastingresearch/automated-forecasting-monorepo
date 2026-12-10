@@ -39,7 +39,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: "22.19"     # pi 0.99.2's engines floor
+          node-version: "22.19"     # pi 1.7.0's engines floor
           cache: npm
           cache-dependency-path: |
             packages/forecaster/package-lock.json
