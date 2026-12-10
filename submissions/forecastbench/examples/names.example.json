@@ -38,7 +38,7 @@
    "research": true,
    "harness": {
     "name": "fri-forecaster",
-    "pi": "0.99.2",
+    "pi": "1.7.0",
     "prompt_version": "fb-v1"
    },
    "members": [
@@ -119,7 +119,7 @@
      "eci_name": "Claude Sonnet 5.5"
     }
    ],
-   "fingerprint": "750a8da435fd2568"
+   "fingerprint": "35afd598f47c541b"
   },
   "unaided-oak": {
    "condition": "unaided",
@@ -128,7 +128,7 @@
    "research": false,
    "harness": {
     "name": "fri-forecaster",
-    "pi": "0.99.2",
+    "pi": "1.7.0",
     "prompt_version": "fb-v1"
    },
    "members": [
@@ -201,7 +201,7 @@
      "eci_name": "Claude Sonnet 5.5"
     }
    ],
-   "fingerprint": "1e547482f7780a1f"
+   "fingerprint": "17d8c5d47d2c1a98"
   },
   "solo-oak": {
    "condition": "solo",
@@ -210,7 +210,7 @@
    "research": true,
    "harness": {
     "name": "fri-forecaster",
-    "pi": "0.99.2",
+    "pi": "1.7.0",
     "prompt_version": "fb-v1"
    },
    "members": [
@@ -234,7 +234,7 @@
      "eci_name": "Claude Opus 5.5"
     }
    ],
-   "fingerprint": "f1d79cd7c1e5ad13"
+   "fingerprint": "c1df51ae1fead270"
   },
   "pooled-oak": {
    "condition": "pooled",
@@ -250,7 +250,7 @@
    ],
    "harness": {
     "name": "fri-forecaster",
-    "pi": "0.99.2",
+    "pi": "1.7.0",
     "prompt_version": "fb-airo-v1"
    },
    "members": [
@@ -331,7 +331,7 @@
      "eci_name": "Claude Sonnet 5.5"
     }
    ],
-   "fingerprint": "92ad1c6287adfd81"
+   "fingerprint": "a5cf5210e2e12fd0"
   }
  }
 }
