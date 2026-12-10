@@ -21,12 +21,13 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import sys
 import threading
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from fri_forecaster import panel as base_panel
+from fri_forecaster import harness, panel as base_panel, workspace as ws_mod
 
 from .auth import AccessJWTVerifier, AuthError, AuthenticatedCaller, CallerRegistry, extract_jwt_from_headers
 from .mcp import handle_mcp_request
@@ -38,7 +39,7 @@ from .panel_resolver import (
     resolve_explicit_models,
     resolve_rule_b_panel,
 )
-from .schema import SpecValidationError, estimate_job_cost, validate_job_spec, write_json_atomic
+from .schema import ALLOWED_MODES, SpecValidationError, estimate_job_cost, validate_job_spec, write_json_atomic
 from .store import BudgetExceededError, JobStore, TERMINAL_STATUSES
 
 DEFAULT_HOST = "127.0.0.1"
@@ -53,6 +54,7 @@ ALLOWED_ARTIFACTS = {
     "evidence.json": "application/json; charset=utf-8",
     "events.jsonl": "application/x-ndjson; charset=utf-8",
     "bundle.zip": "application/zip",
+    "workspace.tar.gz": "application/gzip",
 }
 
 _JOB_ID_RE = re.compile(r"^job_[0-9TZ]+_[0-9a-f]{6,32}$")
@@ -268,6 +270,33 @@ class ForecastApp:
         out["artifacts"] = self._available_artifacts(job["job_id"])
         return out
 
+    @staticmethod
+    def _installed_pi_version() -> str | None:
+        """Read installed @earendil-works/pi-coding-agent version fast (no subprocess lag)."""
+        pkg_json = Path(harness.HERE).parent / "node_modules" / "@earendil-works" / "pi-coding-agent" / "package.json"
+        if pkg_json.is_file():
+            try:
+                ver = json.loads(pkg_json.read_text(encoding="utf-8")).get("version")
+                if isinstance(ver, str) and ver.strip():
+                    return ver.strip()
+            except (OSError, ValueError):
+                pass
+        if harness.DEFAULT_PI and os.path.exists(harness.DEFAULT_PI) and not harness.DEFAULT_PI.endswith(".js"):
+            return harness.pi_version(harness.DEFAULT_PI)
+        return None
+
+    def _capabilities_payload(self) -> dict:
+        sandbox = ws_mod.detect_sandbox_backend()
+        return {
+            "modes": sorted(ALLOWED_MODES),
+            "pinned_pi_version": harness.PINNED_PI_VERSION,
+            "pi_version": self._installed_pi_version(),
+            "workspace_sandbox": sandbox,
+            "bwrap_available": bool(shutil.which("bwrap")),
+            "unshare_available": bool(shutil.which("unshare")),
+            "workspace_ready": sandbox is not None,
+        }
+
     def handle_health(self, caller: AuthenticatedCaller) -> tuple[int, dict]:
         try:
             check = self._resolve_panel(require_all_keys=False, research_backend="exa", send_alert=False)
@@ -317,6 +346,7 @@ class ForecastApp:
                 "missing_names": missing_names,
             },
             "queue": self.store.queue_counts(),
+            "capabilities": self._capabilities_payload(),
         }
 
     def handle_usage(self, caller: AuthenticatedCaller, query: dict[str, list[str]] | None = None) -> tuple[int, dict]:
@@ -361,6 +391,13 @@ class ForecastApp:
             return 400, {"error": "invalid_spec", "errors": exc.errors}
         if spec["mode"] == "raw_prompt":
             caller.require_scope("raw_prompt")
+        elif spec["mode"] == "workspace":
+            if not (caller.has_scope("workspace") or caller.has_scope("raw_prompt")):
+                raise AuthError(
+                    403,
+                    "insufficient_scope",
+                    f"Caller '{caller.name}' lacks required scope 'workspace' (or 'raw_prompt').",
+                )
 
         try:
             check = self._resolve_panel(
@@ -409,6 +446,18 @@ class ForecastApp:
             return 400, {"error": "invalid_spec", "errors": exc.errors}
         if spec["mode"] == "raw_prompt":
             caller.require_scope("raw_prompt")
+        elif spec["mode"] == "workspace":
+            if not (caller.has_scope("workspace") or caller.has_scope("raw_prompt")):
+                raise AuthError(
+                    403,
+                    "insufficient_scope",
+                    f"Caller '{caller.name}' lacks required scope 'workspace' (or 'raw_prompt').",
+                )
+            if spec["workspace"].get("allow_python", True) and ws_mod.detect_sandbox_backend() is None:
+                return 503, {
+                    "error": "sandbox_unavailable",
+                    "message": "Workspace Python sandbox (bwrap or unshare -Urn) is unavailable on this host.",
+                }
 
         # Fast path: check idempotency key via indexed lookup before key/budget checks on client retry.
         idem = spec.get("idempotency_key")

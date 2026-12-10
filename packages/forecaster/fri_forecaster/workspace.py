@@ -1115,3 +1115,55 @@ def run(
     )
     res["workspace_dir"] = ws_path
     return res
+
+
+def validate_workspace_script(
+    answer: dict[str, Any],
+    *,
+    workspace_dir: str,
+    script: str,
+    args: Sequence[str] = (),
+    readonly: Sequence[str] = (),
+    timeout_seconds: float = DEFAULT_PYTHON_TIMEOUT,
+    python_executable: str | None = None,
+    sandbox_backend: str | None = None,
+) -> list[str]:
+    """Generic sandboxed submission validator for `submit_forecast` gating.
+
+    Executes a workspace-relative validation script (e.g. `validate.py`) inside the
+    networkless, env-stripped Python sandbox (never with host API keys or network).
+    Returns `[]` on exit code 0, or a list of problem strings on failure (parsing
+    `{"problems": [...]}` JSON from stdout when present).
+    """
+    res = run_sandboxed_python(
+        workspace_dir,
+        script=script,
+        args=args,
+        readonly=readonly,
+        timeout_seconds=timeout_seconds,
+        python_executable=python_executable,
+        sandbox_backend=sandbox_backend,
+    )
+    if res.get("ok"):
+        return []
+    if res.get("timed_out"):
+        return [f"validation script {script!r} timed out after {timeout_seconds:g}s"]
+
+    stdout = (res.get("stdout") or "").strip()
+    stderr = (res.get("stderr") or "").strip()
+    if stdout:
+        try:
+            parsed = json.loads(stdout)
+            if isinstance(parsed, dict) and isinstance(parsed.get("problems"), list) and parsed["problems"]:
+                return [str(p) for p in parsed["problems"]]
+        except ValueError:
+            pass
+        lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+        if lines:
+            return lines[:50]
+    if stderr:
+        lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+        if lines:
+            return lines[:20]
+    return [f"validation script {script!r} exited with code {res.get('returncode')}"]
+

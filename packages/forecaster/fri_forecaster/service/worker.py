@@ -32,11 +32,17 @@ import tempfile
 import threading
 import time
 
-from fri_forecaster import baseline, harness, keys, tools
+from fri_forecaster import baseline, harness, keys, tools, workspace
 
 from .auth import AuthError, CallerRegistry
 from .panel_resolver import is_safe_model_segment
-from .schema import aggregate_job_results, compile_job_call, write_job_artifacts, write_json_atomic
+from .schema import (
+    aggregate_job_results,
+    compile_job_call,
+    decode_workspace_files,
+    write_job_artifacts,
+    write_json_atomic,
+)
 from .server import DEFAULT_AIRO_CONFIG, DEFAULT_CALLERS_PATH, DEFAULT_JOBS_DIR, ForecastApp, load_service_config
 from .store import JobStore, pid_is_alive
 
@@ -226,7 +232,8 @@ def execute_job(
         block_domains=spec["research"].get("block_domains"),
     )
 
-    per_call_timeout = int(spec["execution"]["per_call_timeout_sec"])
+    raw_timeout = spec["execution"].get("per_call_timeout_sec")
+    per_call_timeout = int(raw_timeout) if raw_timeout is not None else None
     max_turns = int(spec["execution"]["max_turns"])
     batch_mode = spec["execution"]["batch_mode"]
 
@@ -295,9 +302,31 @@ def execute_job(
         total_llm_cost = 0.0
         total_research_cost = 0.0
         total_in_tok = 0
+        total_cached_tok = 0
         total_out_tok = 0
         total_turns = 0
+        total_compactions = 0
+        total_compaction_failures = 0
+        total_refusals = 0
+        workspace_artifacts: list[str] = []
+        validation_ok: bool | None = None
+        validation_problems: list[str] = []
         error_msg: str | None = None
+
+        ws_real: str | None = None
+        ws_cfg: dict | None = None
+        seeded_files: set[str] = set()
+        if spec["mode"] == "workspace":
+            ws_cfg = spec.get("workspace") or {}
+            seeded_files = set((ws_cfg.get("files") or {}).keys())
+            ws_dir = job_dir / "workspaces" / mk
+            ws_real = workspace.prepare_workspace(
+                ws_dir,
+                files=decode_workspace_files(ws_cfg),
+                readonly=ws_cfg.get("readonly") or (),
+                ensure_dirs=ws_cfg.get("ensure_dirs") or (),
+                preserve_existing=True,
+            )
 
         try:
             for idx, cspec in enumerate(call_specs):
@@ -306,6 +335,28 @@ def execute_job(
                     break
                 call_workdir = model_attempts / (f"q-{idx}" if len(call_specs) > 1 else "call")
                 call_workdir.mkdir(parents=True, exist_ok=True)
+                extra_kwargs: dict = {}
+                if spec["mode"] == "workspace" and ws_real is not None and ws_cfg is not None:
+                    ro_list = list(ws_cfg.get("readonly") or ())
+                    py_timeout = float(ws_cfg.get("python_timeout_sec") or workspace.DEFAULT_PYTHON_TIMEOUT)
+                    extra_kwargs["extra_tools"] = workspace.workspace_tools(
+                        ws_real,
+                        readonly=ro_list,
+                        allow_python=bool(ws_cfg.get("allow_python", True)),
+                        python_timeout=py_timeout,
+                    )
+                    if ws_cfg.get("validate_script"):
+                        extra_kwargs["submit_validator"] = {
+                            "module": "fri_forecaster.workspace",
+                            "function": "validate_workspace_script",
+                            "kwargs": {
+                                "workspace_dir": ws_real,
+                                "script": ws_cfg["validate_script"],
+                                "args": list(ws_cfg.get("validate_args") or ()),
+                                "readonly": ro_list,
+                                "timeout_seconds": py_timeout,
+                            },
+                        }
                 res = run_fn(
                     member["model"],
                     cspec["prompt"],
@@ -321,6 +372,7 @@ def execute_job(
                     retries=0,
                     max_turns=max_turns,
                     flat_context=cspec.get("flat_context"),
+                    **extra_kwargs,
                 )
                 usage = res.get("usage") or {}
                 evidence = res.get("evidence") or []
@@ -336,14 +388,43 @@ def execute_job(
                 total_llm_cost += float(usage.get("cost_usd") or 0.0)
                 total_research_cost += _extract_research_cost(evidence)
                 total_in_tok += int(usage.get("input_tokens") or 0)
+                total_cached_tok += int(usage.get("cached_tokens") or 0)
                 total_out_tok += int(usage.get("output_tokens") or 0)
                 total_turns += int(usage.get("turns") or 0)
+                total_compactions += int(usage.get("compactions") or 0)
+                total_compaction_failures += int(usage.get("compaction_failures") or 0)
+                total_refusals += int(usage.get("refusals") or 0)
                 if res.get("fatal") or usage.get("api_error") or (res.get("rc") not in (0, None)):
-                    if not (res.get("cells") or {}):
+                    has_output = bool(res.get("cells") or {}) if spec["mode"] != "workspace" else bool(res.get("answer"))
+                    if not has_output:
                         error_msg = str(res.get("fatal") or usage.get("api_error") or f"exit rc={res.get('rc')}")
                         break
         except Exception as exc:
             error_msg = f"{type(exc).__name__}: {exc}"
+
+        if spec["mode"] == "workspace" and ws_real is not None and ws_cfg is not None:
+            ws_root = Path(ws_real)
+            if ws_root.is_dir():
+                for p in sorted(ws_root.rglob("*")):
+                    if p.is_symlink() or not p.is_file() or p.name.startswith(".tmp-ws-"):
+                        continue
+                    rel = p.relative_to(ws_root).as_posix()
+                    if rel not in seeded_files:
+                        workspace_artifacts.append(rel)
+            if ws_cfg.get("validate_script") and error_msg is None:
+                try:
+                    validation_problems = workspace.validate_workspace_script(
+                        merged_answer,
+                        workspace_dir=ws_real,
+                        script=ws_cfg["validate_script"],
+                        args=list(ws_cfg.get("validate_args") or ()),
+                        readonly=list(ws_cfg.get("readonly") or ()),
+                        timeout_seconds=float(ws_cfg.get("python_timeout_sec") or workspace.DEFAULT_PYTHON_TIMEOUT),
+                    )
+                    validation_ok = len(validation_problems) == 0
+                except Exception as exc:
+                    validation_ok = False
+                    validation_problems = [f"{type(exc).__name__}: {exc}"]
 
         expected_cells = any(bool(cs.get("allowed_keys")) for cs in call_specs)
         elapsed = round(time.monotonic() - t0, 3)
@@ -373,12 +454,25 @@ def execute_job(
             "usage": {
                 "turns": total_turns,
                 "input_tokens": total_in_tok,
+                "cached_tokens": total_cached_tok,
                 "output_tokens": total_out_tok,
+                "compactions": total_compactions,
+                "compaction_failures": total_compaction_failures,
+                "refusals": total_refusals,
                 "cost_usd": round(total_llm_cost, 6),
                 "research_cost_usd": round(total_research_cost, 6),
             },
             "cells": merged_cells,
             "answer": merged_answer,
+            **(
+                {
+                    "workspace_artifacts": workspace_artifacts,
+                    "validation_ok": validation_ok,
+                    "validation_problems": validation_problems[:50],
+                }
+                if spec["mode"] == "workspace"
+                else {}
+            ),
             "evidence": merged_evidence,
             "trace_files": trace_paths,
             "error": error_msg,

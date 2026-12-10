@@ -49,6 +49,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: npm ci
         working-directory: packages/forecaster
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
       - run: pip install -e './packages/forecaster[dev]' -e ./packages/dashboard -e './dashboards/airo[test]' -e ./dashboards/eeai -e ./dashboards/rsi -e ./submissions/forecastbench -e ./submissions/leap
       - run: python -m pytest -q -rs
       - run: node --test packages/ops/cloudflare/worker.test.mjs packages/ops/cloudflare/router.test.mjs
