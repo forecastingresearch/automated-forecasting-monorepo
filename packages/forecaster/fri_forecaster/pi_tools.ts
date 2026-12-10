@@ -94,7 +94,7 @@
 // owed. A reply that ends in a provider error is not counted as a turn.
 //
 // Imports match the pi the harness is pinned to (harness.py
-// PINNED_PI_VERSION; package.json: @earendil-works/pi-coding-agent 0.99.2).
+// PINNED_PI_VERSION; package.json: @earendil-works/pi-coding-agent 1.7.0).
 //
 // Tools: the research tools shell out to the Python implementations
 // (tools.py, via tool_cli.py) so every harness shares one search
@@ -118,6 +118,7 @@ const withholdFinal = !!spec.withhold_final;
 const warnMissing = spec.warn_missing_keys !== false;
 const maxTurns: number = spec.max_turns || 0;
 const debrief = spec.debrief || null;
+const submitValidator = spec.submit_validator || null;
 type ExtraToolSpec = {
   name: string;
   description: string;
@@ -234,9 +235,9 @@ function runPyAsync(
   });
 }
 const py = (tool: string, args: any) => runPy([tool, JSON.stringify(args)]);
-// A debrief can outgrow one argv string (128 KB on Linux): it goes on stdin.
-const validated = (value: any): string[] =>
-  (runPy(["validate"], JSON.stringify({ ...debrief.validator, value })).problems || []).map(String);
+// A debrief or submit_validator payload can outgrow one argv string (128 KB on Linux): it goes on stdin.
+const validated = (value: any, validator = debrief.validator): string[] =>
+  (runPy(["validate"], JSON.stringify({ ...validator, value })).problems || []).map(String);
 
 // A refused call: the model reads `body` as the tool's result.
 function refuse(body: any) {
@@ -421,6 +422,8 @@ function ledger() {
     for (const [k, text] of kept) lines.push(level > 0 ? `${k}: ${text.length > level ? text.slice(0, level - 1).trimEnd() + "…" : text}` : k);
   }
   lines.push("", finalDone ? "The final answer has been submitted."
+    : !spec.tools.submit_cells && allowed.size === 0
+      ? "Your work is in the workspace files on disk. Inspect them with ls/read, finish any remaining work and pass validation, then call submit_forecast once."
     : miss.length && spec.tools.submit_cells ? "Go on delivering what is missing with submit_cells, in small pieces, then call submit_forecast once."
     : "Now call submit_forecast with your final answer.");
   return lines.join("\n");
@@ -883,6 +886,21 @@ export default function (pi: ExtensionAPI) {
       if (warnMissing && (unknown.length || stillMissing.length) && !finalWarned) {
         finalWarned = true;
         return refuse({ error: "not submitted: fix and call submit_forecast again", unknown_keys: unknown, missing_keys: stillMissing });
+      }
+      if (submitValidator && !forcing) {
+        let problems: string[] = [];
+        try {
+          problems = validated(params, submitValidator);
+        } catch (e: any) {
+          return refuse({ error: `submission validator failed: ${cap(String(e?.message || e), 500)}` });
+        }
+        if (problems.length) {
+          return refuse({
+            error: "submission validation failed: fix these issues and call submit_forecast again",
+            total_problems: problems.length,
+            problems: problems.slice(0, 50),
+          });
+        }
       }
       finalDone = true;
       writeFileSync(`${OUT}/final.json`, JSON.stringify({ t: Date.now(), research, research_failed: researchFailed, forced: forcing, answer: params,
