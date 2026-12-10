@@ -1,10 +1,17 @@
 // The small pieces every panel is built from. Panel, Eyebrow, Stat and Toggle
 // are the shared package's; the rest are AIRO's own.
 import { Panel, PointTooltip, useHoverTooltip } from "@fri/dashboard-ui";
+import { Empty, formatDate } from "@fri/dashboard-ui/shell";
 import { type CSSProperties, type ReactNode, useState } from "react";
 import { useData } from "./data.ts";
 
 export { Eyebrow, Panel, Stat, Toggle } from "@fri/dashboard-ui";
+
+/** Opens the question dialog; focus returns to `opener` when it closes. */
+export type OpenQuestion = (id: string, opener: HTMLElement) => void;
+
+/** A card's body while its data has no complete run. */
+export const Waiting = () => <Empty>Awaiting a complete four-model run under the revised counting rules.</Empty>;
 
 export function ForecastUnavailable({ title, onDefinitions }: { title: ReactNode; onDefinitions?: () => void }) {
   return (
@@ -24,32 +31,30 @@ export interface CountingWindowInfo {
   countingWindows?: Record<string, { start: string; end: string; timezone: string; harm_years: number }[] | undefined>;
 }
 
+/** The incident window an expected-deaths figure counts, as one line. */
 export function CountingWindow({ info, horizon }: { info?: CountingWindowInfo | null; horizon: string }) {
   const windows = info?.countingWindows?.[horizon] ?? [];
   if (!windows.length) return null;
   return (
-    <div style={{ fontSize: 12, lineHeight: 1.5, color: "var(--ink-soft)", marginTop: 8 }}>
-      {windows.map((w, i) => (
-        <div key={i}>
-          Eligible incident onset: {w.start} through {w.end}, inclusive ({w.timezone}). Count each incident’s first {w.harm_years} years of harm, even after the onset deadline.
-          The start advances with each run, including for fixed-year deadlines.
-        </div>
-      ))}
-    </div>
+    <p className="meta" style={{ marginTop: 8 }}>
+      {windows.map((w) => `Incident onset ${formatDate(w.start)} to ${formatDate(w.end)} (${w.timezone}) · harm counted for ${w.harm_years} years after onset`).join(" · ")}
+    </p>
   );
 }
 
-// `onClick` turns a legend entry into a filter control; `dim` greys the ones
-// not currently selected; `title` is help shown beside the entry on hover or
-// focus. All optional: a legend entry only becomes interactive where a caller
-// says so.
+// A legend entry with help or a switch, for a `.chart-legend` row (it draws
+// its own dot). `onClick` makes it a chip that turns a series on and off
+// (`dim`: off). `title` is help shown beside the entry on hover or focus.
 export function LegendDot({ color, label, hollow, onClick, dim, title }: { color?: string; label: ReactNode; hollow?: boolean; onClick?: () => void; dim?: boolean; title?: string }) {
   const act = typeof onClick === "function";
   const tip = useHoverTooltip();
   const target = title ? tip.target(true) : undefined;
   return (
     <span
+      data-marker="none"
+      className={act ? "chip" : undefined}
       role={act ? "button" : undefined}
+      aria-pressed={act ? !dim : undefined}
       tabIndex={act || title ? 0 : undefined}
       {...target}
       onClick={onClick}
@@ -63,16 +68,14 @@ export function LegendDot({ color, label, hollow, onClick, dim, title }: { color
       style={{
         display: "inline-flex",
         alignItems: "center",
-        gap: 7,
-        fontSize: 12.5,
-        color: "var(--ink-soft)",
-        opacity: dim ? 0.34 : 1,
+        gap: "0.4rem",
+        opacity: dim ? 0.45 : 1,
         cursor: act ? "pointer" : title ? "help" : undefined,
         userSelect: act ? "none" : undefined,
         transition: "opacity .12s",
       }}
     >
-      <span style={{ width: 11, height: 11, borderRadius: 3, background: hollow ? "var(--panel)" : color, border: hollow ? `2px solid ${color}` : "none" }}></span>
+      <span style={{ width: "0.6rem", height: "0.6rem", borderRadius: "50%", background: hollow ? "transparent" : color, boxShadow: hollow ? `inset 0 0 0 2px ${color}` : undefined }}></span>
       {label}
       {title && tip.active && (
         <PointTooltip anchor={tip.active.anchor} id={tip.id}>

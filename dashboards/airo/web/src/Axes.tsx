@@ -323,7 +323,7 @@ function AxisScatter({
           <LegendDot key={m.label} color={m.color} label={m.label} />
         ))}
         <AxLegendItem>
-          <span style={{ width: 18, height: 3, background: "var(--ink)", opacity: 0.35 }}></span>panel median
+          <span style={{ width: 18, height: 3, background: "var(--ink)", opacity: 0.35 }}></span>Ensemble forecast
         </AxLegendItem>
         {hasTrend && (
           <AxLegendItem>

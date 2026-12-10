@@ -6,8 +6,14 @@ type Cells = Record<string, (number | null)[]>;
 /** Per date, each model's answer under one condition (null: not asked that date). */
 type ModelCells = Record<string, (Record<string, number | null> | null)[]>;
 
-export const tlFmt = (v: Value): string => (v == null ? "—" : v < 10 ? v.toFixed(2) + "%" : v.toFixed(1) + "%");
-export const tlFmtD = (d: Value): string => (d == null ? "—" : (d > 0 ? "+" : d < 0 ? "−" : "±") + Math.abs(d).toFixed(2) + " pp");
+// Three decimals under 0.1, so a forecast of 0.004% does not read "0.00%".
+const tlDecimals = (v: number): number => (v < 0.1 ? 3 : v < 10 ? 2 : 1);
+export const tlFmt = (v: Value): string => (v == null ? "—" : v.toFixed(tlDecimals(v)) + "%");
+/** Zero on an axis that ends at `top`, with the decimals of `top`: "0.000%" under "0.002%". */
+export const tlZero = (top: number): string => (0).toFixed(tlDecimals(top)) + "%";
+/** The size of a change in percentage points, without its sign: "0.63". */
+export const tlPoints = (d: number): string => Math.abs(d).toFixed(d !== 0 && Math.abs(d) < 0.1 ? 3 : 2);
+export const tlFmtD = (d: Value): string => (d == null ? "—" : (d > 0 ? "+" : d < 0 ? "−" : "±") + tlPoints(d) + " points");
 // Death-equivalents for the expected-loss rows: 2.44M, $24.4T.
 export const tlFmtBig = (v: Value, prefix?: string): string => {
   if (v == null) return "—";
@@ -22,8 +28,6 @@ export const tlFmtBig = (v: Value, prefix?: string): string => {
   for (const [cut, suf] of units) if (Math.abs(v) >= cut) return p + Number((v / cut).toPrecision(3)) + suf;
   return p + Number(v.toPrecision(3));
 };
-export const tlFmtLoss = (v: Value): string => (v == null ? "—" : tlFmtBig(v));
-export const tlFmtRatio = (r: Value): string => (r == null || !isFinite(r) ? "—" : "×" + (r >= 10 ? r.toFixed(0) : r.toFixed(2)));
 // One formatter per row kind.
 export const tlFmtFor = (q: { value_kind?: string } | null | undefined): ((v: Value) => string) => (q && q.value_kind === "loss" ? tlFmtBig : tlFmt);
 
@@ -31,39 +35,86 @@ export const tlFmtFor = (q: { value_kind?: string } | null | undefined): ((v: Va
 // This is an explicit publication allowlist, not a fallback color registry.
 // Shadow/unknown conditions in retained snapshots must never reach the UI.
 export const TL_CONDITION_START = "2026-10-21";
-// First scheduled AIRO run under Rule B (top-4 by Epoch ECI, <=1 per lab,
-// H=5 ECI-weighted mean). Rule B deployed after the Tue Dec 8, 2026 12:00 UTC
-// Rule A run, so the first Rule B run is Fri Dec 11, 2026.
-export const TL_RULE_B_START = "2026-12-11";
+// The panel tag of a run under Rule B: the top four models by Epoch ECI, at
+// most one per lab, combined as a mean weighted by ECI gap (half-life 5
+// points). The data says which runs used it; the page marks the first.
 export const TL_RULE_B_PANEL_SET = "eci_top4_1perlab";
 
 export const tlIsRuleB = (snapshot: { panel?: readonly string[] } | null | undefined): boolean =>
   Boolean(snapshot?.panel?.includes(TL_RULE_B_PANEL_SET));
 
+type Run = { date: string; panel?: readonly string[] };
+
+/** The date of the first run under Rule B, or null while the data has none. */
+export function tlRuleBStart(snapshots: readonly Run[]): string | null {
+  return (
+    snapshots
+      .filter(tlIsRuleB)
+      .map((s) => s.date)
+      .sort()[0] ?? null
+  );
+}
+
 const utcDay = (date: string): number => Date.parse(date + "T00:00:00Z") / 864e5;
 
 /**
- * X-axis day coordinate (days since epoch) for the Rule B methodology-change
- * line, or `null` while all plotted runs precede TL_RULE_B_START (Dec 11, 2026).
- * Once at least one run on or after TL_RULE_B_START exists, places the line at
- * the exact midpoint between the last pre-cutoff run (e.g. Dec 8) and the first
- * post-cutoff run (e.g. Dec 11).
+ * X-axis day (days since epoch) of the Rule B methodology line, or null while
+ * no run is under Rule B. The line sits midway between the first Rule B run
+ * and the last run before it.
  */
-export function tlRuleBLineDay(snapshots: readonly { date: string; panel?: readonly string[] }[]): number | null {
-  let lastPreDay = -Infinity;
-  let firstPostDay = Infinity;
-  for (const s of snapshots) {
-    const day = utcDay(s.date);
-    if (s.date < TL_RULE_B_START) {
-      if (day > lastPreDay) lastPreDay = day;
-    } else if (day < firstPostDay) {
-      firstPostDay = day;
+export function tlRuleBLineDay(snapshots: readonly Run[]): number | null {
+  const start = tlRuleBStart(snapshots);
+  if (!start) return null;
+  const before = snapshots.filter((s) => s.date < start).map((s) => utcDay(s.date));
+  return before.length ? (Math.max(...before) + utcDay(start)) / 2 : utcDay(start);
+}
+
+interface Dated {
+  value: number;
+  date: string;
+}
+/**
+ * One question at one horizon: its runs with an ensemble forecast, oldest
+ * first, the first and the latest of them, and the method changes (see
+ * tlMethodChanges). Null without a run. A question the newest run did not ask
+ * keeps the date of its own latest run.
+ */
+export function tlReading(
+  q: { median: Record<string, Value[]>; series: readonly { draws: Record<string, (number[] | null)[]> }[] },
+  horizon: string,
+  snapshots: readonly Run[],
+): { runs: Dated[]; first: Dated; latest: Dated; changes: string[] } | null {
+  const median = q.median[horizon] || [];
+  const runs = snapshots.flatMap((s, i) => (median[i] != null ? [{ value: median[i]!, date: s.date }] : []));
+  if (!runs.length) return null;
+  return { runs, first: runs[0]!, latest: runs.at(-1)!, changes: tlMethodChanges(q, horizon, snapshots) };
+}
+
+/**
+ * The dates the method behind one question's series changed, for the line
+ * under a change figure (changeSince keeps the ones inside the figure's span):
+ * the five prompts, the first run that asked the question under one prompt
+ * again (the split schedule, experiments/airo.toml), and the first run under
+ * Rule B.
+ */
+export function tlMethodChanges(q: { series: readonly { draws: Record<string, (number[] | null)[]> }[] }, horizon: string, snapshots: readonly Run[]): string[] {
+  const changes = [TL_CONDITION_START];
+  let several = false;
+  for (const [i, snapshot] of snapshots.entries()) {
+    if (snapshot.date < TL_CONDITION_START) continue;
+    // A model's draws on a date are its answers under each prompt it was asked.
+    const prompts = Math.max(0, ...q.series.map((s) => s.draws[horizon]?.[i]?.length ?? 0));
+    if (prompts > 1) several = true;
+    else if (prompts === 1 && several) {
+      changes.push(snapshot.date);
+      break;
     }
   }
-  if (!Number.isFinite(firstPostDay)) return null;
-  if (!Number.isFinite(lastPreDay)) return firstPostDay;
-  return (lastPreDay + firstPostDay) / 2;
+  const ruleB = tlRuleBStart(snapshots);
+  if (ruleB) changes.push(ruleB);
+  return changes;
 }
+
 export const TL_CONDITIONS: Record<string, { label: string; color: string }> = {
   none: { label: "Baseline", color: "#0969da" },
   independent: { label: "Independent", color: "#bc4c00" },

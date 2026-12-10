@@ -1,28 +1,54 @@
-// The FAQ tab (the "Why trust this?" tab until 2026-09-08). Copy is the FRI
-// document "Auto-ARC: Should we trust these forecasts?", transcribed here,
-// with the September 10 launch-review corrections applied. Every answer is
-// collapsed by default. A figure mounts only while its item is open, so each
-// chart measures a real column width (useContainerWidth) and a chart never
-// mounts while hidden.
+// The questions and answers on the About page (the FAQ tab before the shell).
+// Copy is the FRI document "Auto-ARC: Should we trust these forecasts?",
+// transcribed here, with the September 10 launch-review corrections applied.
+// Every answer is collapsed by default. A figure mounts only while its item is
+// open, so each chart measures a real column width (useContainerWidth) and a
+// chart never mounts while hidden.
 //
 // Dropped 2026-09-08: "How good are AI models at forecasting rare events?" --
 // it repeated the second answer, Graph 4 included.
-// The coherence check (LiveCoherence, Graph2.tsx) closes the elicitation
-// answer. That answer and "Which models are in the ensemble?" read the METHOD
-// blob (redlines/views/method.py): the full prompt as sent on the latest run,
-// and the current panel, so neither is typed here.
+// The coherence check (CoherenceCard, Graph2.tsx) and the full prompt
+// (PromptCard) are cards of their own after the answers. PromptCard and "Which
+// models are in the ensemble?" read the METHOD blob (redlines/views/method.py):
+// the whole survey's prompt as last sent, and the current panel, so neither is
+// typed here.
+import { formatDate } from "@fri/dashboard-ui/shell";
 import { Fragment, type ReactNode, useState } from "react";
-import { Eyebrow, Panel, Stat } from "./atoms.tsx";
+import { Eyebrow, Stat } from "./atoms.tsx";
 import { CausalPanel, FigFrame, ObservationalPanel } from "./Benches.tsx";
 import { useData } from "./data.ts";
-import { HumanDisempowermentDefinition } from "./Definitions.tsx";
-import { LiveCoherence } from "./Graph2.tsx";
 import { ECIScatter, g4Derived } from "./Graph4.tsx";
+import { tlRuleBStart } from "./timeline.ts";
 
-// ?tab=faq&faq=elicit,prompt: the item and disclosure ids to open on load.
+// /about#faq-elicit: the item or disclosure to open on load.
 function faqParam(): string[] {
-  const q = new URLSearchParams(typeof location !== "undefined" ? location.search : "").get("faq");
-  return (q || "").split(",").filter(Boolean);
+  const id = /^#faq-(.+)$/.exec(typeof location !== "undefined" ? location.hash : "")?.[1];
+  return id ? [id] : [];
+}
+
+// A question's resolution criteria, verbatim from the blob, behind a disclosure.
+export function Criteria({ title, criteria, details }: { title: string; criteria?: string | null; details?: Record<string, string | null | undefined> | null }) {
+  const parts = [criteria, ...Object.values(details || {})].filter(Boolean);
+  if (!parts.length) return null;
+  return (
+    <details style={{ fontSize: 12.5, color: "var(--ink-soft)", margin: "6px 0 0" }}>
+      <summary style={{ cursor: "pointer" }}>{title}</summary>
+      <div style={{ marginTop: 8, paddingLeft: 12, borderLeft: "2px solid var(--line)", lineHeight: 1.55, whiteSpace: "pre-wrap" }}>{parts.join("\n")}</div>
+    </details>
+  );
+}
+
+function HumanDisempowermentDefinition() {
+  const { G1 } = useData();
+  const q = G1?.questions?.find((q) => q.id === "disempowerment");
+  if (!q || !q.criteria) return null;
+  const summary = q.criteria.split("\n").find((line) => line.trim()) ?? "";
+  return (
+    <>
+      <p style={{ color: "var(--ink-soft)", margin: "0 0 6px", lineHeight: 1.55 }}>{summary.replace(/^\s*\*\s*/, "").trim()}</p>
+      <Criteria title="Full definition and resolution criteria" criteria={q.criteria} details={q.details} />
+    </>
+  );
 }
 
 const Chevron = () => (
@@ -45,24 +71,37 @@ export function FaqSub({ id, label, children }: { id: string; label: ReactNode; 
   );
 }
 
-// The prompt, verbatim: the system prompt, then the user prompt.
-export function PromptDisclosure() {
+// The prompt, verbatim: the system prompt when the instrument has one, then the
+// user prompt. The blob holds the whole survey's Baseline prompt, from the last
+// run that asked every question (redlines/views/method.py).
+export function PromptCard() {
   const M = useData().METHOD;
   if (!M) return null;
-  const label =
-    `Show the full prompt (${M.nQuestions} questions × ${M.cells > M.nQuestions ? Math.round(M.cells / M.nQuestions) : 1} horizons, ` +
-    `${M.k} conditions; ${M.promptRecorded ? "recorded on" : "preview dated"} ${M.today})`;
+  const label = `Show the full prompt (${M.nQuestions} questions × ${M.cells > M.nQuestions ? Math.round(M.cells / M.nQuestions) : 1} horizons, ${M.k} conditions)`;
   return (
-    <FaqSub id="prompt" label={label}>
-      <div style={{ fontSize: 12.5, color: "var(--ink-faint)", margin: "2px 0 8px" }}>
-        {M.promptRecorded ? "The recorded prompt from a current-version call." : "Preview of the revised instrument. A recorded current-version prompt is not available yet."}
-        Protocol <span className="mono">{M.protocol}</span>.
+    <section className="chart-card" id="faq-prompt">
+      <div className="card-head">
+        <div>
+          <h2>Full prompt</h2>
+          <p className="definition">
+            {M.promptRecorded
+              ? `The Baseline prompt as recorded on ${formatDate(M.today)}, in the last run that asked every question.`
+              : `A preview of the revised prompt, dated ${formatDate(M.today)}. A recorded prompt is not available yet.`}{" "}
+            Protocol <span className="mono">{M.protocol}</span>.
+          </p>
+        </div>
       </div>
-      <Eyebrow>System prompt</Eyebrow>
-      <pre className="faq-pre">{M.system}</pre>
-      <Eyebrow>User prompt</Eyebrow>
-      <pre className="faq-pre">{M.prompt}</pre>
-    </FaqSub>
+      <FaqSub id="prompt" label={label}>
+        {M.system.trim() && (
+          <>
+            <Eyebrow>System prompt</Eyebrow>
+            <pre className="faq-pre">{M.system}</pre>
+          </>
+        )}
+        <Eyebrow>User prompt</Eyebrow>
+        <pre className="faq-pre">{M.prompt}</pre>
+      </FaqSub>
+    </section>
   );
 }
 
@@ -73,7 +112,7 @@ export function PanelMembers() {
   const ms = P.members;
   return (
     <p>
-      The ensemble at the moment, from the {P.snapshot} ECI snapshot:{" "}
+      The ensemble at the moment, from the ECI snapshot of {formatDate(P.snapshot)}:{" "}
       {ms.map((m, i) => (
         <Fragment key={m.label}>
           {i > 0 ? (i === ms.length - 1 ? " and " : ", ") : ""}
@@ -134,9 +173,11 @@ function FaqItem({ id, q, open, onToggle, children }: { id: string; q: ReactNode
   );
 }
 
-export function FaqPanel({ onDefinitions }: { onDefinitions?: () => void }) {
-  const { OBS, CAUSAL } = useData();
-  // ?tab=faq&faq=rare,conditions opens those items on load (ids below).
+export function FaqPanel() {
+  const { OBS, CAUSAL, TL } = useData();
+  // The date of the first run under Rule B, once the data has one: the models answer says which rule the runs used.
+  const ruleB = tlRuleBStart(TL?.snapshots ?? []);
+  // /about#faq-elicit opens that item on load (ids below).
   const [open, setOpen] = useState<Record<string, boolean>>(() => Object.fromEntries(faqParam().map((id) => [id, true])));
   const toggle = (id: string) => setOpen((o) => ({ ...o, [id]: !o[id] }));
   // A cross-reference inside an answer ("See: ...") opens the target item and
@@ -155,10 +196,10 @@ export function FaqPanel({ onDefinitions }: { onDefinitions?: () => void }) {
   );
 
   return (
-    <Panel style={{ padding: "24px 28px 8px" }}>
+    <section className="chart-card" id="faq">
       <div className="faq">
-        <h2 style={{ fontSize: 22, marginTop: 6, marginBottom: 6 }}>About AIRO</h2>
-        <p style={{ color: "var(--ink-soft)", fontSize: 14, marginTop: 0, marginBottom: 18, lineHeight: 1.55 }}>
+        <h2>Questions and answers</h2>
+        <p style={{ color: "var(--ink-soft)", fontSize: 14, marginTop: 6, marginBottom: 18, lineHeight: 1.55 }}>
           Questions about AIRO's forecasts, methods and limitations. For more detail, read the <a href="https://forecastingresearch.org/pdf/airo-working-paper.pdf">white paper</a>.
         </p>
 
@@ -171,7 +212,7 @@ export function FaqPanel({ onDefinitions }: { onDefinitions?: () => void }) {
           <p>There is evidence that AI forecasting abilities have improved alongside other AI capabilities. In July 2026, FRI reported that several AI forecasting systems were <a href="https://forecastingresearch.substack.com/p/ai-models-have-likely-reached-parity">statistically indistinguishable from superforecasters on ForecastBench</a>. The superforecaster comparison used an earlier set of questions, and the tested forecasting systems can differ from AIRO's.</p>
           <p>The forecasts shown on this dashboard differ from those evaluated in ForecastBench in three important ways. First, they concern very rare events. It is difficult to measure accuracy when forecasting rare events because they happen so infrequently. However, we can ask AI models to make thousands of predictions about events in simulated worlds.</p>
           <figure className="faq-img">
-            <img src="web/img/forecastbench-parity.png" alt="ForecastBench leaderboard: Brier index by model release date, July 2023 to July 2026, with the superforecaster line and a linear trend through state-of-the-art models" width="937" height="444" loading="lazy" />
+            <img src="/web/img/forecastbench-parity.png" alt="ForecastBench leaderboard: Brier index by model release date, July 2023 to July 2026, with the superforecaster line and a linear trend through state-of-the-art models" width="937" height="444" loading="lazy" />
             <figcaption>ForecastBench: Brier index by model release date. The dashed grey line is the 2024 superforecaster baseline.</figcaption>
           </figure>
           <p><a href="https://arxiv.org/abs/2606.18686">ForecastBench-Sim</a> evaluates forecasts in simulated worlds: a model receives a report of the current state, predicts future outcomes, and is scored against what happens as the simulation continues. The <a href="https://github.com/forecastingresearch/forecastbench-sim">benchmark code</a> supports a strategy-game world and an epidemic world. In these rare-event evaluations, greater capability is associated with better forecasting skill, although the relationship can depend on the task and scoring method.</p>
@@ -189,17 +230,22 @@ export function FaqPanel({ onDefinitions }: { onDefinitions?: () => void }) {
           <p>We have elicited catastrophic risk forecasts from domain experts and superforecasters across many studies. In some cases, the questions we pose to our AI models are the same ones we have asked human forecasters, with small updates, allowing for some degree of comparison between frontier AI models and human forecasters.</p>
           <p>Our main definition of a catastrophe is an event that kills at least 10% of the global population alive at the start of the measurement window. We used the same definition of catastrophe in the <a href="https://forecastingresearch.org/research/existential-risk-persuasion-tournament">Existential Risk Persuasion Tournament in 2022</a> and the <a href="https://leap.forecastingresearch.org/reports/wave9">Longitudinal Expert AI Panel</a> in mid-2026. We introduce a new question asking about the probability of human disempowerment from AI. Since September 2026 we also ask two questions about human extinction (a global population below 5,000), in the wording of the Existential Risk Persuasion Tournament, so that the models' answers can be set beside the superforecasters and domain experts who answered the same question there, and beside the 2023 <a href="https://arxiv.org/abs/2401.02843">Expert Survey on Progress in AI</a>, which asked AI researchers a close but not identical question (extinction <em>or similarly permanent and severe disempowerment</em>, within 100 years).</p>
           <p>We also ask AI models to forecast the risk of harmful AI-related incidents, including incidents in specific domains — biosecurity, cybersecurity, and misalignment. For these domain-specific forecasts we ask models to forecast the probability of events of different magnitudes, measured in mortality or economic losses. These questions are adapted from our prior work on AI-associated <a href="https://forecastingresearch.org/research/llm-enabled-biorisk">biosecurity risks</a> and <a href="https://forecastingresearch.org/research/ai-cyber-risks-capabilities">cybersecurity risks</a>.</p>
-          {onDefinitions && <p><button className="linkbtn" onClick={onDefinitions}>Definitions, resolution criteria and severity ladder →</button></p>}
         </>)}
 
         {item("disempowerment", "What does human disempowerment mean?", <HumanDisempowermentDefinition />)}
 
         {item("models", "Which models are in the ensemble?", <>
-          <p>Starting December 8, 2026, AIRO uses Rule B: we select the top four scored models on the Epoch Capabilities Index (ECI) with at most one model per developer lab, and aggregate their forecasts with an ECI-weighted mean whose weights decay exponentially with half-life 5 ECI points below the top model (<em>w</em><sub><em>i</em></sub> &prop; 2<sup>&minus;(ECI<sub>max</sub> &minus; ECI<sub><em>i</em></sub>)/5</sup>). If a top-four lab lacks a configured direct API key, the run proceeds with the remaining keyed labs from that top-four roster using renormalized weights (never backfilling with a fifth lab). Conditional multipliers take the ECI-weighted geometric mean of the models' ratios.</p>
-          <p>Runs prior to December 8, 2026 (to the left of the red methodology-change line on the timeline) selected one model per model family and aggregated with the unweighted median (or geometric midpoint of the two middle ratios for conditional multipliers); those historical points remain unchanged.</p>
+          {ruleB ? (
+            <>
+              <p>Since {formatDate(ruleB)}, AIRO uses Rule B: we select the top four scored models on the Epoch Capabilities Index (ECI) with at most one model per developer lab, and aggregate their forecasts with an ECI-weighted mean whose weights decay exponentially with half-life 5 ECI points below the top model (<em>w</em><sub><em>i</em></sub> &prop; 2<sup>&minus;(ECI<sub>max</sub> &minus; ECI<sub><em>i</em></sub>)/5</sup>). If a top-four lab lacks a configured direct API key, the run proceeds with the remaining keyed labs from that top-four roster using renormalized weights (never backfilling with a fifth lab). Conditional multipliers take the ECI-weighted geometric mean of the models' ratios.</p>
+              <p>Runs before {formatDate(ruleB)} (to the left of that date's red methodology-update line on the timeline) selected one model per model family and aggregated with the unweighted median (or geometric midpoint of the two middle ratios for conditional multipliers); those historical points remain unchanged.</p>
+            </>
+          ) : (
+            <p>We select the top four scored models on the Epoch Capabilities Index (ECI), with at most one model per model family, and aggregate their forecasts with the unweighted median (or the geometric midpoint of the two middle ratios for conditional multipliers).</p>
+          )}
           <PanelMembers />
           <p>We will periodically update the models we use on this dashboard as the top-ECI models change.</p>
-          <p>The forecasting graphs use this current panel. Earlier timeline points from models that have left the panel remain visible in grey. Benchmark figures use the models evaluated in those studies, so their model sets can differ.</p>
+          <p>Each figure names the date it was last updated. A figure from an earlier run uses that run's models. Benchmark figures use the models evaluated in those studies, so their model sets can differ.</p>
         </>)}
 
         {item("selection", "Why select models using the ECI rather than ForecastBench?", <>
@@ -209,9 +255,7 @@ export function FaqPanel({ onDefinitions }: { onDefinitions?: () => void }) {
 
         {item("elicit", "How do you elicit the forecasts?", <>
           <p>Each model answers all questions in one forecasting session, which can include multiple research and submission turns. Models run in an agentic harness with access to web search and page-reading tools.</p>
-          <PromptDisclosure />
-          <p>We give the models a single elicitation because, in our testing, it reduced logical inconsistencies between forecasts. Some inconsistencies remain, including conditional probabilities that exceed those of their broader parent events. The check below covers the unconditional forecasts; it does not certify all conditional forecasts. Passing logical checks does not establish forecasting accuracy:</p>
-          <LiveCoherence embedded />
+          <p>We give the models a single elicitation because, in our testing, it reduced logical inconsistencies between forecasts. Some inconsistencies remain, including conditional probabilities that exceed those of their broader parent events. The coherence check on this page covers the unconditional forecasts; it does not certify all conditional forecasts. Passing logical checks does not establish forecasting accuracy.</p>
         </>)}
 
         {item("conditions", "How good are AI models at counterfactual forecasting?", <>
@@ -231,6 +275,6 @@ export function FaqPanel({ onDefinitions }: { onDefinitions?: () => void }) {
           <p>We are developing benchmarks to improve forecast aggregation and, where possible, detect and counteract these risks. Our aim is to make forecasts inspectable, track changes over time, and improve the method through further evaluation.</p>
         </>)}
       </div>
-    </Panel>
+    </section>
   );
 }

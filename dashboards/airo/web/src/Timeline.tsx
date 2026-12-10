@@ -1,34 +1,17 @@
-// The Timeline panel (the TIMELINE blob): how the AI-catastrophe forecast
-// MOVES between elicitation dates. One dot per prompt condition since Oct 21,
-// the ensemble median as an ink mark, at the horizon the picker selects (2030
-// to open). The lead panel of the Forecasts tab since 2026-09-08 (the series
-// is the first thing a visitor sees, not a link to it). One question since
-// 2026-09-09: the risk-category rail went, so the chart takes the panel's full
-// width, as Graph 2's does; the blob (redlines/views/timeline.py, which reads
-// the run log from redlines.runlog.SERIES_START on: one call per model per
-// run, no re-run bands) still carries every bottom-line question, and this
-// file reads the one row, catastrophe:ai.
+// The timeline card (the TIMELINE blob): how one question's forecast MOVES
+// between elicitation dates, at the horizon the page's Horizon control selects.
+// One dot per prompt condition since Oct 21, the ensemble forecast as an ink
+// mark. The blob (redlines/views/timeline.py, which reads the run log from
+// redlines.runlog.SERIES_START on: one call per model per run, no re-run
+// bands) carries every bottom-line question; the question list picks the row.
 import { PointTooltip, useContainerWidth } from "@fri/dashboard-ui";
 import type { airo } from "@fri/dashboard-ui/schemas";
+import { ChartCard, changeSince, Figure, formatDate, Note, Segmented, Spark, setParam } from "@fri/dashboard-ui/shell";
 import { type KeyboardEvent, useMemo, useRef, useState } from "react";
-import { type AxisScale, CountingWindow, ForecastUnavailable, LegendDot, Panel, QuestionBox, ScaleToggle, Stat, Toggle } from "./atoms.tsx";
+import { type AxisScale, LegendDot, type OpenQuestion, Waiting } from "./atoms.tsx";
 import { useData } from "./data.ts";
-import { fmtTick, horizonLabel, linearTicks, linearTop } from "./format.ts";
-import { ForecastRationales } from "./Rationales.tsx";
-import {
-  TL_CONDITION_START,
-  TL_CONDITIONS,
-  tlFmt,
-  tlFmtD,
-  tlFmtFor,
-  tlFmtLoss,
-  tlFmtRatio,
-  tlForecastMatrix,
-  tlIsRuleB,
-  tlPublicQuestion,
-  tlRuleBLineDay,
-  tlVariants,
-} from "./timeline.ts";
+import { cFmtRatio, fmtTick, horizonLabel, linearTicks, linearTop } from "./format.ts";
+import { TL_CONDITION_START, TL_CONDITIONS, tlFmtD, tlFmtFor, tlForecastMatrix, tlIsRuleB, tlPublicQuestion, tlReading, tlRuleBLineDay, tlRuleBStart, tlVariants, tlZero } from "./timeline.ts";
 
 type Question = airo.Timeline["questions"][number];
 type Snapshot = airo.Timeline["snapshots"][number];
@@ -37,14 +20,13 @@ type Snapshot = airo.Timeline["snapshots"][number];
 // Before Oct 21 the Baseline median is blue. Since Oct 21 each prompt condition
 // has a colored dot. Both show model answers only in their tooltip, with no
 // extra model marks or connecting lines.
-// The ensemble median remains an ink mark, for the ONE horizon the panel's
-// picker selects (2026-09-09: a horizon picker, Graph 2's, in place of the six
-// shaded lines of the day before). No line joins the medians since 2026-10-21:
-// the series spans a protocol change.
+// The ensemble forecast remains an ink mark, for the ONE horizon the page
+// selects. No line joins the marks since 2026-10-21: the series spans a
+// protocol change. `hidden` names the prompt conditions whose dots are off.
 // Expected-deaths rows plot deaths on the shared severity axis (rung ticks,
 // Extinction marked), log only. No intervals since 2026-10-21: a date's draws
 // are its prompt variants, not re-asks.
-function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshots: Snapshot[]; horizon: string; scale: AxisScale }) {
+export function TimelineChart({ q, snapshots, horizon, scale, hidden = [] }: { q: Question; snapshots: Snapshot[]; horizon: string; scale: AxisScale; hidden?: string[] }) {
   const { TL } = useData();
   const loss = q.value_kind === "loss";
   // Laid out in the width the panel gives it (useContainerWidth); under 620px
@@ -54,7 +36,6 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
   const narrow = cw < 620;
   const W = Math.max(320, cw),
     H = narrow ? 340 : 400;
-  const pad = { l: loss ? 74 : 54, r: narrow ? 16 : 190, t: 18, b: 44 };
   const n = snapshots.length;
   // Runs sit where they fall in calendar time -- a two-day gap is a third of
   // a six-day span -- never one slot per run. Labels that would collide give
@@ -68,9 +49,25 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
   const yearEnd = days.length ? Date.UTC(+snapshots[0]!.date.slice(0, 4), 11, 31) / 864e5 : 0;
   const axisEnd = n > 1 ? Math.max(dayN, yearEnd) : yearEnd;
   const span = axisEnd > day0 ? axisEnd - day0 : 0;
-  const xDay = (day: number) => (span === 0 ? (pad.l + W - pad.r) / 2 : pad.l + ((day - day0) / span) * (W - pad.l - pad.r));
+  const h = horizon;
+  const med = q.median[h] || [];
+  const variants = tlVariants(q, h, snapshots, TL?.variants);
+  // The two methodology lines: the five prompts, and the first of this question's runs under Rule B.
   const changeDay = Date.parse(TL_CONDITION_START + "T00:00:00Z") / 864e5;
   const showChange = n > 0 && changeDay >= day0 && changeDay <= axisEnd;
+  const ruleBDay = tlRuleBLineDay(snapshots.filter((_, i) => med[i] != null || variants.some((v) => v.vals[i] != null)));
+  const ruleBStart = tlRuleBStart(snapshots);
+  const showRuleB = ruleBDay != null && ruleBStart != null && ruleBDay >= day0 && ruleBDay <= axisEnd;
+  // Each line's label has a row of its own above the plot, where no mark can cover it.
+  const pad = { l: loss ? 74 : 54, r: narrow ? 16 : 190, t: showChange && showRuleB ? 34 : 20, b: 44 };
+  const xDay = (day: number) => (span === 0 ? (pad.l + W - pad.r) / 2 : pad.l + ((day - day0) / span) * (W - pad.l - pad.r));
+  // A label sits right of its line. It sits left of it near the right edge, or where the upper label's line (`other`) would cross it.
+  const methodLabel = (day: number, row: number, other?: number) => {
+    const at = xDay(day);
+    const crossed = other != null && xDay(other) > at && xDay(other) < at + 190 && at > 190;
+    const flip = at + 190 > W || crossed;
+    return { x: at + (flip ? -6 : 6), y: 12 + 14 * row, anchor: flip ? "end" : "start" } as const;
+  };
   const isBaseline = (i: number) => snapshots[i]!.date < TL_CONDITION_START;
   const x = (i: number) => xDay(days[i]!);
   const xs = snapshots.map((_, i) => x(i));
@@ -93,8 +90,6 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
     }
   }
 
-  const h = horizon;
-  const med = q.median[h] || [];
   const fmtV = tlFmtFor(q);
   const [active, setActive] = useState<number | null>(null); // one selected elicitation, never a dot
   const [pinned, setPinned] = useState(false);
@@ -124,15 +119,16 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
     }
   };
   const series = q.series.map((s) => ({ ...s, vals: s.ps[h] || [] }));
-  const variants = tlVariants(q, h, snapshots, TL?.variants);
   const matrix = hv != null ? tlForecastMatrix(q, h, hv, snapshots) : null;
 
+  const marks = loss ? TL?.marks || [] : [];
   let y: (v: number) => number, yticks: number[], tickText: (t: number) => string | undefined;
   if (loss) {
     const LO = TL?.severityAxis?.lo || 800,
       HI = TL?.severityAxis?.hi || 1.4e10;
     y = (v) => pad.t + (1 - Math.min(1, Math.max(0, (Math.log10(Math.max(v, LO)) - Math.log10(LO)) / (Math.log10(HI) - Math.log10(LO))))) * (H - pad.t - pad.b);
-    const rungs = (TL?.rungs || []).filter((r) => r.deaths >= LO && r.deaths <= HI);
+    // A rung that a mark names (Extinction) is labelled by the mark alone.
+    const rungs = (TL?.rungs || []).filter((r) => r.deaths >= LO && r.deaths <= HI && !marks.some((m) => m.v === r.deaths));
     yticks = rungs.map((r) => r.deaths);
     tickText = (t) => rungs.find((r) => r.deaths === t)?.short;
   } else if (scale === "linear") {
@@ -151,12 +147,11 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
     yticks = [0.01, 0.1, 1, 10, 100];
     tickText = (t) => fmtTick(t) + "%";
   }
-  const marks = loss ? TL?.marks || [] : [];
 
   // Condition dots always remain on their date's vertical line. Their vertical
   // position alone encodes the forecast, even when nearby readings overlap.
   const variantDots = snapshots.flatMap((_, i) =>
-    variants.flatMap((v) => {
+    variants.filter((v) => !hidden.includes(v.id)).flatMap((v) => {
       const val = v.vals[i];
       return val != null ? [{ v, i, cx: x(i), cy: y(val) }] : [];
     }),
@@ -166,17 +161,7 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
   // Right-margin label: the latest ensemble aggregate, kept above the date labels.
   const endLabel = li >= 0 ? { v: med[li]!, y: Math.min(y(med[li]!), H - pad.b - 2), xi: li } : null;
   const endLabelX = endLabel ? Math.max(x(endLabel.xi), ...variantDots.filter((d) => d.i === endLabel.xi).map((d) => d.cx)) + 10 : 0;
-  const plottedSnapshots = snapshots.filter((_, i) => med[i] != null || variants.some((v) => v.vals[i] != null));
-  const ruleBDay = tlRuleBLineDay(plottedSnapshots);
-  const showRuleB = ruleBDay != null && ruleBDay >= day0 && ruleBDay <= axisEnd;
-  const ruleBX = ruleBDay != null ? xDay(ruleBDay) : 0;
-  const ruleBFlip = ruleBX + 175 > W - 8;
-  const ruleBTextX = ruleBFlip ? ruleBX - 8 : ruleBX + 8;
-  const ruleBAnchor = ruleBFlip ? "end" : "start";
-  const ruleBTopCollides = !narrow && endLabel != null && endLabel.y < pad.t + 64 && Math.abs(endLabelX - ruleBTextX) < 180;
-  const ruleBTextY = ruleBTopCollides ? H - pad.b - 38 : pad.t + 14;
   const hvMed = hv != null ? med[hv] : null;
-  const hvRuleB = hv != null && tlIsRuleB(snapshots[hv]);
 
   return (
     <div
@@ -229,39 +214,34 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
             Dec 31
           </text>
         )}
-        {showChange && (
-          <g data-methodology-change="prompts">
-            <line x1={xDay(changeDay)} x2={xDay(changeDay)} y1={pad.t} y2={H - pad.b} stroke="#cf222e" strokeWidth="1.5" strokeDasharray="1 4" strokeLinecap="round" />
-            <text x={xDay(changeDay) + 8} y={H - pad.b - 38} fill="#cf222e" fontSize="11" pointerEvents="none">
-              <tspan x={xDay(changeDay) + 8}>Oct 21, 2026</tspan>
-              <tspan x={xDay(changeDay) + 8} dy="14">
-                Methodology change to add
-              </tspan>
-              <tspan x={xDay(changeDay) + 8} dy="14">
-                more prompting strategies
-              </tspan>
-            </text>
-          </g>
-        )}
-        {showRuleB && (
-          <g data-methodology-change="rule-b">
-            <title>
-              From Dec 11, 2026: Switched ensemble to Rule B — top 4 models by Epoch ECI (at most 1 per lab), weighted by ECI gap (half-life 5 points). Runs through Dec 8, 2026 use the prior unweighted median.
-            </title>
-            <line x1={ruleBX} x2={ruleBX} y1={pad.t} y2={H - pad.b} stroke="#cf222e" strokeWidth="1.75" strokeDasharray="4 3" strokeLinecap="round" />
-            <text x={ruleBTextX} y={ruleBTextY} textAnchor={ruleBAnchor} fill="#cf222e" fontSize="11" pointerEvents="none">
-              <tspan x={ruleBTextX} fontWeight="600">
-                From Dec 11, 2026
-              </tspan>
-              <tspan x={ruleBTextX} dy="14">
-                Methodology change:
-              </tspan>
-              <tspan x={ruleBTextX} dy="14">
-                Rule B (1/lab, ECI-weighted)
-              </tspan>
-            </text>
-          </g>
-        )}
+        {showChange &&
+          (() => {
+            const label = showRuleB ? methodLabel(changeDay, 1, ruleBDay) : methodLabel(changeDay, 0);
+            return (
+              <g data-methodology-change="prompts">
+                <title>{`Methodology update, ${formatDate(TL_CONDITION_START)}: more prompting strategies added.`}</title>
+                <line x1={xDay(changeDay)} x2={xDay(changeDay)} y1={label.y - 9} y2={H - pad.b} stroke="#cf222e" strokeWidth="1.5" strokeDasharray="1 4" strokeLinecap="round" />
+                <text x={label.x} y={label.y} textAnchor={label.anchor} fill="#cf222e" fontSize="11" pointerEvents="none">
+                  Methodology update: {formatDate(TL_CONDITION_START)}
+                </text>
+              </g>
+            );
+          })()}
+        {showRuleB &&
+          (() => {
+            const label = methodLabel(ruleBDay, 0);
+            return (
+              <g data-methodology-change="rule-b">
+                <title>
+                  {`Methodology update, ${formatDate(ruleBStart)}: the ensemble switched to Rule B. It takes the top 4 models by Epoch ECI (at most 1 per lab), weighted by ECI gap (half-life 5 points). Earlier runs use the unweighted median.`}
+                </title>
+                <line x1={xDay(ruleBDay)} x2={xDay(ruleBDay)} y1={label.y - 9} y2={H - pad.b} stroke="#cf222e" strokeWidth="1.75" strokeDasharray="4 3" strokeLinecap="round" />
+                <text x={label.x} y={label.y} textAnchor={label.anchor} fill="#cf222e" fontSize="11" pointerEvents="none">
+                  Methodology update: {formatDate(ruleBStart)}
+                </text>
+              </g>
+            );
+          })()}
         {!narrow && endLabel && (
           <text x={endLabelX} y={endLabel.y + 4} fontSize="11.5" fill="var(--ink)" className="mono" fontWeight="700">
             {horizonLabel(h)} {fmtV(endLabel.v)}
@@ -306,7 +286,7 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
               role="button"
               tabIndex={0}
               style={{ cursor: "pointer" }}
-              aria-label={`${s.date}; show condition and model forecasts`}
+              aria-label={`${formatDate(s.date)}; show condition and model forecasts`}
               aria-pressed={pinned && hv === i}
               onMouseEnter={() => hover(i)}
               onFocus={() => hover(i)}
@@ -320,16 +300,17 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
 
       {hv != null && matrix && (
         <PointTooltip box={box} x={x(hv)} y={hvMed != null ? y(hvMed) : H / 2} maxWidth={760} interactive={pinned} motion>
-          <div style={{ fontSize: 11, color: "var(--ink-faint)", marginBottom: 8 }}>{snapshots[hv]!.date}</div>
+          <div style={{ fontSize: 11, color: "var(--ink-faint)", marginBottom: 8 }}>{formatDate(snapshots[hv]!.date)}</div>
           <div style={{ maxWidth: "calc(100vw - 48px)", overflowX: "auto" }}>
             <table className="forecast-matrix" style={{ borderCollapse: "collapse", fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
               <thead>
                 <tr>
                   <th scope="col">Condition</th>
                   <th scope="col">
-                    Condition
+                    Ensemble
                     <br />
-                    {hvRuleB ? "weighted" : "median"}
+                    {/* A Rule B run's ensemble is a weighted mean. */}
+                    {tlIsRuleB(snapshots[hv]) ? "forecast, weighted" : "forecast"}
                   </th>
                   {matrix.models.map((m) => (
                     <th scope="col" key={m.label}>
@@ -358,7 +339,7 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
               <tfoot>
                 <tr>
                   <th scope="row" colSpan={2} style={{ textAlign: "left", whiteSpace: "nowrap" }}>
-                    Model median
+                    Median across prompts
                   </th>
                   {matrix.models.map((m) => (
                     <td className="mono" key={m.label}>
@@ -377,225 +358,166 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
 
 /* ---------------- table view ---------------- */
 function TimelineTable({ q, horizon, snapshots }: { q: Question; horizon: string; snapshots: Snapshot[] }) {
-  const loss = q.value_kind === "loss";
   const fmtV = tlFmtFor(q);
-  const hasRuleB = snapshots.some(tlIsRuleB);
-  const rows = [
-    { label: hasRuleB ? "Ensemble" : "Ensemble median", color: "var(--ink)", vals: q.median[horizon] || [], bold: true },
-    ...q.series.map((s) => ({ label: s.label, color: "var(--ink-soft)", vals: s.ps[horizon] || [], bold: false })),
-  ];
-  // Change first -> last: percentage points for a probability, a ratio for a loss.
-  const change = (v: (number | null)[]) => {
-    const a = v[0],
-      b = v[v.length - 1];
-    if (a == null || b == null || v.length < 2) return "—";
-    return loss ? tlFmtRatio(b / a) : tlFmtD(b - a);
-  };
+  const med = q.median[horizon] || [];
   return (
-    <div style={{ overflowX: "auto" }}>
-      <table className="tv">
-        <thead>
-          <tr>
-            <th>Forecaster</th>
-            {snapshots.map((s) => (
-              <th key={s.date}>{s.label}</th>
-            ))}
-            <th>Change</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={r.label}>
-              <td style={{ fontWeight: r.bold ? 600 : 400 }}>
-                <span style={{ display: "inline-block", width: 9, height: 9, borderRadius: "50%", background: r.color, marginRight: 7 }}></span>
-                {r.label}
-              </td>
-              {r.vals.map((v, i) => (
-                <td key={i} className="mono">
-                  {fmtV(v)}
-                </td>
-              ))}
-              <td className="mono" style={{ color: "var(--ink-soft)" }}>
-                {change(r.vals)}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <table className="table">
+      <thead>
+        <tr>
+          <th>Run</th>
+          <th className="n">Ensemble forecast{q.value_kind === "loss" ? ", expected deaths" : ""}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {snapshots.map(
+          (s, i) =>
+            med[i] != null && (
+              <tr key={s.date}>
+                <td>{formatDate(s.date)}</td>
+                <td className="n">{fmtV(med[i])}</td>
+              </tr>
+            ),
+        )}
+      </tbody>
+    </table>
   );
 }
 
-/* ---------------- the panel ---------------- */
-// The AI-catastrophe row alone (2026-09-09): the headline is one number
-// moving, not a rail of seven. The other bottom-line questions stay in the
-// blob and in the data bank.
-const TL_HEADLINE = "catastrophe:ai";
-
-export interface TimelinePanelProps {
-  qid?: string;
-  title?: string;
-  sub?: string;
+/* ---------------- the last six runs ---------------- */
+// A round top above `max` whose half is as round: 2, 4, 6, 8 or 10 times a power of ten.
+function roundTop(max: number): number {
+  if (!(max > 0)) return 0.002;
+  const unit = 10 ** Math.floor(Math.log10(max));
+  return Number((([2, 4, 6, 8].find((step) => step * unit > max) ?? 10) * unit).toPrecision(1));
 }
 
-// The same panel, one row each: the headline (catastrophe:ai) and, since
-// 2026-09-10, the expected-deaths row loss:ai as "Statistical lives lost" --
-// the deaths ladder's eight rungs folded to a floor on E[deaths], on the
-// shared severity axis (see the LossPanel below and
-// redlines/views/timeline.py::_loss_row).
-export function TimelinePanel(props: TimelinePanelProps) {
-  const { TL } = useData();
-  const q = TL && TL.questions.find((q) => q.id === (props.qid || TL_HEADLINE));
-  if (!TL || !q || !q.horizons.length || !TL.snapshots.length) return <ForecastUnavailable title={props.title || "Probability of an AI catastrophe"} />;
-  return <TimelinePanelCurrent {...props} TL={TL} />;
-}
-
-function TimelinePanelCurrent({
-  TL,
-  qid = TL_HEADLINE,
-  title = "Probability of an AI catastrophe",
-  sub = "Forecasts over time",
-}: TimelinePanelProps & { TL: airo.Timeline }) {
-  const snapshots = TL.snapshots;
-  const q = useMemo(() => tlPublicQuestion(TL.questions.find((x) => x.id === qid) || TL.questions[0]!), [TL, qid]);
-  // The horizon picker, Graph 2's toggle: opens on 2030 like every other
-  // horizon toggle (2026-08-27), and is what the line, the dots, the numbers
-  // below and the table all read.
-  const [hz, setHz] = useState(q.horizons.includes("2030") ? "2030" : q.horizons[q.horizons.length - 1]!);
-  const [showTable, setShowTable] = useState(false);
-  const [scale, setScale] = useState<AxisScale>("linear"); // Graph 1's switch, the same default
-
-  const med = q.median[hz] || [];
-  const first = med.find((v) => v != null);
-  // Series can be ragged (a question not re-asked in the newest run), so
-  // every "latest" statistic keys off the most recent snapshot in which THIS
-  // question has data, not the most recent snapshot -- otherwise a stale
-  // question reads "0 of 4 reporting" next to a live median.
-  const li = med.map((v, i) => (v != null ? i : -1)).reduce((a, b) => Math.max(a, b), -1);
-  const latest = li >= 0 ? med[li]! : null;
+/** The question's last six runs at one horizon, each with its value and date: the featured card's chart and the dialog's. */
+export function TimelineSpark({ q, title, horizon, snapshots, width, height }: { q: Question; title: string; horizon: string; snapshots: Snapshot[]; width?: number; height?: number }) {
+  const reading = tlReading(q, horizon, snapshots);
+  if (!reading) return null;
+  const shown = reading.runs.slice(-6);
   const loss = q.value_kind === "loss";
-  const fmtV = loss ? tlFmtLoss : tlFmt;
-  // Change since the first snapshot: pp for a probability, a ratio for a loss.
-  const delta = first != null && latest != null && med.length > 1 ? (loss ? latest / first : latest - first) : null;
-  const up = delta != null && (loss ? delta > 1 : delta > 0),
-    flat = delta == null || (loss ? delta === 1 : delta === 0);
-  // Flagged when this question was not re-asked in the newest run.
-  const staleAt = li >= 0 && li < snapshots.length - 1 ? snapshots[li]!.label : null;
+  const fmtV = tlFmtFor(q);
+  const top = roundTop(Math.max(...shown.map((run) => run.value)));
+  // The latest methodology update between the runs shown. Its date is the first run after it.
+  const change = reading.changes.filter((date) => shown[0]!.date < date && date <= shown.at(-1)!.date).at(-1);
+  return (
+    <Spark
+      points={shown.map((run) => ({ t: Date.parse(run.date), v: run.value, date: run.date }))}
+      domain={[0, top]}
+      // A forecast of zero reads as the axis's zero does.
+      format={(v) => (v === 0 && !loss ? tlZero(top) : fmtV(v))}
+      label={`${title}, ${horizonLabel(horizon)}: ${loss ? "expected deaths" : "ensemble forecast"}, last ${shown.length === 1 ? "run" : shown.length + " runs"}`}
+      change={change ? { t: Date.parse(change) - 1, label: "Methodology update" } : undefined}
+      width={width}
+      height={height}
+    />
+  );
+}
 
-  const variants = tlVariants(q, hz, snapshots, TL.variants);
-  const hasRuleB = snapshots.some(tlIsRuleB);
-  const latestIsRuleB = li >= 0 && tlIsRuleB(snapshots[li]);
+/* ---------------- the card ---------------- */
+/** A question's name in the question list: its category's label. */
+export function tlTitle(TL: airo.Timeline, q: Question): string {
+  return TL.categories.find((c) => c.key === q.category)?.label ?? q.short;
+}
 
-  // Who declined, per date, for the chip under the question -- Graph 1's
-  // chip is per model; here a model can decline on one date and not another.
-  const declined = Object.entries(q.declined).filter(([, ls]) => ls.length);
+// One question at one horizon: the figure of its latest run, the change since
+// its first, the chart and the same series as a table. An expected-deaths row
+// (loss:*) plots deaths on the severity axis and has no scale switch.
+export function TimelineCard({ qid, horizon, scale, open }: { qid: string; horizon: string; scale: AxisScale; open: OpenQuestion }) {
+  const { TL } = useData();
+  const stored = TL?.questions.find((x) => x.id === qid);
+  const q = useMemo(() => stored && tlPublicQuestion(stored), [stored]);
+  // The prompt conditions switched off in the legend.
+  const [hidden, setHidden] = useState<string[]>([]);
+  if (!TL || !q || !q.horizons.includes(horizon) || !TL.snapshots.length) {
+    return (
+      <ChartCard id="timeline" title={TL && q ? tlTitle(TL, q) : "Forecast"} when={horizonLabel(horizon)} empty={<Waiting />}>
+        {null}
+      </ChartCard>
+    );
+  }
+  const snapshots = TL.snapshots;
+  const loss = q.value_kind === "loss";
+  const fmtV = tlFmtFor(q);
+  const med = q.median[horizon] || [];
+  const reading = tlReading(q, horizon, snapshots);
+  const variants = tlVariants(q, horizon, snapshots, TL.variants);
+  const ruleBStart = tlRuleBStart(snapshots);
+  const declined = Object.entries(q.declined).filter(([, labels]) => labels.length);
 
   return (
-    <Panel style={{ padding: 24, marginBottom: 24 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", flexWrap: "wrap", gap: 12 }}>
-        <div>
-          {/* Headline and subhead (2026-09-09), no eyebrow: the number first,
-              the series second. */}
-          <h2 style={{ fontSize: 22, marginTop: 0, marginBottom: 4 }}>{title}</h2>
-          <p style={{ color: "var(--ink-soft)", fontSize: 13.5, margin: 0 }}>{sub}</p>
-        </div>
-        <Toggle options={q.horizons.map((h) => ({ key: h, label: horizonLabel(h) }))} value={hz} onChange={setHz} />
-      </div>
-
-      {/* No rail: the chart takes the panel's full width, as Graph 2's does. */}
-      <div style={{ marginTop: 16, minWidth: 0 }}>
-        <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 6, alignItems: "center" }}>
+    <ChartCard
+      id="timeline"
+      title={tlTitle(TL, q)}
+      when={horizonLabel(horizon)}
+      // The data's short definition, where it has one. The question as the models read it is in the dialog.
+      definition={q.severity ? q.severity[0]!.toUpperCase() + q.severity.slice(1) : undefined}
+      figures={
+        reading && (
+          <div className="figures">
+            <Figure
+              value={fmtV(reading.latest.value)}
+              label={`Ensemble forecast · ${loss ? "expected deaths, a lower bound · " : ""}last updated ${formatDate(reading.latest.date)}`}
+            />
+            {reading.runs.length > 1 && (
+              <Figure
+                small
+                // Points for a probability, a multiple for expected deaths.
+                value={loss ? cFmtRatio(reading.latest.value / reading.first.value) : tlFmtD(reading.latest.value - reading.first.value)}
+                label={changeSince(reading.first.date, reading.latest.date, reading.changes)}
+              />
+            )}
+          </div>
+        )
+      }
+      legend={
+        <div className="chart-legend">
           <LegendDot
             color="var(--ink)"
-            label={hasRuleB ? "Ensemble" : "Ensemble median"}
-            title={hasRuleB ? "ECI-weighted mean (Rule B) from Dec 11, 2026; unweighted median through Dec 8, 2026." : undefined}
+            label="Ensemble forecast"
+            title={ruleBStart ? `A mean weighted by ECI (Rule B) from ${formatDate(ruleBStart)}; the unweighted median before.` : undefined}
             hollow
           />
           {!variants.some((v) => v.id === "none") && snapshots.some((s, i) => s.date < TL_CONDITION_START && med[i] != null) && (
             <LegendDot color={TL_CONDITIONS.none!.color} label="Baseline" />
           )}
+          {/* A prompt's chip switches its dots off and on. */}
           {variants.map((v) => (
-            <LegendDot key={v.id} color={v.color} label={v.label} title={v.text || "No added instruction."} />
+            <LegendDot
+              key={v.id}
+              color={v.color}
+              label={v.label}
+              title={v.text || "No added instruction."}
+              dim={hidden.includes(v.id)}
+              onClick={() => setHidden((ids) => (ids.includes(v.id) ? ids.filter((id) => id !== v.id) : [...ids, v.id]))}
+            />
           ))}
-          {/* The scale switch at the legend row's right end, where Graph 2 keeps its own. */}
-          {!loss && <ScaleToggle value={scale} onChange={setScale} style={{ marginLeft: "auto" }} />}
         </div>
-
-        <TimelineChart key={hz} q={q} snapshots={snapshots} horizon={hz} scale={scale} />
-        {loss && (
-          <>
-            <CountingWindow info={TL.instrumentInfo} horizon={hz} />
-            <p style={{ fontSize: 12, color: "var(--ink-soft)" }}>
-              Each run starts its incident window on its own elicitation date. A fixed-year forecast therefore covers a changing interval; movement is not solely a change of
-              belief about the same event.
-            </p>
-          </>
-        )}
-
-        {/* The question, in full, below the chart -- Graph 1's block, shared. */}
-        <QuestionBox q={q} />
-        {declined.length > 0 && (
-          <div
-            style={{
-              marginTop: 10,
-              fontSize: 12.5,
-              color: "var(--warn-ink)",
-              background: "var(--warn-bg)",
-              border: "1px solid var(--warn-line)",
-              borderRadius: 8,
-              padding: "7px 11px",
-              display: "inline-block",
-            }}
-          >
-            ⚠ Declined this question (returned no forecast), excluded from that date's median: {declined.map(([d, ls]) => `${d} — ${ls.join(", ")}`).join(" · ")}
-          </div>
-        )}
-
-        <div style={{ display: "flex", gap: 22, marginTop: 12, paddingTop: 14, borderTop: "1px solid var(--line-soft)", flexWrap: "wrap", alignItems: "flex-start" }}>
-          <Stat
-            label={(staleAt ? "As of " + staleAt : "Latest") + (latestIsRuleB ? " — ensemble (Rule B), " : " — ensemble median, ") + horizonLabel(hz)}
-            value={fmtV(latest)}
-            color="var(--ink)"
+      }
+      controls={
+        !loss && (
+          <Segmented
+            label="Scale"
+            small
+            options={[
+              { id: "linear", label: "Linear" },
+              { id: "log", label: "Log" },
+            ]}
+            value={scale}
+            onChange={(id) => setParam("scale", id === "log" ? id : null)}
           />
-          <Stat
-            label={"Change since " + snapshots[0]!.label}
-            value={loss ? tlFmtRatio(delta) : tlFmtD(delta)}
-            color={flat ? "var(--ink-soft)" : up ? "var(--model)" : "var(--super)"}
-          />
-          <div style={{ marginLeft: "auto" }}>
-            <button className="linkbtn" onClick={() => setShowTable((v) => !v)}>
-              {showTable ? "Hide table" : "Show as table"}
-            </button>
-          </div>
-        </div>
-
-        {!loss && (
-          <ForecastRationales
-            qid={q.id}
-            context={q.short || title}
-            date={li >= 0 ? snapshots[li]!.date : null}
-            forecasts={q.horizons.map((h) => ({ key: h, values: Object.fromEntries(q.series.map((s) => [s.label, (s.ps[h] || [])[li]])) }))}
-          />
-        )}
-        {showTable && (
-          <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--line-soft)" }}>
-            <TimelineTable q={q} horizon={hz} snapshots={snapshots} />
-          </div>
-        )}
-      </div>
-    </Panel>
+        )
+      }
+      table={<TimelineTable q={q} horizon={horizon} snapshots={snapshots} />}
+      onDetails={(opener) => open(q.id, opener)}
+      after={
+        declined.length > 0 && (
+          <Note>Declined, excluded from the ensemble forecast: {declined.map(([date, labels]) => `${labels.join(", ")} on ${formatDate(date)}`).join("; ")}</Note>
+        )
+      }
+    >
+      <TimelineChart key={q.id + horizon} q={q} snapshots={snapshots} horizon={horizon} scale={scale} hidden={hidden} />
+    </ChartCard>
   );
-}
-
-// "Statistical lives lost": the loss:ai row, between the headline and the
-// severity ladders (2026-09-10; the shared "AI risk dashboard" mockup's panel
-// 2, which was computed from this row). Nothing new is elicited: the deaths
-// ladder's eight rungs are P(cumulative deaths >= x) at eight points, and the
-// row is that survival function integrated with every band valued at its
-// lower rung -- a floor on expected deaths.
-export function LossPanel() {
-  // No explainer box under the chart (2026-09-10): the question text the blob
-  // carries already says what the fold is, and ExpectedLossNote rides the
-  // Definitions modal and Graph 1's loss rows.
-  return <TimelinePanel qid="loss:ai" title="Statistical lives lost" sub="Expected deaths from AI-related incidents · a lower bound" />;
 }

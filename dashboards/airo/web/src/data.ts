@@ -52,9 +52,8 @@ export interface AiroData {
   HIST: NonNullable<airo.Graph2["historical"]> | null;
   /** The deaths axis shared by the severity charts and the expected-deaths rows. */
   SEVERITY_AXIS: { lo: number; hi: number };
-  /** DATABANK as published, and null unless it carries rows. */
+  /** DATABANK as published. */
   DB_RAW: airo.Databank | null;
-  DB: airo.Databank | null;
   /** GRAPH3: null unless every drawn series has its decile points. */
   G3: airo.Graph3 | null;
   G4: airo.Graph4 | null;
@@ -75,7 +74,6 @@ export function airoData(blobs: Blobs): AiroData {
     !!g2 && Array.isArray(g2.legs) && !!g2.byHorizon && Object.values(g2.byHorizon).every((h) => h.legs && Object.values(h.legs).every((side) => Array.isArray(side.causes)));
   const g3 = blobs.GRAPH3;
   const g3Complete = !!g3 && (["panel", "tools", "sup"] as const).every((key) => g3[key] && Array.isArray(g3[key].pts) && g3[key].pts.length > 0 && g3[key].split);
-  const db = blobs.DATABANK;
   return {
     TL: blobs.TIMELINE,
     G1: blobs.GRAPH1,
@@ -83,8 +81,7 @@ export function airoData(blobs: Blobs): AiroData {
     G2: g2Complete ? g2 : null,
     HIST: g2Complete && g2.historical && Array.isArray(g2.historical.events) && g2.historical.events.length ? g2.historical : null,
     SEVERITY_AXIS: g2?.severityAxis ?? { lo: 800, hi: 1.4e10 },
-    DB_RAW: db,
-    DB: db && Array.isArray(db.rows) ? db : null,
+    DB_RAW: blobs.DATABANK,
     G3: g3Complete ? g3 : null,
     G4: blobs.GRAPH4,
     COND: blobs.CONDITIONAL,

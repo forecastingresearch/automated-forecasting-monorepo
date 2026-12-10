@@ -294,7 +294,7 @@ function BenchScatter<T extends BenchPoint>({
           {tip(shown.p)}
         </PointTooltip>
       )}
-      <div style={{ display: "flex", gap: 14, marginTop: 6, flexWrap: "wrap" }}>
+      <div className="chart-legend" style={{ marginTop: 6 }}>
         {legend !== undefined ? (
           legend
         ) : (
@@ -302,7 +302,7 @@ function BenchScatter<T extends BenchPoint>({
             {drawn
               .filter((d) => d.p.inPanel)
               .map(({ p }) => (
-                <LegendDot key={p.id || p.label} color={p.color} label={p.label + " (panel)"} />
+                <LegendDot key={p.id || p.label} color={p.color} label={p.label} />
               ))}
             <LegendDot color={drawn.find((d) => !d.p.inPanel)?.p.color || "var(--ink-faint)"} label="Other models on the ECI roster (hover for names)" />
           </>
@@ -312,7 +312,7 @@ function BenchScatter<T extends BenchPoint>({
   );
 }
 
-const TIP: CSSProperties = { fontFamily: "'Season Sans',sans-serif", fontSize: 12, lineHeight: 1.5 };
+const TIP: CSSProperties = { fontFamily: "var(--font-body)", fontSize: 12, lineHeight: 1.5 };
 const GREY: CSSProperties = { color: "#888" };
 const STATS: CSSProperties = { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--line-soft)" };
 

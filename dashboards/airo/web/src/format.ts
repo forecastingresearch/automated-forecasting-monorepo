@@ -22,9 +22,11 @@ export function linearTicks(top: number): number[] {
 }
 export const fmtTick = (t: number): string => String(Number(t.toPrecision(3)));
 
-// Calendar-year labels share the backend formatter's end-of-year meaning.
-// Key-only callers keep relative horizons as "by 6mo" / "by 12mo".
+// The labels the data gives its horizons (DATABANK.horizons): "by end of 2030"
+// for a year, "within 6 months" for a rolling horizon.
 export function horizonLabel(h: string | number): string {
+  const months = /^(\d+)mo$/.exec(String(h));
+  if (months) return `within ${months[1]} months`;
   return /^\d{4}$/.test(String(h)) ? "by end of " + h : "by " + h;
 }
 

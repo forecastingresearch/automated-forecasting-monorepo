@@ -52,7 +52,7 @@ def test_the_page_is_self_contained():
     assert html.lower().startswith("<!doctype html>") and '<div id="root"></div>' in html
     assert re.findall(r"<script[^>]*\ssrc=[^>]*>\s*</script>", html) == [ANALYTICS]
     assert not re.search(r"<link[^>]*rel=[\"']?(stylesheet|modulepreload|preconnect)", html)
-    for gone in ("unpkg.com", "babel", "tippy", "fonts.googleapis.com", "fonts.gstatic.com", "react.development", "text/babel"):
+    for gone in ("unpkg.com", "babel", "tippy", "react.development", "text/babel"):
         assert gone not in html.lower(), gone
     # The analytics pair, then the one inline module; nothing in the module
     # could end its element early or open an HTML comment.
@@ -60,11 +60,14 @@ def test_the_page_is_self_contained():
     module = html[html.index('<script type="module"'):]
     script = module[:module.index("</script>")]
     assert "<!--" not in script and "</script" not in script
-    # Season Sans is licensed and served beside the page; DM Mono is packed in,
-    # and its license notice travels with it.
-    assert set(re.findall(r"url\(\"?(web/fonts/[^\")]+)", html)) == {
-        "web/fonts/SeasonSans-Regular.woff2", "web/fonts/SeasonSans-Medium.woff2", "web/fonts/SeasonSans-SemiBold.woff2"}
-    assert "SIL OPEN FONT LICENSE" in html and "DM Mono Project Authors" in html
+    # The fonts (DM Sans, Lora, DM Mono) are packed into the page: it fetches
+    # no font file, and each family's license notice travels with it. The
+    # notice names the host the files came from; nothing loads from it.
+    assert "web/fonts" not in html and not re.search(r"url\([^)]*\.(woff2?|ttf|otf)", html)
+    assert not re.search(r"(url\(|src=|href=)[\"']?(https?:)?//fonts\.(googleapis|gstatic)\.com", html)
+    assert "SIL OPEN FONT LICENSE" in html
+    for family in ("DM Mono", "DM Sans", "Lora"):
+        assert f"The {family} Project Authors" in html
 
 
 def test_the_page_source_has_no_markup_or_code_sinks():

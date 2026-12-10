@@ -5,7 +5,7 @@ catastrophic-risk questions, re-elicited on a twice-weekly schedule so the forec
 form a time series rather than a snapshot. It is a project of the
 [Forecasting Research Institute](https://forecastingresearch.org) (FRI). The
 live dashboard is at **https://airo.forecastingresearch.org**, and an accompanying white paper
-(linked from the dashboard's FAQ) describes the method and results. The
+(linked from the dashboard) describes the method and results. The
 questions are FRI's Auto-ARC set; the models answer them under grounded,
 agentic web search, and the same models are benchmarked for calibration and
 skill on ForecastBench and on two simulators, and asked for forecasts
@@ -17,15 +17,26 @@ still named `redlines` and some file and blob names carry the old names.
 
 One page, `index.html`: the built frontend (`web/demo/index.html`, compiled
 from the React + TypeScript source under `web/`; see
-[The page's frontend](#the-pages-frontend)) with the data spliced in. Its panels:
+[The page's frontend](#the-pages-frontend)) with the data spliced in. It reads
+its address: `/forecasts` (the Overview view), `/forecasts/capability`,
+`/forecasts/policy`, `/data` and `/about`; `?question=<id>` opens the question
+dialog. A link from before these addresses (`?tab=…`) goes to its page. Its
+panels:
 
-- **Timeline** — the lead panel of the Forecasts tab: how the bottom-line
+- **Featured forecast** — one question above the rest on Overview, at the
+  horizon the page selects: its latest run and its last six runs, with the
+  change across them. `FEATURED` in `web/src/site.ts` names it (the AI
+  extinction question).
+- **Timeline** — the first chart of the Overview view, for the question the
+  list beside it selects: how the bottom-line
   forecasts move between elicitation dates. Before 2026-10-21 only the ensemble
-  median is shown; hovering or selecting it reveals the models as ink-gray dots.
+  forecast is shown; hovering or selecting it reveals the models as ink-gray dots.
   From 2026-10-21 each pooled prompt condition has a consistently colored dot
-  for its panel median, with the prompt and model answers available on hover,
-  click, tap, or keyboard selection. The legend identifies conditions rather
-  than models. The series starts at the agentic-harness cutover on
+  for the models' median under it, with the prompt and model answers available
+  on hover, click, tap, or keyboard selection. The legend identifies conditions
+  rather than models. A red line labelled "Methodology update: <date>" marks the
+  five prompts and, once the data holds a run under it, the second ensemble
+  rule (`web/src/timeline.ts`). The series starts at the agentic-harness cutover on
   2026-09-02 (`redlines/runlog.py::SERIES_START`); earlier elicitations stay in
   the run log and the download but are not drawn on the same axis. A model that
   leaves the panel keeps its historical answers in the details. The five pooled
@@ -42,15 +53,15 @@ from the React + TypeScript source under `web/`; see
   2026-10-21 damages exclude monetized mortality,
   `docs/damages-without-mortality-2026-10-21.md`) — plus a
   resolution-free coherence check (P of a stronger event must never exceed P of
-  a weaker event it implies).
-- **Data bank** — the bottom-line forecasts collated with their resolution
-  criteria; the download bundle (every forecast and rationale) is linked here
-  and from the page header.
+  a weaker event it implies), on the About page.
+- **All forecasts** — the probability questions at their longest horizon, each
+  with the date of its run; the download bundle (every forecast and rationale)
+  is linked from the top bar and the Data page.
 - **Capability** — the same questions conditional on the level of the frontier
   Epoch Capabilities Index (ECI): the model first forecasts its own p25/p50/p75
   for the frontier ECI at a target date, then conditions on each.
 - **Policy levers** — the same questions conditional on each LEAP Wave 12
-  policy scenario (built and elicited every run; hidden from the launch page).
+  policy scenario, from the last run that asked the whole survey.
 - **Graph 3** — calibration and resolution against ForecastBench, one round
   with a human superforecaster arm (`docs/methodology.md` explains why one).
 - **Graph 4** — calibration and skill on rare (1–9%) events, a two-simulator
@@ -61,8 +72,12 @@ from the React + TypeScript source under `web/`; see
 - **Graph 6** — causal conditionals: given a vaccination campaign in a simulated
   epidemic, does the forecast move the way the simulator does? CRPS skill vs
   ECI, from the locked Starsim causal dataset.
-- **FAQ** — the questions readers ask, with the elicitation prompt as it was
-  actually sent, and Graphs 4, 5 and 6 inside the relevant answers.
+- **Data** — the download, a prompt for an AI assistant, the files and how
+  they join, and the page's summary for language models (llms.txt).
+- **About** — what AIRO is, the latest run's models and the method
+  (`web/src/site.ts`), then the questions readers ask with Graphs 4, 5 and 6
+  inside the relevant answers, the coherence check, and the elicitation prompt
+  as it was actually sent.
 
 ## Reproduce
 
@@ -240,14 +255,14 @@ sets it, and `python3 -m redlines.experiments schedule` prints the days ahead:
 
 | Run | Baseline prompt | The other four prompts |
 | --- | --- | --- |
-| Every Tuesday and Friday | the headline question ("Probability of an AI catastrophe") and the severity ladders ("How risk scales with severity"), unconditionally | the headline question |
+| Every Tuesday and Friday | the headline question ("AI catastrophe") and the severity ladders ("Risk by severity: deaths" and "Risk by severity: economic damages"), unconditionally | the headline question |
 | Every fourth week (28 days from `anchor`, first on Tuesday 2026-12-29) | the whole survey: every question, the policy and capability scenarios, the ECI forecast | the headline question |
 
 So the front page's two graphs always share a date, and the headline number is
 still the mean of five prompts. The severity ladders, the other questions and
 the conditional panels are the baseline prompt's alone from the first
 split-schedule run (before it, the mean of five). Between full-survey dates
-the Capability and Policy-levers tabs, Graph 1's blob and the FAQ's prompt
+the Capability and Policy-levers views, Graph 1's blob and the About page's prompt
 stay on the last full-survey date and say so; the data bank and the
 rationales keep every question, each at the date of its latest run. A row
 written by a call that asked part of the survey carries `scope`
@@ -315,7 +330,8 @@ web/src/  ──  npm run build  ──▶  web/demo/index.html  ──  redline
 ```
 
 - `npm run build` (from the repository root) writes `web/demo/index.html`: one
-  self-contained file with the script, styles and DM Mono inlined. Nothing is
+  self-contained file with the script, the styles and the fonts (DM Sans, Lora
+  and DM Mono) inlined. Nothing is
   fetched from a CDN and nothing is compiled in the browser. The only request
   to another host is the visitor analytics script.
 - `python3 -m redlines assemble` (from this directory) splices the thirteen
@@ -328,15 +344,18 @@ web/src/  ──  npm run build  ──▶  web/demo/index.html  ──  redline
 - `npm run dev:airo` (repository root) serves the page with live reload and
   fixture data; see the guide for the data states and deep links.
 
-Each panel is one file under `web/src/`: `Timeline.tsx`, `Graph2.tsx` (the
-severity ladders), `DataBank.tsx`, `Capability.tsx`, `Conditional.tsx` (the
-Policy levers tab), `Faq.tsx` with `Graph4.tsx` and `Benches.tsx` (Graphs 4, 5
-and 6 inside its answers), `Definitions.tsx` (the dialog). `data.ts` is the one
+`App.tsx` puts the page on the shared shell (`@fri/dashboard-ui/shell`: the
+top bar, the title band, the pages and their addresses, the cards, the Data and
+About pages, the question dialog); `site.ts` holds the page's text and links.
+Each view or panel is one file under `web/src/`: `Overview.tsx` (the featured
+forecast, the question list and the table of all forecasts), `Timeline.tsx`,
+`Graph2.tsx` (the severity ladders and the coherence check), `Capability.tsx`,
+`Conditional.tsx` (the Policy levers view), `Faq.tsx` with `Graph4.tsx` and
+`Benches.tsx` (Graphs 4, 5 and 6 inside its answers), `questionDialog.tsx`
+(what the dialog shows for a question). `data.ts` is the one
 place the blobs are read; a panel gets them from `useData()` and never touches
-`window.__NAME__`. Three panels are built and tested but mounted nowhere, as
-before the port: `Graph1.tsx`, `Axes.tsx` and the expected-deaths row
-(`LossPanel` in `Timeline.tsx`); `App.tsx` carries the one line that restores
-each. The grayscale mock panels of the original prototype, which only ever
+`window.__NAME__`. Two panels are built and tested but mounted nowhere, as
+before the port: `Graph1.tsx` and `Axes.tsx`. The grayscale mock panels of the original prototype, which only ever
 drew when a blob was missing from the page, were not ported: a panel without
 its blob now says it is waiting, or stays away.
 
@@ -352,11 +371,10 @@ field.
 index.html                  BUILD ARTIFACT: the one page; `redlines build`/`assemble` write it
 web/                        the page's frontend, an npm workspace member (@fri/airo-web)
   src/                      the source: React + TypeScript on packages/dashboard-ui (Timeline is Timeline.tsx)
-  tests/                    vitest: the verified markup per tab and data state, interactions, the pure helpers
+  tests/                    vitest: the verified markup per page and data state, interactions, the pure helpers
   index.html                the source shell: head, analytics, the thirteen marker pairs
   demo/                     BUILD ARTIFACT: index.html, the built page (`npm run build`), + manifest.json
-  img/                      the FRI logo and the ForecastBench parity figure (web/fonts/ is ignored:
-                            Season Sans is licensed for the live site only; clones use the fallback stack)
+  img/                      the ForecastBench parity figure, and the FRI logo (published at its address; the page draws the shared wordmark)
 packages/forecaster/    the FRI Forecaster harness -- pi, the research tools, the ForecastBench
                             driver -- as its own distribution, pip-installable from this repository
                             (its README). It was the agent-box repository from 2026-10-11 to
@@ -456,7 +474,7 @@ archive/jason-demo.html     the original mock dashboard the live page grew from 
   panel answers are internal to FRI and are not in this repository
   (`data/leap/` is gitignored). What is tracked is derived from them:
   `data/leap_policies.json` (the Wave 12 policy scenarios the models are
-  prompted with, verbatim in the prompt shown on the FAQ),
+  prompted with, verbatim in the prompt shown on the About page),
   `data/leap_reference.json` (each panel's n and median per asked percentile
   for the questions the page draws as reference lines, extracted by
   `code/make_leap_reference.py`), and the axes scenario sets. The generators
@@ -468,7 +486,7 @@ archive/jason-demo.html     the original mock dashboard the live page grew from 
   `redlines/tools.py`), so nothing in the run path depends on it; the Graph 6
   dataset was locked from FRI's ForecastBench-Sim ICLR work. Where a doc names
   one of those checkouts it is describing history, not a dependency.
-- **The download.** The page's "Download forecasts" button serves
+- **The download.** The page's "Download" button serves
   `results/forecasts.csv`, `results/rationales.csv` and the bundle
   `results/redlines-data.zip` (both CSVs, the raw logs, the questions and
   scenarios, a README), all built by `python3 -m redlines build --views csv`

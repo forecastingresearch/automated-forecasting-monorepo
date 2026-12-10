@@ -1,14 +1,14 @@
-// The Policy-levers tab: the forecast conditional on each LEAP policy, as a
-// change against the same call's unconditional forecast. The chart, table and
-// "what the model was told" card are shared with the Capability tab
-// (Capability.tsx), which passes one of its variants as `ctx`.
-import { PointTooltip, useContainerWidth } from "@fri/dashboard-ui";
-import type { airo } from "@fri/dashboard-ui/schemas";
-import { type ReactNode, useRef, useState } from "react";
-import { CountingWindow, ExpectedLossNote, Eyebrow, ForecastUnavailable, LegendDot, Panel, Toggle } from "./atoms.tsx";
+// The Policy levers view: the forecast conditional on each LEAP policy, as a
+// change against the same call's unconditional forecast. The chart, its table
+// and its legend are shared with the Capability view (Capability.tsx), which
+// passes one of its variants as `ctx`.
+import { Legend, PointTooltip, useContainerWidth } from "@fri/dashboard-ui";
+import { ChartCard, Figure, formatDate, Note, param, QuestionList, QuestionMenu, Segmented, SidePanel, setParam } from "@fri/dashboard-ui/shell";
+import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
+import { CountingWindow, Waiting } from "./atoms.tsx";
 import { type AiroData, useData } from "./data.ts";
 import { cFmtBig, cFmtRatio, cFmtV, horizonLabel, thinTicks } from "./format.ts";
-import { QuestionRail } from "./QuestionRail.tsx";
+import { DEFAULT_HORIZON } from "./site.ts";
 
 type Value = number | null | undefined;
 
@@ -53,6 +53,19 @@ export interface CondCondition {
 export interface CondContext {
   conditions?: CondCondition[];
   rungs?: { deaths: number }[];
+  /** A Capability variant: the date its conditions are about. */
+  targetDate?: string | null;
+}
+
+/**
+ * The prompt writes the date of its capability conditions as "{target_date}".
+ * This fills it in: the variant's own date, or for the policies the date of
+ * the capability conditions asked in the same call.
+ */
+export function useFillTarget(ctx?: CondContext): (text: string) => string {
+  const { CAP, COND } = useData();
+  const date = ctx?.targetDate ?? CAP?.variants.find((v) => v.protocol === COND?.protocol)?.targetDate;
+  return (text) => (date ? text.replaceAll("{target_date}", formatDate(date)) : text);
 }
 
 // The one reading of a change the page plots: conditional ÷ unconditional, on
@@ -153,28 +166,32 @@ export function CondDeltaChart({
 }) {
   const data = useData();
   const C: CondContext | null = ctx || data.COND;
+  const fillTarget = useFillTarget(ctx);
   const M = COND_MEASURE;
   const kind = cell.valueKind || "probability";
   const loss = kind === "loss";
   const rows = cell.bars;
-  // Width is measured (useContainerWidth). Under 640px the policy name and
-  // value sit ABOVE each bar instead of flanking it, the rows grow taller,
-  // and the axis thins its ticks — the same rows at readable size rather
-  // than a desktop chart scaled to 40%.
+  // Width is measured (useContainerWidth). Under 640px the policy name, its
+  // id and the value sit ABOVE each bar instead of flanking it, the rows grow
+  // taller, and the axis thins its ticks — the same rows at readable size
+  // rather than a desktop chart scaled to 40%.
   const box = useRef<HTMLDivElement>(null);
   const cw = useContainerWidth(box, 900);
   const narrow = cw < 640;
   const W = Math.max(320, cw),
-    rowH = narrow ? 66 : 44;
-  const pad = narrow ? { l: 14, r: 14, t: 26, b: loss ? 46 : 34 } : { l: 250, r: 150, t: 26, b: loss ? 46 : 34 };
-  const barY = (cy: number) => (narrow ? cy + 6 : cy); // where the bar, whisker and dots sit within a row
-  const maxChars = narrow ? Math.max(18, Math.floor((W - pad.l - pad.r - 96) / 6.6)) : 40;
-  const clip = (s: string) => (s.length > maxChars ? s.slice(0, maxChars - 2) + "…" : s);
-  // Phone rows: the texts sit over the baseline band and the unconditional
-  // line, so each rides a panel-coloured chip (estimated width, as graph 2's
-  // end labels do). Right-aligned texts pass their left edge.
+    rowH = narrow ? 58 : 44;
+  // The left margin holds a row's name: 40 characters of the page's font, in the weight of a picked row.
+  const pad = narrow ? { l: 14, r: 14, t: 26, b: loss ? 46 : 34 } : { l: 266, r: 150, t: 26, b: loss ? 46 : 34 };
+  const barY = (cy: number) => (narrow ? cy + 8 : cy); // where the bar, whisker and dots sit within a row
+  const clip = (s: string, max = 40) => (s.length > max ? s.slice(0, max - 2) + "…" : s);
+  // A phone row's line holds the name, the id and the value: the characters left for the name (estimated widths).
+  const nameRoom = (id: string, value: string) => Math.max(12, Math.floor((W - pad.l - pad.r - value.length * 7.2 - 16) / 6.6) - id.length - 1);
+  // Phone rows: the texts sit over the unconditional line and the gridlines,
+  // so each rides a panel-coloured chip (estimated width, as graph 2's end
+  // labels do). The chips are drawn under the row's highlight, so a picked row
+  // is one plain band. Right-aligned texts pass their left edge.
   const chip = (xLeft: number, yTop: number, text: string, perChar: number) => (
-    <rect x={xLeft - 3} y={yTop} width={text.length * perChar + 6} height={15} rx="2" fill="var(--panel)" opacity="0.92" />
+    <rect x={xLeft - 3} y={yTop} width={text.length * perChar + 6} height={15} rx="2" fill="var(--panel)" />
   );
   const baseRow = loss ? 1 : 0; // the unconditional row, loss cells only
   const H = pad.t + pad.b + rowH * (rows.length + baseRow);
@@ -234,7 +251,7 @@ export function CondDeltaChart({
           fill="var(--ink-soft)"
           fontWeight="600"
         >
-          {loss ? "unconditional, ensemble median" : "unconditional"}
+          {loss ? "unconditional, ensemble forecast" : "unconditional"}
         </text>
         <text x={narrow ? pad.l : pad.l - 8} y={H - pad.b + (loss ? 42 : 30)} textAnchor={narrow ? "start" : "end"} fontSize="11" fill="var(--ink-faint)">
           ◀ lower
@@ -248,24 +265,19 @@ export function CondDeltaChart({
             const cy = pad.t + rowH / 2;
             return (
               <g>
+                {narrow && chip(pad.l, cy - 26, "Unconditional each model, same session", 6.5)}
+                {narrow && chip(W - pad.r - cFmtBig(base).length * 7.2, cy - 26, cFmtBig(base), 7.2)}
                 <rect x={0} y={cy - rowH / 2} width={W} height={rowH} fill="var(--line-soft)" opacity="0.35" />
                 {narrow ? (
                   <>
-                    {chip(pad.l, cy - 30, "Unconditional", 6.8)}
-                    <text x={pad.l} y={cy - 19} textAnchor="start" fontSize="12.5" fill="var(--ink)" fontWeight={600}>
+                    <text x={pad.l} y={cy - 15} textAnchor="start" fontSize="12.5" fill="var(--ink)" fontWeight={600}>
                       Unconditional
+                      <tspan dx="6" fontSize="10.5" fill="var(--ink-faint)" fontWeight={400} className="mono">
+                        each model, same session
+                      </tspan>
                     </text>
-                    {chip(W - pad.r - cFmtBig(base).length * 7.2, cy - 30, cFmtBig(base), 7.2)}
-                    <text x={W - pad.r} y={cy - 19} textAnchor="end" fontSize="12" fill="var(--ink)" className="mono" fontWeight="600">
+                    <text x={W - pad.r} y={cy - 15} textAnchor="end" fontSize="12" fill="var(--ink)" className="mono" fontWeight="600">
                       {cFmtBig(base)}
-                    </text>
-                    {chip(pad.l, cy + 16, "each model, same session", 6.3)}
-                    <text x={pad.l} y={cy + 27} textAnchor="start" fontSize="10.5" fill="var(--ink-faint)" className="mono">
-                      each model, same session
-                    </text>
-                    {chip(W - pad.r - ("median of " + cell.baselines.length).length * 6.3, cy + 16, "median of " + cell.baselines.length, 6.3)}
-                    <text x={W - pad.r} y={cy + 27} textAnchor="end" fontSize="10.5" fill="var(--ink-faint)" className="mono">
-                      median of {cell.baselines.length}
                     </text>
                   </>
                 ) : (
@@ -280,7 +292,7 @@ export function CondDeltaChart({
                       {cFmtBig(base)}
                     </text>
                     <text x={W - pad.r + 12} y={cy + 17} fontSize="10.5" fill="var(--ink-faint)" className="mono">
-                      median of {cell.baselines.length}
+                      {cell.baselines.length} models
                     </text>
                   </>
                 )}
@@ -296,31 +308,47 @@ export function CondDeltaChart({
           const xe = v == null ? x0 : x(v);
           const isPicked = picked === b.id;
           const by = barY(cy);
-          const valueText = loss ? cFmtBig(v) + " · " + M.fmt(b.ratio) : M.fmt(b.ratio);
-          // The chip under a phone row is sized from the LEAP id; a row without one gets an empty chip.
+          // The ensemble's own figure, as the Table view prints it. The bar ends at the unconditional forecast times the multiple.
+          const valueText = loss ? cFmtBig(b.pMedian) + " · " + M.fmt(b.ratio) : M.fmt(b.ratio);
           const leapId = b.leapId ?? "";
+          const name = narrow ? clip(b.label, nameRoom(leapId, valueText)) : clip(b.label);
           return (
-            <g key={b.id} onMouseEnter={() => setHv(b.id)} onClick={() => onPick && onPick(b.id)} style={{ cursor: "pointer" }}>
+            <g
+              key={b.id}
+              onMouseEnter={() => setHv(b.id)}
+              // A row that opens its text is a button: Enter or Space picks it.
+              {...(onPick && {
+                role: "button",
+                tabIndex: 0,
+                "aria-pressed": isPicked,
+                onClick: () => onPick(b.id),
+                onKeyDown: (event: KeyboardEvent) => {
+                  if (event.key !== "Enter" && event.key !== " ") return;
+                  event.preventDefault();
+                  onPick(b.id);
+                },
+                style: { cursor: "pointer" },
+              })}
+            >
+              {narrow && chip(pad.l, cy - 26, name + " " + leapId, 6.6)}
+              {narrow && chip(W - pad.r - valueText.length * 7.2, cy - 26, valueText, 7.2)}
               <rect x={0} y={cy - rowH / 2} width={W} height={rowH} fill={isPicked || hv === b.id ? "var(--line-soft)" : "transparent"} opacity="0.6" />
               {narrow ? (
                 <>
-                  {chip(pad.l, cy - 30, clip(b.label), 6.6)}
-                  <text x={pad.l} y={cy - 19} textAnchor="start" fontSize="12.5" fill="var(--ink)" fontWeight={isPicked ? 600 : 500}>
-                    {clip(b.label)}
+                  <text x={pad.l} y={cy - 15} textAnchor="start" fontSize="12.5" fill="var(--ink)" fontWeight={isPicked ? 600 : 500}>
+                    {name}
+                    <tspan dx="6" fontSize="10.5" fill="var(--ink-faint)" fontWeight={400} className="mono">
+                      {b.leapId}
+                    </tspan>
                   </text>
-                  {chip(W - pad.r - valueText.length * 7.2, cy - 30, valueText, 7.2)}
-                  <text x={W - pad.r} y={cy - 19} textAnchor="end" fontSize="12" fill="var(--ink)" className="mono" fontWeight="600">
+                  <text x={W - pad.r} y={cy - 15} textAnchor="end" fontSize="12" fill="var(--ink)" className="mono" fontWeight="600">
                     {valueText}
-                  </text>
-                  {chip(pad.l, cy + 16, leapId, 6.3)}
-                  <text x={pad.l} y={cy + 27} textAnchor="start" fontSize="10.5" fill="var(--ink-faint)" className="mono">
-                    {b.leapId}
                   </text>
                 </>
               ) : (
                 <>
                   <text x={pad.l - 14} y={cy + 4} textAnchor="end" fontSize="12.5" fill="var(--ink)" fontWeight={isPicked ? 600 : 500}>
-                    {clip(b.label)}
+                    {name}
                   </text>
                   <text x={pad.l - 14} y={cy + 17} textAnchor="end" fontSize="10.5" fill="var(--ink-faint)" className="mono">
                     {b.leapId}
@@ -359,13 +387,13 @@ export function CondDeltaChart({
           if (!b) return null;
           const i = rows.indexOf(b);
           const cond: Partial<CondCondition> = (C?.conditions || []).find((c) => c.id === b.id) || {};
-          const desc = cond.description || "";
+          const desc = fillTarget(cond.description || "");
           const cut = desc.length > 900 ? desc.slice(0, 900).replace(/\s+\S*$/, "") + " …" : desc;
           const bv = barVal(b);
           return (
             <PointTooltip box={box} x={bv == null ? x0 : x(bv)} y={barY(rowY(i))}>
               <div style={{ fontSize: 11, color: "var(--ink-faint)", marginBottom: 3 }}>
-                What the model was told
+                What the models were told
                 {b.leapId ? (
                   <>
                     {" · "}
@@ -376,15 +404,14 @@ export function CondDeltaChart({
               <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 6 }}>{b.label}</div>
               {cond.assume && (
                 <div style={{ fontSize: 12.5, color: "var(--ink)", marginBottom: 6 }}>
-                  <strong>Condition.</strong> {cond.assume}
+                  <strong>Condition.</strong> {fillTarget(cond.assume)}
                 </div>
               )}
               {cut && <div style={{ fontSize: 12, color: "var(--ink-soft)", whiteSpace: "pre-wrap", lineHeight: 1.45 }}>{cut}</div>}
-              {desc.length > 900 && <div style={{ fontSize: 11, color: "var(--ink-faint)", marginTop: 6 }}>click the row for the full text</div>}
+              {desc.length > 900 && onPick && <div style={{ fontSize: 11, color: "var(--ink-faint)", marginTop: 6 }}>Select the row for the full text.</div>}
             </PointTooltip>
           );
         })()}
-      {loss && <ExpectedLossNote />}
     </div>
   );
 }
@@ -396,27 +423,29 @@ export function CondDeltaTable({ cell }: { cell: CondCell; ctx?: CondContext }) 
   const kind = cell.valueKind || "probability";
   const models = cell.baselines.map((b) => b.label);
   return (
-    <div style={{ overflowX: "auto" }}>
-      <table className="tv">
+    <>
+      <table className="table">
         <thead>
           <tr>
-            <th>condition</th>
+            <th>Condition</th>
             {models.map((m) => (
-              <th key={m}>{m}</th>
+              <th key={m} className="n">
+                {m}
+              </th>
             ))}
-            <th>ensemble</th>
+            <th className="n">Ensemble forecast</th>
           </tr>
         </thead>
         <tbody>
           <tr style={{ fontWeight: 600 }}>
-            <td>unconditional (same session)</td>
+            <td>Unconditional (same session)</td>
             {cell.baselines.map((b) => (
-              <td key={b.label} className="mono" title={b.values.map((v) => cFmtV(kind, v)).join(" · ")}>
+              <td key={b.label} className="n" title={b.values.map((v) => cFmtV(kind, v)).join(" · ")}>
                 {cFmtV(kind, b.p)}
                 {b.n > 1 ? <span style={{ color: "var(--ink-faint)" }}> ×{b.n}</span> : null}
               </td>
             ))}
-            <td className="mono">{cFmtV(kind, cell.baselineMedian)}</td>
+            <td className="n">{cFmtV(kind, cell.baselineMedian)}</td>
           </tr>
           {cell.bars.map((b) => (
             <tr key={b.id}>
@@ -426,7 +455,7 @@ export function CondDeltaTable({ cell }: { cell: CondCell; ctx?: CondContext }) 
               {models.map((m) => {
                 const r = b.models.find((x) => x.label === m);
                 return (
-                  <td key={m} className="mono">
+                  <td key={m} className="n">
                     {r ? (
                       <>
                         {cFmtV(kind, r.p)} <span style={{ color: "var(--ink-soft)" }}>({M.fmt(r[M.key])})</span>
@@ -438,186 +467,145 @@ export function CondDeltaTable({ cell }: { cell: CondCell; ctx?: CondContext }) 
                   </td>
                 );
               })}
-              <td className="mono">
+              <td className="n">
                 {cFmtV(kind, b.pMedian)} <span style={{ color: "var(--ink-soft)" }}>({M.fmt(b[M.key])})</span>
               </td>
             </tr>
           ))}
         </tbody>
       </table>
-      {kind === "loss" && <ExpectedLossNote />}
-    </div>
+      {cell.bars.some((b) => b.models.some((m) => m.grounded === false)) && <p style={{ fontSize: 12, color: "var(--ink-soft)", padding: "8px 12px" }}>† no search evidence</p>}
+    </>
   );
 }
 
-/* ============================ CONDITIONAL ON: panel ============================ */
-export interface CondTextLabels {
-  instruction?: string;
-  description?: string;
-  assumption?: string;
-}
-
-export function CondText({
-  cond,
-  conditioning,
-  labels,
-}: {
-  cond?: CondCondition | null;
-  conditioning: { instruction: string; assumption?: string | null };
-  labels?: CondTextLabels;
-}) {
-  if (!cond) return null;
-  const L = {
-    instruction: "Conditioning instruction (LEAP's, verbatim).",
-    description: "Policy, as shown to the model (LEAP's text, verbatim).",
-    assumption: "Also assumed (ours, in the single instrument).",
-    ...labels,
-  };
+/** The chart's legend: the models, the ensemble's mark and, when a call ran without search evidence, the hollow dot. */
+export function CondLegend({ models, cell, method }: { models: { label: string; color?: string | null }[]; cell: CondCell; method?: string | null }) {
   return (
-    <Panel style={{ padding: "16px 20px", marginTop: 14 }}>
-      <Eyebrow>What the model was told{cond.leapId ? " · " + cond.leapId : ""}</Eyebrow>
-      <h3 style={{ fontSize: 18, marginTop: 6, marginBottom: 8 }}>{cond.label}</h3>
-      <p style={{ margin: "0 0 10px", fontSize: 13.5, color: "var(--ink-soft)" }}>
-        <strong style={{ color: "var(--ink)" }}>Condition.</strong> {cond.assume}
-      </p>
-      <p style={{ margin: 0, fontSize: 13.5, color: "var(--ink-soft)" }}>
-        <strong style={{ color: "var(--ink)" }}>{L.instruction}</strong> {conditioning.instruction}
-      </p>
-      {/* The combined instrument (policies and capability conditions in one
-          call) adds one sentence per section saying what it holds the other
-          quantity at; the standalone sets have none, and print nothing. */}
-      {conditioning.assumption && (
-        <p style={{ margin: "8px 0 0", fontSize: 13.5, color: "var(--ink-soft)" }}>
-          <strong style={{ color: "var(--ink)" }}>{L.assumption}</strong> {conditioning.assumption}
-        </p>
-      )}
-      {cond.description && (
-        <div style={{ margin: "12px 0 0", fontSize: 12.5, color: "var(--ink-soft)", whiteSpace: "pre-wrap", lineHeight: 1.5, borderTop: "1px solid var(--line-soft)", paddingTop: 10 }}>
-          <strong style={{ color: "var(--ink)" }}>{L.description}</strong>
-          {"\n"}
-          {cond.description}
-        </div>
-      )}
-    </Panel>
+    <Legend
+      items={[
+        ...models.map((m) => ({ label: m.label, color: m.color || "var(--ink)" })),
+        {
+          marker: "none" as const,
+          // How the ensemble's multiple is computed is the blob's own sentence (method.ensemble).
+          label: (
+            <span title={method || undefined}>
+              <svg width="22" height="14" viewBox="0 0 22 14" style={{ verticalAlign: "-2px", marginRight: "0.4rem" }}>
+                <rect x="1" y="2" width="16" height="10" rx="2" fill="var(--ink-soft)" opacity="0.38" />
+                <line x1="17" x2="17" y1="0" y2="14" stroke="var(--ink)" strokeWidth="2.5" />
+              </svg>
+              Ensemble forecast
+            </span>
+          ),
+        },
+        ...(cell.bars.some((b) => b.models.some((m) => m.grounded === false)) ? [{ label: "no search evidence", marker: "ring" as const, color: "var(--ink-soft)" }] : []),
+      ]}
+    />
   );
 }
 
-export function ConditionalPanel() {
-  const { COND } = useData();
-  if (!COND || !COND.questions.length) {
-    return <ForecastUnavailable title="Forecasts conditional on policies" />;
-  }
-  return <ConditionalPanelCurrent COND={COND} />;
-}
-
-function ConditionalPanelCurrent({ COND }: { COND: airo.Conditional }) {
-  const Q = COND.questions;
-  // ?q=<question id>&h=<horizon> deep-links a chart.
-  const params = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
-  const [qid, setQid] = useState<string>(() => {
-    const want = params.get("q");
-    return want != null && Q.some((x) => x.id === want) ? want : Q[0]!.id;
-  });
-  const [horizon, setHorizon] = useState<string>(() => {
-    const want = params.get("h");
-    return want != null && COND.horizons.includes(want) ? want : COND.defaultHorizon;
-  });
-  const [picked, setPicked] = useState<string | null>(null);
-  const [showTable, setShowTable] = useState(false);
-
-  const q = Q.find((x) => x.id === qid) || Q[0]!;
-  const hz = q.horizons.includes(horizon) ? horizon : q.horizons[0]!;
-  const cell = q.byHorizon[hz]!;
-  const cond = COND.conditions.find((c) => c.id === picked);
-
+/* ============================ the Policy levers view ============================ */
+// What a picked policy says, as the models read it: four folded texts.
+function PolicyText({ cond, conditioning }: { cond: CondCondition; conditioning: { instruction: string; assumption?: string | null } }) {
+  const fillTarget = useFillTarget();
   return (
     <>
-      <Panel style={{ padding: "16px 22px", marginBottom: 18 }}>
-        <h2 style={{ fontSize: 22, marginTop: 0, marginBottom: 6 }}>How would policies change the forecast?</h2>
-        <p style={{ color: "var(--ink-soft)", fontSize: 13.5, maxWidth: 820, margin: "0 0 6px" }}>
-          How would these forecasts change if certain policies were enacted, effective immediately? (These questions come from the {COND.source.panel} {COND.source.wave} survey,
-          currently underway with human respondents.)
-        </p>
-        <p style={{ color: "var(--ink-faint)", fontSize: 12.5, margin: 0 }}>
-          Run {COND.runs.join(", ")} · {COND.rows} rows · {Object.keys(COND.repeats || {}).length} models × {Object.values(COND.repeats || {})[0] || "?"} repeats
-          {COND.instrument && COND.instrument.group ? " · elicited in one call with the capability conditions (" + COND.protocol + ")" : ""}
-        </p>
-      </Panel>
-
-      <div className="rail-grid" style={{ gap: 18 }}>
-        <Panel style={{ padding: 14 }}>
-          {/* The same rail as Graph 1's (QuestionRail.tsx): labels and colours
-              come from the blob (railLabel, color), which takes them from the
-              same rail module and ladder spec Graph 1 uses. */}
-          <QuestionRail title="Question" value={q.id} onChange={setQid} items={Q.map((x) => ({ key: x.id, label: x.railLabel || x.short, color: x.color, group: x.group }))} />
-        </Panel>
-
-        <div style={{ minWidth: 0 }}>
-          <Panel style={{ padding: "18px 22px" }}>
-            {/* The horizon toggle always sits top-right; nothing else shares
-                its row — until the row is too narrow for both, when it wraps
-                beneath the title. */}
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16, flexWrap: "wrap" }}>
-              <div style={{ minWidth: 0 }}>
-                <h2 style={{ fontSize: 22, marginTop: 0 }}>
-                  {q.heading || q.short} — {horizonLabel(hz)}
-                </h2>
-              </div>
-              <div style={{ flexShrink: 0 }}>
-                <Toggle options={q.horizons.map((h) => ({ key: h, label: horizonLabel(h) }))} value={hz} onChange={setHorizon} />
-              </div>
-            </div>
-
-            {cell.note && (
-              <div
-                style={{ fontSize: 12.5, color: "var(--warn-ink)", background: "var(--warn-bg)", border: "1px solid var(--warn-line)", borderRadius: 8, padding: "6px 10px", margin: "12px 0 0" }}
-              >
-                {cell.note}.
-              </div>
-            )}
-
-            <div style={{ marginTop: 14 }}>
-              <CondDeltaChart
-                cell={cell}
-                picked={picked}
-                onPick={(id) => setPicked(picked === id ? null : id)}
-                axisValues={
-                  q.valueKind === "loss"
-                    ? Q.filter((x) => x.valueKind === "loss").flatMap((x) => x.horizons.flatMap((h) => condAxisValues(x.byHorizon[h]!)))
-                    : q.horizons.flatMap((h) => condAxisValues(q.byHorizon[h]!))
-                }
-              />
-            </div>
-
-            <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginTop: 8, alignItems: "center" }}>
-              {COND.models.map((m) => (
-                <LegendDot key={m.label} color={m.color} label={m.label} />
-              ))}
-              <span style={{ fontSize: 12.5, color: "var(--ink-soft)", display: "inline-flex", alignItems: "center", gap: 7 }}>
-                <svg width="22" height="14" viewBox="0 0 22 14">
-                  <rect x="1" y="2" width="16" height="10" rx="2" fill="var(--ink-soft)" opacity="0.38" />
-                  <line x1="17" x2="17" y1="0" y2="14" stroke="var(--ink)" strokeWidth="2.5" />
-                </svg>
-                median conditional change
-              </span>
-              <span style={{ fontSize: 12.5, color: "var(--ink-soft)", display: "inline-flex", alignItems: "center", gap: 7 }}>
-                <span style={{ width: 10, height: 10, borderRadius: 5, border: "2px solid var(--ink-soft)", background: "var(--panel)" }}></span>no search evidence
-              </span>
-              <button className="linkbtn" style={{ marginLeft: "auto" }} onClick={() => setShowTable(!showTable)}>
-                {showTable ? "hide table" : "show table"}
-              </button>
-            </div>
-            {showTable && (
-              <div style={{ marginTop: 12 }}>
-                <CondDeltaTable cell={cell} />
-              </div>
-            )}
-            {q.valueKind === "loss" && <CountingWindow info={COND.instrumentInfo} horizon={hz} />}
-          </Panel>
-
-          <CondText cond={cond} conditioning={COND.conditioning} />
-        </div>
-      </div>
+      {cond.assume && (
+        <details open>
+          <summary>Condition</summary>
+          <p>{fillTarget(cond.assume)}</p>
+        </details>
+      )}
+      <details>
+        <summary>Conditioning instruction</summary>
+        <p>{fillTarget(conditioning.instruction)}</p>
+      </details>
+      {/* The combined instrument (policies and capability conditions in one
+          call) adds a sentence saying what it holds capability at. */}
+      {conditioning.assumption && (
+        <details>
+          <summary>Also assumed</summary>
+          <p>{fillTarget(conditioning.assumption)}</p>
+        </details>
+      )}
+      {cond.description && (
+        <details>
+          <summary>Policy, as shown to the models</summary>
+          <p style={{ whiteSpace: "pre-wrap" }}>{fillTarget(cond.description)}</p>
+        </details>
+      )}
     </>
+  );
+}
+
+// One question's chart beside the question list. A selected row (the address's
+// `policy`) puts what the models were told beside the chart, in place of the
+// list; the question is then chosen from a menu in the card.
+export function PolicyView({ params }: { params: URLSearchParams }) {
+  const { COND } = useData();
+  if (!COND || !COND.questions.length) {
+    return (
+      <ChartCard id="policy" title="Policy levers" empty={<Waiting />}>
+        {null}
+      </ChartCard>
+    );
+  }
+  const Q = COND.questions;
+  const items = Q.map((x) => ({ id: x.id, label: x.railLabel || x.short, group: x.group, color: x.color }));
+  const q = Q.find((x) => x.id === params.get("q")) || Q[0]!;
+  const hz = param(params, "horizon", q.horizons, q.horizons.includes(COND.defaultHorizon) ? COND.defaultHorizon : q.horizons[0]!);
+  const cell = q.byHorizon[hz]!;
+  const loss = q.valueKind === "loss";
+  const cond = COND.conditions.find((c) => c.id === params.get("policy"));
+  const bar = cond && cell.bars.find((b) => b.id === cond.id);
+  const run = COND.instrumentInfo?.runDate;
+  const setQuestion = (id: string) => setParam("q", id === Q[0]!.id ? null : id);
+  return (
+    <div className={cond ? "with-list open" : "with-list"}>
+      {!cond && <QuestionList key="list" items={items} value={q.id} onChange={setQuestion} />}
+      <ChartCard
+        key="chart"
+        id="policy"
+        title={q.railLabel || q.short}
+        when={horizonLabel(hz)}
+        definition={
+          (loss ? "Expected deaths, a lower bound, if each policy took effect now · multiple of the unconditional forecast" : "Multiple of the unconditional forecast if each policy took effect now") +
+          (run ? ` · last updated ${formatDate(run)}` : "")
+        }
+        legend={<CondLegend models={COND.models} cell={cell} method={COND.method?.ensemble} />}
+        controls={
+          <>
+            {cond && <QuestionMenu items={items} value={q.id} onChange={setQuestion} />}
+            <Segmented label="Horizon" small options={q.horizons.map((h) => ({ id: h, label: horizonLabel(h) }))} value={hz} onChange={(h) => setParam("horizon", h === DEFAULT_HORIZON ? null : h)} />
+          </>
+        }
+        table={<CondDeltaTable cell={cell} />}
+        after={
+          <>
+            {cell.note && <Note>{cell.note}.</Note>}
+            {loss && <CountingWindow info={COND.instrumentInfo} horizon={hz} />}
+          </>
+        }
+      >
+        <CondDeltaChart
+          cell={cell}
+          picked={cond?.id}
+          onPick={(id) => setParam("policy", id === cond?.id ? null : id)}
+          axisValues={loss ? Q.filter((x) => x.valueKind === "loss").flatMap((x) => x.horizons.flatMap((h) => condAxisValues(x.byHorizon[h]!))) : q.horizons.flatMap((h) => condAxisValues(q.byHorizon[h]!))}
+        />
+      </ChartCard>
+      {cond && (
+        <SidePanel
+          key="text"
+          label="What the models were told"
+          eyebrow={"What the models were told" + (cond.leapId ? " · " + cond.leapId : "")}
+          title={cond.label}
+          figure={bar && <Figure value={cFmtRatio(bar.ratio)} label={`Ensemble forecast · ${horizonLabel(hz)}${run ? ` · last updated ${formatDate(run)}` : ""}`} />}
+          onClose={() => setParam("policy", null)}
+        >
+          <PolicyText cond={cond} conditioning={COND.conditioning} />
+        </SidePanel>
+      )}
+    </div>
   );
 }

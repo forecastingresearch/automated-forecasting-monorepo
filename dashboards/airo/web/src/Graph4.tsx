@@ -139,7 +139,7 @@ export function CalibrationChart({ series, domainMax, fmt, baseRate }: { series:
 }
 
 /* ============================ ECI scatter (tail skill vs capability) ============================ */
-const TIP: CSSProperties = { fontFamily: "'Season Sans',sans-serif", fontSize: 12, lineHeight: 1.5 };
+const TIP: CSSProperties = { fontFamily: "var(--font-body)", fontSize: 12, lineHeight: 1.5 };
 const GREY: CSSProperties = { color: "#888" };
 const signed = (v: number | null | undefined) => (v == null ? "n/a" : (v >= 0 ? "+" : "") + v.toFixed(2));
 
@@ -173,7 +173,7 @@ function EnsembleTip({ ens }: { ens: NonNullable<airo.Graph4["ensemble"]> & { bs
   const plus = (v: number) => (v >= 0 ? "+" : "") + v.toFixed(2);
   return (
     <div style={TIP}>
-      <strong>Panel ensemble</strong>
+      <strong>Ensemble forecast</strong>
       <br />
       median of {ens.members.join(", ")}
       {ens.absent && ens.absent.length ? ` (${ens.absent.join(", ")} not on these benches)` : ""}
@@ -432,19 +432,19 @@ export function ECIScatter({ points }: { points: ScatterPoint[] }) {
           {tipContent}
         </PointTooltip>
       )}
-      <div style={{ display: "flex", gap: 14, marginTop: 6, flexWrap: "wrap" }}>
+      <div className="chart-legend" style={{ marginTop: 6 }}>
         {drawn
           .filter((p) => p.inPanel)
           .map((p) => (
-            <LegendDot key={p.label} color={p.color} label={p.label + " (panel)"} />
+            <LegendDot key={p.label} color={p.color} label={p.label} />
           ))}
         <LegendDot color={drawn.find((p) => !p.inPanel)?.color || "var(--ink-faint)"} label="Other models on the ladder" />
         {ens && (
-          <span style={{ fontSize: 12.5, color: "var(--ink-soft)", display: "inline-flex", alignItems: "center", gap: 7 }}>
+          <span data-marker="none" style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
             <svg width="14" height="14" viewBox="0 0 16 16">
               <path d={diamondPath(8, 8, 6.5)} fill="var(--panel)" stroke="var(--ink)" strokeWidth="2" />
             </svg>
-            panel ensemble (median of {ens.members.length}
+            Ensemble forecast (median of {ens.members.length}
             {ens.bssStar == null ? "; CivBench only" : ""})
           </span>
         )}

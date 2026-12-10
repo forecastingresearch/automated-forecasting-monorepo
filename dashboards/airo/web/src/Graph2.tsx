@@ -1,10 +1,10 @@
 /* ============================ Graph 2 · the severity ladders (GRAPH2) ============================ */
 // TWO LADDERS (since 2026-10-19: separate deaths and damages). Every rung is
 // asked as two questions, one resolving on deaths (or equivalent morbidity)
-// and one on economic damages, so this panel is two charts, one per leg
-// (G2.legs): each with its own axis, rung ticks and historical marks, all from
-// the blob. Every curve spans its whole axis, so causes are comparable at
-// equal severity and the two ladders at equal rung.
+// and one on economic damages, so there are two cards, one per leg (G2.legs):
+// each with its own axis, rung ticks and historical marks, all from the blob.
+// Every curve spans its whole axis, so causes are comparable at equal severity
+// and the two ladders at equal rung.
 //
 // Coherence violations (P rising with severity — logically impossible) are
 // ringed. They are REPORTED, never corrected: the models are told nothing about
@@ -14,14 +14,14 @@
 // rung to a hair past Extinction (8.2B). One definition, three charts -- the
 // deaths ladder here, Graph 1's and the Conditional-on tab's expected-deaths
 // rows, which must line up with this axis so a loss reads at its rung.
-import { PointTooltip, useContainerWidth } from "@fri/dashboard-ui";
+import { Legend, PointTooltip, useContainerWidth } from "@fri/dashboard-ui";
 import type { airo } from "@fri/dashboard-ui/schemas";
-import { type ReactNode, useMemo, useRef, useState } from "react";
-import { type AxisScale, Eyebrow, ForecastUnavailable, LegendDot, Panel, QuestionBox, ScaleToggle, Stat, Toggle } from "./atoms.tsx";
-import { FigFrame } from "./Benches.tsx";
+import { ChartCard, Figure, formatDate, Note } from "@fri/dashboard-ui/shell";
+import { Fragment, useRef, useState } from "react";
+import { type OpenQuestion, Waiting } from "./atoms.tsx";
 import { useData } from "./data.ts";
 import { cFmtBig, horizonLabel } from "./format.ts";
-import { LadderRationales } from "./Rationales.tsx";
+import { baselineOnly } from "./Rationales.tsx";
 
 type Leg = airo.Graph2["legs"][number];
 type Horizon = airo.Graph2["byHorizon"][string];
@@ -43,7 +43,9 @@ export const histBand = (leg: Leg, e: HistEvent): HistBand | null => (leg.unit =
 
 type Hovered = Rung & { cause: string; color: string; bad: Violation[] };
 
-function SeverityChart({ g2, leg, d, h, showModels, scale }: { g2: airo.Graph2; leg: Leg; d: Side; h: string; showModels: boolean; scale: AxisScale }) {
+export const g2Pct = (v: number) => (v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1) : v >= 0.1 ? v.toFixed(2) : v.toFixed(3)) + "%";
+
+export function SeverityChart({ g2, leg, d, h }: { g2: airo.Graph2; leg: Leg; d: Side; h: string }) {
   const { HIST } = useData();
   // Width is measured (useContainerWidth in @fri/dashboard-ui); under 620px
   // the curve-end labels go (the legend names the causes) and the rung labels
@@ -53,19 +55,15 @@ function SeverityChart({ g2, leg, d, h, showModels, scale }: { g2: airo.Graph2; 
   const narrow = cw < 620;
   const W = Math.max(320, cw),
     H = narrow ? 340 : 400;
-  const pad = { l: 58, r: narrow ? 16 : 132, t: 18, b: 58 };
+  // The right margin holds the curve-end labels; the longest is "Any AI-related incident".
+  const pad = { l: 58, r: narrow ? 16 : 160, t: 18, b: 58 };
   const XLO = Math.min(leg.axis.lo, ...leg.rungs.map((r) => r.value * 0.8));
-  const XHI = leg.axis.hi,
-    YLO = 0.003,
-    YHI = 100;
-  const linear = scale === "linear";
+  const XHI = leg.axis.hi;
   const x = (v: number) => pad.l + ((Math.log10(v) - Math.log10(XLO)) / (Math.log10(XHI) - Math.log10(XLO))) * (W - pad.l - pad.r);
-  const y = (v: number) =>
-    pad.t + (1 - (linear ? v / YHI : (Math.log10(Math.max(v, YLO)) - Math.log10(YLO)) / (Math.log10(YHI) - Math.log10(YLO)))) * (H - pad.t - pad.b);
+  const y = (v: number) => pad.t + (1 - v / 100) * (H - pad.t - pad.b);
   const [hov, setHov] = useState<Hovered | null>(null);
   const [hist, setHist] = useState<HistEvent | null>(null);
-  const fmtP = (v: number) => (v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1) : v >= 0.1 ? v.toFixed(2) : v.toFixed(3)) + "%";
-  const yticks = linear ? [0, 20, 40, 60, 80, 100] : [0.01, 0.1, 1, 10, 100];
+  const yticks = [0, 20, 40, 60, 80, 100];
   // Rung ticks come from the blob (leg.rungs), so a question-set change
   // relabels the axis without touching this file.
   const tick = (r: Leg["rungs"][number]) => (r.rung === "extinction" ? "Extinction" : r.short);
@@ -96,7 +94,7 @@ function SeverityChart({ g2, leg, d, h, showModels, scale }: { g2: airo.Graph2; 
           <g key={t}>
             <line x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} stroke="var(--line-soft)" />
             <text x={pad.l - 9} y={y(t) + 4} textAnchor="end" fontSize="10.5" fill="var(--ink-faint)" className="mono">
-              {t >= 1 || t === 0 ? t : t.toFixed(t >= 0.1 ? 1 : 2)}%
+              {t}%
             </text>
           </g>
         ))}
@@ -167,25 +165,6 @@ function SeverityChart({ g2, leg, d, h, showModels, scale }: { g2: airo.Graph2; 
           );
         })}
 
-        {/* Individual models: one small dot per model per rung, in the
-            MODEL's signature colour — not a line (2026-08-27: same rule as
-            Graph 1; a model's rungs are separate answers, not a curve). The
-            model legend appears with them. */}
-        {showModels &&
-          d.causes.map((c) =>
-            g2.models.map((m) =>
-              c.rungs
-                .filter((r) => r.per_model[m.label] != null)
-                .map((r) => (
-                  <circle key={c.key + m.label + r.rung} cx={x(r.value)} cy={y(r.per_model[m.label]!)} r="3.2" fill={m.color} opacity="0.7" stroke="var(--panel)" strokeWidth="0.8">
-                    <title>
-                      {m.label} · {c.label} · {r.label}: {fmtP(r.per_model[m.label]!)}
-                    </title>
-                  </circle>
-                )),
-            ),
-          )}
-
         {d.causes.map((c) => (
           <g key={c.key}>
             <path
@@ -198,18 +177,8 @@ function SeverityChart({ g2, leg, d, h, showModels, scale }: { g2: airo.Graph2; 
             />
             {c.rungs.map((r) => {
               const nbad = (d.violations || []).filter((v) => v.cause === c.label && v.narrower === r.rung);
-              const ci = r.ci && r.ci.length >= 2 ? ([r.ci[0]!, r.ci[1]!] as const) : null;
               return (
                 <g key={r.rung}>
-                  {/* 95% CI of the median at this point (r.ci; graph2.py::point_ci),
-                      a whisker in the cause's colour, drawn under the dot. */}
-                  {ci && ci[1] > ci[0] && (
-                    <g stroke={c.color} strokeWidth="1.5" opacity="0.6">
-                      <line x1={x(r.value)} x2={x(r.value)} y1={y(ci[1])} y2={y(ci[0])} />
-                      <line x1={x(r.value) - 3.5} x2={x(r.value) + 3.5} y1={y(ci[1])} y2={y(ci[1])} />
-                      <line x1={x(r.value) - 3.5} x2={x(r.value) + 3.5} y1={y(ci[0])} y2={y(ci[0])} />
-                    </g>
-                  )}
                   {nbad.length > 0 && <circle cx={x(r.value)} cy={y(r.median)} r="9" fill="none" stroke="var(--warn-ink)" strokeWidth="1.6" strokeDasharray="2 2" />}
                   <circle
                     cx={x(r.value)}
@@ -276,7 +245,7 @@ function SeverityChart({ g2, leg, d, h, showModels, scale }: { g2: airo.Graph2; 
         <PointTooltip box={box} x={x(hov.value)} y={y(hov.median)}>
           <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 1 }}>{hov.cause}</div>
           <div style={{ fontSize: 11, color: "var(--ink-faint)", marginBottom: 6 }}>
-            {hov.label} · <strong>{(g2.horizonLabels || {})[h] || horizonLabel(h)}</strong>
+            {hov.label} · <strong>{ladderWhen(g2, h)}</strong>
           </div>
           {g2.models.map(
             (m) =>
@@ -286,22 +255,14 @@ function SeverityChart({ g2, leg, d, h, showModels, scale }: { g2: airo.Graph2; 
                     <span style={{ width: 9, height: 9, borderRadius: 2, background: m.color }}></span>
                     {m.label}
                   </span>
-                  <span className="mono">{fmtP(hov.per_model[m.label]!)}</span>
+                  <span className="mono">{g2Pct(hov.per_model[m.label]!)}</span>
                 </div>
               ),
           )}
           <div style={{ display: "flex", justifyContent: "space-between", gap: 14, fontSize: 12, fontWeight: 600, marginTop: 4, paddingTop: 4, borderTop: "1px solid var(--line-soft)" }}>
-            <span>Median</span>
-            <span className="mono">{fmtP(hov.median)}</span>
+            <span>Ensemble forecast</span>
+            <span className="mono">{g2Pct(hov.median)}</span>
           </div>
-          {hov.ci && (
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 14, fontSize: 12, color: "var(--ink-soft)" }}>
-              <span>95% CI</span>
-              <span className="mono">
-                {fmtP(hov.ci[0]!)}–{fmtP(hov.ci[1]!)}
-              </span>
-            </div>
-          )}
           {hov.bad && hov.bad.length > 0 && (
             <div style={{ fontSize: 11, color: "var(--warn-ink)", marginTop: 6, paddingTop: 5, borderTop: "1px solid var(--line-soft)" }}>
               ⚠ incoherent: {hov.bad.map((v) => v.model).join(", ")} rate this above the weaker “{hov.bad[0]!.broaderLabel}” event.
@@ -346,7 +307,7 @@ function IssuesPanel({ viol, declines }: { viol: Violation[]; declines: Record<s
             <div
               style={{ fontSize: 12.5, color: "var(--warn-ink)", marginTop: viol.length ? 9 : 0, paddingTop: viol.length ? 8 : 0, borderTop: viol.length ? "1px solid var(--warn-line)" : "none" }}
             >
-              <strong>Declined to forecast</strong> (excluded from those medians): {decl.map(([m, c]) => `${m} — ${c} question${c > 1 ? "s" : ""}`).join("; ")}.
+              <strong>Declined to forecast</strong> (excluded from those ensemble forecasts): {decl.map(([m, c]) => `${m} — ${c} question${c > 1 ? "s" : ""}`).join("; ")}.
             </div>
           )}
         </div>
@@ -355,179 +316,113 @@ function IssuesPanel({ viol, declines }: { viol: Violation[]; declines: Record<s
   );
 }
 
-export function LiveGraph2({ onDefinitions }: { onDefinitions?: () => void }) {
-  const { G2 } = useData();
-  if (!G2 || !Object.values(G2.byHorizon).some((v) => Object.values(v.legs).some((s) => s.causes.length)))
-    return <ForecastUnavailable title="How risk scales with severity" onDefinitions={onDefinitions} />;
-  return <LiveGraph2Current g2={G2} onDefinitions={onDefinitions} />;
-}
-
 const NO_SIDE: Side = { causes: [], violations: [], pairsChecked: 0 };
 
-function LiveGraph2Current({ g2, onDefinitions }: { g2: airo.Graph2; onDefinitions?: () => void }) {
-  const G2 = g2;
-  // Opens on 2030 like every other horizon toggle (2026-08-27).
-  const [h, setH] = useState(G2.horizons.includes("2030") ? "2030" : G2.horizons[G2.horizons.length - 1]!);
-  const [scale, setScale] = useState<AxisScale>("linear");
-  // ?models=1 opens the per-model dots (deep link, same family as ?g1= and ?q=).
-  const [showModels, setShowModels] = useState(() => new URLSearchParams(location.search).get("models") === "1");
-  // Isolate one cause. Null = show all; clicking the selected cause clears it.
-  const [only, setOnly] = useState<string | null>(null);
-  const all = G2.byHorizon[h]!;
-  const legsOf = all.legs as Record<string, Side | undefined>;
-  const windows = ((G2.instrumentInfo || {}).countingWindows || {})[h] || [];
-  // Everything downstream reads `sides`, one per ladder, so filtering here
-  // filters the curves, the per-model dots, the ringed violations AND the
-  // coherence stats together, on both ladders. Leaving the stats global while
-  // the chart showed one cause would put a number next to a picture it does
-  // not describe.
-  const sides = useMemo(
-    () =>
-      G2.legs.map((leg) => {
-        const side = legsOf[leg.key] || NO_SIDE;
-        const c = only && side.causes.find((x) => x.key === only);
-        if (!c) return { leg, d: side };
-        return {
-          leg,
-          d: {
-            ...side,
-            causes: [c],
-            violations: (side.violations || []).filter((v) => v.cause === c.label),
-            // Same arithmetic as redlines/views/graph2.py: adjacent pairs per cause,
-            // times the models. One cause here, so no sum.
-            pairsChecked: (c.rungs.length - 1) * G2.models.length,
-          },
-        };
-      }),
-    [G2, legsOf, only],
-  );
-  // The legend's causes: the same four on both ladders, so the first ladder's.
-  const causes = legsOf[G2.legs[0]!.key]?.causes || [];
-  const viol = sides.flatMap((s) => s.d.violations || []);
-  const anyCi = sides.some((s) => s.d.causes.some((c) => c.rungs.some((r) => r.ci)));
-  const btn = (on: boolean, fn: () => void, label: ReactNode) => (
-    <button
-      onClick={fn}
-      style={{ border: "1px solid var(--line)", background: on ? "var(--bg)" : "transparent", borderRadius: 7, cursor: "pointer", padding: "3px 9px", fontSize: 11.5, color: "var(--ink-soft)" }}
-    >
-      {label}
-    </button>
-  );
-  return (
-    <Panel style={{ padding: 24, marginBottom: 24 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", flexWrap: "wrap", gap: 12 }}>
-        <div>
-          <h2 style={{ fontSize: 22, marginTop: 0 }}>How risk scales with severity</h2>
-        </div>
-        <Toggle options={G2.horizons.map((hh) => ({ key: hh, label: ((G2.horizonLabels || {})[hh] || horizonLabel(hh)).replace(/ \(by .*\)$/, "") }))} value={h} onChange={setH} />
-      </div>
+/** A severity card's id, which is also the id of its question dialog. */
+export const ladderId = (leg: string): string => "ladder-" + leg;
 
-      <div style={{ marginTop: 14 }}>
-        <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 6, alignItems: "center" }}>
-          {causes.map((c) => (
-            <LegendDot
-              key={c.key}
-              color={c.color}
-              label={c.label}
-              onClick={() => setOnly((o) => (o === c.key ? null : c.key))}
-              dim={only != null && only !== c.key}
-              title={only === c.key ? "Show all causes" : "Show only " + c.label}
-            />
+/** A horizon as the ladder names it, its date written as the page writes dates: "within 6 months (by 8 Jun 2027)". */
+export function ladderWhen(G2: airo.Graph2, h: string): string {
+  return ((G2.horizonLabels || {})[h] || horizonLabel(h)).replace(/\d{4}-\d{2}-\d{2}/, (date) => formatDate(date));
+}
+
+/** The ladder's forecasts at one horizon as a table: a row per cause, a column per rung. */
+function LadderTable({ leg, d }: { leg: Leg; d: Side }) {
+  return (
+    <table className="table">
+      <thead>
+        <tr>
+          <th>Type of incident</th>
+          {leg.rungs.map((r) => (
+            <th key={r.rung} className="n" title={r.label}>
+              {r.rung === "extinction" ? "Extinction" : r.short}
+            </th>
           ))}
-          {anyCi && (
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12.5, color: "var(--ink-soft)" }}>
-              <svg width="15" height="15" style={{ display: "block" }} stroke="var(--ink-soft)" strokeWidth="1.5">
-                <line x1="7.5" x2="7.5" y1="2" y2="13" />
-                <line x1="4" x2="11" y1="2" y2="2" />
-                <line x1="4" x2="11" y1="13" y2="13" />
-              </svg>
-              95% CI
-            </span>
-          )}
-          {viol.length > 0 && (
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12.5, color: "var(--ink-soft)" }}>
-              <svg width="15" height="15" style={{ display: "block" }}>
-                <circle cx="7.5" cy="7.5" r="6" fill="none" stroke="var(--warn-ink)" strokeWidth="1.6" strokeDasharray="2 2" />
-                <circle cx="7.5" cy="7.5" r="2.6" fill="var(--ink-faint)" />
-              </svg>
-              coherence violation
-            </span>
-          )}
-          {only && btn(true, () => setOnly(null), "show all causes")}
-          {btn(showModels, () => setShowModels((s) => !s), (showModels ? "hide" : "show") + " individual models")}
-          <ScaleToggle value={scale} onChange={setScale} style={{ marginLeft: "auto" }} />
-        </div>
-        {showModels && (
-          <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 6, alignItems: "center" }}>
-            {G2.models.map((m) => (
-              <LegendDot key={m.label} color={m.color} label={m.label} />
-            ))}
-          </div>
-        )}
-        {/* One chart per ladder, the leg's own name from the blob above it. */}
-        {sides.map(
-          ({ leg, d }) =>
-            d.causes.length > 0 && (
-              <div key={leg.key} style={{ marginTop: 10 }}>
-                <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--ink-soft)", marginBottom: 2 }}>{leg.label}</div>
-                <SeverityChart g2={G2} leg={leg} d={d} h={h} showModels={showModels} scale={scale} />
-              </div>
-            ),
-        )}
-        <QuestionBox
-          q={{
-            text: "What is the probability that one or more [incident: AI-related incident / AI-related human-caused epidemic / AI-related cyber incident / misaligned AI incident] cumulatively causes [severity: the death of more than X million people (or equivalent morbidity) — or, as a separate question, $Y in economic damages] by [date: each of the following resolution years]?",
-          }}
-        />
-        <p style={{ fontSize: 12, lineHeight: 1.5, color: "var(--ink-soft)", margin: "8px 0 0" }}>
-          Each curve shows forecasts from asking the ensemble model to predict the likelihood of one or more qualifying incidents of the given severity level and time horizon. Severity is asked on two
-          separate ladders, each rung its own question: deaths (or equivalent morbidity), and economic damages. Event types are not exclusive, so an event could fit multiple categories. That is why the
-          sub-event types do not necessarily sum to the overall forecast.
-        </p>
-        <details style={{ fontSize: 12, lineHeight: 1.5, color: "var(--ink-soft)", marginTop: 6 }}>
-          <summary style={{ cursor: "pointer" }}>Time windows and reference markers</summary>
-          <p style={{ margin: "6px 0" }}>
-            The selected horizon is an incident-onset deadline. Harm is counted over the three years after onset, so it can extend beyond that deadline. Dollar thresholds use 2026 USD. Historical and
-            reference markers appear on the ladder they have a figure for — tolls on the deaths ladder, NotPetya and COVID-19’s output loss on the damages ladder; they are context for the thresholds,
-            not forecasts.
-          </p>
-          {windows.map((w, i) => (
-            <p key={i} style={{ margin: "6px 0" }}>
-              Eligible incident onset: {w.start} through {w.end}, inclusive ({w.timezone}). The start advances with each run, including for fixed-year deadlines.
-            </p>
-          ))}
-        </details>
-        {onDefinitions && (
-          <button className="linkbtn" onClick={onDefinitions} style={{ fontSize: 12, marginTop: 6 }}>
-            Definitions and full severity ladder →
-          </button>
-        )}
-        <IssuesPanel viol={viol} declines={all.declines || {}} />
-        <LadderRationales
-          causes={causes.map((c) => ({
-            key: c.key,
-            label: c.label,
-            rungs: sides.flatMap((s) => legsOf[s.leg.key]?.causes.find((x) => x.key === c.key)?.rungs || []),
-          }))}
-          date={G2.instrumentInfo.runDate}
-        />
-      </div>
-    </Panel>
+        </tr>
+      </thead>
+      <tbody>
+        {d.causes.map((c) => (
+          <tr key={c.key}>
+            <td>{c.label}</td>
+            {leg.rungs.map((r) => {
+              const rung = c.rungs.find((x) => x.rung === r.rung);
+              return (
+                <td key={r.rung} className="n">
+                  {rung ? g2Pct(rung.median) : "—"}
+                </td>
+              );
+            })}
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
-// ── Coherence, as its own panel ─────────────────────────────────────────────
-//
-// This sat under the severity chart, which put the project's headline
-// methodological claim inside a chart panel about something else. It belongs
-// with the other "why should you believe this" evidence, so it renders in the
-// FAQ (2026-08-18).
+// The two severity cards, at the horizon the page selects: the probability
+// that incidents of each type reach each threshold. Details opens the ladder's
+// dialog (questionDialog.tsx), which holds the models' forecasts, the
+// definitions and the rationales.
+export function SeverityCards({ horizon, open }: { horizon: string; open: OpenQuestion }) {
+  const { G2, G2_RAW, RATIONALES } = useData();
+  const all = G2?.byHorizon[horizon];
+  if (!G2 || !all || !Object.values(all.legs).some((side) => side.causes.length)) {
+    return (
+      <ChartCard id={ladderId("deaths")} title="Risk by severity" when={horizonLabel(horizon)} empty={<Waiting />}>
+        {null}
+      </ChartCard>
+    );
+  }
+  const legsOf = all.legs as Record<string, Side | undefined>;
+  const run = G2.instrumentInfo.runDate;
+  // The date of the figures and, when the run asked the ladders under one prompt of several, that prompt.
+  const tail = run ? ` · last updated ${formatDate(run)}${baselineOnly(RATIONALES, legsOf.deaths?.causes[0]?.rungs[0]?.qid, run) ? " · Baseline prompt" : ""}` : "";
+  const audit = G2_RAW?.audit?.n ? G2_RAW.audit : null;
+  const viol = G2.legs.flatMap((leg) => legsOf[leg.key]?.violations || []);
+  return (
+    <>
+      {G2.legs.map((leg, i) => {
+        const d = legsOf[leg.key] || NO_SIDE;
+        if (!d.causes.length) return null;
+        const usd = leg.unit === "usd";
+        return (
+          <ChartCard
+            key={leg.key}
+            id={ladderId(leg.key)}
+            title={usd ? "Risk by severity: economic damages" : "Risk by severity: deaths"}
+            when={ladderWhen(G2, horizon)}
+            // The harm window and what counts toward a threshold are in the dialog's Definition tab.
+            definition={(usd ? "Probability of this much economic damage or more, by incident type · 2026 US dollars" : "Probability of this many deaths or more, by incident type") + tail}
+            legend={<Legend items={d.causes.map((c) => ({ label: c.label, color: c.color }))} />}
+            table={<LadderTable leg={leg} d={d} />}
+            onDetails={(opener) => open(ladderId(leg.key), opener)}
+            after={
+              i === 0 && (
+                <>
+                  {audit && run && (
+                    <Note>
+                      Coherence: {audit.bad.toLocaleString("en-US")} of {audit.n.toLocaleString("en-US")} orderings violated · <a href="/about#coherence">Coherence check</a>
+                    </Note>
+                  )}
+                  <IssuesPanel viol={viol} declines={all.declines || {}} />
+                </>
+              )
+            }
+          >
+            <SeverityChart g2={G2} leg={leg} d={d} h={horizon} />
+          </ChartCard>
+        );
+      })}
+    </>
+  );
+}
+
+// ── Coherence, as its own card on the About page ───────────────────────────
 //
 // It reads the published blob's audit, which spans every constraint, model and
-// horizon — not the selected horizon the chart happens to show — so it does
-// not depend on which tab or horizon a reader is looking at.
-export function LiveCoherence({ embedded }: { embedded?: boolean }) {
-  const { G2_RAW } = useData();
+// horizon — not the horizon a chart happens to show.
+export function CoherenceCard() {
+  const { G2_RAW, RATIONALES } = useData();
   const A = G2_RAW && G2_RAW.audit && G2_RAW.audit.n ? G2_RAW.audit : null;
   if (!A) return null;
   // Three rows, from the blob (audit.rows). CROSS and BRACKET are pooled
@@ -535,48 +430,63 @@ export function LiveCoherence({ embedded }: { embedded?: boolean }) {
   // still sum to the headline. Copy: project decision, 2026-08-27.
   const rows = A.rows || [];
   const bad = rows.filter((r) => r.bad);
+  const run = G2_RAW!.instrumentInfo.runDate;
+  const ladderQid = Object.values(G2_RAW!.byHorizon || {})[0]?.legs?.deaths?.causes?.[0]?.rungs[0]?.qid;
+  // The examples that set a five-prompt forecast against a Baseline-only one.
+  const mixed = baselineOnly(RATIONALES, ladderQid, run) && bad.some((r) => r.examples.some((e) => e.includes("catastrophe:ai")));
   return (
-    <FigFrame embedded={embedded}>
-      <Eyebrow>Coherence</Eyebrow>
-      <h2 style={{ fontSize: 20, marginTop: 6, marginBottom: 4 }}>Coherence check</h2>
-      <p style={{ fontSize: 13, color: "var(--ink-soft)", margin: "0 0 12px", maxWidth: 780 }}>
-        We measure models' forecasts to see if they are logically coherent. This serves as a measure of overall forecast quality (less internally coherent forecasts imply lower quality forecasts).
-      </p>
-      <div style={{ display: "flex", gap: 22, flexWrap: "wrap", marginBottom: 12 }}>
-        <Stat label="Orderings checked" value={A.n.toLocaleString()} color="var(--ink)" />
-        <Stat label="Violations" value={String(A.bad)} color={A.bad ? "var(--warn-ink)" : "var(--ink)"} />
-        <Stat label="Coherence rate" value={A.rate === null ? "—" : A.rate.toFixed(2) + "%"} color={A.bad ? "var(--warn-ink)" : "var(--ink)"} />
+    <section className="chart-card" id="coherence">
+      <div className="card-head">
+        <div>
+          <h2>Coherence check</h2>
+          <p className="definition">
+            We check whether the models' forecasts are logically coherent. Less coherent forecasts imply lower forecast quality.{run ? ` Last updated ${formatDate(run)}.` : ""}
+          </p>
+        </div>
       </div>
-      <div style={{ overflowX: "auto", marginBottom: bad.length ? 12 : 0 }}>
-        <table style={{ borderCollapse: "collapse", fontSize: 12.5, fontVariantNumeric: "tabular-nums" }}>
+      <div className="figures">
+        <Figure small value={A.n.toLocaleString("en-US")} label="Orderings checked" />
+        <Figure small value={String(A.bad)} label="Violations" />
+        <Figure small value={A.rate === null ? "—" : A.rate.toFixed(2) + "%"} label="Coherence rate" />
+      </div>
+      <div className="table-wrap">
+        <table className="table">
           <tbody>
             {rows.map((r) => (
-              <tr key={r.key} style={{ borderTop: "1px solid var(--line-soft)" }}>
-                <td style={{ padding: "4px 14px 4px 0", fontWeight: 600, color: r.bad ? "var(--warn-ink)" : "var(--ink-soft)", verticalAlign: "top" }}>{r.key}</td>
-                <td style={{ padding: "4px 14px 4px 0", color: "var(--ink-faint)", maxWidth: 480, whiteSpace: "normal", lineHeight: 1.45 }}>{r.title}</td>
-                <td style={{ padding: "4px 14px 4px 0", color: "var(--ink-soft)", textAlign: "right" }}>
+              <tr key={r.key}>
+                <td style={{ fontWeight: 600, color: r.bad ? "var(--warn-ink)" : "var(--ink-soft)", verticalAlign: "top" }}>{r.key}</td>
+                <td style={{ whiteSpace: "normal" }}>{r.title}</td>
+                <td className="n">
                   {r.bad}/{r.n}
                 </td>
-                <td style={{ padding: "4px 0", color: r.bad ? "var(--warn-ink)" : "var(--ink-faint)", textAlign: "right" }}>{r.rate === null ? "—" : r.rate.toFixed(1) + "%"}</td>
+                <td className="n" style={{ color: r.bad ? "var(--warn-ink)" : undefined }}>
+                  {r.rate === null ? "—" : r.rate.toFixed(1) + "%"}
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      {mixed && (
+        <Note>
+          In this run a model's AI catastrophe forecast is the mean of its answers under five prompts. The severity ladders were asked under the Baseline prompt alone. The examples below compare the
+          two.
+        </Note>
+      )}
       {bad.length > 0 && (
-        <div style={{ fontSize: 12.5, lineHeight: 1.6, color: "var(--warn-ink)", background: "var(--warn-bg)", border: "1px solid var(--warn-line)", borderRadius: 8, padding: "9px 12px" }}>
+        <div style={{ fontSize: 12.5, lineHeight: 1.6, color: "var(--warn-ink)", background: "var(--warn-bg)", border: "1px solid var(--warn-line)", borderRadius: 8, padding: "9px 12px", marginTop: 10 }}>
           {bad.map((r) => (
-            <div key={r.key} style={{ marginBottom: 4 }}>
+            <Fragment key={r.key}>
               <strong>{r.key}</strong>
               {r.examples.map((e, i) => (
-                <div key={i} style={{ paddingLeft: 12 }}>
+                <div key={i} style={{ paddingLeft: 12, overflowWrap: "anywhere" }}>
                   {e}
                 </div>
               ))}
-            </div>
+            </Fragment>
           ))}
         </div>
       )}
-    </FigFrame>
+    </section>
   );
 }

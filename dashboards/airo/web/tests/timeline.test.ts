@@ -1,7 +1,7 @@
 // The Timeline's derivations (src/timeline.ts), on hand-built questions: what
 // reaches the chart and its tooltip from a stored snapshot.
 import { describe, expect, it } from "vitest";
-import { TL_RULE_B_START, tlForecastMatrix, tlIsRuleB, tlModelMedians, tlPublicQuestion, tlRuleBLineDay, tlVariants } from "../src/timeline.ts";
+import { tlFmtD, tlForecastMatrix, tlIsRuleB, tlMethodChanges, tlModelMedians, tlPublicQuestion, tlReading, tlRuleBLineDay, tlRuleBStart, tlVariants } from "../src/timeline.ts";
 
 describe("timeline", () => {
   it("rejects shadow/unknown conditions in retained snapshots and aggregates", () => {
@@ -90,21 +90,20 @@ describe("timeline", () => {
     ]);
   });
 
-  it("hides the Rule B line before Dec 11 and places it at the midpoint between last pre-cutoff and first post-cutoff runs", () => {
+  it("hides the Rule B line until a run is under Rule B, then places it midway between that run and the one before", () => {
     const day = (date: string) => Date.parse(date + "T00:00:00Z") / 864e5;
-    expect(TL_RULE_B_START).toBe("2026-12-11");
     expect(tlIsRuleB({ panel: ["eci_topk"] })).toBe(false);
     expect(tlIsRuleB({ panel: ["eci_top4_1perlab"] })).toBe(true);
-    // No runs or all runs before Dec 11 (including the pre-cutover Dec 8 run): marker hidden.
+    // No run under Rule B, whatever its date: no start and no line.
     expect(tlRuleBLineDay([])).toBeNull();
-    expect(tlRuleBLineDay([{ date: "2026-12-04", panel: ["eci_topk"] }])).toBeNull();
+    expect(tlRuleBStart([{ date: "2026-12-11", panel: ["eci_topk"] }])).toBeNull();
     expect(
       tlRuleBLineDay([
-        { date: "2026-12-04", panel: ["eci_topk"] },
         { date: "2026-12-08", panel: ["eci_topk"] },
+        { date: "2026-12-11", panel: ["eci_topk"] },
       ]),
     ).toBeNull();
-    // Once Dec 11 lands: exact midpoint between Dec 8 (last Rule A run) and Dec 11 (first Rule B run).
+    // The first run under Rule B: the line is midway between it and the run before.
     expect(
       tlRuleBLineDay([
         { date: "2026-12-04", panel: ["eci_topk"] },
@@ -112,7 +111,7 @@ describe("timeline", () => {
         { date: "2026-12-11", panel: ["eci_top4_1perlab"] },
       ]),
     ).toBe((day("2026-12-08") + day("2026-12-11")) / 2);
-    // Later Rule B runs keep the marker anchored between Dec 8 and Dec 11.
+    // Later Rule B runs keep the line where it is.
     expect(
       tlRuleBLineDay([
         { date: "2026-12-08", panel: ["eci_topk"] },
@@ -120,7 +119,35 @@ describe("timeline", () => {
         { date: "2026-12-15", panel: ["eci_top4_1perlab"] },
       ]),
     ).toBe((day("2026-12-08") + day("2026-12-11")) / 2);
-    // Only post-cutoff runs: line sits on the first post-cutoff run.
+    // No run before it: the line sits on the first Rule B run.
     expect(tlRuleBLineDay([{ date: "2026-12-11", panel: ["eci_top4_1perlab"] }])).toBe(day("2026-12-11"));
+    expect(tlRuleBStart([{ date: "2026-12-15", panel: ["eci_top4_1perlab"] }, { date: "2026-12-11", panel: ["eci_top4_1perlab"] }])).toBe("2026-12-11");
+  });
+
+  it("reads a question's own first and latest runs, and the dates its method changed", () => {
+    const snapshots = ["2026-10-16", "2026-10-23", "2026-11-27", "2026-12-04", "2026-12-08", "2026-12-11"].map((date) => ({ date, panel: [date < "2026-12-11" ? "eci_topk" : "eci_top4_1perlab"] }));
+    // One model's answers per run: under one prompt, then five, then one again from Dec 4.
+    const draws = [[1], [1, 2, 3, 4, 5], [1, 2, 3, 4, 5], [2], [2], [2]];
+    const q = { median: { "2030": [null, 1, 3, 2, 2.5, null] }, series: [{ draws: { "2030": draws } }] };
+    expect(tlMethodChanges(q, "2030", snapshots)).toEqual(["2026-10-21", "2026-12-04", "2026-12-11"]);
+    expect(tlReading(q, "2030", snapshots)).toEqual({
+      runs: [
+        { value: 1, date: "2026-10-23" },
+        { value: 3, date: "2026-11-27" },
+        { value: 2, date: "2026-12-04" },
+        { value: 2.5, date: "2026-12-08" },
+      ],
+      first: { value: 1, date: "2026-10-23" },
+      latest: { value: 2.5, date: "2026-12-08" },
+      changes: ["2026-10-21", "2026-12-04", "2026-12-11"],
+    });
+    // A question still asked under every prompt has no change of its own; no run under Rule B, no Rule B date.
+    const five = { series: [{ draws: { "2030": draws.map(() => [1, 2, 3, 4, 5]) } }] };
+    expect(tlMethodChanges(five, "2030", snapshots.slice(0, 5))).toEqual(["2026-10-21"]);
+    expect(tlReading({ median: {}, series: [] }, "2030", snapshots)).toBeNull();
+  });
+
+  it("writes a change in points", () => {
+    expect([0.63, -0.12, 0.045, 0, null].map(tlFmtD)).toEqual(["+0.63 points", "−0.12 points", "+0.045 points", "±0.00 points", "—"]);
   });
 });

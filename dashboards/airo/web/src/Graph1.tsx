@@ -138,7 +138,7 @@ function HorizonChart({ g1, q, scale }: { g1: airo.Graph1; q: Question; scale: A
 
   const tooltipRows = (h: string): TooltipRow[] => {
     const rows: TooltipRow[] = q.series.filter((s) => s.ps[h] != null).map((s) => ({ label: s.label, color: s.color, v: s.ps[h] }));
-    if (q.median[h] != null) rows.push({ label: "Ensemble median", color: "var(--ink)", v: q.median[h], bold: true });
+    if (q.median[h] != null) rows.push({ label: "Ensemble forecast", color: "var(--ink)", v: q.median[h], bold: true });
     const ci = (q.ci || {})[h];
     if (ci) rows.push({ label: "95% CI", color: "var(--ink-faint)", text: fmtV(ci[0]) + "–" + fmtV(ci[1]), ci: true });
     (q.human || []).forEach((hm) => {
@@ -393,7 +393,7 @@ function LiveGraph1Current({ g1 }: { g1: airo.Graph1 }) {
             {G1.models.map((m) => (
               <LegendDot key={m.label} color={m.color} label={m.label} />
             ))}
-            <LegendDot color="var(--ink)" label="Ensemble median" />
+            <LegendDot color="var(--ink)" label="Ensemble forecast" />
             {Object.keys(q.ci || {}).length > 0 && (
               <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--ink-soft)" }}>
                 <span style={{ width: 10, height: 14, borderRadius: 2, background: "var(--ink-faint)", opacity: 0.35, display: "inline-block" }}></span>
@@ -435,7 +435,7 @@ function LiveGraph1Current({ g1 }: { g1: airo.Graph1 }) {
           <div style={{ display: "flex", gap: 22, marginTop: 12, paddingTop: 14, borderTop: "1px solid var(--line-soft)", flexWrap: "wrap" }}>
             {q.horizons.map((h) => {
               const median = q.median[h];
-              return median != null && <Stat key={h} label={"Median — " + horizonLabel(h)} value={q.valueKind === "loss" ? cFmtLoss(median) : (median >= 1 ? median.toFixed(1) : median.toFixed(2)) + "%"} color="var(--ink)" />;
+              return median != null && <Stat key={h} label={"Ensemble forecast · " + horizonLabel(h)} value={q.valueKind === "loss" ? cFmtLoss(median) : (median >= 1 ? median.toFixed(1) : median.toFixed(2)) + "%"} color="var(--ink)" />;
             })}
           </div>
         </div>

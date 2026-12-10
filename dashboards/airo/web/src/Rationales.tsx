@@ -48,6 +48,15 @@ export function RationaleSources({ sources }: { sources: readonly Source[] }) {
 
 const rationaleConditionKey = (c: Call) => c.condition || c.promptVariant || "unrecorded";
 
+/** True when only Baseline calls answered question `qid` on `date`, in a run that also asked other prompts. */
+export function baselineOnly(R: airo.Rationales, qid: string | undefined, date: string | null | undefined): boolean {
+  const ids = Object.values((qid && R.questions[qid]) || {}).flat();
+  const asked = ids.flatMap((id) => (R.calls[id]?.date === date ? [R.calls[id]!] : []));
+  return (
+    asked.length > 0 && asked.every((c) => rationaleConditionKey(c) === "none") && Object.values(R.calls).some((c) => c.date === date && rationaleConditionKey(c) !== "none")
+  );
+}
+
 interface ForecastRow {
   key: string;
   count: number;
@@ -78,34 +87,34 @@ function RationaleForecastTable({ rows, model, conditionLabel }: { rows: Forecas
   if (!rows.length || !model) return null;
   const repeated = rows.some((row) => row.count > 1);
   return (
-    <div style={{ overflowX: "auto", marginTop: 12 }}>
-      <table className="tv" style={{ width: "auto", minWidth: 260 }}>
-        <caption style={{ textAlign: "left", fontWeight: 600, paddingBottom: 6 }}>Forecasts for the {conditionLabel} prompt</caption>
-        <thead>
-          <tr>
-            <th scope="col">Model</th>
-            {rows.map((row) => (
-              <th scope="col" key={row.key} title={rationaleHorizonLabel(row.key)}>
-                {rationaleHorizonLabel(row.key).replace(/ \(by .*\)$/, "")}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <th scope="row" style={{ fontWeight: 500 }}>
-              {model}
-            </th>
-            {rows.map((row) => (
-              <td key={row.key} className="mono" title={row.count > 1 ? `Mean of ${row.count} recorded calls` : undefined}>
-                {rationalePct(row.value)}
-              </td>
-            ))}
-          </tr>
-        </tbody>
-      </table>
+    <>
+      <p style={{ fontWeight: 600, margin: "12px 0 6px" }}>Forecasts for the {conditionLabel} prompt</p>
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th scope="col">Model</th>
+              {rows.map((row) => (
+                <th scope="col" key={row.key} className="n" title={rationaleHorizonLabel(row.key)}>
+                  {rationaleHorizonLabel(row.key).replace(/ \(by .*\)$/, "")}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>{model}</td>
+              {rows.map((row) => (
+                <td key={row.key} className="n" title={row.count > 1 ? `Mean of ${row.count} recorded calls` : undefined}>
+                  {rationalePct(row.value)}
+                </td>
+              ))}
+            </tr>
+          </tbody>
+        </table>
+      </div>
       {repeated && <p style={{ fontSize: 12, color: "var(--ink-soft)" }}>Each cell averages the available repeat calls for that model and horizon within this prompt condition.</p>}
-    </div>
+    </>
   );
 }
 
@@ -152,7 +161,7 @@ function RationaleExplanation({ id, call: c, qid }: { id: string; call: Call; qi
           <br />
           Scenario: unconditional
         </p>
-        <a href="redlines-data.zip" download="airo-data.zip">
+        <a href="/redlines-data.zip" download="airo-data.zip">
           Download original forecasts, explanations and logs
         </a>
       </details>
@@ -191,12 +200,15 @@ export function ForecastRationales({
   forecasts = [],
   date,
   controls,
+  bare,
 }: {
   qid: string;
   context: ReactNode;
   forecasts?: RationaleForecast[];
   date?: string | null;
   controls?: ReactNode;
+  /** Inside the question dialog: the content alone, not folded under a summary. */
+  bare?: boolean;
 }) {
   const { RATIONALES } = useData();
   const [selectedCondition, setSelectedCondition] = useState("");
@@ -223,9 +235,8 @@ export function ForecastRationales({
     forecasts.map((f) => f.key),
     calls,
   );
-  return (
-    <details style={{ marginTop: 16, paddingTop: 14, borderTop: "1px solid var(--line-soft)", fontSize: 13, lineHeight: 1.6 }}>
-      <summary style={{ cursor: "pointer", fontWeight: 600, color: "var(--ink)" }}>Model rationale for its forecasts</summary>
+  const body = (
+    <>
       {controls}
       <p style={{ margin: "10px 0", fontWeight: 600 }}>{context}</p>
       {!current || !chosen || condition === undefined || model === undefined ? (
@@ -251,6 +262,13 @@ export function ForecastRationales({
           <RationaleExplanation key={`${qid}:${current[0]}`} id={current[0]} call={chosen} qid={qid} />
         </>
       )}
+    </>
+  );
+  if (bare) return <div style={{ fontSize: 13, lineHeight: 1.6 }}>{body}</div>;
+  return (
+    <details style={{ marginTop: 16, paddingTop: 14, borderTop: "1px solid var(--line-soft)", fontSize: 13, lineHeight: 1.6 }}>
+      <summary style={{ cursor: "pointer", fontWeight: 600, color: "var(--ink)" }}>Model rationale for its forecasts</summary>
+      {body}
     </details>
   );
 }
@@ -263,7 +281,7 @@ export interface LadderCause {
 
 // `causes`: [{key, label, rungs}], each cause's rungs from BOTH ladders (the
 // deaths questions, then the damages ones), keyed by question id.
-export function LadderRationales({ causes, date }: { causes: LadderCause[]; date?: string | null }) {
+export function LadderRationales({ causes, date, bare }: { causes: LadderCause[]; date?: string | null; bare?: boolean }) {
   const { G2 } = useData();
   const [causeKey, setCauseKey] = useState("ai");
   const [qid, setQid] = useState<string | null>(null);
@@ -308,5 +326,5 @@ export function LadderRationales({ causes, date }: { causes: LadderCause[]; date
       </label>
     </div>
   );
-  return <ForecastRationales qid={rung.qid} forecasts={forecasts} date={date} controls={controls} context={`${cause.label} · ${rung.label}`} />;
+  return <ForecastRationales qid={rung.qid} forecasts={forecasts} date={date} controls={controls} context={`${cause.label} · ${rung.label}`} bare={bare} />;
 }

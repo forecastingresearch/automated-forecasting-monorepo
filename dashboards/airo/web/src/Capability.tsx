@@ -1,19 +1,20 @@
-// The Capability tab: the frontier ECI and the forecast conditional on it.
-// Two graphs (2026-08-28): the ECI history plus the models' own forecast of
+// The Capability view: the frontier ECI and the forecast conditional on it.
+// Two cards (2026-08-28): the ECI history plus the models' own forecast of
 // it (p25 / p50 / p75), and the questions conditional on progress, drawn by
 // the SAME component as the Policy-levers chart with the model's percentile
 // worlds as the rows. The blob is redlines/views/capability.py; each variant
-// (six months out; the end-of-2030 set is off the tab for now) carries the
+// (six months out; the end-of-2030 set is off the page for now) carries the
 // same fields the policy blob does, so CondDeltaChart, CondDeltaTable and
-// CondText (Conditional.tsx) render it unchanged through their `ctx`.
-import { PointTooltip, safeUrl, useContainerWidth } from "@fri/dashboard-ui";
+// CondLegend (Conditional.tsx) render it unchanged through their `ctx`.
+import { Legend, PointTooltip, safeUrl, useContainerWidth } from "@fri/dashboard-ui";
 import type { airo } from "@fri/dashboard-ui/schemas";
+import { ChartCard, formatDate, Note, param, QuestionList, Segmented, setParam } from "@fri/dashboard-ui/shell";
 import { type ReactNode, useRef, useState } from "react";
-import { CountingWindow, ForecastUnavailable, LegendDot, Panel, QuestionBox, Toggle } from "./atoms.tsx";
-import { CondDeltaChart, CondDeltaTable, condAxisValues } from "./Conditional.tsx";
+import { CountingWindow, Waiting } from "./atoms.tsx";
+import { CondDeltaChart, CondDeltaTable, CondLegend, condAxisValues } from "./Conditional.tsx";
 import { useData } from "./data.ts";
 import { horizonLabel, thinTicks } from "./format.ts";
-import { QuestionRail } from "./QuestionRail.tsx";
+import { DEFAULT_HORIZON } from "./site.ts";
 
 type Variant = airo.Capability["variants"][number];
 type Eci = airo.Capability["eci"];
@@ -22,10 +23,6 @@ type PercentileKey = `p${Percentile}`;
 type ForecastRow = { label: string } & { [K in PercentileKey]?: number | null };
 
 const capDate = (s: string) => new Date(s + (s.length === 10 ? "T00:00:00Z" : ""));
-const capFmtDate = (s: string) => {
-  const d = capDate(s);
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
-};
 
 /** A link when the blob's address is one the page will follow, else its text alone. */
 function DataLink({ href, children }: { href: unknown; children: ReactNode }) {
@@ -48,46 +45,52 @@ interface Tip {
 }
 type ForecastTip = Tip & { rows: ForecastRow[] };
 
+/** The ensemble's row in a forecast table; it is drawn bold. */
+const ENSEMBLE = "Ensemble forecast";
+
+/** ECI forecasts as a table: a row per forecaster, a column per percentile asked. */
+function EciForecastTable({ rows, label }: { rows: ForecastRow[]; label: string }) {
+  const columns = ([10, 25, 50, 75, 90] as const).filter((p) => rows.some((r) => r[`p${p}`] != null));
+  return (
+    <table className="table" aria-label={label}>
+      <thead>
+        <tr>
+          <th scope="col">Forecaster</th>
+          {columns.map((p) => (
+            <th key={p} scope="col" className="n">
+              P{p}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((row) => (
+          <tr key={row.label} style={{ fontWeight: row.label === ENSEMBLE ? 600 : 400 }}>
+            <td>{row.label}</td>
+            {columns.map((p) => {
+              const v = row[`p${p}`];
+              return (
+                <td key={p} className="n">
+                  {v == null ? "—" : Number(v).toFixed(1)}
+                </td>
+              );
+            })}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 function EciForecastTooltip({ forecast }: { forecast: ForecastTip }) {
-  const columns = ([10, 25, 50, 75, 90] as const).filter((p) => forecast.rows.some((r) => r[`p${p}`] != null));
   return (
     <>
       <div style={{ marginTop: 5 }}>
         <strong>Forecast made:</strong> {forecast.made}
       </div>
       <div style={{ color: "var(--ink-soft)" }}>Forecast for: {forecast.target}</div>
-      <div style={{ maxWidth: "calc(100vw - 48px)", overflowX: "auto", marginTop: 9 }}>
-        <table aria-label={forecast.title + " ECI forecasts"} style={{ borderCollapse: "collapse", width: "100%", fontSize: 12 }}>
-          <thead>
-            <tr>
-              <th scope="col" style={{ textAlign: "left", padding: "4px 8px 4px 0" }}>
-                Forecaster
-              </th>
-              {columns.map((p) => (
-                <th key={p} scope="col" style={{ textAlign: "right", padding: "4px 6px", whiteSpace: "nowrap" }}>
-                  {p === 50 ? "Median" : "P" + p}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {forecast.rows.map((row) => (
-              <tr key={row.label} style={{ borderTop: "1px solid var(--line-soft)", fontWeight: row.label === "Ensemble" ? 600 : 400 }}>
-                <th scope="row" style={{ textAlign: "left", padding: "5px 8px 5px 0", fontWeight: "inherit", whiteSpace: "nowrap" }}>
-                  {row.label}
-                </th>
-                {columns.map((p) => {
-                  const v = row[`p${p}`];
-                  return (
-                    <td key={p} className="mono" style={{ textAlign: "right", padding: "5px 6px" }}>
-                      {v == null ? "—" : Number(v).toFixed(1)}
-                    </td>
-                  );
-                })}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <div className="eci-tip" style={{ maxWidth: "calc(100vw - 48px)", overflowX: "auto", marginTop: 9 }}>
+        <EciForecastTable rows={forecast.rows} label={forecast.title + " ECI forecasts"} />
       </div>
       {forecast.n != null && <div style={{ marginTop: 5, color: "var(--ink-soft)" }}>{forecast.n} forecasters</div>}
     </>
@@ -220,7 +223,7 @@ function EciTrendChart({ eci, variants, active, onPick }: { eci: Eci; variants: 
             fill="var(--ink)"
             stroke="var(--panel)"
             strokeWidth="1.5"
-            onMouseEnter={() => setHv({ x: x(h.date), y: y(h.score), model: h.model, title: h.model, lines: ["ECI " + h.score.toFixed(1) + " · " + capFmtDate(h.date)] })}
+            onMouseEnter={() => setHv({ x: x(h.date), y: y(h.score), model: h.model, title: h.model, lines: ["ECI " + h.score.toFixed(1) + " · " + formatDate(h.date)] })}
             style={{ cursor: "default" }}
           />
         ))}
@@ -234,10 +237,10 @@ function EciTrendChart({ eci, variants, active, onPick }: { eci: Eci; variants: 
           const tip: Tip = {
             x: xc,
             y: y(e.p75),
-            title: "AIRO ensemble" + (fc.length > 1 ? " · " + v.label : ""),
-            made: forecastDay ? capFmtDate(forecastDay) : "Date unavailable",
-            target: capFmtDate(targetDate),
-            rows: [{ label: "Ensemble", ...e }, ...v.forecast.models],
+            title: "AIRO ensemble forecast" + (fc.length > 1 ? " · " + v.label : ""),
+            made: forecastDay ? formatDate(forecastDay) : "Date unavailable",
+            target: formatDate(targetDate),
+            rows: [{ label: ENSEMBLE, ...e }, ...v.forecast.models],
           };
           return (
             <g
@@ -284,13 +287,13 @@ function EciTrendChart({ eci, variants, active, onPick }: { eci: Eci; variants: 
           const xc = x(p.date);
           const bw = narrow ? 12 : 16,
             half = bw / 2;
-          const fielded = (lp?.fielded || []).map(capFmtDate);
+          const fielded = (lp?.fielded || []).map(formatDate);
           const tip: Tip = {
             x: xc,
             y: y(p.p75),
             title: "LEAP superforecasters",
             made: fielded.length ? fielded.join(" – ") : "Date unavailable",
-            target: capFmtDate(p.date),
+            target: formatDate(p.date),
             rows: [{ label: "Superforecasters", ...p }],
             n: p.n,
           };
@@ -331,194 +334,140 @@ function EciTrendChart({ eci, variants, active, onPick }: { eci: Eci; variants: 
   );
 }
 
-/* ============================ the panel ============================ */
-export function CapabilityPanel({ onDefinitions }: { onDefinitions?: () => void }) {
+/* ============================ the view ============================ */
+// A legend entry's own mark: a box as the chart draws it.
+const glyph = { verticalAlign: "-4px", marginRight: "0.4rem" } as const;
+
+// The index and the models' forecast of it, then one question conditional on
+// that forecast, beside the question list.
+export function CapabilityView({ params }: { params: URLSearchParams }) {
   const { CAP } = useData();
   const variants = ((CAP && CAP.variants) || []).filter((v) => v.questions && v.questions.length);
-  if (!CAP || !variants.length) {
-    return <ForecastUnavailable title="Forecasts conditional on AI capability" onDefinitions={onDefinitions} />;
+  const V = variants.find((v) => v.key === CAP?.defaultVariant) || variants[0];
+  if (!CAP || !V) {
+    return (
+      <ChartCard id="eci" title="Frontier capability index" empty={<Waiting />}>
+        {null}
+      </ChartCard>
+    );
   }
-  return <CapabilityPanelCurrent CAP={CAP} variants={variants} onDefinitions={onDefinitions} />;
-}
-
-function CapabilityPanelCurrent({ CAP, variants, onDefinitions }: { CAP: airo.Capability; variants: Variant[]; onDefinitions?: () => void }) {
-  // ?cap=<variant>&q=<question id>&h=<horizon> deep-links a chart.
-  const params = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
-  const [vkey, setVkey] = useState<string>(() => {
-    const want = params.get("cap");
-    return want != null && variants.some((v) => v.key === want) ? want : CAP.defaultVariant || variants[0]!.key;
-  });
-  const V = variants.find((v) => v.key === vkey) || variants[0]!;
   const Q = V.questions;
-  const [qid, setQid] = useState<string>(() => {
-    const want = params.get("q");
-    return want != null && Q.some((x) => x.id === want) ? want : Q[0]!.id;
-  });
-  const [horizon, setHorizon] = useState<string>(() => {
-    const want = params.get("h");
-    return want != null && V.horizons.includes(want) ? want : V.defaultHorizon;
-  });
-  const [picked, setPicked] = useState<string | null>(null);
-  const [showTable, setShowTable] = useState(false);
-  const q = Q.find((x) => x.id === qid) || Q[0]!;
-  const hz = q.horizons.includes(horizon) ? horizon : q.horizons[0]!;
+  const q = Q.find((x) => x.id === params.get("q")) || Q[0]!;
+  const hz = param(params, "horizon", q.horizons, q.horizons.includes(V.defaultHorizon) ? V.defaultHorizon : q.horizons[0]!);
   const cell = q.byHorizon[hz]!;
+  const loss = q.valueKind === "loss";
   const eci = CAP.eci;
+  const run = V.instrumentInfo?.runDate;
+  const ensemble = V.forecast?.ensemble;
   const trendStatus: Partial<Eci["trend"]["freshness"]> = eci.trend.freshness || {};
   const trendAge = (Date.now() - Date.parse((trendStatus.snapshotDate || eci.trend.dataDate) + "T00:00:00Z")) / 86400000;
   const trendStale = !Number.isFinite(trendAge) || trendAge > (trendStatus.maxAgeDays || 7) || (trendStatus.problems || []).length > 0;
 
   return (
-    <>
-      <Panel style={{ padding: "16px 22px", marginBottom: 18 }}>
-        <h2 style={{ fontSize: 22, marginTop: 0, marginBottom: 6 }}>How does the forecast depend on the pace of AI progress?</h2>
-        <p style={{ color: "var(--ink-soft)", fontSize: 13.5, maxWidth: 820, margin: 0 }}>
-          {"Models' forecasts of frontier "}
-          <a href="https://epoch.ai/benchmarks/eci" target="_blank" rel="noopener" style={{ color: "var(--link)" }}>
-            Epoch Capabilities Index
-          </a>
-          , along with risks conditional on those ECI scores.
-        </p>
-      </Panel>
+    <div className="with-list">
+      <QuestionList
+        items={Q.map((x) => ({ id: x.id, label: x.railLabel || x.short, group: x.group, color: x.color }))}
+        value={q.id}
+        onChange={(id) => setParam("q", id === Q[0]!.id ? null : id)}
+      />
+      <div className="stack">
+        <ChartCard
+          id="eci"
+          title="Frontier capability index"
+          when={V.targetDate ? formatDate(V.targetDate) : undefined}
+          definition={
+            <>
+              Highest{" "}
+              <a href="https://epoch.ai/benchmarks/eci" target="_blank" rel="noopener">
+                Epoch Capabilities Index
+              </a>{" "}
+              score of any released model from a US developer{run ? ` · ensemble forecast last updated ${formatDate(run)}` : ""}
+            </>
+          }
+          legend={
+            <Legend
+              items={[
+                { marker: "line", color: "var(--ink)", label: `Frontier index to date (Epoch${eci.csvDate ? ", " + formatDate(eci.csvDate) : ""})` },
+                ...(ensemble
+                  ? [
+                      {
+                        marker: "none" as const,
+                        label: (
+                          <>
+                            <svg width="14" height="18" viewBox="0 0 14 18" style={glyph}>
+                              <rect x="1.5" y="2" width="11" height="14" rx="2" fill="var(--ink)" fillOpacity="0.14" stroke="var(--ink)" strokeOpacity="0.75" strokeWidth="1.5" />
+                              <line x1="1.5" x2="12.5" y1="9" y2="9" stroke="var(--ink)" strokeWidth="2.5" />
+                            </svg>
+                            Ensemble forecast · P25 to P75{ensemble.p10 != null && ensemble.p90 != null ? " · whiskers P10 to P90" : ""}
+                          </>
+                        ),
+                      },
+                    ]
+                  : []),
+                ...(CAP.leap
+                  ? [
+                      {
+                        marker: "none" as const,
+                        label: (
+                          <>
+                            <svg width="14" height="18" viewBox="0 0 14 18" style={glyph}>
+                              <rect x="1.5" y="2" width="11" height="14" rx="2" fill="var(--panel)" stroke="var(--ink)" strokeOpacity="0.75" strokeWidth="1.5" strokeDasharray="3 2" />
+                              <path d="M7,5L11,9L7,13L3,9Z" fill="var(--ink)" />
+                            </svg>
+                            LEAP superforecasters (<DataLink href={CAP.leap.url}>Wave 5</DataLink>)
+                          </>
+                        ),
+                      },
+                    ]
+                  : []),
+                {
+                  marker: "band",
+                  color: "color-mix(in srgb, var(--ink-faint) 25%, transparent)",
+                  label: (
+                    <>
+                      ECI trend (<DataLink href={eci.trend.url}>Peter Wildeford</DataLink>, {formatDate(eci.trend.dataDate)})
+                      {trendStale && <strong title={(trendStatus.problems || []).join("; ") || "Projection data is more than seven days old"}> · stale, awaiting refresh</strong>}
+                    </>
+                  ),
+                },
+              ]}
+            />
+          }
+          table={ensemble && <EciForecastTable rows={[{ label: ENSEMBLE, ...ensemble }, ...V.forecast.models]} label="ECI forecasts" />}
+        >
+          <EciTrendChart eci={eci} variants={variants} active={V.key} />
+        </ChartCard>
 
-      <Panel style={{ padding: "18px 22px", marginBottom: 18 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16, flexWrap: "wrap" }}>
-          <div style={{ minWidth: 0 }}>
-            <h2 style={{ fontSize: 22, marginTop: 0 }}>How models forecast frontier capability</h2>
-          </div>
-          {variants.length > 1 && (
-            <div style={{ flexShrink: 0 }}>
-              <Toggle
-                options={variants.map((v) => ({ key: v.key, label: v.label }))}
-                value={vkey}
-                onChange={(k) => {
-                  setVkey(k);
-                  setPicked(null);
-                }}
-              />
-            </div>
-          )}
-        </div>
-        <div style={{ marginTop: 14 }}>
-          <EciTrendChart
-            eci={eci}
-            variants={variants}
-            active={vkey}
-            onPick={(k) => {
-              setVkey(k);
-              setPicked(null);
-            }}
+        <ChartCard
+          id="capability-question"
+          title={q.railLabel || q.short}
+          when={horizonLabel(hz)}
+          definition={
+            (loss ? "Expected deaths, a lower bound, at" : "Risk at") +
+            " each model's own index percentiles · multiple of its unconditional forecast" +
+            (run ? ` · last updated ${formatDate(run)}` : "")
+          }
+          legend={<CondLegend models={V.models} cell={cell} method={V.method?.ensemble} />}
+          controls={
+            <Segmented label="Horizon" small options={q.horizons.map((h) => ({ id: h, label: horizonLabel(h) }))} value={hz} onChange={(h) => setParam("horizon", h === DEFAULT_HORIZON ? null : h)} />
+          }
+          table={<CondDeltaTable cell={cell} ctx={V} />}
+          after={
+            <>
+              {cell.note && <Note>{cell.note}.</Note>}
+              {loss && <CountingWindow info={V.instrumentInfo} horizon={hz} />}
+            </>
+          }
+        >
+          <CondDeltaChart
+            cell={cell}
+            ctx={V}
+            axisValues={
+              loss ? Q.filter((x) => x.valueKind === "loss").flatMap((x) => x.horizons.flatMap((h) => condAxisValues(x.byHorizon[h]!))) : q.horizons.flatMap((h) => condAxisValues(q.byHorizon[h]!))
+            }
           />
-        </div>
-        <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginTop: 8, alignItems: "center" }}>
-          <span style={{ fontSize: 12.5, color: "var(--ink-soft)", display: "inline-flex", alignItems: "center", gap: 7 }}>
-            <span style={{ width: 18, height: 2, background: "var(--ink)" }}></span>Frontier ECI (Epoch {eci.csvDate})
-          </span>
-          <span style={{ fontSize: 12.5, color: "var(--ink-soft)", display: "inline-flex", alignItems: "center", gap: 7 }}>
-            <svg width="14" height="18" viewBox="0 0 14 18">
-              <rect x="1.5" y="2" width="11" height="14" rx="2" fill="var(--ink)" fillOpacity="0.14" stroke="var(--ink)" strokeOpacity="0.75" strokeWidth="1.5" />
-              <line x1="1.5" x2="12.5" y1="9" y2="9" stroke="var(--ink)" strokeWidth="2.5" />
-            </svg>
-            Ensemble's ECI percentiles
-          </span>
-          {CAP.leap && (
-            <span style={{ fontSize: 12.5, color: "var(--ink-soft)", display: "inline-flex", alignItems: "center", gap: 7 }}>
-              <svg width="14" height="18" viewBox="0 0 14 18">
-                <rect x="1.5" y="2" width="11" height="14" rx="2" fill="var(--panel)" stroke="var(--ink)" strokeOpacity="0.75" strokeWidth="1.5" strokeDasharray="3 2" />
-                <path d="M7,5L11,9L7,13L3,9Z" fill="var(--ink)" />
-              </svg>
-              <span>
-                LEAP supers (<DataLink href={CAP.leap.url}>Wave 5</DataLink>)
-              </span>
-            </span>
-          )}
-          <span style={{ fontSize: 12.5, color: "var(--ink-soft)", display: "inline-flex", alignItems: "center", gap: 7 }}>
-            <span style={{ width: 18, height: 10, background: "var(--ink-faint)", opacity: 0.25 }}></span>
-            <span>
-              ECI trend (<DataLink href={eci.trend.url}>Peter Wildeford</DataLink>, {eci.trend.dataDate})
-              {trendStale && <strong title={(trendStatus.problems || []).join("; ") || "Projection data is more than seven days old"}> · Stale / awaiting refresh</strong>}
-            </span>
-          </span>
-        </div>
-      </Panel>
-
-      <div className="rail-grid" style={{ gap: 18 }}>
-        <Panel style={{ padding: 14 }}>
-          <QuestionRail title="Question" value={q.id} onChange={setQid} items={Q.map((x) => ({ key: x.id, label: x.railLabel || x.short, color: x.color, group: x.group }))} />
-        </Panel>
-
-        <div style={{ minWidth: 0 }}>
-          <Panel style={{ padding: "18px 22px" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16, flexWrap: "wrap" }}>
-              <div style={{ minWidth: 0 }}>
-                <h2 style={{ fontSize: 22, marginTop: 0, marginBottom: 4 }}>
-                  {q.heading || q.short} — {horizonLabel(hz)}
-                </h2>
-                <div style={{ fontSize: 12.5, color: "var(--ink-soft)" }}>
-                  Risk conditional on each model's own estimates for frontier ECI on {V.targetDate ? capFmtDate(V.targetDate) : "Invalid Date"}.
-                </div>
-              </div>
-              <div style={{ flexShrink: 0 }}>
-                <Toggle options={q.horizons.map((h) => ({ key: h, label: horizonLabel(h) }))} value={hz} onChange={setHorizon} />
-              </div>
-            </div>
-
-            {cell.note && (
-              <div
-                style={{ fontSize: 12.5, color: "var(--warn-ink)", background: "var(--warn-bg)", border: "1px solid var(--warn-line)", borderRadius: 8, padding: "6px 10px", margin: "12px 0 0" }}
-              >
-                {cell.note}.
-              </div>
-            )}
-
-            <div style={{ marginTop: 14 }}>
-              <CondDeltaChart
-                cell={cell}
-                ctx={V}
-                picked={picked}
-                onPick={(id) => setPicked(picked === id ? null : id)}
-                axisValues={
-                  q.valueKind === "loss"
-                    ? Q.filter((x) => x.valueKind === "loss").flatMap((x) => x.horizons.flatMap((h) => condAxisValues(x.byHorizon[h]!)))
-                    : q.horizons.flatMap((h) => condAxisValues(q.byHorizon[h]!))
-                }
-              />
-            </div>
-
-            <QuestionBox q={q} />
-
-            <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginTop: 8, alignItems: "center" }}>
-              {V.models.map((m) => (
-                <LegendDot key={m.label} color={m.color} label={m.label} />
-              ))}
-              <span style={{ fontSize: 12.5, color: "var(--ink-soft)", display: "inline-flex", alignItems: "center", gap: 7 }}>
-                <svg width="22" height="14" viewBox="0 0 22 14">
-                  <rect x="1" y="2" width="16" height="10" rx="2" fill="var(--ink-soft)" opacity="0.38" />
-                  <line x1="17" x2="17" y1="0" y2="14" stroke="var(--ink)" strokeWidth="2.5" />
-                </svg>
-                median conditional change
-              </span>
-              <span style={{ fontSize: 12.5, color: "var(--ink-soft)", display: "inline-flex", alignItems: "center", gap: 7 }}>
-                <span style={{ width: 10, height: 10, borderRadius: 5, border: "2px solid var(--ink-soft)", background: "var(--panel)" }}></span>no search evidence
-              </span>
-              <button className="linkbtn" style={{ marginLeft: "auto" }} onClick={() => setShowTable(!showTable)}>
-                {showTable ? "hide table" : "show table"}
-              </button>
-            </div>
-            {showTable && (
-              <div style={{ marginTop: 12 }}>
-                <CondDeltaTable cell={cell} ctx={V} />
-              </div>
-            )}
-            {q.valueKind === "loss" && <CountingWindow info={V.instrumentInfo} horizon={hz} />}
-            {onDefinitions && (
-              <button className="linkbtn" onClick={onDefinitions} style={{ fontSize: 12, marginTop: 10 }}>
-                Definitions →
-              </button>
-            )}
-          </Panel>
-        </div>
+        </ChartCard>
       </div>
-    </>
+    </div>
   );
 }
