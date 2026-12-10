@@ -4,12 +4,18 @@ import { type MouseEvent, type ReactNode, useRef, useState } from "react";
 import { opensDialog } from "../components/Dialog.tsx";
 import { linkTo, useCopy } from "./copy.ts";
 import { LinkIcon, Share } from "./icons.tsx";
+import { Segmented } from "./Segmented.tsx";
 
 /** The date a forecast is about, as a chip after its title. */
 export const When = ({ children }: { children: ReactNode }) => <span className="when">{children}</span>;
 
 /** Opens the details. `row` is the forecast card row that was clicked, if any. */
 export type Opener = (opener: HTMLElement, row?: number) => void;
+
+const SHOW_AS = [
+  { id: "chart", label: "Chart" },
+  { id: "table", label: "Table" },
+];
 
 /** Title and date left; Chart or Table, Share, Details right; legend and controls above the plot. */
 export function ChartCard({
@@ -61,14 +67,7 @@ export function ChartCard({
         </div>
         <div className="actions">
           {table && (
-            <div className="segmented joined" role="group" aria-label="Show as">
-              <button type="button" aria-pressed={!asTable} onClick={() => setAsTable(false)}>
-                Chart
-              </button>
-              <button type="button" aria-pressed={asTable} onClick={() => setAsTable(true)}>
-                Table
-              </button>
-            </div>
+            <Segmented label="Show as" showLabel={false} joined options={SHOW_AS} value={asTable ? "table" : "chart"} onChange={(id) => setAsTable(id === "table")} />
           )}
           <button type="button" className="tool" onClick={() => copy(linkTo(id))}>
             <Share />
@@ -131,6 +130,7 @@ export function ForecastCard({
   meta,
   rows,
   max,
+  chart,
   foot,
   onOpen,
   empty,
@@ -142,6 +142,8 @@ export function ForecastCard({
   rows: ForecastRow[];
   /** The top of the bar scale. Give it only for a bounded unit (a probability, a share); without it no bars. */
   max?: number;
+  /** A small chart under the rows. */
+  chart?: ReactNode;
   foot?: ReactNode;
   onOpen?: Opener;
   empty?: ReactNode;
@@ -185,6 +187,7 @@ export function ForecastCard({
               </div>
             ))}
           </div>
+          {chart && <div className="plot">{chart}</div>}
           {foot && <p className="meta">{foot}</p>}
         </>
       )}

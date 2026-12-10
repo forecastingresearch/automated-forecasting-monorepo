@@ -72,8 +72,8 @@ export function App({ survey: blob, now }: { survey: survey.Survey; now?: number
   );
 }
 
-/** "run of 27 Nov 2026", or "example run". */
-const runOf = (model: Model) => (model.latest?.date ? "run of " + formatDate(model.latest.date) : "example run");
+/** "last updated 27 Nov 2026", or "example run". */
+const updated = (model: Model) => (model.latest?.date ? "last updated " + formatDate(model.latest.date) : "example run");
 
 function Forecasts({ model, open }: { model: Model; open: OpenQuestion }) {
   const derived = implied(model);
@@ -83,7 +83,7 @@ function Forecasts({ model, open }: { model: Model; open: OpenQuestion }) {
       <section>
         <div className="section-head">
           <h2>Headline forecasts</h2>
-          {model.latest && <span className="sub">Ensemble forecast · {runOf(model)}</span>}
+          {model.latest && <span className="sub">Ensemble forecast · {updated(model)}</span>}
         </div>
         <Headlines model={model} open={open} />
       </section>
@@ -92,7 +92,7 @@ function Forecasts({ model, open }: { model: Model; open: OpenQuestion }) {
         id="history"
         title="Public fast year"
         when="by end of 2030"
-        definition="Each run's ensemble forecast. The grey dots are the two condition ensembles of each paired run before 8 Dec 2026."
+        definition="Ensemble forecast by run."
         legend={runsWith(model, FAST_YEAR).length > 0 && <Legend items={historyLegend(model, FAST_YEAR)} />}
         table={<HistoryTable model={model} />}
         onDetails={(element) => open(FAST_YEAR, element)}
@@ -127,15 +127,15 @@ function FeaturedFastYear({ model, open }: { model: Model; open: OpenQuestion })
     delta == null || !model.weekAgo?.date
       ? undefined
       : (delta === 0 ? "Unchanged" : `${delta > 0 ? "Up" : "Down"} ${Math.abs(delta)} points`) +
-        ` since the run of ${formatDate(model.weekAgo.date)}.` +
-        (crossesChange ? ` The method changed on ${formatDate(METHODOLOGY_CHANGE_DATE)}.` : "");
+        ` since ${formatDate(model.weekAgo.date)}` +
+        (crossesChange ? ` · Methodology update: ${formatDate(METHODOLOGY_CHANGE_DATE)}` : "");
   return (
     <Featured
       id="featured"
       title="Public fast year"
       when="by end of 2030"
       value={format(model, now, FAST_YEAR)}
-      meta={"Ensemble forecast · " + runOf(model)}
+      meta={"Ensemble forecast · " + updated(model)}
       say={say}
       chart={
         runs.length > 0 && (
@@ -144,7 +144,7 @@ function FeaturedFastYear({ model, open }: { model: Model; open: OpenQuestion })
             domain={[0, 100]}
             format={(v) => format(model, v, FAST_YEAR)}
             label="Probability of a public fast year by the end of 2030, last six runs"
-            change={changeTime == null ? undefined : { t: changeTime, label: "Method change" }}
+            change={changeTime == null ? undefined : { t: changeTime, label: "Methodology update" }}
           />
         )
       }

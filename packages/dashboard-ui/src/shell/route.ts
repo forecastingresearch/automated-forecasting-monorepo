@@ -84,9 +84,17 @@ export function setParam(key: string, value: string | null) {
   navigate(withParam(key, value), { replace: true });
 }
 
+/** Read a view setting: its value if it is one of `allowed`, else the fallback. To leave the fallback out of the address, set it as null. */
+export function param<K extends string>(params: URLSearchParams, key: string, allowed: readonly K[], fallback: K): K {
+  const value = params.get(key) as K;
+  return allowed.includes(value) ? value : fallback;
+}
+
 /** Open the question dialog: a Back step, so Back closes it. A step to another question inside it adds none. */
 export function openQuestion(id: string) {
-  navigate(withParam("question", id), { replace: Boolean(globalThis.history?.state?.dialog), dialog: true });
+  const stepping = new URL(current, "http://page.invalid").searchParams.has("question");
+  // A dialog that opened with the address has no Back step of its own, and a step keeps it so.
+  navigate(withParam("question", id), { replace: stepping, dialog: !stepping || Boolean(globalThis.history?.state?.dialog) });
 }
 
 /** Close the question dialog: undo its Back step, or drop it from an address that opened with it. */

@@ -80,7 +80,7 @@ describe("with a history of runs", () => {
     show("SURVEY.history");
     expect(document.querySelector(".fresh")!.textContent).toBe("Last run 27 Nov 2026·Runs weekly, Friday·2 models");
     expect(document.querySelector("#featured .value")!.textContent).toBe("38.5%");
-    expect(document.querySelector("#featured .say")!.textContent).toBe("Up 5 points since the run of 20 Nov 2026.");
+    expect(document.querySelector("#featured .say")!.textContent).toBe("Up 5 points since 20 Nov 2026");
     expect(texts(".row-label, .row-value", cardRow(0, 0))).toEqual(["2027", "20.5%"]);
     expect(texts(".row-note", cardRow(1, 0))[0]).toMatch(/^P10 to P90: [\d.]+% to [\d.]+%$/);
     // Index points have no bounded scale: no bars.
@@ -100,7 +100,7 @@ describe("with a history of runs", () => {
     after.answers["Q3.2"]!.probability = 40;
     data.runs.push(before, after);
     render(<App survey={data} now={Date.parse("2026-12-12")} />);
-    expect(document.querySelector("#featured .say")!.textContent).toBe("Up 1.5 points since the run of 4 Dec 2026. The method changed on 8 Dec 2026.");
+    expect(document.querySelector("#featured .say")!.textContent).toBe("Up 1.5 points since 4 Dec 2026 · Methodology update: 8 Dec 2026");
   });
 
   it("marks a late update", () => {
@@ -196,7 +196,7 @@ describe("with a history of runs", () => {
   it("hides the methodology-change line until a run after Dec 8, then draws it between Dec 4 and Dec 11, and adapts label placement", () => {
     show("SURVEY.history");
     expect(document.querySelector('g[data-methodology-change="sees-last-forecast"]')).toBeNull();
-    expect(document.querySelector("#featured svg")!.textContent).not.toContain("Method change");
+    expect(document.querySelector("#featured svg")!.textContent).not.toContain("Methodology update");
 
     // Once Friday Dec 11 lands, the red line sits strictly between Dec 4 and Dec 11.
     cleanup();
@@ -218,9 +218,9 @@ describe("with a history of runs", () => {
     const line = marker!.querySelector("line")!;
     expect(line.getAttribute("stroke")).toBe("#cf222e");
     expect(line.getAttribute("stroke-dasharray")).toBe("4 3");
-    expect(document.querySelector("#featured svg")!.textContent).toContain("Method change");
-    expect(texts("#history .chart-legend span")).toContain("Methodology change (8 Dec 2026)");
-    expect(marker!.querySelector("text")!.textContent).toBe("Methodology change");
+    expect(document.querySelector("#featured svg")!.textContent).toContain("Methodology update");
+    expect(texts("#history .chart-legend span")).toContain("Methodology update: 8 Dec 2026");
+    expect(marker!.querySelector("text")!.textContent).toBe("Methodology update");
     expect(marker!.querySelector("title")!.textContent).toBe("Ensemble sees prior forecast.");
     const tooltip = document.getElementById("forecast-tooltip")!;
     expect(tooltip.hidden).toBe(true);
@@ -292,7 +292,7 @@ describe("with a history of runs", () => {
     expect(dialog().open).toBe(true);
     expect(location.search).toBe("?question=Q3.2");
     expect(document.getElementById("question-id")!.textContent).toBe("Q3.2 · Fast years");
-    expect(texts("#question-dialog .question-head .value, #question-dialog .question-head .meta")).toEqual(["38.5%", "Ensemble forecast · run of 27 Nov 2026"]);
+    expect(texts("#question-dialog .question-head .value, #question-dialog .question-head .meta")).toEqual(["38.5%", "Ensemble forecast · last updated 27 Nov 2026"]);
     expect(dialog().querySelectorAll(".history-chart .chart-dot-ensemble")).toHaveLength(5);
     expect(views()).toEqual(["Forecasts", "Definition", "Rationales"]);
     expect(texts("details summary", content())).toEqual(["20 Nov 2026", "13 Nov 2026", "6 Nov 2026", "29 Oct 2026 · Historical forecasts"]);

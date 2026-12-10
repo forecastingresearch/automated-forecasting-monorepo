@@ -46,6 +46,11 @@ describe("Legend", () => {
     expect([first!.textContent, first!.getAttribute("style"), first!.className]).toEqual(["Median", null, ""]);
     expect([second!.textContent, second!.style.getPropertyValue("--legend-color"), second!.className]).toEqual(["Experts", "#0969da", "hollow"]);
   });
+
+  it("names a marker's shape only where one is given", () => {
+    const { container } = render(<Legend items={[{ label: "Median" }, { label: "Trend", marker: "dash" }]} />);
+    expect(container.innerHTML).toBe('<div class="chart-legend"><span>Median</span><span data-marker="dash">Trend</span></div>');
+  });
 });
 
 describe("ModelTable", () => {
@@ -95,7 +100,10 @@ describe("Download", () => {
   it("links to a file published beside the page", () => {
     render(<Download href="eeai-data.zip">Download data</Download>);
     const link = screen.getByText("Download data") as HTMLAnchorElement;
-    expect([link.tagName, link.getAttribute("href"), link.hasAttribute("download"), link.className]).toEqual(["A", "eeai-data.zip", true, "download"]);
+    expect([link.tagName, link.getAttribute("href"), link.getAttribute("download"), link.className]).toEqual(["A", "eeai-data.zip", "", "download"]);
+    cleanup();
+    render(<Download href="redlines-data.zip" saveAs="airo-data.zip">Download data</Download>);
+    expect(screen.getByText("Download data").getAttribute("download")).toBe("airo-data.zip");
   });
 
   it("makes the file in the browser only when asked", () => {
@@ -215,6 +223,29 @@ describe("Dialog", () => {
     expect(texts(".question-steps")).toEqual(["PreviousQ1.1 title2 of 2"]);
     fireEvent.click(screen.getByText("Q1.1 title"));
     expect(document.querySelector("#question-id")!.textContent).toBe("Q1.1");
+  });
+
+  it("keeps the open view by its name, and shows the first view where a question has no such view", () => {
+    const view = (name: string) => ({ name, render: () => <p>{name} text</p> });
+    const sets = [[view("Forecasts"), view("Definition")], [view("Forecasts"), view("Outcomes"), view("Definition")], [view("Forecasts")]];
+    function Steps() {
+      const [at, setAt] = useState<number | null>(null);
+      const content = at == null ? null : { label: "Q", title: "Title", views: sets[at]!, steps: { next: { label: "next question", go: () => setAt(at + 1) }, position: "" } };
+      return (
+        <>
+          <button onClick={() => setAt(0)}>open</button>
+          <Dialog content={content} onClose={() => setAt(null)} />
+        </>
+      );
+    }
+    render(<Steps />);
+    fireEvent.click(screen.getByText("open"));
+    fireEvent.click(screen.getByText("Definition"));
+    fireEvent.click(screen.getByText("next question"));
+    expect(pressed()).toEqual(["Forecasts:false", "Outcomes:false", "Definition:true"]);
+    expect(document.querySelector("#question-content")!.textContent).toBe("Definition text");
+    fireEvent.click(screen.getByText("next question"));
+    expect(pressed()).toEqual(["Forecasts:true"]);
   });
 
   it("starts every opening on the first view, whatever was showing before", () => {

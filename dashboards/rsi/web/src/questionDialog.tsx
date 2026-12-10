@@ -32,8 +32,7 @@ export function questionDialog(model: Model, id: string, go: (id: string) => voi
               <Comparison model={model} run={latest} id={id} />
             </div>
             <p className="meta">
-              {latest.date ? `Run of ${formatDate(latest.date)}.` : "Example run."}
-              {earlier.length > 0 && " Earlier runs open below."}
+              {latest.date ? `Last updated ${formatDate(latest.date)}` : "Example run"}
             </p>
             {earlier.map((run) => (
               <details key={run.id}>
@@ -85,7 +84,7 @@ export function questionDialog(model: Model, id: string, go: (id: string) => voi
     label: id + " · " + section.title,
     title: <SurveyText text={q.label} />,
     value: answer ? format(model, point(answer), id) : undefined,
-    meta: answer && latest ? ["Ensemble forecast", latest.date ? "run of " + formatDate(latest.date) : "example run", range && "P10 to P90: " + range.replace("–", " to ")].filter(Boolean).join(" · ") : undefined,
+    meta: answer && latest ? ["Ensemble forecast", latest.date ? "last updated " + formatDate(latest.date) : "example run", range && "P10 to P90: " + range.replace("–", " to ")].filter(Boolean).join(" · ") : undefined,
     chart: answer ? <History model={model} id={id} tooltipId="question-tooltip" height={150} /> : undefined,
     views,
     steps: { previous: step(ids[index - 1]) || undefined, next: step(ids[index + 1]) || undefined, position: `${index + 1} of ${ids.length}` },

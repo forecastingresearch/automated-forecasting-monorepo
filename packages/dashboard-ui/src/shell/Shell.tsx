@@ -38,6 +38,9 @@ export function PageLink({ href, children, ...rest }: { href: string; children: 
 
 const visible = (id: string) => DASHBOARDS.filter((d) => d.public || d.id === id);
 
+/** The name a published file is saved under: the one the Download button shows. */
+export const saveName = (site: Site, download: DownloadAction) => (download.href ? (download.name ?? site.download.name) : undefined);
+
 /**
  * The frame every dashboard page sits in: top bar, title band with the
  * freshness line, view tabs, the page, the footer.
@@ -104,7 +107,7 @@ export function Shell({
           <nav className="nav" aria-label="Pages">
             {nav}
           </nav>
-          <Download className="primary" href={download.href} file={download.file} disabled={download.disabled}>
+          <Download className="primary" href={download.href} saveAs={saveName(site, download)} file={download.file} disabled={download.disabled}>
             Download
           </Download>
           <PhoneMenu site={site} route={route} />

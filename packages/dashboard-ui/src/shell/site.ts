@@ -66,6 +66,17 @@ export function formatDate(iso: string): string {
   return year && month && day ? `${day} ${MONTHS[month - 1]} ${year}` : iso;
 }
 
+/**
+ * The line under a change figure: "Change since 2 Sep 2026", then the method
+ * changes after `from` and up to `to`: " · Methodology update: 21 Oct 2026".
+ */
+export function changeSince(from: string, to: string, changes: string[]): string {
+  const day = (iso: string) => iso.slice(0, 10);
+  const dates = changes.filter((date) => day(from) < day(date) && day(date) <= day(to)).sort().map(formatDate);
+  const updates = dates.length ? ` · Methodology update${dates.length > 1 ? "s" : ""}: ${dates.join(", ")}` : "";
+  return `Change since ${formatDate(from)}` + updates;
+}
+
 /** Whole days from an ISO date to `now`. */
 export function daysSince(iso: string, now: number): number {
   return Math.floor((now - Date.parse(iso.slice(0, 10))) / 86_400_000);

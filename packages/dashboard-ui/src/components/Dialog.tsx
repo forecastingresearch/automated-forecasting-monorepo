@@ -34,13 +34,14 @@ export interface DialogContent {
 /**
  * The question dialog every dashboard opens from a card, a row or a chart.
  * Pass `content` to open it and null to close it. Previous and Next keep the
- * tab that is open.
+ * tab that is open, by its name; a question without that tab shows its first.
  */
 export function Dialog({ content, onClose, closeLabel = "Close" }: { content: DialogContent | null; onClose: () => void; closeLabel?: string }) {
   const ref = useRef<HTMLDialogElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
-  const [tab, setTab] = useState(0);
+  // The open tab, by name: a neighbouring question may have other tabs.
+  const [tab, setTab] = useState<string | null>(null);
 
   useLayoutEffect(() => {
     const dialog = ref.current;
@@ -48,10 +49,12 @@ export function Dialog({ content, onClose, closeLabel = "Close" }: { content: Di
     if (content) {
       if (!dialog.open) {
         opener.current = content.opener ?? null;
-        setTab(0);
+        setTab(null);
         dialog.showModal();
       }
       if (body.current) body.current.scrollTop = 0;
+      // The pressed Previous or Next is gone at an end of the set: keep the focus in the dialog.
+      if (!dialog.contains(document.activeElement)) dialog.querySelector<HTMLElement>(".question-steps button")?.focus();
     } else if (dialog.open) {
       dialog.close();
     }
@@ -62,7 +65,7 @@ export function Dialog({ content, onClose, closeLabel = "Close" }: { content: Di
   }
 
   const views = content?.views ?? [];
-  const shown = tab < views.length ? tab : 0;
+  const shown = views.find((view) => view.name === tab) ?? views[0];
   const steps = content?.steps;
 
   return (
@@ -102,13 +105,13 @@ export function Dialog({ content, onClose, closeLabel = "Close" }: { content: Di
       <div className="question-body" ref={body}>
         {content?.chart && <div className="plot">{content.chart}</div>}
         <div id="question-views" aria-label="Question details" role="group">
-          {views.map((view, index) => (
-            <button key={view.name} type="button" aria-pressed={index === shown} onClick={() => setTab(index)}>
+          {views.map((view) => (
+            <button key={view.name} type="button" aria-pressed={view === shown} onClick={() => setTab(view.name)}>
               {view.name}
             </button>
           ))}
         </div>
-        <div id="question-content">{views[shown]?.render()}</div>
+        <div id="question-content">{shown?.render()}</div>
       </div>
       {steps && (
         <div className="question-steps">

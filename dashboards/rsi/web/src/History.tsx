@@ -8,7 +8,7 @@ const INK = "#102b23";
 const FAINT = "#9aa5a1";
 const GRID = "#d6ded9";
 const METHODOLOGY_CHANGE_COLOR = "#cf222e";
-const METHODOLOGY_CHANGE_LABEL = "Methodology change";
+const METHODOLOGY_CHANGE_LABEL = "Methodology update";
 const METHODOLOGY_CHANGE_TOOLTIP = "Ensemble sees prior forecast.";
 const X_MIN = 56;
 const X_MAX = 710;
@@ -48,7 +48,7 @@ export function historyLegend(model: Model, id: string): LegendItem[] {
   return [
     { label: "Ensemble forecast" },
     ...(runs.some((run) => run.arms.length > 1) ? [{ label: "Condition ensembles (paired runs)" }] : []),
-    ...(changeOf(model, runs) != null ? [{ label: `Methodology change (${formatDate(METHODOLOGY_CHANGE_DATE)})`, color: METHODOLOGY_CHANGE_COLOR }] : []),
+    ...(changeOf(model, runs) != null ? [{ label: `Methodology update: ${formatDate(METHODOLOGY_CHANGE_DATE)}`, color: METHODOLOGY_CHANGE_COLOR }] : []),
   ];
 }
 
@@ -139,7 +139,7 @@ export function History({ model, id, tooltipId = "forecast-tooltip", height = 23
             className="methodology-change-target"
             tabIndex={0}
             role="button"
-            aria-label={`Methodology change (${formatDate(METHODOLOGY_CHANGE_DATE)})`}
+            aria-label={`Methodology update: ${formatDate(METHODOLOGY_CHANGE_DATE)}`}
             {...tooltip.target("methodology-change")}
           >
             <title>{METHODOLOGY_CHANGE_TOOLTIP}</title>

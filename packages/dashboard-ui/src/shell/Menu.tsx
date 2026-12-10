@@ -55,7 +55,10 @@ export function Menu({
           role={kind}
           aria-label={label}
           onClick={(event) => {
-            if ((event.target as Element).closest("a,button")) setOpen(false);
+            const choice = (event.target as Element).closest("a,button");
+            if (!choice) return;
+            setOpen(false);
+            if (choice.tagName === "BUTTON") trigger.current?.focus();
           }}
         >
           {children}

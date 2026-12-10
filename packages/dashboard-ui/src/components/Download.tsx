@@ -10,6 +10,7 @@ import { cx } from "../cx.ts";
 export function Download({
   children,
   href,
+  saveAs,
   file,
   disabled,
   id,
@@ -17,6 +18,8 @@ export function Download({
 }: {
   children: ReactNode;
   href?: string;
+  /** The name the browser saves `href` under, when it differs from the address. */
+  saveAs?: string;
   file?: () => FileContent;
   disabled?: boolean;
   id?: string;
@@ -24,7 +27,7 @@ export function Download({
 }) {
   if (href !== undefined && !disabled) {
     return (
-      <a className={cx("download", className)} id={id} href={href} download>
+      <a className={cx("download", className)} id={id} href={href} download={saveAs || true}>
         {children}
       </a>
     );

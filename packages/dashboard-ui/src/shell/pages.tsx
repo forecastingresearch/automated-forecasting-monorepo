@@ -3,16 +3,18 @@
 import type { ReactNode } from "react";
 import { Download } from "../components/Download.tsx";
 import { useCopy } from "./copy.ts";
-import type { DownloadAction } from "./Shell.tsx";
+import { type DownloadAction, saveName } from "./Shell.tsx";
 import { dashboard, formatDate, type RunFacts, type Site } from "./site.ts";
 
 /** The prompt a reader pastes into an AI assistant to study the download. */
 export function promptText(site: Site): string {
-  const { origin, acronym } = dashboard(site.id);
+  const { origin, acronym, public: open } = dashboard(site.id);
   const one = site.files.length === 1;
-  const fetch = site.download.href
-    ? `Download ${origin}/${site.download.href}${one ? "." : " and unzip it."}`
-    : `I attached ${site.download.name}, downloaded from ${origin}/data.`;
+  // An assistant cannot fetch from a site that needs a login.
+  const fetch =
+    site.download.href && open
+      ? `Download ${origin}/${site.download.href}${one ? "." : " and unzip it."}`
+      : `I attached ${site.download.name}, downloaded from ${origin}/data.`;
   const read = one
     ? `It has ${site.files[0]!.has}`
     : "Read README.md first. Then read these files:\n" + site.files.filter((f) => f.name !== "README.md").map((f) => `- ${f.name}: ${f.has}`).join("\n");
@@ -22,11 +24,11 @@ export function promptText(site: Site): string {
     "",
     "Report three things.",
     `1. Background: what ${acronym} is, how the models are chosen, how the forecasts are collected and combined, and the known limits.`,
-    "2. Summary statistics: runs and date range, models, questions, forecasts per model, the latest ensemble forecast for each question and target date, and the change since the first run.",
+    "2. Summary statistics: runs and date range, models, questions, forecasts per model, the latest forecasts for each question and target date, and the change since the first run.",
     `3. Structure: what each file holds${one ? "." : " and how the files join."}`,
     "",
     "Cite the file and column for every figure. Do not infer values that are not in the files.",
-    `More context: ${origin}/about`,
+    ...(open ? [`More context: ${origin}/about`] : []),
   ].join("\n");
 }
 
@@ -42,12 +44,12 @@ export function llmsText(site: Site, facts: RunFacts): string {
       (facts.models.length ? ` Models in the latest run: ${facts.models.map((m) => m.label).join(", ")}.` : ""),
     "",
     "## Pages",
-    `- [Forecasts](${origin}/forecasts): ${site.views.map((v) => v.label).join(", ")}.`,
+    `- [Forecasts](${origin}/forecasts)${site.views.length > 1 ? ": " + site.views.map((v) => v.label).join(", ") + "." : ""}`,
     `- [Data](${origin}/data): the download, the file list${site.licence ? " and the licence" : ""}.`,
     `- [About](${origin}/about): what ${acronym} is, the models, the method.`,
     "",
     "## Data",
-    site.download.href ? `- [${site.download.name}](${origin}/${site.download.href})${site.licence ? `. Licence: ${site.licence.label}.` : ""}` : `- ${site.download.name}, made by the Data page from the data in the page.`,
+    site.download.href ? `- [${site.download.name}](${origin}/${site.download.href})${site.licence ? `. Licence: [${site.licence.label}](${site.licence.href}).` : ""}` : `- ${site.download.name}, made by the Data page from the data in the page.`,
     ...site.files.map((f) => `  - ${f.name}: ${f.has}`),
     ...(site.join ? [`- Join: ${site.join}`] : []),
     "",
@@ -95,10 +97,10 @@ export function DataPage({ site, facts, download }: { site: Site; facts: RunFact
           <div className="card-head">
             <div>
               <h2>Download</h2>
-              <p className="definition">{one ? "One CSV file with every forecast on this dashboard." : "One zip file with everything on this dashboard."}</p>
+              <p className="definition">{one ? "One CSV file with every forecast on this dashboard." : "One zip file with the files listed below."}</p>
             </div>
             <div className="actions">
-              <Download className="tool primary" href={download.href} file={download.file} disabled={download.disabled}>
+              <Download className="tool primary" href={download.href} saveAs={saveName(site, download)} file={download.file} disabled={download.disabled}>
                 Download {download.name ?? site.download.name}
               </Download>
             </div>

@@ -2,9 +2,9 @@
 
 The shared frontend for FRI's dashboards: one theme, one set of components,
 one chart frame, and one way for a page to read its data. React 18 and
-TypeScript, built with Vite. RSI's page (`dashboards/rsi/web`) and AIRO's
-(`dashboards/airo/web`) are built on it; EEAI is next (see
-[Porting a dashboard](#porting-a-dashboard)).
+TypeScript, built with Vite. AIRO's page (`dashboards/airo/web`), EEAI's
+(`dashboards/eeai/web`) and RSI's (`dashboards/rsi/web`) are built on it (see
+[Porting a dashboard](#porting-a-dashboard) for the next one).
 
 The Python kit (`packages/dashboard`) still assembles and publishes every
 page. Nothing here changes that: this package only changes how the page's
@@ -76,10 +76,8 @@ build: `python -m rsi_dashboard --synthetic --site /tmp/rsi` and open
 `npm run dev:airo` shows AIRO after a complete run: the tracked page's blobs
 with `fixtures/NAME.current.json` over them. `FIXTURE=tracked npm run dev:airo`
 shows the tracked page's data alone (no run under the current instrument, so
-most panels say they are waiting). Deep links work as on the site:
-`?tab=capability`, `?tab=conditional`, `?tab=faq&faq=elicit,prompt`. Season
-Sans is licensed and not in the repository, so a clone draws the fallback
-stack; put the font files in `dashboards/airo/web/fonts/` to see the real face.
+most panels say they are waiting). Page addresses work as on the site:
+`/forecasts/capability`, `/forecasts/policy`, `/data`, `/about`.
 
 `packages/forecaster` is not part of this workspace. It keeps its own
 `package.json` and lockfile, and production installs it with
@@ -91,11 +89,11 @@ stack; put the font files in `dashboards/airo/web/fonts/` to see the real face.
 |---|---|
 | `loadBlob(name, schema)` | The only way a page reads its data. Returns a checked, typed value. |
 | `s` | The schema combinators blob schemas are written with (`s.object`, `s.array`, `s.record`, `s.optional`, `s.nullable`, …). |
-| `Card`, `Panel`, `Eyebrow`, `Stat`, `Toggle`, `Legend` | Layout pieces. |
-| `Dialog`, `opensDialog` | The question dialog opened from a card or a table row: value, chart, tabs, and Previous and Next through a set of questions. |
+| `Card`, `Panel`, `Eyebrow`, `Stat`, `Toggle`, `Legend` | Layout pieces. A `Legend` entry's `marker` is a dot (the default), a ring, a line, a dash, a band, or none. |
+| `Dialog`, `opensDialog` | The question dialog opened from a card or a table row: value, chart, tabs, and Previous and Next through a set of questions. Previous and Next keep the open tab by its name. |
 | `PointTooltip`, `useHoverTooltip` | The floating tooltip surface (Popper places it, React renders it): open while mounted beside an element or an SVG point, or shown on hover and focus. |
 | `ModelTable`, `Rationales` | Each model beside the ensemble; a model's reasoning per condition. |
-| `Download`, `csvText`, `saveFile` | A link to a published file, or a CSV made in the browser. |
+| `Download`, `csvText`, `saveFile` | A link to a published file (`saveAs` names the saved copy), or a CSV made in the browser. |
 | `useHoverHint` | The one-line "click for details" hint that follows the pointer. |
 | `ChartFrame`, `GridY`, `AxisX`, `Line`, `Band`, `Dot`, `EndLabels`, `HitTarget` | The SVG chart frame and its marks. |
 | `linear`, `log`, `time`, `extent`, `ticks`, `spread` | Scales and helpers. A chart is its data mapped through two scales. |
@@ -104,7 +102,9 @@ stack; put the font files in `dashboards/airo/web/fonts/` to see the real face.
 | `useContainerWidth`, `useNarrow` | A chart lays itself out in the width its column has; a layout follows the viewport. |
 | `safeUrl` | The guard every link whose address comes from data goes through: http(s) or nothing. |
 | `@fri/dashboard-ui/shell` | The dashboard shell: `Shell` (top bar, picker, title band with the last run, view tabs, footer), `ChartCard`, `ForecastCard`, `Featured`, `Spark`, `DataPage`, `AboutPage`, and the page address (`useRoute`, `openQuestion`). A dashboard describes itself in one `Site` object. |
-| `@fri/dashboard-ui/theme.css` | Design tokens. `:root` is FRI's sans look (AIRO, EEAI); `<html data-theme="serif">` is RSI's. |
+| `Segmented`, `QuestionList`, `QuestionMenu`, `SidePanel` (from `/shell`) | What a view is laid out with. `Segmented`: one choice as a row of pills (a horizon, a scale), in `.page-controls` or a card's controls. `QuestionList`: the questions a view shows one at a time, as the first child of `.with-list`, beside a `.stack` of cards; `QuestionMenu` is the same choice as a menu. `SidePanel`: the text behind a picked chart row, as the second child of `.with-list.open`. |
+| `param`, `changeSince` (from `/shell`) | `param` reads a view setting from the address, or its fallback. `changeSince` writes the line under a change figure: "Change since 2 Sep 2026 · Methodology update: 21 Oct 2026". |
+| `@fri/dashboard-ui/theme.css` | Design tokens: the one look AIRO, EEAI and RSI share. |
 | `@fri/dashboard-ui/components.css` | Styles for the components above, written against the tokens. |
 | `@fri/dashboard-ui/shell.css` | Styles for the shell. |
 | `@fri/dashboard-ui/fonts/dm-mono.css`, `dm-sans.css`, `lora.css` | DM Mono 400 and 500, DM Sans 300 to 700 and Lora 400 to 700, packed into the page. A page that imports one carries its OFL notice in its `index.html`. |
@@ -182,18 +182,20 @@ page was last published: the page logs a mismatch and still draws
 
 ## Porting a dashboard
 
-RSI is the small worked example and AIRO the large one (thirteen blobs, four
-tabs, twelve charts); copy their shape. For EEAI:
+RSI is the small worked example, EEAI the middle one and AIRO the large one
+(thirteen blobs, three views, twelve charts); copy their shape. For a new
+dashboard `NAME`:
 
-1. Create `dashboards/eeai/web/` beside the Python package: copy RSI's
+1. Create `dashboards/NAME/web/` beside the Python package: copy RSI's
    `package.json`, `tsconfig.json`, `vite.config.ts` and `index.html`, set the
-   marker to `<!--EEAI_DATA--><!--/EEAI_DATA-->` and `outDir` to
-   `../eeai/web`, and add the directory to `workspaces` in the root `package.json`.
+   marker to `<!--NAME_DATA--><!--/NAME_DATA-->` and `outDir` to the Python
+   package's `web` directory, add the directory to `workspaces` in the root
+   `package.json`, and run `npm install` to update the lockfile.
 2. Port the views to React components on top of this package. Keep pure
    derivations (medians, formatting, CSV rows) in a `model.ts` with no DOM, as
    RSI does; they are the easy part to test.
 3. Move anything two dashboards need into this package rather than copying it.
-4. Replace the chunks in `eeai/web/manifest.json` with `["index.html"]` and
+4. Replace the chunks in the page's `manifest.json` with `["index.html"]` and
    delete the old chunk files. Keep `blobs` unchanged: the data contract does not move.
 5. Add the built directory to the "built frontend files match the tracked
    bytes" step in `.github/workflows/test.yml`.
@@ -236,7 +238,8 @@ src/
   theme.css          tokens          components.css   component styles
   shell.css          shell styles
   fonts/             dm-mono.css, dm-sans.css, lora.css: the three families, packed
-  shell/             Shell, cards, pages (Data, About), Spark, Menu, route.ts (page addresses), site.ts (the Site type)
+  shell/             Shell, cards, pages (Data, About), Spark, Menu, Segmented, QuestionList, SidePanel,
+                     route.ts (page addresses), site.ts (the Site type)
   components/        Card, Dialog, Download, HoverHint, Legend, ModelTable, Panel, Rationales, Toggle, Tooltip
   charts/            Chart.tsx (frame and marks), scale.ts, useAnchoredTooltip.ts
   responsive.ts      useContainerWidth, useNarrow          url.ts   safeUrl

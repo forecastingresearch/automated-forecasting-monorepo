@@ -1,6 +1,7 @@
 /*
- * The dashboard shell: top bar, title band, view tabs, page controls, chart
- * and forecast cards, Data and About pages, footer, the question dialog.
+ * The dashboard shell: top bar, title band, view tabs, page controls, the
+ * question list and side panel, chart and forecast cards, Data and About
+ * pages, footer, the question dialog.
  * Written against theme.css; the layout follows the shell mock (24 Nov 2026).
  */
 .shell {
@@ -182,8 +183,14 @@
 .menu button:hover {
   background: var(--panel);
 }
-.menu [aria-current="page"] {
+.menu [aria-current="page"],
+.menu [aria-pressed="true"] {
   font-weight: 600;
+}
+/* A choice with a colour square before it. */
+.menu button[aria-pressed] {
+  justify-content: flex-start;
+  gap: 10px;
 }
 .menu small {
   color: var(--ink-soft);
@@ -203,6 +210,7 @@
   gap: 20px;
   padding: 6px 10px;
   font-size: 14.5px;
+  white-space: nowrap;
 }
 .menu .mrow span + span {
   font-family: var(--font-mono);
@@ -344,6 +352,121 @@
   grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
   gap: 20px;
   align-items: stretch;
+}
+
+/* --- A question list beside the content; with a side panel open, the chart beside the panel --- */
+.with-list {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+  scroll-margin-top: 84px;
+}
+.with-list.open {
+  grid-template-columns: minmax(0, 1fr) 400px;
+  align-items: stretch;
+}
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+.question-list {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  position: sticky;
+  top: 84px;
+  /* A list longer than the window scrolls inside itself. */
+  max-height: calc(100vh - 100px);
+  overflow-y: auto;
+}
+.question-list .group {
+  font: 600 14px var(--font-body);
+  padding: 8px 9px 6px;
+}
+.question-list .group:not(:first-child) {
+  border-top: 1px solid var(--line);
+  margin-top: 8px;
+  padding-top: 14px;
+}
+.question-list button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 8px 9px;
+  font: 400 14.5px var(--font-body);
+  min-height: 40px;
+}
+.question-list button:hover {
+  background: #fff;
+}
+.question-list button[aria-pressed="true"] {
+  background: #fff;
+  border-color: var(--ink);
+  font-weight: 600;
+}
+.swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex: none;
+  display: inline-block;
+  background: var(--ink);
+}
+.side {
+  position: relative;
+  scroll-margin-top: 84px;
+  background: #fff;
+  border: 1px solid var(--ink);
+  border-radius: 8px;
+  min-width: 0;
+  min-height: 380px;
+}
+/* The panel is as tall as the chart beside it; longer text scrolls inside. */
+.side-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  padding: 20px;
+}
+.side-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: flex-start;
+}
+.side h3 {
+  font-size: 21px;
+  line-height: 1.25;
+  margin-top: 2px;
+}
+.side details {
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+}
+.side details:first-of-type {
+  margin-top: 16px;
+}
+.side summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 15px;
+  min-height: 28px;
+}
+.side details p {
+  font-size: 14.5px;
+  color: var(--ink-soft);
+  margin-top: 8px;
 }
 
 /* --- Segmented controls: pills; joined for a pair inside a card --- */
@@ -559,7 +682,7 @@ table.table {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.table tr:last-child td {
+.table tbody:last-child tr:last-child > * {
   border-bottom: 0;
 }
 .note {
@@ -860,6 +983,10 @@ body:has(#question-dialog[open]) {
   font-family: inherit;
   color: inherit;
 }
+/* A chosen option is on a dark fill. */
+#question-dialog :is(.ui-toggle, .model-choices) button[aria-pressed="true"] {
+  color: var(--on-ink);
+}
 .question-head {
   display: flex;
   justify-content: space-between;
@@ -1006,12 +1133,40 @@ body:has(#question-dialog[open]) {
   .grid2,
   .grid3,
   .two,
-  .featured-grid {
+  .featured-grid,
+  .with-list,
+  .with-list.open {
     grid-template-columns: minmax(0, 1fr);
   }
   .segmented button,
+  .segmented.small button,
   .tool {
     min-height: 44px;
+  }
+  /* The question list: one row of pills that scrolls sideways, no group headings. */
+  .question-list {
+    position: static;
+    flex-direction: row;
+    align-items: center;
+    max-height: none;
+    overflow-x: auto;
+    padding: 6px;
+  }
+  .question-list .group {
+    display: none;
+  }
+  .question-list button {
+    white-space: nowrap;
+    border-color: var(--line);
+    border-radius: 999px;
+    background: #fff;
+    min-height: 44px;
+  }
+  .side {
+    min-height: 0;
+  }
+  .side-scroll {
+    position: static;
   }
   .files li,
   .facts {
