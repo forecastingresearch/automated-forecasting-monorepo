@@ -150,6 +150,7 @@ export function ForecastCard({
 }) {
   const [copied, copy] = useCopy();
   const { details, onClick } = useCardOpen(onOpen);
+  const showBars = max != null && max > 0;
   const pc = (v: number) => Math.max(0, Math.min(100, (v / max!) * 100)) + "%";
   return (
     <article className={onOpen ? "forecast-card opens" : "forecast-card"} id={id} onClick={onClick}>
@@ -165,11 +166,11 @@ export function ForecastCard({
       {meta && <p className="meta">{meta}</p>}
       {empty ?? (
         <>
-          <div className={max ? "rows" : "rows bare"}>
+          <div className={showBars ? "rows" : "rows bare"}>
             {rows.map((row, index) => (
               <div className="row" key={index} data-row={index}>
                 <span className="row-label">{row.label}</span>
-                {max && (
+                {showBars && (
                   <span className="bar" aria-hidden="true">
                     {row.value != null &&
                       (row.range ? (

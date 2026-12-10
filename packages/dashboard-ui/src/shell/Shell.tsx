@@ -64,7 +64,14 @@ export function Shell({
   const self = dashboard(site.id);
   // A shared link names a card (#history): the page draws after load, so scroll to it here.
   useEffect(() => {
-    if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView?.();
+    if (!location.hash) return;
+    let id: string;
+    try {
+      id = decodeURIComponent(location.hash.slice(1));
+    } catch {
+      return;
+    }
+    document.getElementById(id)?.scrollIntoView?.();
   }, []);
   const viewIds = site.views.map((v) => v.id);
   const search = new URLSearchParams(route.params);
