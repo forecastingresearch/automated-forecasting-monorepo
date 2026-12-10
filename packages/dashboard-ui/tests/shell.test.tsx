@@ -152,6 +152,37 @@ describe("the frame", () => {
     cleanup();
     expect(show("example.zip")).toEqual(["example.zip", "example.zip"]);
   });
+
+  it("scrolls to a valid hash target and ignores a malformed percent-encoded hash", () => {
+    const scrollIntoView = vi.fn();
+    history.replaceState(null, "", "/#card%201");
+    try {
+      const { container } = render(
+        <Shell site={SITE} facts={{ lastRun: "2026-11-20", models: [], example: false }} route={parseRoute("/forecasts", VIEWS)} download={{ href: "data/airo-data.zip" }}>
+          <div
+            id="card 1"
+            ref={(node) => {
+              if (node) node.scrollIntoView = scrollIntoView;
+            }}
+          />
+        </Shell>,
+      );
+      expect(location.hash).toBe("#card%201");
+      expect(container.querySelector("[id='card 1']")).toBeTruthy();
+      expect(scrollIntoView).toHaveBeenCalledOnce();
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+    cleanup();
+    history.replaceState(null, "", "/#%E0%A4%A");
+    try {
+      expect(location.hash).toBe("#%E0%A4%A");
+      expect(() => show("2026-11-20", Date.parse("2026-11-21"))).not.toThrow();
+      expect(screen.getByText("page")).toBeTruthy();
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
 });
 
 describe("Segmented", () => {
@@ -189,6 +220,17 @@ describe("ForecastCard", () => {
   it("draws its chart after the rows and before the foot", () => {
     const { container } = render(<ForecastCard id="q" title="Question" rows={[{ label: "2030", value: 1, text: "1%" }]} chart={<svg />} foot="Run of 20 Nov 2026" />);
     expect([...container.querySelector("article")!.children].map((node) => node.className)).toEqual(["card-head", "rows bare", "plot", "meta"]);
+  });
+
+  it("omits bars without rendering a stray zero when max is 0", () => {
+    const { container } = render(<ForecastCard id="q" title="Question" max={0} rows={[{ label: "2030", value: 1, text: "1%" }]} />);
+    expect(container.querySelector(".rows")!.className).toBe("rows bare");
+    expect(container.querySelector(".bar")).toBeNull();
+    expect(container.querySelector(".row")!.textContent).toBe("20301%");
+    cleanup();
+    const positive = render(<ForecastCard id="q" title="Question" max={100} rows={[{ label: "2030", value: 25, text: "25%" }]} />);
+    expect(positive.container.querySelector(".rows")!.className).toBe("rows");
+    expect(positive.container.querySelector(".bar i")!.getAttribute("style")).toContain("width: 25%");
   });
 });
 
