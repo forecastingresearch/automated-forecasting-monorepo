@@ -6,6 +6,10 @@ TypeScript, built with Vite. RSI's page (`dashboards/rsi/web`) and AIRO's
 (`dashboards/airo/web`) are built on it; EEAI is next (see
 [Porting a dashboard](#porting-a-dashboard)).
 
+`@fri/dashboard-ui/shell` is the dashboard shell: the frame, cards and pages
+from the shell mock. No dashboard is on it yet. AIRO, then RSI and EEAI, move
+onto it one at a time (see [The shell](#the-shell)).
+
 The Python kit (`packages/dashboard`) still assembles and publishes every
 page. Nothing here changes that: this package only changes how the page's
 HTML, CSS and JS are written.
@@ -107,6 +111,12 @@ stack; put the font files in `dashboards/airo/web/fonts/` to see the real face.
 | `@fri/dashboard-ui/components.css` | Styles for the components above, written against the tokens. |
 | `@fri/dashboard-ui/fonts/dm-mono.css` | DM Mono 400 and 500 packed into the page (AIRO; RSI packs its own three families). A page that imports it carries the OFL notice in its `index.html`. |
 | `@fri/dashboard-ui/schemas` | The blob schemas: `survey` (RSI), `eeai`, `airo` (13 blobs). |
+| `@fri/dashboard-ui/shell` | The dashboard shell: `Shell` (top bar, picker, title band with the last run, view tabs, footer), `ChartCard`, `ForecastCard`, `Featured`, `Spark`, `DataPage`, `AboutPage`, and the page address (`useRoute`, `openQuestion`). A dashboard describes itself in one `Site` object. |
+| `Segmented`, `QuestionList`, `QuestionMenu`, `SidePanel` (from `/shell`) | What a view is laid out with. `Segmented`: one choice as a row of pills (a horizon, a scale), in `.page-controls` or a card's controls. `QuestionList`: the questions a view shows one at a time, as the first child of `.with-list`, beside a `.stack` of cards; `QuestionMenu` is the same choice as a menu. `SidePanel`: the text behind a picked chart row, as the second child of `.with-list.open`. |
+| `param`, `changeSince` (from `/shell`) | `param` reads a view setting from the address, or its fallback. `changeSince` writes the line under a change figure: "Change since 2 Sep 2026 · Methodology update: 21 Oct 2026". |
+| `Dialog`, `Download`, `Legend` (from `/shell`) | The shell's versions of the components above. `Dialog` is the question dialog: value, chart, tabs, and Previous and Next through a set of questions, which keep the open tab by its name. `Download` takes `saveAs` (the name of the saved copy) and `className`. A `Legend` entry's `marker` is a dot (the default), a ring, a line, a dash, a band, or none. |
+| `@fri/dashboard-ui/shell.css` | Styles for the shell, and the shell's look over `theme.css`. Import it after `theme.css` and `components.css`. |
+| `@fri/dashboard-ui/fonts/dm-sans.css`, `lora.css` | DM Sans 300 to 700 and Lora 400 to 700, packed into the page, for the shell. A page that imports one carries its OFL notice in its `index.html`. |
 
 Components take colours and fonts from the tokens only. To restyle every
 dashboard, edit `src/theme.css`; to restyle one, give it a theme block there.
@@ -119,6 +129,33 @@ for both):
   nodes, never an HTML string.
 - **A link from data goes through `safeUrl`.** Write
   `const href = safeUrl(source.url)` and render the `<a>` only when it is set.
+
+## The shell
+
+A dashboard on the shell imports `theme.css`, `components.css`, `shell.css`,
+`fonts/dm-mono.css`, `fonts/dm-sans.css` and `fonts/lora.css`, then its own
+`page.css`. Its `index.html` carries the three OFL notices. It takes `Dialog`,
+`Download`, `Legend` and their types (`DialogContent`, `DialogView`,
+`DialogStep`, `LegendItem`) from `@fri/dashboard-ui/shell`, and everything
+else from `@fri/dashboard-ui`.
+
+Until every dashboard is on the shell, nothing that a page not on the shell
+uses changes: `theme.css`, `components.css` and the components in
+`src/components/` stay as they are, so those pages build to the same bytes.
+`shell.css` gives a shell page the shell's look over them, in the parts marked
+"Until every dashboard is on the shell".
+
+When the last dashboard is on the shell:
+
+1. Move the `:root` block of `shell.css` into `theme.css`. Delete `[data-theme="serif"]`.
+2. In `components.css`, change `.chart-legend span` to `.chart-legend > span` in the three legend rules. Then move the legend-marker and `.comparison th` rules from `shell.css` into it, and merge the ring rule into the hollow rule as `:is(.hollow, [data-marker="ring"])`.
+3. Delete the `--- Dialog ---` block of `components.css`. Delete the parts of `shell.css` that cancel it, and the nested-span legend rule.
+4. Move `shell/Dialog.tsx`, `Download.tsx` and `Legend.tsx` over the ones in `src/components/`. Keep `opensDialog` in `components/Dialog.tsx`.
+5. Export the three from `@fri/dashboard-ui` only, and change the dashboards' imports to match.
+
+The page addresses (`/forecasts`, `/forecasts/<view>`, `/data`, `/about`) need
+the origin server and the R2 Worker to serve `index.html` for them. That change
+comes with the first dashboard that moves onto the shell.
 
 ## Data: one boundary, one contract
 
@@ -232,7 +269,10 @@ src/
   schema.ts          the schema combinators
   schemas/           survey.ts, eeai.ts, airo.ts (airo/: one file per blob)
   theme.css          tokens          components.css   component styles
-  fonts/             dm-mono.css: the mono face, packed
+  shell.css          shell styles, and the shell's look over theme.css
+  fonts/             dm-mono.css, dm-sans.css, lora.css: the three families, packed
+  shell/             Shell, cards, pages (Data, About), Spark, Menu, Segmented, QuestionList, SidePanel,
+                     Dialog, Download, Legend (the shell's versions), route.ts (page addresses), site.ts (the Site type)
   components/        Card, Dialog, Download, HoverHint, Legend, ModelTable, Panel, Rationales, Toggle, Tooltip
   charts/            Chart.tsx (frame and marks), scale.ts, useAnchoredTooltip.ts
   responsive.ts      useContainerWidth, useNarrow          url.ts   safeUrl
