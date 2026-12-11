@@ -310,20 +310,33 @@ class JobStore:
         conn.execute("PRAGMA foreign_keys=ON")
         return conn
 
+    @staticmethod
+    def _jobs_ddl_is_current(ddl: str | None) -> bool:
+        ddl = ddl or ""
+        return "pending_approval" in ddl and "approval_expires_at" in ddl
+
     def _migrate_jobs_table_if_needed(self, conn: sqlite3.Connection) -> None:
         row = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'"
         ).fetchone()
         if row is None:
             return
-        ddl = row["sql"] or ""
-        if "pending_approval" in ddl and "approval_expires_at" in ddl:
+        if self._jobs_ddl_is_current(row["sql"]):
             return
         # Standard SQLite 12-step table rebuild to update CHECK constraint & add approval_expires_at.
         conn.execute("PRAGMA foreign_keys=OFF")
         try:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                # Re-check under the write lock: fri-forecastd, the worker and job subprocesses all
+                # open JobStore at startup, so another process may have migrated since the check above.
+                # Rebuilding a second time would silently drop approval_expires_at on live rows.
+                locked = conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'"
+                ).fetchone()
+                if locked is None or self._jobs_ddl_is_current(locked["sql"]):
+                    conn.execute("COMMIT")
+                    return
                 conn.execute(f"CREATE TABLE jobs_new ({_JOBS_TABLE_DEF_SQL})")
                 conn.execute(
                     f"INSERT INTO jobs_new ({_JOBS_TABLE_COLUMNS_V1}, approval_expires_at) "
@@ -856,8 +869,11 @@ class JobStore:
                 upd_j = _unpack_job(conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone())
                 return "canceled", upd_a, upd_j
 
-            # decision == "approve": atomically re-check monthly budget before queueing
-            current_spend = self._committed_monthly_spend_in_tx(conn, caller_id, job["month_utc"])
+            # decision == "approve": atomically re-check monthly budget before queueing.
+            # Charge the job to the month it is approved in (spend happens now), not the month it was
+            # submitted in; otherwise a job held across a month boundary escapes the new month's cap.
+            approve_month = utc_month(now_dt)
+            current_spend = self._committed_monthly_spend_in_tx(conn, caller_id, approve_month)
             est_usd = float(job["estimated_cost_usd"])
             if current_spend + est_usd > float(monthly_budget_usd) + 1e-9:
                 raise BudgetExceededError(
@@ -867,8 +883,8 @@ class JobStore:
                     monthly_budget_usd=float(monthly_budget_usd),
                 )
             conn.execute(
-                "UPDATE jobs SET status = 'queued' WHERE job_id = ? AND status = 'pending_approval'",
-                (job_id,),
+                "UPDATE jobs SET status = 'queued', month_utc = ? WHERE job_id = ? AND status = 'pending_approval'",
+                (approve_month, job_id),
             )
             conn.execute(
                 """
