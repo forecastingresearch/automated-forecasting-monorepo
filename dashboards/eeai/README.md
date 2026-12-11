@@ -200,7 +200,7 @@ the US economy, and every top-line outcome is computed from them:
   `run_python` runs in a sandbox with no network and no API keys (`bwrap`; it
   refuses to run without one). `submit_forecast` is refused until the output
   passes `validate.py`. A call whose output still fails is asked once more to
-  fix it. The call gets 150 turns (`config.MODEL_MAX_TURNS`) and no time
+  fix it. The call gets 200 turns (`config.MODEL_MAX_TURNS`) and no time
   limit; each `run_python` stops after 180 seconds. Everything else is the
   Baseline condition. `validate.py` is a copy of
   `eeai/model/validate_workspace.py`, which imports nothing from `eeai`. The

@@ -56,8 +56,9 @@ MODEL_SIMS = MODEL_RESULTS / "sims"
 MODEL_EXPERIMENT = "eeai-model"
 # One call per model writes all 21,231 quantile sets to files in a workspace
 # (model/workspace_adapter.py), so it gets more turns than the Baseline
-# condition's 100. The first workspace run (Sonnet 5.5, 2026-12) took 126.
+# condition's 100. Two Sonnet 5.5 runs (2026-12) took 126 and 151 turns; the
+# second reached the old limit of 150 and had to be told to submit.
 # The call has no time limit; only each run_python execution has one
 # (workspace_adapter.WORKSPACE_PYTHON_TIMEOUT). Nothing else about the
 # condition changes.
-MODEL_MAX_TURNS = 150
+MODEL_MAX_TURNS = 200
