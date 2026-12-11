@@ -219,15 +219,22 @@ def _append_query_params(url: str, params: dict[str, str]) -> str:
 
 
 def _extract_cookie(headers, name: str) -> str | None:
-    raw = headers.get("Cookie") if hasattr(headers, "get") else None
-    if not raw:
-        return None
-    for part in raw.split(";"):
-        if "=" not in part:
+    if hasattr(headers, "get_all"):
+        raw_list = headers.get_all("Cookie") or []
+    elif hasattr(headers, "get"):
+        single = headers.get("Cookie")
+        raw_list = [single] if single else []
+    else:
+        raw_list = []
+    for raw in raw_list:
+        if not raw:
             continue
-        k, _, v = part.partition("=")
-        if k.strip() == name and v.strip():
-            return v.strip()
+        for part in raw.split(";"):
+            if "=" not in part:
+                continue
+            k, _, v = part.partition("=")
+            if k.strip() == name and v.strip():
+                return v.strip()
     return None
 
 
@@ -1189,6 +1196,7 @@ class MCPOAuthService:
             auto_approve_usd=caller.auto_approve_usd,
             monthly_budget_usd=caller.monthly_budget_usd,
             matched_pattern=caller.matched_pattern,
+            approver_email=caller.approver_email,
         )
 
     # --- Short-Lived HMAC-SHA256 Signed Artifact Download URLs ---

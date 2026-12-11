@@ -115,7 +115,7 @@ def _write_published_eci_snapshot(eci_dir: Path, day: str = "2026-12-07", rows: 
     return p
 
 
-def _sample_questions_spec(*, idempotency_key: str | None = "batch-1", confirm_over_budget: bool = False, extra_questions: int = 0) -> dict:
+def _sample_questions_spec(*, idempotency_key: str | None = "batch-1", extra_questions: int = 0) -> dict:
     questions = [
         {
             "id": "q_bin",
@@ -167,7 +167,6 @@ def _sample_questions_spec(*, idempotency_key: str | None = "batch-1", confirm_o
             "max_turns": 100,
             "per_call_timeout_sec": 10800,
             "max_retries": 2,
-            "confirm_over_budget": confirm_over_budget,
         },
     }
     if idempotency_key is not None:
@@ -198,6 +197,7 @@ def _sample_callers_config() -> dict:
                 "max_concurrent_jobs": 1,
                 "auto_approve_usd": 5.0,
                 "monthly_budget_usd": 12.0,
+                "approver_email": "approver@forecastingresearch.org",
             },
         }
     }
@@ -533,6 +533,7 @@ class TestForecastDaemonAndClient(unittest.TestCase):
         self.server = ForecastHTTPServer(("127.0.0.1", 0), self.app)
         self.port = self.server.server_address[1]
         self.base_url = f"http://127.0.0.1:{self.port}"
+        self.app.public_url = self.base_url
         self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self._thread.start()
 
@@ -611,37 +612,45 @@ class TestForecastDaemonAndClient(unittest.TestCase):
         self.assertEqual(code, 202)
         self.assertIn("job_id", resp_cos)
 
-    def test_idempotency_budget_402_confirm_over_budget_and_monthly_cap(self):
-        hdr = self._headers_for(common_name="low-budget-svc")  # auto_approve=$5, monthly=$12
+    def test_idempotency_pending_approval_rejects_confirm_flag_and_enforces_monthly_cap(self):
+        hdr_svc = self._headers_for(common_name="low-budget-svc")  # auto_approve=$5, monthly=$12
         # 4 questions -> est ~$7.20 (> $5 auto_approve, < $12 monthly)
-        spec_over = _sample_questions_spec(idempotency_key="idem-over-1", confirm_over_budget=False)
+        spec_over = _sample_questions_spec(idempotency_key="idem-over-1")
 
-        # Estimate shows requires_confirmation=True
-        code, est = _http_request(f"{self.base_url}/v1/jobs/estimate", method="POST", headers=hdr, body=spec_over)
+        # Estimate shows requires_confirmation & requires_browser_approval
+        code, est = _http_request(f"{self.base_url}/v1/jobs/estimate", method="POST", headers=hdr_svc, body=spec_over)
         self.assertEqual(code, 200)
         self.assertTrue(est["budget"]["requires_confirmation"])
+        self.assertTrue(est["budget"]["requires_browser_approval"])
         self.assertTrue(est["budget"]["within_monthly_budget"])
 
-        # Without confirm_over_budget -> 402
-        code, err = _http_request(f"{self.base_url}/v1/jobs", method="POST", headers=hdr, body=spec_over)
-        self.assertEqual(code, 402)
-        self.assertEqual(err["error"], "over_auto_approve_budget")
+        # confirm_over_budget flag is rejected by schema validation (400)
+        spec_with_flag = _sample_questions_spec(idempotency_key="idem-flag")
+        spec_with_flag["execution"]["confirm_over_budget"] = True
+        code, err = _http_request(f"{self.base_url}/v1/jobs", method="POST", headers=hdr_svc, body=spec_with_flag)
+        self.assertEqual(code, 400)
+        self.assertEqual(err["error"], "invalid_spec")
 
-        # With confirm_over_budget=True -> 202
-        spec_over["execution"]["confirm_over_budget"] = True
-        code, j1 = _http_request(f"{self.base_url}/v1/jobs", method="POST", headers=hdr, body=spec_over)
+        # Submitting above auto_approve_usd holds job in pending_approval and returns approve_url
+        code, j1 = _http_request(f"{self.base_url}/v1/jobs", method="POST", headers=hdr_svc, body=spec_over)
         self.assertEqual(code, 202)
         self.assertFalse(j1["deduplicated"])
+        self.assertEqual(j1["status"], "pending_approval")
+        self.assertTrue(j1["requires_approval"])
+        self.assertIn("/approve/", j1["approve_url"])
+        self.assertIsNone(j1["queue_position"])
 
-        # Retry with same idempotency_key -> deduplicated 202, same job_id!
-        code, j1_dup = _http_request(f"{self.base_url}/v1/jobs", method="POST", headers=hdr, body=spec_over)
+        # Retry with same idempotency_key -> deduplicated 202, same job_id (token not stored in plaintext!)
+        code, j1_dup = _http_request(f"{self.base_url}/v1/jobs", method="POST", headers=hdr_svc, body=spec_over)
         self.assertEqual(code, 202)
         self.assertTrue(j1_dup["deduplicated"])
         self.assertEqual(j1_dup["job_id"], j1["job_id"])
+        self.assertEqual(j1_dup["status"], "pending_approval")
+        self.assertNotIn("approve_url", j1_dup)
 
-        # Second distinct job pushes total past $12 monthly cap -> 402 monthly_budget_exceeded
-        spec_second = _sample_questions_spec(idempotency_key="idem-over-2", confirm_over_budget=True)
-        code, err2 = _http_request(f"{self.base_url}/v1/jobs", method="POST", headers=hdr, body=spec_second)
+        # A job exceeding the $12 monthly cap is rejected immediately with 402 monthly_budget_exceeded
+        spec_too_big = _sample_questions_spec(idempotency_key="idem-over-cap", extra_questions=15)
+        code, err2 = _http_request(f"{self.base_url}/v1/jobs", method="POST", headers=hdr_svc, body=spec_too_big)
         self.assertEqual(code, 402)
         self.assertEqual(err2["error"], "monthly_budget_exceeded")
 
@@ -1264,6 +1273,8 @@ class TestPR140Regressions(unittest.TestCase):
                     self.team,
                     "--access-aud",
                     self.aud,
+                    "--public-url",
+                    "https://forecast.example.org",
                 ],
                 env=env,
                 stdout=subprocess.PIPE,

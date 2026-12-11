@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
@@ -25,13 +26,22 @@ import shutil
 import signal
 import sys
 import threading
+import time
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from fri_forecaster import harness, panel as base_panel, workspace as ws_mod
 
+from .approval import (
+    render_already_decided_page,
+    render_approved_page,
+    render_canceled_page,
+    render_error_page,
+    render_expired_page,
+    render_pending_approval_page,
+)
 from .auth import AccessJWTVerifier, AuthError, AuthenticatedCaller, CallerRegistry, extract_jwt_from_headers
 from .mcp import handle_mcp_request
-from .oauth import MCPOAuthConfig, MCPOAuthService, OAuthResponse
+from .oauth import MCPOAuthConfig, MCPOAuthService, OAuthResponse, _extract_cookie
 from .panel_resolver import (
     MissingKeyError,
     PANEL_K,
@@ -40,7 +50,7 @@ from .panel_resolver import (
     resolve_rule_b_panel,
 )
 from .schema import ALLOWED_MODES, SpecValidationError, estimate_job_cost, validate_job_spec, write_json_atomic
-from .store import BudgetExceededError, JobStore, TERMINAL_STATUSES
+from .store import APPROVAL_TTL_SEC, BudgetExceededError, JobStore, PENDING_APPROVAL_STATUS, TERMINAL_STATUSES, utc_month
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8787
@@ -58,6 +68,14 @@ ALLOWED_ARTIFACTS = {
 }
 
 _JOB_ID_RE = re.compile(r"^job_[0-9TZ]+_[0-9a-f]{6,32}$")
+_APPROVAL_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+_APPROVE_PATH_TOKEN_RE = re.compile(r"(/approve/)([^/\s?#\"']+)")
+
+
+def _redact_approval_tokens(text: str) -> str:
+    """Redact the secret token segment of any `/approve/<token>` path before logging."""
+    return _APPROVE_PATH_TOKEN_RE.sub(r"\1<redacted>", text)
+_SAFE_HOST_RE = re.compile(r"^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?$")
 _SAFE_ARTIFACT_NAME_RE = re.compile(r"^[a-z0-9_.-]+$")
 _MONTH_RE = re.compile(r"^\d{4}-(?:0[1-9]|1[0-2])$")
 _ALLOWED_CORS_EXACT_ORIGINS = frozenset({"https://claude.ai", "https://claude.com"})
@@ -135,24 +153,109 @@ class ForecastApp:
         jobs_dir: str | Path,
         callers: CallerRegistry,
         verifier: AccessJWTVerifier,
+        approval_verifier: AccessJWTVerifier | None = None,
         eci_dir: str | Path | None = None,
         env_file: str | Path | None = None,
         env_override: dict[str, str] | None = None,
         alert_deployment: str | None = "forecast-service",
         signal_pgid_fn=None,
         mcp_oauth: MCPOAuthService | None = None,
+        public_url: str | None = None,
+        approval_ttl_sec: int = APPROVAL_TTL_SEC,
+        now_fn=None,
     ):
         self.store = store
         self.jobs_dir = Path(jobs_dir).expanduser().resolve()
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
         self.callers = callers
         self.verifier = verifier
+        self.approval_verifier = approval_verifier
         self.eci_dir = Path(eci_dir).expanduser().resolve() if eci_dir else None
         self.env_file = Path(env_file).expanduser().resolve() if env_file else None
         self.env_override = env_override
         self.alert_deployment = alert_deployment
         self._signal_pgid = signal_pgid_fn or self._default_signal_pgid
         self.mcp_oauth = mcp_oauth
+        self.public_url = (public_url or "").strip().rstrip("/") or None
+        self.approval_ttl_sec = max(60, int(approval_ttl_sec))
+        self._now_fn = now_fn
+
+    def _now(self) -> float:
+        if self._now_fn is not None:
+            return float(self._now_fn())
+        return time.time()
+
+    def approval_base_url(self) -> str | None:
+        """Resolve the trusted Cloudflare-Access-protected base URL for browser spend approval links.
+
+        Never derives approval URLs from the untrusted HTTP `Host` header: uses explicit
+        `public_url` from server config, or (when Remote MCP is configured on `mcp.<domain>`)
+        derives `forecast.<domain>` from trusted server-side `MCP_PUBLIC_URL`.
+        """
+        if self.public_url:
+            parsed = urlsplit(self.public_url)
+            if parsed.scheme in ("http", "https") and parsed.netloc:
+                return f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+            return None
+        if self.mcp_oauth is not None:
+            parsed = urlsplit(self.mcp_oauth.config.normalized_public_url)
+            hostname = (parsed.hostname or "").lower()
+            if hostname.startswith("mcp.") and len(hostname) > 4:
+                derived_host = "forecast." + hostname[4:]
+                netloc = f"{derived_host}:{parsed.port}" if parsed.port else derived_host
+                scheme = parsed.scheme or "https"
+                return f"{scheme}://{netloc}"
+        return None
+
+    def build_approve_url(self, token: str | None) -> str | None:
+        if not token:
+            return None
+        base = self.approval_base_url()
+        if not base:
+            return None
+        return f"{base}/approve/{token}"
+
+    @staticmethod
+    def _approval_cookie_name(is_https: bool) -> str:
+        return "__Host-fri_approve_csrf" if is_https else "fri_approve_csrf"
+
+    @staticmethod
+    def _clear_approval_cookie(is_https: bool) -> str:
+        name = ForecastApp._approval_cookie_name(is_https)
+        cookie = f"{name}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"
+        if is_https:
+            cookie += "; Secure"
+        return cookie
+
+    def _origin_matches_request(self, headers, *, request_host: str | None, is_https: bool) -> bool:
+        origin = headers.get("Origin") if hasattr(headers, "get") else None
+        if not origin or not isinstance(origin, str) or not origin.strip():
+            return True
+        parsed = urlsplit(origin.strip())
+        scheme = parsed.scheme.lower()
+        if scheme not in ("http", "https") or not parsed.netloc:
+            return False
+
+        def _norm_netloc(netloc: str, sch: str) -> str:
+            nl = netloc.strip().lower()
+            if sch == "https" and nl.endswith(":443"):
+                return nl[:-4]
+            if sch == "http" and nl.endswith(":80"):
+                return nl[:-3]
+            return nl
+
+        orig_pair = (scheme, _norm_netloc(parsed.netloc, scheme))
+        allowed: set[tuple[str, str]] = set()
+        base = self.approval_base_url()
+        if base:
+            pub = urlsplit(base)
+            pub_scheme = (pub.scheme or "https").lower()
+            if pub.netloc:
+                allowed.add((pub_scheme, _norm_netloc(pub.netloc, pub_scheme)))
+        elif request_host and _SAFE_HOST_RE.fullmatch(request_host.strip()):
+            expected_scheme = "https" if is_https else "http"
+            allowed.add((expected_scheme, _norm_netloc(request_host, expected_scheme)))
+        return orig_pair in allowed
 
     @staticmethod
     def _default_signal_pgid(pgid: int) -> bool:
@@ -173,6 +276,15 @@ class ForecastApp:
         if not token:
             raise AuthError(401, "missing_token", "Authentication required (missing Cf-Access-Jwt-Assertion).")
         payload = self.verifier.verify(token)
+        return self.callers.authorize_payload(payload)
+
+    def authenticate_approval(self, headers) -> AuthenticatedCaller:
+        """Authenticate a browser `/approve/*` request using `approval_verifier` if configured, else `verifier`."""
+        token = extract_jwt_from_headers(headers)
+        if not token:
+            raise AuthError(401, "missing_token", "Authentication required (missing Cf-Access-Jwt-Assertion).")
+        active_verifier = self.approval_verifier or self.verifier
+        payload = active_verifier.verify(token)
         return self.callers.authorize_payload(payload)
 
     def _resolve_panel(self, *, k: int = PANEL_K, require_all_keys: bool = True, research_backend: str = "exa",
@@ -230,6 +342,10 @@ class ForecastApp:
         out["queue_position"] = self.store.queue_position(job["job_id"]) if job["status"] == "queued" else None
         out["idempotency_key"] = job["idempotency_key"]
         out["archived_uri"] = job["archived_uri"]
+        if job.get("approval_expires_at"):
+            out["approval_expires_at"] = job["approval_expires_at"]
+        if job["status"] == PENDING_APPROVAL_STATUS:
+            out["requires_approval"] = True
         panel_info = job.get("panel") or {}
         out["resolved_panel"] = {
             "rule": panel_info.get("rule"),
@@ -435,12 +551,47 @@ class ForecastApp:
                 "auto_approve_usd": caller.auto_approve_usd,
                 "monthly_budget_usd": caller.monthly_budget_usd,
                 "month_spend_usd": month_spend,
-                "requires_confirmation": est_usd > caller.auto_approve_usd,
+                "requires_confirmation": est_usd > caller.auto_approve_usd + 1e-9,
+                "requires_browser_approval": est_usd > caller.auto_approve_usd + 1e-9,
                 "within_monthly_budget": (month_spend + est_usd) <= caller.monthly_budget_usd,
             },
         }
 
-    def handle_submit(self, caller: AuthenticatedCaller, body: dict) -> tuple[int, dict]:
+    def _format_submit_response(
+        self,
+        *,
+        job: dict,
+        panel_info: dict,
+        caller: AuthenticatedCaller,
+        deduplicated: bool,
+        approver_email: str | None = None,
+    ) -> dict:
+        out: dict = {
+            "job_id": job["job_id"],
+            "status": job["status"],
+            "queue_position": self.store.queue_position(job["job_id"]) if job["status"] == "queued" else None,
+            "estimated_cost_usd": job["estimated_cost_usd"],
+            "resolved_panel": panel_info.get("roster") or panel_info.get("members"),
+            "deduplicated": deduplicated,
+        }
+        if job["status"] == PENDING_APPROVAL_STATUS:
+            out["requires_approval"] = True
+            out["auto_approve_usd"] = caller.auto_approve_usd
+            out["approval_ttl_sec"] = self.approval_ttl_sec
+            if approver_email:
+                out["approver_email"] = approver_email
+            if job.get("approval_expires_at"):
+                out["approval_expires_at"] = job["approval_expires_at"]
+            approve_url = self.build_approve_url(job.get("approval_token"))
+            if approve_url:
+                out["approve_url"] = approve_url
+        return out
+
+    def handle_submit(
+        self,
+        caller: AuthenticatedCaller,
+        body: dict,
+    ) -> tuple[int, dict]:
         caller.require_scope("submit")
         try:
             spec = validate_job_spec(body)
@@ -466,15 +617,12 @@ class ForecastApp:
         if idem:
             ej = self.store.get_job_by_idempotency_key(caller.caller_id, idem)
             if ej is not None:
-                pos = self.store.queue_position(ej["job_id"]) if ej["status"] == "queued" else None
-                return 202, {
-                    "job_id": ej["job_id"],
-                    "status": ej["status"],
-                    "queue_position": pos,
-                    "estimated_cost_usd": ej["estimated_cost_usd"],
-                    "resolved_panel": ej["panel"].get("roster") or ej["panel"].get("members"),
-                    "deduplicated": True,
-                }
+                return 202, self._format_submit_response(
+                    job=ej,
+                    panel_info=ej["panel"],
+                    caller=caller,
+                    deduplicated=True,
+                )
 
         try:
             panel_info = self._resolve_panel(
@@ -509,16 +657,31 @@ class ForecastApp:
         est = estimate_job_cost(spec, panel_size=len(panel_info["members"]), historical_cost_per_call_usd=hist)
         est_usd = est["estimated_cost_usd"]
 
-        if est_usd > caller.auto_approve_usd and not spec["execution"]["confirm_over_budget"]:
-            return 402, {
-                "error": "over_auto_approve_budget",
-                "message": (
-                    f"Estimated cost (${est_usd:.2f}) exceeds auto-approve limit (${caller.auto_approve_usd:.2f}). "
-                    "Re-submit with execution.confirm_over_budget=true to approve."
-                ),
-                "estimated_cost_usd": est_usd,
-                "auto_approve_usd": caller.auto_approve_usd,
-            }
+        needs_approval = est_usd > caller.auto_approve_usd + 1e-9
+        approver_id: str | None = None
+        if needs_approval:
+            if caller.identity_kind == "human":
+                approver_id = caller.caller_id
+            elif caller.approver_email:
+                approver_id = caller.approver_email
+            else:
+                return 403, {
+                    "error": "approver_not_configured",
+                    "message": (
+                        f"Estimated cost (${est_usd:.2f}) exceeds auto-approve limit (${caller.auto_approve_usd:.2f}), "
+                        f"and service token '{caller.name}' has no configured approver_email in callers.json."
+                    ),
+                    "estimated_cost_usd": est_usd,
+                    "auto_approve_usd": caller.auto_approve_usd,
+                }
+            if not self.approval_base_url():
+                return 503, {
+                    "error": "approval_url_not_configured",
+                    "message": "Server public_url is not configured for spend approval links.",
+                }
+            initial_status = PENDING_APPROVAL_STATUS
+        else:
+            initial_status = "queued"
 
         try:
             job, deduplicated = self.store.create_job(
@@ -528,6 +691,9 @@ class ForecastApp:
                 panel_info=panel_info,
                 estimated_cost_usd=est_usd,
                 monthly_budget_usd=caller.monthly_budget_usd,
+                initial_status=initial_status,
+                approval_ttl_sec=self.approval_ttl_sec,
+                approver_id=approver_id,
             )
         except BudgetExceededError as exc:
             return 402, {
@@ -557,14 +723,279 @@ class ForecastApp:
             )
 
         resp_panel = job["panel"] if deduplicated else panel_info
-        return 202, {
-            "job_id": job["job_id"],
-            "status": job["status"],
-            "queue_position": self.store.queue_position(job["job_id"]) if job["status"] == "queued" else None,
-            "estimated_cost_usd": job["estimated_cost_usd"],
-            "resolved_panel": resp_panel.get("roster") or resp_panel.get("members"),
-            "deduplicated": deduplicated,
-        }
+        return 202, self._format_submit_response(
+            job=job,
+            panel_info=resp_panel,
+            caller=caller,
+            deduplicated=deduplicated,
+            approver_email=approver_id,
+        )
+
+    def handle_approval_get(
+        self,
+        caller: AuthenticatedCaller,
+        token: str,
+        *,
+        is_https: bool,
+    ) -> OAuthResponse:
+        if caller.identity_kind != "human":
+            return OAuthResponse(
+                403,
+                html_body=render_error_page(
+                    "Forbidden",
+                    "Human login required",
+                    "Spend approval requires an interactive Cloudflare Access human login.",
+                ),
+            )
+        if not _APPROVAL_TOKEN_RE.fullmatch(token or ""):
+            return OAuthResponse(
+                404,
+                html_body=render_error_page(
+                    "Not found",
+                    "Approval request not found",
+                    "This spend approval link is invalid or does not exist.",
+                ),
+            )
+        approval, job = self.store.get_approval_by_token(token)
+        if approval is None or job is None:
+            return OAuthResponse(
+                404,
+                html_body=render_error_page(
+                    "Not found",
+                    "Approval request not found",
+                    "This spend approval link is invalid or does not exist.",
+                ),
+            )
+        if not hmac.compare_digest(caller.caller_id, str(approval["approver_id"])):
+            return OAuthResponse(
+                403,
+                html_body=render_error_page(
+                    "Forbidden",
+                    "Wrong account",
+                    "Only the authorized approver for this forecast may approve or cancel it. "
+                    "Sign in with the designated account.",
+                ),
+            )
+        now_epoch = self._now()
+        if job["status"] == "expired" or approval.get("decision") == "expired" or float(approval["expires_at"]) <= now_epoch:
+            return OAuthResponse(410, html_body=render_expired_page(job=job))
+        if job["status"] != PENDING_APPROVAL_STATUS or approval.get("decision") is not None:
+            return OAuthResponse(200, html_body=render_already_decided_page(job=job))
+
+        owner_id = str(job["caller_id"])
+        owner_policy = self.callers.policy_for_caller_id(owner_id)
+        if owner_policy is None:
+            return OAuthResponse(
+                403,
+                html_body=render_error_page(
+                    "Forbidden",
+                    "Submitter unauthorized",
+                    "The account that submitted this forecast is no longer authorized.",
+                ),
+            )
+
+        session_token, csrf_token = self.store.create_approval_csrf(
+            job_id=job["job_id"],
+            caller_id=caller.caller_id,
+            expires_at=float(approval["expires_at"]),
+        )
+        # Use the current approval month explicitly to match decide_approval's budget check across rollovers.
+        current_month = utc_month(datetime.fromtimestamp(now_epoch, tz=timezone.utc))
+        summary = self.store.usage_summary(owner_id, month=current_month)
+        remaining_ttl = max(60, int(float(approval["expires_at"]) - now_epoch))
+        cookie_parts = [
+            f"{self._approval_cookie_name(is_https)}={session_token}",
+            "HttpOnly",
+            "SameSite=Lax",
+            "Path=/",
+            f"Max-Age={remaining_ttl}",
+        ]
+        if is_https:
+            cookie_parts.append("Secure")
+
+        submitted_by = (
+            f"{job['caller_name']} ({owner_id})"
+            if owner_id != caller.caller_id
+            else None
+        )
+        page = render_pending_approval_page(
+            job=job,
+            token=token,
+            csrf_token=csrf_token,
+            caller_email=caller.caller_id,
+            auto_approve_usd=owner_policy.auto_approve_usd,
+            monthly_budget_usd=owner_policy.monthly_budget_usd,
+            committed_spend_usd=summary["committed_spend_usd"],
+            expires_epoch=float(approval["expires_at"]),
+            now_epoch=now_epoch,
+            submitted_by=submitted_by,
+        )
+        return OAuthResponse(200, html_body=page, headers={"Set-Cookie": "; ".join(cookie_parts)})
+
+    def handle_approval_post(
+        self,
+        caller: AuthenticatedCaller,
+        token: str,
+        *,
+        headers,
+        form: dict[str, list[str]],
+        request_host: str | None,
+        is_https: bool,
+    ) -> OAuthResponse:
+        clear_hdrs = {"Set-Cookie": self._clear_approval_cookie(is_https)}
+        if caller.identity_kind != "human":
+            return OAuthResponse(
+                403,
+                html_body=render_error_page(
+                    "Forbidden",
+                    "Human login required",
+                    "Spend approval requires an interactive Cloudflare Access human login.",
+                ),
+                headers=clear_hdrs,
+            )
+        if not self._origin_matches_request(headers, request_host=request_host, is_https=is_https):
+            return OAuthResponse(
+                403,
+                html_body=render_error_page(
+                    "Forbidden",
+                    "Cross-origin request rejected",
+                    "Approval forms must be submitted directly from the approval page.",
+                ),
+                headers=clear_hdrs,
+            )
+        if not _APPROVAL_TOKEN_RE.fullmatch(token or ""):
+            return OAuthResponse(
+                404,
+                html_body=render_error_page(
+                    "Not found",
+                    "Approval request not found",
+                    "This spend approval link is invalid or does not exist.",
+                ),
+                headers=clear_hdrs,
+            )
+
+        approval, job = self.store.get_approval_by_token(token)
+        if approval is None or job is None:
+            return OAuthResponse(
+                404,
+                html_body=render_error_page(
+                    "Not found",
+                    "Approval request not found",
+                    "This spend approval link is invalid or does not exist.",
+                ),
+                headers=clear_hdrs,
+            )
+        if not hmac.compare_digest(caller.caller_id, str(approval["approver_id"])):
+            return OAuthResponse(
+                403,
+                html_body=render_error_page(
+                    "Forbidden",
+                    "Wrong account",
+                    "Only the authorized approver for this forecast may approve or cancel it.",
+                ),
+                headers=clear_hdrs,
+            )
+
+        now_epoch = self._now()
+        if job["status"] == "expired" or approval.get("decision") == "expired" or float(approval["expires_at"]) <= now_epoch:
+            return OAuthResponse(410, html_body=render_expired_page(job=job), headers=clear_hdrs)
+        if job["status"] != PENDING_APPROVAL_STATUS or approval.get("decision") is not None:
+            return OAuthResponse(409, html_body=render_already_decided_page(job=job), headers=clear_hdrs)
+
+        session_token = _extract_cookie(headers, self._approval_cookie_name(is_https))
+        csrf_token = (form.get("csrf_token") or [""])[0].strip()
+        if not self.store.consume_approval_csrf(
+            session_token=session_token,
+            csrf_token=csrf_token,
+            job_id=job["job_id"],
+            caller_id=caller.caller_id,
+        ):
+            return OAuthResponse(
+                403,
+                html_body=render_error_page(
+                    "Forbidden",
+                    "Invalid or expired CSRF token",
+                    "Reload the approval page and try again.",
+                ),
+                headers=clear_hdrs,
+            )
+
+        decision = (form.get("decision") or [""])[0].strip().lower()
+        if decision not in ("approve", "cancel"):
+            return OAuthResponse(
+                400,
+                html_body=render_error_page(
+                    "Invalid request",
+                    "Invalid action",
+                    "Expected decision to be 'approve' or 'cancel'.",
+                ),
+                headers=clear_hdrs,
+            )
+
+        owner_id = str(job["caller_id"])
+        owner_policy = self.callers.policy_for_caller_id(owner_id)
+        if owner_policy is None:
+            return OAuthResponse(
+                403,
+                html_body=render_error_page(
+                    "Forbidden",
+                    "Submitter unauthorized",
+                    "The account that submitted this forecast is no longer authorized.",
+                ),
+                headers=clear_hdrs,
+            )
+        if decision == "approve":
+            if "submit" not in owner_policy.scopes:
+                raise AuthError(403, "insufficient_scope", f"Caller '{owner_policy.name}' lacks required scope 'submit'.")
+            if owner_id == caller.caller_id:
+                caller.require_scope("submit")
+
+        try:
+            outcome, _upd_a, upd_job = self.store.decide_approval(
+                token=token,
+                caller_id=caller.caller_id,
+                decision=decision,
+                monthly_budget_usd=owner_policy.monthly_budget_usd,
+            )
+        except BudgetExceededError as exc:
+            return OAuthResponse(
+                402,
+                html_body=render_error_page(
+                    "Monthly budget exceeded",
+                    "Monthly budget exceeded",
+                    str(exc),
+                ),
+                headers=clear_hdrs,
+            )
+
+        if outcome == "approved" and upd_job is not None:
+            pos = self.store.queue_position(upd_job["job_id"])
+            return OAuthResponse(200, html_body=render_approved_page(job=upd_job, queue_position=pos), headers=clear_hdrs)
+        if outcome == "canceled" and upd_job is not None:
+            return OAuthResponse(200, html_body=render_canceled_page(job=upd_job), headers=clear_hdrs)
+        if outcome == "expired":
+            return OAuthResponse(410, html_body=render_expired_page(job=upd_job or job), headers=clear_hdrs)
+        if outcome == "already_decided" and upd_job is not None:
+            return OAuthResponse(409, html_body=render_already_decided_page(job=upd_job), headers=clear_hdrs)
+        if outcome == "forbidden":
+            return OAuthResponse(
+                403,
+                html_body=render_error_page(
+                    "Forbidden",
+                    "Wrong account",
+                    "Only the user who submitted this forecast may approve or cancel it.",
+                ),
+                headers=clear_hdrs,
+            )
+        return OAuthResponse(
+            404,
+            html_body=render_error_page(
+                "Not found",
+                "Approval request not found",
+                "This spend approval link is invalid or does not exist.",
+            ),
+            headers=clear_hdrs,
+        )
 
     def handle_list_jobs(self, caller: AuthenticatedCaller, query: dict[str, list[str]]) -> tuple[int, dict]:
         caller.require_scope("read_own")
@@ -670,7 +1101,8 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
-        sys.stderr.write(f"[fri-forecastd] {self.address_string()} {format % args}\n")
+        msg = _redact_approval_tokens(format % args)
+        sys.stderr.write(f"[fri-forecastd] {self.address_string()} {msg}\n")
 
     def _has_request_body(self) -> bool:
         if self.headers.get("Transfer-Encoding"):
@@ -1057,6 +1489,44 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(405, {"error": "method_not_allowed", "message": "Method Not Allowed"})
                 return
 
+            req_host = self.headers.get("Host")
+            fwd_proto = self.headers.get("X-Forwarded-Proto")
+
+            # Server-side browser spend approval pages (behind Cloudflare Access FRI login).
+            # Uses app.authenticate_approval() so an optional separate Access AUD can be enforced on /approve/*.
+            if raw_path.startswith("/approve/"):
+                caller = app.authenticate_approval(self.headers)
+                token = raw_path[len("/approve/"):]
+                if "/" in token or not token:
+                    self._send_html(
+                        404,
+                        render_error_page("Not found", "Approval request not found", "Invalid approval path."),
+                    )
+                    return
+                base = app.approval_base_url() or ""
+                is_https = base.startswith("https://") or (fwd_proto or "").split(",", 1)[0].strip().lower() == "https"
+                if method == "GET":
+                    self._send_oauth_response(app.handle_approval_get(caller, token, is_https=is_https))
+                    return
+                if method == "POST":
+                    err_code, form = self._read_form_body()
+                    if err_code is not None:
+                        self._send_json(err_code, form)  # type: ignore[arg-type]
+                        return
+                    self._send_oauth_response(
+                        app.handle_approval_post(
+                            caller,
+                            token,
+                            headers=self.headers,
+                            form=form,  # type: ignore[arg-type]
+                            request_host=req_host,
+                            is_https=is_https,
+                        )
+                    )
+                    return
+                self._send_json(405, {"error": "method_not_allowed", "message": "GET or POST required."})
+                return
+
             caller = app.authenticate(self.headers)
             if method == "GET" and raw_path == "/v1/health":
                 code, data = app.handle_health(caller)
@@ -1123,10 +1593,23 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
 
             self._send_json(404, {"error": "not_found", "message": "Endpoint not found."})
         except AuthError as exc:
-            self._send_json(exc.status_code, {"error": exc.code, "message": exc.message})
+            accept = (self.headers.get("Accept") or "").lower()
+            if raw_path.startswith("/approve/") and "application/json" not in accept:
+                self._send_html(
+                    exc.status_code,
+                    render_error_page("Authentication required", "Access denied", exc.message),
+                )
+            else:
+                self._send_json(exc.status_code, {"error": exc.code, "message": exc.message})
         except Exception as exc:
             self.close_connection = True
-            sys.stderr.write(f"[fri-forecastd] unhandled error on {method} {raw_path}: {type(exc).__name__}: {exc}\n")
+            safe_path = _redact_approval_tokens(raw_path)
+            safe_exc = _redact_approval_tokens(f"{type(exc).__name__}: {exc}")
+            if raw_path.startswith("/approve/"):
+                tok = raw_path[len("/approve/"):].split("/", 1)[0]
+                if tok:
+                    safe_exc = safe_exc.replace(tok, "<redacted>")
+            sys.stderr.write(f"[fri-forecastd] unhandled error on {method} {safe_path}: {safe_exc}\n")
             self._send_json(500, {"error": "internal_error", "message": "Internal server error."})
 
     def do_GET(self) -> None:
@@ -1161,11 +1644,17 @@ def main(argv=None) -> int:
     ap.add_argument("--callers", default=None)
     ap.add_argument("--access-team-domain", default=None)
     ap.add_argument("--access-aud", default=None)
+    ap.add_argument(
+        "--approval-access-aud",
+        default=None,
+        help="Optional separate Cloudflare Access AUD tag required on /approve/* (off by default)",
+    )
     ap.add_argument("--airo-config", default=None)
     ap.add_argument("--env-file", default=None)
     ap.add_argument("--eci-dir", default=None)
     ap.add_argument("--alerts-file", default=None)
     ap.add_argument("--mcp-env-file", default=None, help="Path to MCP OAuth/OIDC env file to enable Remote MCP")
+    ap.add_argument("--public-url", default=None, help="Public Cloudflare-Access-protected base URL (for browser approval links)")
     ap.add_argument("--allow-non-loopback", action="store_true", help="Dev/test override to allow non-loopback bind")
     args = ap.parse_args(argv)
 
@@ -1181,6 +1670,13 @@ def main(argv=None) -> int:
     callers_path = Path(args.callers or os.environ.get("FRI_FORECAST_CALLERS") or cfg.get("callers") or DEFAULT_CALLERS_PATH)
     team_domain = args.access_team_domain or os.environ.get("FRI_FORECAST_ACCESS_TEAM") or cfg.get("access_team_domain") or ""
     access_aud = args.access_aud or os.environ.get("FRI_FORECAST_ACCESS_AUD") or cfg.get("access_aud") or ""
+    approval_access_aud = (
+        args.approval_access_aud
+        or os.environ.get("FRI_FORECAST_APPROVAL_ACCESS_AUD")
+        or cfg.get("approval_access_aud")
+        or ""
+    ).strip()
+    public_url = (args.public_url or os.environ.get("FRI_FORECAST_PUBLIC_URL") or cfg.get("public_url") or "").strip() or None
     airo_cfg = args.airo_config or os.environ.get("FRI_FORECAST_AIRO_CONFIG") or cfg.get("airo_config") or str(DEFAULT_AIRO_CONFIG)
     airo_env_file, airo_eci_dir = resolve_airo_paths(airo_cfg)
     airo_alerts_file = resolve_airo_alerts_file(airo_cfg)
@@ -1202,16 +1698,39 @@ def main(argv=None) -> int:
             mcp_oauth = MCPOAuthService(db_path=db_path, config=mcp_cfg, callers=callers)
             sys.stderr.write(f"[fri-forecastd] Remote MCP + OAuth 2.1 enabled for {mcp_cfg.mcp_resource_url}\n")
 
+    verifier = AccessJWTVerifier(team_domain, access_aud)
+    approval_verifier: AccessJWTVerifier | None = None
+    if approval_access_aud:
+        approval_verifier = AccessJWTVerifier(
+            team_domain,
+            approval_access_aud,
+            jwks_provider=verifier.jwks,
+        )
+        sys.stderr.write("[fri-forecastd] Separate Cloudflare Access AUD enforced on /approve/*\n")
+
     app = ForecastApp(
         store=JobStore(db_path),
         jobs_dir=jobs_dir,
         callers=callers,
-        verifier=AccessJWTVerifier(team_domain, access_aud),
+        verifier=verifier,
+        approval_verifier=approval_verifier,
         eci_dir=eci_dir,
         env_file=env_file,
         alert_deployment=cfg.get("alert_deployment", "forecast-service"),
         mcp_oauth=mcp_oauth,
+        public_url=public_url,
     )
+    if team_domain and access_aud and not app.approval_base_url():
+        sys.stderr.write(
+            "[fri-forecastd] ERROR: public_url must be configured in service.json "
+            "(or --public-url / FRI_FORECAST_PUBLIC_URL) in production for spend approval links.\n"
+        )
+        return 2
+    if team_domain and access_aud and not public_url and app.approval_base_url():
+        sys.stderr.write(
+            f"[fri-forecastd] WARNING: public_url not set explicitly; using {app.approval_base_url()} "
+            "derived from MCP_PUBLIC_URL. Set public_url in service.json explicitly.\n"
+        )
     server = ForecastHTTPServer((host, port), app, allow_non_loopback=args.allow_non_loopback)
 
     shutting_down = False

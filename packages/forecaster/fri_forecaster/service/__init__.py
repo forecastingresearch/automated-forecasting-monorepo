@@ -32,9 +32,10 @@ from .panel_resolver import (
     weighted_mean,
 )
 from .schema import SpecValidationError, aggregate_job_results, compile_job_call, estimate_job_cost, validate_job_spec
-from .store import JobStore, TERMINAL_STATUSES
+from .store import APPROVAL_TTL_SEC, JobStore, PENDING_APPROVAL_STATUS, TERMINAL_STATUSES
 
 __all__ = [
+    "APPROVAL_TTL_SEC",
     "AccessJWTVerifier",
     "AuthError",
     "AuthenticatedCaller",
@@ -51,6 +52,7 @@ __all__ = [
     "MissingKeyError",
     "PANEL_K",
     "PANEL_SET_RULE_B",
+    "PENDING_APPROVAL_STATUS",
     "RULE_LAB",
     "SpecValidationError",
     "TERMINAL_STATUSES",

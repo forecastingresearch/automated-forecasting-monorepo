@@ -25,7 +25,7 @@ import urllib.parse
 import urllib.request
 
 DEFAULT_CLIENT_ENV_PATH = Path.home() / ".config" / "fri-forecast-client" / "env"
-TERMINAL_STATUSES = frozenset({"succeeded", "partial", "failed", "canceled"})
+TERMINAL_STATUSES = frozenset({"succeeded", "partial", "failed", "canceled", "expired"})
 TRANSIENT_HTTP_STATUSES = frozenset({429, 502, 503, 504})
 
 
@@ -188,11 +188,8 @@ class ForecastClient:
         _, data = self._request_json("POST", "/v1/jobs/estimate", spec)
         return data
 
-    def submit(self, spec: dict, *, confirm_over_budget: bool = False) -> dict:
+    def submit(self, spec: dict) -> dict:
         payload = json.loads(json.dumps(spec))
-        if confirm_over_budget:
-            payload.setdefault("execution", {})
-            payload["execution"]["confirm_over_budget"] = True
         _, data = self._request_json("POST", "/v1/jobs", payload)
         return data
 
@@ -304,7 +301,6 @@ def main(argv=None) -> int:
         default=None,
         help="With --wait, also download workspace.tar.gz artifact to this path when available",
     )
-    p_sub.add_argument("--confirm-over-budget", action="store_true", help="Approve job estimated above auto_approve_usd")
     p_sub.add_argument("--poll-interval", type=float, default=5.0, help="Initial poll interval in seconds (default 5)")
     p_sub.add_argument("--max-poll-interval", type=float, default=30.0, help="Max backoff poll interval in seconds (default 30)")
 
@@ -368,12 +364,17 @@ def main(argv=None) -> int:
 
         if args.cmd == "submit":
             spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
-            resp = client.submit(spec, confirm_over_budget=args.confirm_over_budget)
+            resp = client.submit(spec)
             if not args.wait:
                 _write_json_output(resp, args.out)
                 return 0
             job_id = resp["job_id"]
             sys.stderr.write(f"submitted {job_id} (status={resp.get('status')}, est=${resp.get('estimated_cost_usd')})\n")
+            if resp.get("status") == "pending_approval" and resp.get("approve_url"):
+                sys.stderr.write(
+                    f"approval required: {resp['approve_url']} "
+                    f"(expires {resp.get('approval_expires_at', 'in ~15 min')})\n"
+                )
             final_info = client.wait_for_job(
                 job_id,
                 poll_interval=args.poll_interval,

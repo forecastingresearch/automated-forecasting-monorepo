@@ -187,8 +187,16 @@ def extract_jwt_from_headers(headers) -> str | None:
         token = headers.get("Cf-Access-Jwt-Assertion") or headers.get("cf-access-jwt-assertion")
     if token and token.strip():
         return token.strip()
-    cookie_header = headers.get("Cookie") if hasattr(headers, "get") else None
-    if cookie_header:
+    if hasattr(headers, "get_all"):
+        cookie_headers = headers.get_all("Cookie") or []
+    elif hasattr(headers, "get"):
+        single = headers.get("Cookie")
+        cookie_headers = [single] if single else []
+    else:
+        cookie_headers = []
+    for cookie_header in cookie_headers:
+        if not cookie_header:
+            continue
         for part in cookie_header.split(";"):
             if "=" not in part:
                 continue
@@ -301,6 +309,7 @@ class CallerPolicy:
     max_concurrent_jobs: int
     auto_approve_usd: float
     monthly_budget_usd: float
+    approver_email: str | None = None
 
 
 @dataclass(frozen=True)
@@ -313,6 +322,7 @@ class AuthenticatedCaller:
     auto_approve_usd: float
     monthly_budget_usd: float
     matched_pattern: str
+    approver_email: str | None = None
 
     def has_scope(self, scope: str) -> bool:
         return scope in self.scopes
@@ -342,6 +352,22 @@ def _parse_policy(pattern: str, raw: dict) -> CallerPolicy:
     monthly_budget = float(raw.get("monthly_budget_usd", 200.0))
     if auto_approve < 0 or monthly_budget < 0:
         raise ValueError(f"Caller {pattern!r}: budget limits must be non-negative")
+    approver_raw = raw.get("approver_email")
+    approver_email: str | None = None
+    if approver_raw is not None:
+        if not isinstance(approver_raw, str):
+            raise ValueError(f"Caller {pattern!r}: approver_email must be a string")
+        cleaned = approver_raw.strip().lower()
+        if cleaned:
+            if (
+                "@" not in cleaned
+                or cleaned.startswith("@")
+                or cleaned.endswith("@")
+                or "*" in cleaned
+                or any(ch.isspace() for ch in cleaned)
+            ):
+                raise ValueError(f"Caller {pattern!r}: approver_email must be a valid email address")
+            approver_email = cleaned
     return CallerPolicy(
         pattern=pattern.strip(),
         name=name,
@@ -349,6 +375,7 @@ def _parse_policy(pattern: str, raw: dict) -> CallerPolicy:
         max_concurrent_jobs=max_conc,
         auto_approve_usd=auto_approve,
         monthly_budget_usd=monthly_budget,
+        approver_email=approver_email,
     )
 
 
@@ -462,4 +489,5 @@ class CallerRegistry:
             auto_approve_usd=policy.auto_approve_usd,
             monthly_budget_usd=policy.monthly_budget_usd,
             matched_pattern=policy.pattern,
+            approver_email=policy.approver_email,
         )
