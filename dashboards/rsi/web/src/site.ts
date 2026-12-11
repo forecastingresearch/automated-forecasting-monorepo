@@ -10,7 +10,7 @@ export const SITE: Site = {
   cadence: "Runs weekly, Friday",
   cadenceDays: 7,
   views: [{ id: "forecasts", label: "Forecasts" }],
-  reports: [{ label: "Report", href: REPORT }],
+  reports: [{ label: "Full report", href: REPORT }],
   download: { name: "rsi-forecasts.csv" },
   files: [
     {
