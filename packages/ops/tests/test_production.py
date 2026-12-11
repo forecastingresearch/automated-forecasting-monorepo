@@ -1590,3 +1590,17 @@ def test_status_reports_missing_rule_b_keys_for_airo_and_rsi(runtime, tmp_path, 
     env_file.write_text(env_file.read_text() + 'META_API_KEY=sk-meta-secret\n')
     assert runtime.ensemble_key_status()['ok'] is True
     assert rsi.ensemble_key_status()['ok'] is True
+
+
+def test_page_addresses_serve_the_page_and_files_keep_their_own(tmp_path):
+    (tmp_path / 'forecasts.csv').write_text('x')
+    for path in ('/forecasts', '/forecasts/capability', '/forecasts/policy?q=2', '/data', '/data/', '/about'):
+        assert p.page_request(path, tmp_path) == '/', path
+    for path in ('/forecasts.csv', '/forecasts/a/b', '/datas', '/about.html', '/web/img/logo.svg', '/'):
+        assert p.page_request(path, tmp_path) == path, path
+    (tmp_path / 'data').mkdir()
+    assert p.page_request('/data', tmp_path) == '/'
+    (tmp_path / 'data' / 'index.html').write_text('x')
+    assert p.page_request('/data', tmp_path) == '/data'
+    worker = (Path(p.__file__).parent / 'cloudflare' / 'worker.js').read_text()
+    assert 'export const PAGE_ROUTE = /^' + p.PAGE_ROUTE.pattern.replace('/', '\\/') + '$/;' in worker

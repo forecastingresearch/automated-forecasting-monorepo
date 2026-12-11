@@ -1,94 +1,274 @@
-<header style="background: rgb(16, 43, 35); padding: 24px 40px 40px;">
-<div style="max-width: 1200px; margin: 0px auto; display: flex; flex-direction: column; gap: 32px;">
-<div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px 24px;">
-<div style="display: flex; gap: 16px; align-items: center;">
-<span style="font-family: &quot;DM Mono&quot;, ui-monospace, monospace; font-size: 14px; font-weight: 500; letter-spacing: 0.02em; text-transform: uppercase; color: rgb(255, 255, 255); line-height: 1.1;">Forecasting Research Institute</span>
-<span id="example" hidden="">Synthetic preview</span>
-</div>
-<div style="display: flex; gap: 12px 24px; flex-wrap: wrap; align-items: center;">
-<a href="https://forecastingresearch.org/" style="font-family: &quot;DM Mono&quot;, ui-monospace, monospace; font-size: 12px; letter-spacing: 0.02em; text-transform: uppercase; color: rgb(156, 153, 255);">FRI</a>
-<a href="https://leap.forecastingresearch.org/" style="font-family: &quot;DM Mono&quot;, ui-monospace, monospace; font-size: 12px; letter-spacing: 0.02em; text-transform: uppercase; color: rgb(156, 153, 255);">LEAP</a>
-<a href="https://airo.forecastingresearch.org/" style="font-family: &quot;DM Mono&quot;, ui-monospace, monospace; font-size: 12px; letter-spacing: 0.02em; text-transform: uppercase; color: rgb(156, 153, 255);">AIRO</a>
-<a href="https://github.com/forecastingresearch/automated-forecasting-monorepo" style="font-family: &quot;DM Mono&quot;, ui-monospace, monospace; font-size: 12px; letter-spacing: 0.02em; text-transform: uppercase; color: rgb(156, 153, 255);">GitHub</a>
-</div>
-</div>
-<div style="display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 32px;">
-<div style="display: flex; flex-direction: column; gap: 32px; flex: 1 1 520px; min-width: 0px;">
-<div style="display: flex; flex-direction: column; gap: 14px;">
-<h1 style="margin: 0px; font-family: &quot;Lora&quot;, Georgia, serif; font-weight: 400; font-size: 44px; line-height: 1.1; color: rgb(255, 255, 255);">How close is recursive self-improvement?</h1>
-<div style="font-family: &quot;DM Sans&quot;, system-ui, sans-serif; font-weight: 300; font-size: 18px; color: rgb(255, 255, 255);">Forecasts by an ensemble of frontier LLMs</div>
-</div>
-<div id="updated">Updated: 2026-11-27</div>
-</div>
-<aside style="flex: 0 1 340px; box-sizing: border-box; border: 1px solid rgb(156, 153, 255); border-radius: 10px; padding: 24px; display: flex; flex-direction: column; gap: 16px;">
-<span style="font-family: &quot;DM Mono&quot;, ui-monospace, monospace; font-size: 12px; font-weight: 500; letter-spacing: 0.02em; text-transform: uppercase; color: rgb(156, 153, 255); line-height: 1.1;">Companion to the report</span>
-<a href="https://forecastingresearch.org/research/recursive-self-improvement" style="display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 12px 20px; background: rgb(255, 255, 255); color: rgb(16, 43, 35); border-radius: 6px; text-decoration: none; font-family: &quot;DM Sans&quot;, system-ui, sans-serif; font-weight: 500; font-size: 16px;">Read the report<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-<path d="M3 8h10M9 4l4 4-4 4">
+<div class="shell">
+<div class="topbar">
+<div class="in">
+<a class="brand" href="https://forecastingresearch.org" aria-label="Forecasting Research Institute">
+<svg class="wordmark" role="img" aria-label="Forecasting Research Institute" viewBox="0 0 231 37" fill="none">
+<path d="M62.2851 0.817685H72.5211V2.75967H64.5372V7.08656H70.9434V9.04984H64.5372V16.1918H62.2851V0.817685ZM72.2186 10.6469C72.2186 7.36337 74.5571 4.91034 77.8034 4.91034C81.0497 4.91034 83.4099 7.36337 83.4099 10.6469C83.4099 13.9304 81.0281 16.4047 77.8034 16.4047C74.5787 16.4047 72.2186 13.9517 72.2186 10.6469ZM81.2399 10.6469C81.2399 8.36418 79.7918 6.72457 77.7991 6.72457C75.8064 6.72457 74.3799 8.36844 74.3799 10.6469C74.3799 12.9253 75.7847 14.5905 77.7991 14.5905C79.8135 14.5905 81.2399 12.9253 81.2399 10.6469ZM85.1995 5.12328H87.2787V6.91621C87.9271 5.74505 89.1417 4.91034 90.5034 4.91034C90.7843 4.91034 90.9789 4.91034 91.1734 4.95293V6.9588C88.77 6.53292 87.6245 8.32159 87.2787 9.70995V16.1918H85.1995V5.12754V5.12328ZM96.8447 14.6118C98.4009 14.6118 99.3562 13.973 99.7668 12.542L101.846 13.1382C101.241 15.1228 99.4858 16.4004 96.8015 16.4004C93.5768 16.4004 91.2815 14.0113 91.2815 10.6426C91.2815 7.27394 93.5336 4.90608 96.715 4.90608C101.172 4.90608 102.127 8.59415 101.846 10.962H93.3823C93.5119 13.2447 94.852 14.6075 96.8447 14.6075V14.6118ZM93.4903 9.41183H99.6588C99.5507 7.70408 98.4484 6.55422 96.715 6.55422C94.9816 6.55422 93.8145 7.6402 93.4903 9.41183ZM103.121 10.6469C103.121 7.23561 105.373 4.91034 108.641 4.91034C111.218 4.91034 113.119 6.33702 113.509 8.57712L111.516 8.93911H111.429C111.17 7.6402 110.089 6.72031 108.659 6.72031C106.623 6.72031 105.283 8.3003 105.283 10.6426C105.283 12.9849 106.623 14.5862 108.659 14.5862C110.154 14.5862 111.235 13.7132 111.516 12.1758L113.595 12.559C113.119 14.9695 111.213 16.3962 108.641 16.3962C105.373 16.3962 103.121 14.0496 103.121 10.6384V10.6469ZM114.611 13.2064C114.611 11.2857 116.059 10.1358 118.462 9.79512L122.011 9.28407V8.87949C122.011 7.34634 120.952 6.57551 119.565 6.57551C117.944 6.57551 117.053 7.42726 116.751 8.66655L114.779 8.11292C115.298 6.42645 116.837 4.9146 119.56 4.9146C122.284 4.9146 124.082 6.38812 124.082 8.94337V16.1918H121.981V14.5266C121.181 15.8255 119.815 16.4047 118.475 16.4047C116.223 16.4047 114.602 15.1058 114.602 13.2064H114.611ZM121.99 10.8172L118.786 11.3283C117.511 11.5412 116.772 12.0948 116.772 13.1425C116.772 14.1007 117.593 14.7821 118.786 14.7821C120.516 14.7821 121.601 13.5897 121.99 12.3291V10.8172ZM125.603 13.0573L127.531 12.3972H127.618C127.855 13.8026 128.871 14.6373 130.367 14.6373C131.599 14.6373 132.424 14.0198 132.424 13.0403C132.424 12.2311 131.863 11.784 130.929 11.5497L128.785 11.06C127.466 10.7406 125.971 10.123 125.971 8.13847C125.971 6.32424 127.639 4.91885 130.038 4.91885C132.437 4.91885 133.955 6.1113 134.344 7.81906L132.394 8.39399H132.308C132.113 7.22284 131.205 6.57977 130.034 6.57977C128.863 6.57977 128.128 7.26116 128.128 7.98515C128.128 8.70914 128.69 9.07113 129.533 9.28407L131.461 9.75254C133.151 10.1571 134.599 10.7746 134.599 13.0147C134.599 14.9354 132.87 16.4047 130.358 16.4047C127.479 16.4047 125.837 14.846 125.599 13.0573H125.603ZM137.14 12.9934V6.87362H135.126V5.12328C137.097 5.12328 137.227 4.93163 137.227 2.54247H139.22V5.12328H142.163V6.87362H139.22V12.8657C139.22 14.1007 139.955 14.5905 140.776 14.5905C141.186 14.5905 141.576 14.5479 142.008 14.2711V16.0427C141.727 16.2556 141.035 16.4047 140.426 16.4047C138.519 16.4047 137.136 15.2974 137.136 12.9934H137.14ZM143.352 2.03569C143.352 1.29041 143.936 0.694178 144.714 0.694178C145.492 0.694178 146.097 1.29041 146.097 2.03569C146.097 2.78097 145.492 3.37719 144.714 3.37719C143.936 3.37719 143.352 2.78097 143.352 2.03569ZM145.756 16.1918H143.676V5.12754H145.756V16.1918ZM148.155 5.12328H150.234V6.7416C150.947 5.74079 152.183 4.90608 153.718 4.90608C156.164 4.90608 157.915 6.39664 157.915 8.80709V16.1832H155.814V9.27556C155.814 7.67853 154.863 6.71605 153.281 6.71605C151.79 6.71605 150.597 7.95109 150.229 9.48849V16.1832H148.15V5.11902L148.155 5.12328ZM159.411 17.1287C159.411 16.2556 159.908 15.3996 160.578 14.8673C160.059 14.5053 159.757 13.9942 159.757 13.3086C159.757 12.3291 160.513 11.5838 161.313 11.1324C160.643 10.4936 160.254 9.62051 160.254 8.57286C160.254 6.37535 161.944 4.90608 164.473 4.90608C165.272 4.90608 166.007 5.05513 166.617 5.33195L169.928 5.09772V6.86936H168.324C168.583 7.35912 168.735 7.93405 168.735 8.57286C168.735 10.7491 167.023 12.2396 164.473 12.2396C163.803 12.2396 163.176 12.1332 162.631 11.9415C162.156 12.1971 161.831 12.5803 161.831 13.0275C161.831 13.5812 162.285 13.7941 163.193 13.7941H166.439C168.67 13.7941 170.204 14.8162 170.204 16.7369C170.204 19.1473 167.974 20.3824 164.663 20.3824C161.352 20.3824 159.402 19.3816 159.402 17.1202L159.411 17.1287ZM161.507 16.9583C161.507 18.1508 162.739 18.6831 164.667 18.6831C167.006 18.6831 168.086 17.9591 168.086 16.805C168.086 15.8681 167.438 15.5061 166.249 15.5061H163.262C162.938 15.5061 162.614 15.4848 162.333 15.4635C161.706 15.8681 161.512 16.4643 161.512 16.9541L161.507 16.9583ZM166.703 8.57712C166.703 7.38467 165.839 6.59255 164.473 6.59255C163.107 6.59255 162.285 7.38042 162.285 8.57712C162.285 9.77383 163.128 10.5617 164.473 10.5617C165.817 10.5617 166.703 9.75254 166.703 8.57712ZM62.2851 20.706H68.6913C71.7647 20.706 73.6666 22.3925 73.6666 25.182C73.6666 27.0175 72.6724 28.4016 71.0471 29.083C72.2358 29.5727 72.694 30.3819 73.0615 31.8128L73.8396 34.7131L74.1854 35.9907V36.0759H71.7604L70.8742 32.2813C70.4203 30.4458 69.4261 29.6366 66.9579 29.6366H64.5329V36.0759H62.2808V20.7018L62.2851 20.706ZM68.4276 27.7032C70.2474 27.7032 71.3497 26.7662 71.3497 25.1862C71.3497 23.6062 70.2474 22.648 68.4276 22.648H64.5329V27.7032H68.4276ZM80.5483 34.5044C82.1045 34.5044 83.0598 33.8656 83.4704 32.4346L85.5496 33.0308C84.9444 35.0154 83.1895 36.293 80.5051 36.293C77.2804 36.293 74.9851 33.9039 74.9851 30.5352C74.9851 27.1666 77.2372 24.7987 80.4186 24.7987C84.8753 24.7987 85.8306 28.4868 85.5496 30.8546H77.0859C77.2155 33.1373 78.5556 34.5001 80.5483 34.5001V34.5044ZM77.1939 29.3002H83.3624C83.2543 27.5924 82.152 26.4426 80.4186 26.4426C78.6852 26.4426 77.5181 27.5286 77.1939 29.3002ZM86.6303 32.9457L88.5582 32.2856H88.6446C88.8824 33.6909 89.8982 34.5257 91.3938 34.5257C92.6258 34.5257 93.4514 33.9081 93.4514 32.9286C93.4514 32.1195 92.8895 31.6723 91.9558 31.4381L89.8118 30.9483C88.4933 30.6289 86.9977 30.0114 86.9977 28.0268C86.9977 26.2126 88.6662 24.8072 91.0653 24.8072C93.4644 24.8072 94.9816 25.9997 95.3707 27.7074L93.4212 28.2823H93.3347C93.1402 27.1112 92.2324 26.4681 91.061 26.4681C89.8896 26.4681 89.1547 27.1495 89.1547 27.8735C89.1547 28.5975 89.7167 28.9595 90.5596 29.1724L92.4875 29.6409C94.1776 30.0455 95.6257 30.663 95.6257 32.9031C95.6257 34.8238 93.8967 36.293 91.3852 36.293C88.5063 36.293 86.8637 34.7344 86.626 32.9457H86.6303ZM102.322 34.5044C103.878 34.5044 104.833 33.8656 105.244 32.4346L107.323 33.0308C106.718 35.0154 104.963 36.293 102.278 36.293C99.0536 36.293 96.7583 33.9039 96.7583 30.5352C96.7583 27.1666 99.0104 24.7987 102.192 24.7987C106.648 24.7987 107.604 28.4868 107.323 30.8546H98.8591C98.9887 33.1373 100.329 34.5001 102.322 34.5001V34.5044ZM98.9671 29.3002H105.136C105.027 27.5924 103.925 26.4426 102.192 26.4426C100.458 26.4426 99.2913 27.5286 98.9671 29.3002ZM108.55 33.0947C108.55 31.174 109.999 30.0242 112.402 29.6835L115.951 29.1724V28.7678C115.951 27.2347 114.892 26.4639 113.504 26.4639C111.883 26.4639 110.993 27.3156 110.69 28.5549L108.719 28.0013C109.238 26.3148 110.777 24.803 113.5 24.803C116.223 24.803 118.021 26.2765 118.021 28.8317V36.0801H115.921V34.4149C115.121 35.7139 113.755 36.293 112.415 36.293C110.163 36.293 108.542 34.9941 108.542 33.0947H108.55ZM115.934 30.7056L112.73 31.2166C111.455 31.4296 110.716 31.9832 110.716 33.0308C110.716 33.9891 111.537 34.6705 112.73 34.6705C114.46 34.6705 115.545 33.478 115.934 32.2174V30.7056ZM120.325 25.0159H122.405V26.8088C123.053 25.6377 124.268 24.803 125.629 24.803C125.91 24.803 126.105 24.8029 126.299 24.8455V26.8514C123.896 26.4255 122.75 28.2142 122.405 29.6026V36.0844H120.325V25.0201V25.0159ZM126.429 30.5352C126.429 27.124 128.681 24.7987 131.949 24.7987C134.525 24.7987 136.427 26.2254 136.816 28.4655L134.824 28.8275H134.737C134.478 27.5285 133.397 26.6087 131.966 26.6087C129.93 26.6087 128.59 28.1887 128.59 30.531C128.59 32.8733 129.93 34.4746 131.966 34.4746C133.462 34.4746 134.543 33.6015 134.824 32.0641L136.903 32.4474C136.427 34.8578 134.521 36.2845 131.949 36.2845C128.681 36.2845 126.429 33.938 126.429 30.5267V30.5352ZM138.545 20.4931H140.625V26.6342C141.338 25.6334 142.574 24.7987 144.109 24.7987C146.555 24.7987 148.306 26.2893 148.306 28.6997V36.0759H146.205V29.1682C146.205 27.5711 145.254 26.6087 143.672 26.6087C142.202 26.6087 140.988 27.8437 140.62 29.3811V36.0759H138.541V20.4888L138.545 20.4931ZM157.915 35.9949V36.0801H155.663V20.706H157.915V35.9949ZM160.6 25.0159H162.679V26.6342C163.392 25.6334 164.628 24.7987 166.163 24.7987C168.609 24.7987 170.36 26.2893 170.36 28.6997V36.0759H168.259V29.1682C168.259 27.5711 167.308 26.6087 165.726 26.6087C164.235 26.6087 163.042 27.8437 162.674 29.3811V36.0759H160.595V25.0116L160.6 25.0159ZM171.873 32.9457L173.801 32.2856H173.887C174.125 33.6909 175.141 34.5257 176.637 34.5257C177.869 34.5257 178.694 33.9081 178.694 32.9286C178.694 32.1195 178.132 31.6723 177.198 31.4381L175.054 30.9483C173.736 30.6289 172.24 30.0114 172.24 28.0268C172.24 26.2126 173.909 24.8072 176.308 24.8072C178.707 24.8072 180.224 25.9997 180.613 27.7074L178.664 28.2823H178.577C178.383 27.1112 177.475 26.4681 176.304 26.4681C175.132 26.4681 174.397 27.1495 174.397 27.8735C174.397 28.5975 174.959 28.9595 175.802 29.1724L177.73 29.6409C179.42 30.0455 180.868 30.663 180.868 32.9031C180.868 34.8238 179.139 36.293 176.628 36.293C173.749 36.293 172.106 34.7344 171.869 32.9457H171.873ZM183.41 32.8818V26.762H181.396V25.0116C183.367 25.0116 183.497 24.82 183.497 22.4308H185.489V25.0116H188.433V26.762H185.489V32.754C185.489 33.9891 186.224 34.4788 187.045 34.4788C187.456 34.4788 187.845 34.4362 188.277 34.1594V35.931C187.996 36.144 187.305 36.293 186.695 36.293C184.789 36.293 183.406 35.1858 183.406 32.8818H183.41ZM189.617 21.924C189.617 21.1788 190.201 20.5825 190.979 20.5825C191.757 20.5825 192.362 21.1788 192.362 21.924C192.362 22.6693 191.757 23.2655 190.979 23.2655C190.201 23.2655 189.617 22.6693 189.617 21.924ZM192.021 36.0801H189.942V25.0159H192.021V36.0801ZM195.354 32.8818V26.762H193.339V25.0116C195.31 25.0116 195.44 24.82 195.44 22.4308H197.433V25.0116H200.377V26.762H197.433V32.754C197.433 33.9891 198.168 34.4788 198.989 34.4788C199.4 34.4788 199.789 34.4362 200.221 34.1594V35.931C199.94 36.144 199.248 36.293 198.639 36.293C196.733 36.293 195.349 35.1858 195.349 32.8818H195.354ZM201.781 32.392V25.0159H203.882V31.9023C203.882 33.6952 204.963 34.4831 206.415 34.4831C207.868 34.4831 209.1 33.2481 209.467 31.7106V25.0159H211.568V36.0801H209.467V34.4618C208.754 35.4626 207.518 36.2973 205.983 36.2973C203.536 36.2973 201.786 34.8067 201.786 32.3963L201.781 32.392ZM214.875 32.8818V26.762H212.86V25.0116C214.831 25.0116 214.961 24.82 214.961 22.4308H216.954V25.0116H219.898V26.762H216.954V32.754C216.954 33.9891 217.689 34.4788 218.51 34.4788C218.921 34.4788 219.31 34.4362 219.742 34.1594V35.931C219.461 36.144 218.769 36.293 218.16 36.293C216.254 36.293 214.87 35.1858 214.87 32.8818H214.875ZM225.954 34.5044C227.51 34.5044 228.465 33.8656 228.876 32.4346L230.955 33.0308C230.35 35.0154 228.595 36.293 225.91 36.293C222.686 36.293 220.39 33.9039 220.39 30.5352C220.39 27.1666 222.643 24.7987 225.824 24.7987C230.281 24.7987 231.236 28.4868 230.955 30.8546H222.491C222.621 33.1373 223.961 34.5001 225.954 34.5001V34.5044ZM222.599 29.3002H228.768C228.66 27.5924 227.557 26.4426 225.824 26.4426C224.091 26.4426 222.924 27.5286 222.599 29.3002ZM21.2415 11.0174C20.8179 11.6775 20.4418 12.3674 20.1306 13.0956C26.0526 13.2873 30.8119 18.0869 30.8119 23.9682C30.8119 26.8514 29.6664 29.4748 27.799 31.4253C28.5252 31.7234 29.286 31.9576 30.0684 32.1323C31.8969 29.8964 32.9948 27.0558 32.9948 23.9682C32.9948 17.2735 27.8422 11.7414 21.2415 11.0174ZM33.2153 0.00851931C25.3653 0.00851931 18.6306 4.77832 15.8296 11.5284C11.8786 12.7464 8.71447 15.7403 7.31825 19.5604C3.09934 20.31 0 23.9086 0 28.2057C0 33.0564 4.00278 37 8.92628 37C10.6726 37 12.3412 36.5102 13.7849 35.5861C15.5832 36.4889 17.6148 37 19.7718 37C21.9288 37 24.0383 36.4591 25.8668 35.5222C28.1275 36.4719 30.6087 37 33.2196 37C43.5723 37 51.9972 28.704 51.9972 18.5C51.9972 8.29604 43.5767 0 33.2196 0L33.2153 0.00851931ZM8.92628 34.8493C5.2088 34.8493 2.18726 31.8682 2.18726 28.21C2.18726 25.3183 4.046 22.8482 6.70443 21.9411C6.60069 22.6012 6.54017 23.2783 6.54017 23.9682C6.54017 28.1546 8.55885 31.8852 11.6798 34.2701C10.8239 34.6492 9.89023 34.8493 8.92628 34.8493ZM19.7675 34.8493C13.6769 34.8493 8.72311 29.9688 8.72311 23.9682C8.72311 19.6669 11.2735 15.949 14.9607 14.1859C14.6235 15.5742 14.4377 17.018 14.4377 18.5043C14.4377 25.1522 18.0168 30.9867 23.3726 34.2489C22.24 34.6364 21.0297 34.8493 19.7675 34.8493ZM33.2153 34.8493C24.0685 34.8493 16.6249 27.5158 16.6249 18.5043C16.6249 9.49275 24.0685 2.15919 33.2153 2.15919C42.362 2.15919 49.8056 9.49275 49.8056 18.5043C49.8056 27.5158 42.362 34.8493 33.2153 34.8493Z" fill="currentColor">
 </path>
 </svg>
 </a>
-</aside>
+<span class="rule" aria-hidden="true">
+</span>
+<span class="rel">
+<button type="button" class="picker" aria-haspopup="menu" aria-expanded="false">RSI <svg width="12" height="12" viewBox="0 0 12 12" stroke-width="1.8" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+<path d="M2.5 4.5 6 8l3.5-3.5">
+</path>
+</svg>
+</button>
+</span>
+<span class="project">RSI</span>
+<nav class="nav" aria-label="Pages">
+<a href="/forecasts" aria-current="page">Forecasts</a>
+<a href="/data">Data</a>
+<a href="https://forecastingresearch.org/research/recursive-self-improvement">Report ↗</a>
+<a href="/about">About</a>
+</nav>
+<button class="download primary" type="button">Download</button>
+<button type="button" class="burger" aria-label="Menu">
+<svg width="20" height="20" viewBox="0 0 20 20" stroke-width="1.8" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+<path d="M3 5h14M3 10h14M3 15h14">
+</path>
+</svg>
+</button>
+<dialog class="sheet" aria-label="Menu">
+<button type="button" class="close">Close</button>
+<h4>Pages</h4>
+<a href="/forecasts" aria-current="page">Forecasts</a>
+<a href="/data">Data</a>
+<a href="/about">About</a>
+<a href="https://forecastingresearch.org/research/recursive-self-improvement">Report ↗</a>
+<h4>Dashboards</h4>
+<a href="https://airo.forecastingresearch.org/">AIRO <small>Automated AI Risk Outlook</small>
+</a>
+<a href="https://rsi.forecastingresearch.org/" aria-current="page">RSI <small>Recursive Self-Improvement</small>
+</a>
+</dialog>
 </div>
+</div>
+<header class="band">
+<div class="in">
+<h1>Recursive Self-Improvement</h1>
+<p class="description">How close recursive self-improvement is, forecast each week by frontier AI models.</p>
+<p class="fresh">
+<b>Last run 27 Nov 2026</b>
+<span class="dot" aria-hidden="true">·</span>
+<span>Runs weekly, Friday</span>
+<span class="dot" aria-hidden="true">·</span>
+<span class="rel">
+<button type="button" class="models" aria-haspopup="dialog" aria-expanded="false">2 models<svg width="15" height="15" viewBox="0 0 16 16" stroke-width="1.5" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+<circle cx="8" cy="8" r="6.3">
+</circle>
+<path d="M8 7.3v3.6M8 5v.2">
+</path>
+</svg>
+</button>
+</span>
+</p>
 </div>
 </header>
-<main>
-<section class="cards" aria-label="Headline forecasts" id="cards">
-<article class="card">
-<div class="label">Public fast year</div>
-<button class="metric" aria-label="2027 · 20.5% · Open Q3.1 · Fast year by 2027" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">
-<span>2027</span>
-<span class="number">20.5%</span>
-<small>
-</small>
-</button>
-<button class="metric" aria-label="2030 · 38.5% · Open Q3.2 · Fast year by 2030" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">
-<span>2030</span>
-<span class="number">38.5%</span>
-<small>
-</small>
-</button>
+<main class="page">
+<div class="in">
+<article class="forecast-card featured opens" id="featured">
+<div class="featured-grid">
+<div>
+<p class="eyebrow">Featured forecast</p>
+<h2>Public fast year <span class="when">by end of 2030</span>
+</h2>
+<div class="figures">
+<div>
+<div class="value">38.5%</div>
+<div class="meta">Ensemble forecast · last updated 27 Nov 2026</div>
+</div>
+</div>
+<p class="say">Up 5 points since 20 Nov 2026</p>
+</div>
+<div class="plot">
+<svg viewBox="0 0 440 136" class="chart spark" role="group" aria-label="Probability of a public fast year by the end of 2030, last six runs">
+<g>
+<line x1="34" x2="428" y1="112" y2="112" stroke="#d6ded9">
+</line>
+<text x="30" y="116" font-size="11" fill="#4a5e57" text-anchor="end">0%</text>
+</g>
+<g>
+<line x1="34" x2="428" y1="67" y2="67" stroke="#d6ded9">
+</line>
+<text x="30" y="71" font-size="11" fill="#4a5e57" text-anchor="end">50%</text>
+</g>
+<g>
+<line x1="34" x2="428" y1="22" y2="22" stroke="#d6ded9">
+</line>
+<text x="30" y="26" font-size="11" fill="#4a5e57" text-anchor="end">100%</text>
+</g>
+<g>
+<circle cx="60" cy="94" r="3.5" fill="#102b23" fill-opacity="0.55">
+</circle>
+<text x="60" y="84" font-size="12" font-weight="400" fill="#4a5e57" text-anchor="middle" stroke="#fff" stroke-width="3" paint-order="stroke">20%</text>
+<text x="60" y="130" font-size="11" font-weight="400" fill="#4a5e57" text-anchor="middle">29 Oct 2026</text>
+</g>
+<g>
+<circle cx="146" cy="82.3" r="3.5" fill="#102b23" fill-opacity="0.55">
+</circle>
+<text x="146" y="72.3" font-size="12" font-weight="400" fill="#4a5e57" text-anchor="middle" stroke="#fff" stroke-width="3" paint-order="stroke">33%</text>
+<text x="146" y="130" font-size="11" font-weight="400" fill="#4a5e57" text-anchor="middle">6 Nov</text>
+</g>
+<g>
+<circle cx="232" cy="83.65" r="3.5" fill="#102b23" fill-opacity="0.55">
+</circle>
+<text x="232" y="73.65" font-size="12" font-weight="400" fill="#4a5e57" text-anchor="middle" stroke="#fff" stroke-width="3" paint-order="stroke">31.5%</text>
+<text x="232" y="130" font-size="11" font-weight="400" fill="#4a5e57" text-anchor="middle">13 Nov</text>
+</g>
+<g>
+<circle cx="318" cy="81.85" r="3.5" fill="#102b23" fill-opacity="0.55">
+</circle>
+<text x="318" y="71.85" font-size="12" font-weight="400" fill="#4a5e57" text-anchor="middle" stroke="#fff" stroke-width="3" paint-order="stroke">33.5%</text>
+<text x="318" y="130" font-size="11" font-weight="400" fill="#4a5e57" text-anchor="middle">20 Nov</text>
+</g>
+<g>
+<circle cx="404" cy="77.35" r="5" fill="#fff" stroke="#102b23" stroke-width="2">
+</circle>
+<text x="404" y="67.35" font-size="12" font-weight="600" fill="#102b23" text-anchor="middle" stroke="#fff" stroke-width="3" paint-order="stroke">38.5%</text>
+<text x="404" y="130" font-size="11" font-weight="600" fill="#102b23" text-anchor="middle">27 Nov</text>
+</g>
+</svg>
+</div>
+</div>
+<button type="button" class="details" aria-haspopup="dialog">Details</button>
 </article>
-<article class="card">
-<div class="label">AL5 share of AI R&amp;D</div>
-<button class="metric" aria-label="2027 · 2.13% · Open Q1.1 · AL5 share, end of 2027" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">
-<span>2027</span>
-<span class="number">2.13%</span>
-<small>1.63%–2.88%</small>
+<section>
+<div class="section-head">
+<h2>Headline forecasts</h2>
+<span class="sub">Ensemble forecast · last updated 27 Nov 2026</span>
+</div>
+<div class="grid2" id="cards">
+<article class="forecast-card opens" id="card0">
+<div class="card-head">
+<h3>Public fast year</h3>
+<button type="button" class="icon" aria-label="Copy a link to this forecast">
+<svg width="18" height="18" viewBox="0 0 20 20" stroke-width="1.7" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+<path d="M8.5 11.5a3.5 3.5 0 0 0 5 0l2.5-2.5a3.5 3.5 0 0 0-5-5l-1 1">
+</path>
+<path d="M11.5 8.5a3.5 3.5 0 0 0-5 0L4 11a3.5 3.5 0 0 0 5 5l1-1">
+</path>
+</svg>
 </button>
-<button class="metric" aria-label="2030 · 1.75% · Open Q1.2 · AL5 share, end of 2030" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">
-<span>2030</span>
-<span class="number">1.75%</span>
-<small>1.25%–2.5%</small>
-</button>
+</div>
+<div class="rows">
+<div class="row" data-row="0">
+<span class="row-label">2027</span>
+<span class="bar" aria-hidden="true">
+<i style="left: 0px; width: 20.5%;">
+</i>
+</span>
+<span class="row-value">20.5%</span>
+</div>
+<div class="row" data-row="1">
+<span class="row-label">2030</span>
+<span class="bar" aria-hidden="true">
+<i style="left: 0px; width: 38.5%;">
+</i>
+</span>
+<span class="row-value">38.5%</span>
+</div>
+</div>
+<button type="button" class="details" aria-haspopup="dialog">Details</button>
 </article>
-<article class="card">
-<div class="label">Internal lead over public models (ECI points)</div>
-<button class="metric" aria-label="2027 · 2 · Open Q4.1 · Internal lead, end of 2027" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">
-<span>2027</span>
-<span class="number">2</span>
-<small>1.5–2.75</small>
+<article class="forecast-card opens" id="card1">
+<div class="card-head">
+<h3>AL5 share of AI R&amp;D</h3>
+<button type="button" class="icon" aria-label="Copy a link to this forecast">
+<svg width="18" height="18" viewBox="0 0 20 20" stroke-width="1.7" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+<path d="M8.5 11.5a3.5 3.5 0 0 0 5 0l2.5-2.5a3.5 3.5 0 0 0-5-5l-1 1">
+</path>
+<path d="M11.5 8.5a3.5 3.5 0 0 0-5 0L4 11a3.5 3.5 0 0 0 5 5l1-1">
+</path>
+</svg>
 </button>
-<button class="metric" aria-label="2030 · 2.5 · Open Q4.2 · Internal lead, end of 2030" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">
-<span>2030</span>
-<span class="number">2.5</span>
-<small>2–3.25</small>
-</button>
+</div>
+<div class="rows">
+<div class="row" data-row="0">
+<span class="row-label">2027</span>
+<span class="bar" aria-hidden="true">
+<i style="left: 1.625%; width: calc(1.25%);">
+</i>
+<u style="left: 2.125%;">
+</u>
+</span>
+<span class="row-value">2.13%</span>
+<span class="row-note">P10 to P90: 1.63% to 2.88%</span>
+</div>
+<div class="row" data-row="1">
+<span class="row-label">2030</span>
+<span class="bar" aria-hidden="true">
+<i style="left: 1.25%; width: calc(1.25%);">
+</i>
+<u style="left: 1.7500000000000002%;">
+</u>
+</span>
+<span class="row-value">1.75%</span>
+<span class="row-note">P10 to P90: 1.25% to 2.5%</span>
+</div>
+</div>
+<button type="button" class="details" aria-haspopup="dialog">Details</button>
 </article>
-<article class="card">
-<div class="label">If a public fast year: caused by AI R&amp;D automation</div>
-<button class="metric" aria-label="2027 · 29.5% · Open Q3.5 · Cause of the first fast year by 2027" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">
-<span>2027</span>
-<span class="number">29.5%</span>
-<small>
-</small>
+<article class="forecast-card opens" id="card2">
+<div class="card-head">
+<h3>Internal lead over public models, index points</h3>
+<button type="button" class="icon" aria-label="Copy a link to this forecast">
+<svg width="18" height="18" viewBox="0 0 20 20" stroke-width="1.7" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+<path d="M8.5 11.5a3.5 3.5 0 0 0 5 0l2.5-2.5a3.5 3.5 0 0 0-5-5l-1 1">
+</path>
+<path d="M11.5 8.5a3.5 3.5 0 0 0-5 0L4 11a3.5 3.5 0 0 0 5 5l1-1">
+</path>
+</svg>
 </button>
-<button class="metric" aria-label="2030 · 43% · Open Q3.4 · Cause of the first fast year" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">
-<span>2030</span>
-<span class="number">43%</span>
-<small>
-</small>
-</button>
+</div>
+<div class="rows bare">
+<div class="row" data-row="0">
+<span class="row-label">2027</span>
+<span class="row-value">2</span>
+<span class="row-note">P10 to P90: 1.5 to 2.75</span>
+</div>
+<div class="row" data-row="1">
+<span class="row-label">2030</span>
+<span class="row-value">2.5</span>
+<span class="row-note">P10 to P90: 2 to 3.25</span>
+</div>
+</div>
+<button type="button" class="details" aria-haspopup="dialog">Details</button>
 </article>
+<article class="forecast-card opens" id="card3">
+<div class="card-head">
+<h3>If a public fast year: caused by AI R&amp;D automation</h3>
+<button type="button" class="icon" aria-label="Copy a link to this forecast">
+<svg width="18" height="18" viewBox="0 0 20 20" stroke-width="1.7" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+<path d="M8.5 11.5a3.5 3.5 0 0 0 5 0l2.5-2.5a3.5 3.5 0 0 0-5-5l-1 1">
+</path>
+<path d="M11.5 8.5a3.5 3.5 0 0 0-5 0L4 11a3.5 3.5 0 0 0 5 5l1-1">
+</path>
+</svg>
+</button>
+</div>
+<div class="rows">
+<div class="row" data-row="0">
+<span class="row-label">2027</span>
+<span class="bar" aria-hidden="true">
+<i style="left: 0px; width: 29.5%;">
+</i>
+</span>
+<span class="row-value">29.5%</span>
+</div>
+<div class="row" data-row="1">
+<span class="row-label">2030</span>
+<span class="bar" aria-hidden="true">
+<i style="left: 0px; width: 43%;">
+</i>
+</span>
+<span class="row-value">43%</span>
+</div>
+</div>
+<button type="button" class="details" aria-haspopup="dialog">Details</button>
+</article>
+</div>
 </section>
 <section id="weekly-summary" class="weekly-summary" aria-label="Weekly summary of key developments">
 <button type="button" class="weekly-summary-toggle" aria-expanded="false" aria-controls="weekly-summary-body">
@@ -105,9 +285,34 @@
 </span>
 </button>
 </section>
-<section id="history">
-<h2>Public fast year by end of 2030</h2>
-<svg viewBox="0 0 760 230" class="chart history-chart" role="group" aria-label="Q3.2 probability by run date, condition medians and overall median">
+<section class="chart-card" id="history">
+<div class="card-head">
+<div>
+<h3>Public fast year <span class="when">by end of 2030</span>
+</h3>
+<p class="definition">Ensemble forecast by run.</p>
+</div>
+<div class="actions">
+<div class="segmented joined" role="group" aria-label="Show as">
+<button type="button" aria-pressed="true">Chart</button>
+<button type="button" aria-pressed="false">Table</button>
+</div>
+<button type="button" class="tool">
+<svg width="15" height="15" viewBox="0 0 16 16" stroke-width="1.5" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+<path d="M8 10V2.5M5 5l3-3 3 3M3 9.5v3a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3">
+</path>
+</svg>Share</button>
+<button type="button" class="tool primary" aria-haspopup="dialog">Details</button>
+</div>
+</div>
+<div class="chart-controls">
+<div class="chart-legend">
+<span>Ensemble forecast</span>
+<span>Condition ensembles (paired runs)</span>
+</div>
+</div>
+<div class="plot">
+<svg viewBox="0 0 760 230" class="chart history-chart" role="group" aria-label="Q3.2 ensemble forecast by run date">
 <line class="chart-grid" x1="48" x2="724" y1="194" y2="194" stroke="#d6ded9">
 </line>
 <text class="chart-tick" x="4" y="198" fill="#4a5e57" font-size="12">0%</text>
@@ -125,381 +330,370 @@
 <text class="chart-tick" x="4" y="22" fill="#4a5e57" font-size="12">100%</text>
 <line class="chart-date-line" x1="56" x2="56" y1="18" y2="194" stroke="#d6ded9" stroke-width="1" opacity="0.65">
 </line>
-<line class="chart-date-line" x1="186.8" x2="186.8" y1="18" y2="194" stroke="#d6ded9" stroke-width="1" opacity="0.45">
+<line class="chart-date-line" x1="236.41379310344828" x2="236.41379310344828" y1="18" y2="194" stroke="#d6ded9" stroke-width="1" opacity="0.45">
 </line>
-<line class="chart-date-line" x1="301.25" x2="301.25" y1="18" y2="194" stroke="#d6ded9" stroke-width="1" opacity="0.45">
+<line class="chart-date-line" x1="394.2758620689655" x2="394.2758620689655" y1="18" y2="194" stroke="#d6ded9" stroke-width="1" opacity="0.45">
 </line>
-<line class="chart-date-line" x1="415.7" x2="415.7" y1="18" y2="194" stroke="#d6ded9" stroke-width="1" opacity="0.45">
+<line class="chart-date-line" x1="552.1379310344828" x2="552.1379310344828" y1="18" y2="194" stroke="#d6ded9" stroke-width="1" opacity="0.45">
 </line>
-<line class="chart-date-line" x1="530.15" x2="530.15" y1="18" y2="194" stroke="#d6ded9" stroke-width="1" opacity="0.65">
+<line class="chart-date-line" x1="710" x2="710" y1="18" y2="194" stroke="#d6ded9" stroke-width="1" opacity="0.65">
 </line>
-<text class="chart-axis" x="56" y="222" text-anchor="middle" font-size="12">2026-10-29</text>
-<text class="chart-axis" x="530.15" y="222" text-anchor="middle" font-size="12">2026-11-27</text>
-<g data-methodology-change="sees-last-forecast" class="methodology-change-target" tabindex="0" role="button" aria-label="Methodology change (Dec 8, 2026)">
-<title>Ensemble sees prior forecast.</title>
-<line x1="710" x2="710" y1="18" y2="194" stroke="#cf222e" stroke-width="1.75" stroke-dasharray="4 3" stroke-linecap="round">
-</line>
-<rect x="703" y="18" width="14" height="176" fill="transparent">
-</rect>
-<rect class="methodology-label-hit" x="584" y="22" width="122" height="19" rx="4" fill="transparent">
-</rect>
-<text x="702" y="35" text-anchor="end" fill="#cf222e" font-size="11.5" font-weight="500">Methodology change</text>
-</g>
+<text class="chart-axis" x="56" y="222" text-anchor="middle" font-size="12">29 Oct 2026</text>
+<text class="chart-axis" x="710" y="222" text-anchor="middle" font-size="12">27 Nov 2026</text>
 <circle class="chart-dot chart-dot-ensemble" cx="56" cy="158.8" r="4.5" fill="#102b23" stroke="#ffffff" stroke-width="1" pointer-events="none">
 </circle>
-<rect class="cluster-target" tabindex="0" role="button" aria-label="2026-10-29 · Compare forecasts" x="41" y="144.8" width="30" height="28" rx="8">
+<rect class="cluster-target" tabindex="0" role="button" aria-label="29 Oct 2026 · Compare forecasts" x="41" y="144.8" width="30" height="28" rx="8">
 </rect>
-<circle class="chart-dot chart-dot-ensemble" cx="186.8" cy="135.92000000000002" r="4.5" fill="#102b23" stroke="#ffffff" stroke-width="1" pointer-events="none">
+<circle class="chart-dot chart-dot-ensemble" cx="236.41379310344828" cy="135.92000000000002" r="4.5" fill="#102b23" stroke="#ffffff" stroke-width="1" pointer-events="none">
 </circle>
-<rect class="cluster-target" tabindex="0" role="button" aria-label="2026-11-06 · Compare forecasts" x="171.8" y="121.92000000000002" width="30" height="28" rx="8">
+<rect class="cluster-target" tabindex="0" role="button" aria-label="6 Nov 2026 · Compare forecasts" x="221.41379310344828" y="121.92000000000002" width="30" height="28" rx="8">
 </rect>
-<circle class="chart-dot chart-dot-arm" cx="301.25" cy="118.32" r="4.5" fill="#9aa5a1" fill-opacity="0.85" pointer-events="none">
+<circle class="chart-dot chart-dot-arm" cx="394.2758620689655" cy="118.32" r="4.5" fill="#9aa5a1" fill-opacity="0.85" pointer-events="none">
 </circle>
-<circle class="chart-dot chart-dot-arm" cx="301.25" cy="158.8" r="4.5" fill="#9aa5a1" fill-opacity="0.85" pointer-events="none">
+<circle class="chart-dot chart-dot-arm" cx="394.2758620689655" cy="158.8" r="4.5" fill="#9aa5a1" fill-opacity="0.85" pointer-events="none">
 </circle>
-<circle class="chart-dot chart-dot-ensemble" cx="301.25" cy="138.56" r="4.5" fill="#102b23" stroke="#ffffff" stroke-width="1" pointer-events="none">
+<circle class="chart-dot chart-dot-ensemble" cx="394.2758620689655" cy="138.56" r="4.5" fill="#102b23" stroke="#ffffff" stroke-width="1" pointer-events="none">
 </circle>
-<rect class="cluster-target" tabindex="0" role="button" aria-label="2026-11-13 · Compare forecasts" x="286.25" y="104.32" width="30" height="68.48000000000002" rx="8">
+<rect class="cluster-target" tabindex="0" role="button" aria-label="13 Nov 2026 · Compare forecasts" x="379.2758620689655" y="104.32" width="30" height="68.48000000000002" rx="8">
 </rect>
-<circle class="chart-dot chart-dot-arm" cx="415.7" cy="143.84" r="4.5" fill="#9aa5a1" fill-opacity="0.85" pointer-events="none">
+<circle class="chart-dot chart-dot-arm" cx="552.1379310344828" cy="143.84" r="4.5" fill="#9aa5a1" fill-opacity="0.85" pointer-events="none">
 </circle>
-<circle class="chart-dot chart-dot-arm" cx="415.7" cy="126.24" r="4.5" fill="#9aa5a1" fill-opacity="0.85" pointer-events="none">
+<circle class="chart-dot chart-dot-arm" cx="552.1379310344828" cy="126.24" r="4.5" fill="#9aa5a1" fill-opacity="0.85" pointer-events="none">
 </circle>
-<circle class="chart-dot chart-dot-ensemble" cx="415.7" cy="135.04" r="4.5" fill="#102b23" stroke="#ffffff" stroke-width="1" pointer-events="none">
+<circle class="chart-dot chart-dot-ensemble" cx="552.1379310344828" cy="135.04" r="4.5" fill="#102b23" stroke="#ffffff" stroke-width="1" pointer-events="none">
 </circle>
-<rect class="cluster-target" tabindex="0" role="button" aria-label="2026-11-20 · Compare forecasts" x="400.7" y="112.24" width="30" height="45.60000000000001" rx="8">
+<rect class="cluster-target" tabindex="0" role="button" aria-label="20 Nov 2026 · Compare forecasts" x="537.1379310344828" y="112.24" width="30" height="45.60000000000001" rx="8">
 </rect>
-<circle class="chart-dot chart-dot-ensemble" cx="530.15" cy="126.24" r="4.5" fill="#102b23" stroke="#ffffff" stroke-width="1" pointer-events="none">
+<circle class="chart-dot chart-dot-ensemble" cx="710" cy="126.24" r="4.5" fill="#102b23" stroke="#ffffff" stroke-width="1" pointer-events="none">
 </circle>
-<rect class="cluster-target" tabindex="0" role="button" aria-label="2026-11-27 · Compare forecasts" x="515.15" y="112.24" width="30" height="28.000000000000014" rx="8">
+<rect class="cluster-target" tabindex="0" role="button" aria-label="27 Nov 2026 · Compare forecasts" x="695" y="112.24" width="30" height="28.000000000000014" rx="8">
 </rect>
 </svg>
 <div class="forecast-tooltip" id="forecast-tooltip" role="tooltip" hidden="">
 </div>
-<div class="chart-legend">
-<span>Ensemble forecast</span>
-<span>Condition ensembles (paired runs)</span>
-<span style="--legend-color: #cf222e;">Methodology change (Dec 8, 2026)</span>
 </div>
 </section>
-<section>
-<h2>All questions</h2>
-<p>See the <a href="https://forecastingresearch.org/research/recursive-self-improvement">full report</a> for question context and definitions.</p>
-<div id="questions">
+<section class="chart-card questions" id="section-1">
 <h3>1. Automation of AI R&amp;D</h3>
 <div class="table-wrap">
-<table>
+<table class="table">
 <thead>
 <tr>
-<th>ID</th>
 <th>Question</th>
-<th>Forecast<small>P50 (P10–P90) or probability</small>
-</th>
-<th>Models<small>Min–max of P50 or probability</small>
-</th>
-<th>Change<small>Week-on-week</small>
-</th>
+<th class="n" title="Probability, or P50 (P10 to P90)">Ensemble forecast</th>
+<th class="n" title="Lowest to highest">Models</th>
+<th class="n" title="Against the run 7 days before">Week change</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Q1.1</td>
 <td>
-<button class="question-trigger" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">What share of AI R&amp;D work at the leading AI company will AI do fully autonomously (AL5) on Dec 31, 2027?</button>
+<button type="button" class="question-trigger" aria-haspopup="dialog">Q1.1 · AL5 share, end of 2027</button>
 </td>
-<td>2.13% (1.63%–2.88%)</td>
-<td>1.5%–2.75%</td>
-<td>-0.31 pp</td>
+<td class="n">2.13% (1.63%–2.88%)</td>
+<td class="n">1.5%–2.75%</td>
+<td class="n">-0.31 pp</td>
 </tr>
 <tr>
-<td>Q1.2</td>
 <td>
-<button class="question-trigger" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">What share of AI R&amp;D work at the leading AI company will AI do fully autonomously (AL5) on Dec 31, 2030?</button>
+<button type="button" class="question-trigger" aria-haspopup="dialog">Q1.2 · AL5 share, end of 2030</button>
 </td>
-<td>1.75% (1.25%–2.5%)</td>
-<td>1.5%–2%</td>
-<td>-0.31 pp</td>
+<td class="n">1.75% (1.25%–2.5%)</td>
+<td class="n">1.5%–2%</td>
+<td class="n">-0.31 pp</td>
 </tr>
 <tr>
-<td>Q1.3</td>
 <td>
-<button class="question-trigger" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">Imagine a re-run of CRUX 2 that starts on Dec 31, 2027 with the best publicly available AI agent on that date. What will be the average score of the agent’s papers, on the NeurIPS 1–6 scale?</button>
+<button type="button" class="question-trigger" aria-haspopup="dialog">Q1.3 · CRUX 2 re-run score, end of 2027</button>
 </td>
-<td>2.25 (1.75–3)</td>
-<td>2–2.5</td>
-<td>+0.13</td>
+<td class="n">2.25 (1.75–3)</td>
+<td class="n">2–2.5</td>
+<td class="n">+0.13</td>
 </tr>
 <tr>
-<td>Q1.4</td>
 <td>
-<button class="question-trigger" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">What is the probability that both of these milestones happen by Dec 31, 2030?
-
-(a) The AL5 share of AI R&amp;D work at the leading AI company is above 50%.
-
-(b) In a CRUX 2 re-run that starts on or before Dec 31, 2030, the papers of the best publicly available AI agent have an average score of at least 4 (“<em>Borderline accept</em>” or higher).</button>
+<button type="button" class="question-trigger" aria-haspopup="dialog">Q1.4 · Both automated AI R&amp;D milestones by 2030</button>
 </td>
-<td>56.5%</td>
-<td>48%–65%</td>
-<td>+5 pp</td>
+<td class="n">56.5%</td>
+<td class="n">48%–65%</td>
+<td class="n">+5 pp</td>
 </tr>
 </tbody>
 </table>
-</div>
-<h3>2. ECI frontier</h3>
-<div class="table-wrap">
-<table>
-<thead>
-<tr>
-<th>ID</th>
-<th>Question</th>
-<th>Forecast<small>P50 (P10–P90) or probability</small>
-</th>
-<th>Models<small>Min–max of P50 or probability</small>
-</th>
-<th>Change<small>Week-on-week</small>
-</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Q2.1</td>
-<td>
-<button class="question-trigger" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">What will the ECI frontier be on Dec 31, 2027?</button>
-</td>
-<td>2.38 (1.88–3.13)</td>
-<td>1.75–3</td>
-<td>+0.13</td>
-</tr>
-<tr>
-<td>Q2.2</td>
-<td>
-<button class="question-trigger" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">What will the ECI frontier be on Dec 31, 2030?</button>
-</td>
-<td>2 (1.5–2.75)</td>
-<td>1.75–2.25</td>
-<td>+0.13</td>
-</tr>
-<tr>
-<td>Q2.3</td>
-<td>
-<button class="question-trigger" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">If both automated AI R&amp;D milestones (Q1.4) happen by Dec 31, 2030: how many ECI points will the ECI frontier gain in the 12 months after the date when both milestones have happened?</button>
-</td>
-<td>2.5 (2–3.25)</td>
-<td>2.25–2.75</td>
-<td>+0.13</td>
-</tr>
-</tbody>
-</table>
-</div>
-<h3>3. Fast years</h3>
-<div class="table-wrap">
-<table>
-<thead>
-<tr>
-<th>ID</th>
-<th>Question</th>
-<th>Forecast<small>P50 (P10–P90) or probability</small>
-</th>
-<th>Models<small>Min–max of P50 or probability</small>
-</th>
-<th>Change<small>Week-on-week</small>
-</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Q3.1</td>
-<td>
-<button class="question-trigger" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">What is the probability of a fast year by Dec 31, 2027?</button>
-</td>
-<td>20.5%</td>
-<td>12%–29%</td>
-<td>-10.75 pp</td>
-</tr>
-<tr>
-<td>Q3.2</td>
-<td>
-<button class="question-trigger" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">What is the probability of a fast year by Dec 31, 2030?</button>
-</td>
-<td>38.5%</td>
-<td>30%–47%</td>
-<td>+5 pp</td>
-</tr>
-<tr>
-<td>Q3.3</td>
-<td>
-<button class="question-trigger" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">If a fast year happens by Dec 31, 2030: how many ECI points will the ECI frontier gain in the 12 months after the date when the first fast year has happened?</button>
-</td>
-<td>2.75 (2.25–3.5)</td>
-<td>2.5–3</td>
-<td>+0.13</td>
-</tr>
-<tr>
-<td>Q3.4</td>
-<td>
-<button class="question-trigger" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">If a fast year happens by Dec 31, 2030: what is the probability that AI automation of AI R&amp;D caused the first fast year?</button>
-</td>
-<td>43%</td>
-<td>20%–66%</td>
-<td>+5 pp</td>
-</tr>
-<tr>
-<td>Q3.5</td>
-<td>
-<button class="question-trigger" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">If a fast year happens by Dec 31, 2027: what is the probability that AI automation of AI R&amp;D caused the first fast year?</button>
-</td>
-<td>29.5%</td>
-<td>21%–38%</td>
-<td>+5 pp</td>
-</tr>
-</tbody>
-</table>
-</div>
-<h3>4. Internal lead</h3>
-<div class="table-wrap">
-<table>
-<thead>
-<tr>
-<th>ID</th>
-<th>Question</th>
-<th>Forecast<small>P50 (P10–P90) or probability</small>
-</th>
-<th>Models<small>Min–max of P50 or probability</small>
-</th>
-<th>Change<small>Week-on-week</small>
-</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Q4.1</td>
-<td>
-<button class="question-trigger" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">What will the internal lead over the ECI frontier be on Dec 31, 2027?</button>
-</td>
-<td>2 (1.5–2.75)</td>
-<td>1.75–2.25</td>
-<td>+0.13</td>
-</tr>
-<tr>
-<td>Q4.2</td>
-<td>
-<button class="question-trigger" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">What will the internal lead over the ECI frontier be on Dec 31, 2030?</button>
-</td>
-<td>2.5 (2–3.25)</td>
-<td>2.25–2.75</td>
-<td>+0.13</td>
-</tr>
-<tr>
-<td>Q4.3</td>
-<td>
-<button class="question-trigger" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">If both automated AI R&amp;D milestones (Q1.4) happen by Dec 31, 2030: what will the internal lead over the ECI frontier be 12 months after the date when both milestones have happened?</button>
-</td>
-<td>2.13 (1.63–2.88)</td>
-<td>1.5–2.75</td>
-<td>-0.31</td>
-</tr>
-</tbody>
-</table>
-</div>
-<h3>5. Expert AGI and AI catastrophe</h3>
-<div class="table-wrap">
-<table>
-<thead>
-<tr>
-<th>ID</th>
-<th>Question</th>
-<th>Forecast<small>P50 (P10–P90) or probability</small>
-</th>
-<th>Models<small>Min–max of P50 or probability</small>
-</th>
-<th>Change<small>Week-on-week</small>
-</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Q5.1</td>
-<td>
-<button class="question-trigger" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">If a fast year happens by Dec 31, 2030: what is the probability of expert AGI by 2050?</button>
-</td>
-<td>38.5%</td>
-<td>30%–47%</td>
-<td>+5 pp</td>
-</tr>
-<tr>
-<td>Q5.2</td>
-<td>
-<button class="question-trigger" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">If no fast year happens by Dec 31, 2030: what is the probability of expert AGI by 2050?</button>
-</td>
-<td>56.5%</td>
-<td>48%–65%</td>
-<td>+5 pp</td>
-</tr>
-<tr>
-<td>Q5.3</td>
-<td>
-<button class="question-trigger" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">If a fast year happens by Dec 31, 2030: what is the probability of an AI catastrophe by 2050?</button>
-</td>
-<td>43%</td>
-<td>20%–66%</td>
-<td>+5 pp</td>
-</tr>
-<tr>
-<td>Q5.4</td>
-<td>
-<button class="question-trigger" aria-describedby="forecast-detail-hint" aria-haspopup="dialog">If no fast year happens by Dec 31, 2030: what is the probability of an AI catastrophe by 2050?</button>
-</td>
-<td>29.5%</td>
-<td>21%–38%</td>
-<td>+5 pp</td>
-</tr>
-</tbody>
-</table>
-</div>
 </div>
 </section>
-<section id="implied">
-<h3>Implied, unconditional</h3>
-<div>
-<strong>Expert AGI by 2050 · 49.57%</strong>
-<small>Q3.2 × Q5.1 + (1 − Q3.2) × Q5.2</small>
+<section class="chart-card questions" id="section-2">
+<h3>2. ECI frontier</h3>
+<div class="table-wrap">
+<table class="table">
+<thead>
+<tr>
+<th>Question</th>
+<th class="n" title="Probability, or P50 (P10 to P90)">Ensemble forecast</th>
+<th class="n" title="Lowest to highest">Models</th>
+<th class="n" title="Against the run 7 days before">Week change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>
+<button type="button" class="question-trigger" aria-haspopup="dialog">Q2.1 · ECI frontier, end of 2027</button>
+</td>
+<td class="n">2.38 (1.88–3.13)</td>
+<td class="n">1.75–3</td>
+<td class="n">+0.13</td>
+</tr>
+<tr>
+<td>
+<button type="button" class="question-trigger" aria-haspopup="dialog">Q2.2 · ECI frontier, end of 2030</button>
+</td>
+<td class="n">2 (1.5–2.75)</td>
+<td class="n">1.75–2.25</td>
+<td class="n">+0.13</td>
+</tr>
+<tr>
+<td>
+<button type="button" class="question-trigger" aria-haspopup="dialog">Q2.3 · ECI gain after both milestones</button>
+</td>
+<td class="n">2.5 (2–3.25)</td>
+<td class="n">2.25–2.75</td>
+<td class="n">+0.13</td>
+</tr>
+</tbody>
+</table>
 </div>
-<div>
-<strong>AI catastrophe by 2050 · 34.7%</strong>
-<small>Q3.2 × Q5.3 + (1 − Q3.2) × Q5.4</small>
+</section>
+<section class="chart-card questions" id="section-3">
+<h3>3. Fast years</h3>
+<div class="table-wrap">
+<table class="table">
+<thead>
+<tr>
+<th>Question</th>
+<th class="n" title="Probability, or P50 (P10 to P90)">Ensemble forecast</th>
+<th class="n" title="Lowest to highest">Models</th>
+<th class="n" title="Against the run 7 days before">Week change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>
+<button type="button" class="question-trigger" aria-haspopup="dialog">Q3.1 · Fast year by 2027</button>
+</td>
+<td class="n">20.5%</td>
+<td class="n">12%–29%</td>
+<td class="n">-10.75 pp</td>
+</tr>
+<tr>
+<td>
+<button type="button" class="question-trigger" aria-haspopup="dialog">Q3.2 · Fast year by 2030</button>
+</td>
+<td class="n">38.5%</td>
+<td class="n">30%–47%</td>
+<td class="n">+5 pp</td>
+</tr>
+<tr>
+<td>
+<button type="button" class="question-trigger" aria-haspopup="dialog">Q3.3 · ECI gain after the first fast year</button>
+</td>
+<td class="n">2.75 (2.25–3.5)</td>
+<td class="n">2.5–3</td>
+<td class="n">+0.13</td>
+</tr>
+<tr>
+<td>
+<button type="button" class="question-trigger" aria-haspopup="dialog">Q3.4 · Cause of the first fast year</button>
+</td>
+<td class="n">43%</td>
+<td class="n">20%–66%</td>
+<td class="n">+5 pp</td>
+</tr>
+<tr>
+<td>
+<button type="button" class="question-trigger" aria-haspopup="dialog">Q3.5 · Cause of the first fast year by 2027</button>
+</td>
+<td class="n">29.5%</td>
+<td class="n">21%–38%</td>
+<td class="n">+5 pp</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section class="chart-card questions" id="section-4">
+<h3>4. Internal lead</h3>
+<div class="table-wrap">
+<table class="table">
+<thead>
+<tr>
+<th>Question</th>
+<th class="n" title="Probability, or P50 (P10 to P90)">Ensemble forecast</th>
+<th class="n" title="Lowest to highest">Models</th>
+<th class="n" title="Against the run 7 days before">Week change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>
+<button type="button" class="question-trigger" aria-haspopup="dialog">Q4.1 · Internal lead, end of 2027</button>
+</td>
+<td class="n">2 (1.5–2.75)</td>
+<td class="n">1.75–2.25</td>
+<td class="n">+0.13</td>
+</tr>
+<tr>
+<td>
+<button type="button" class="question-trigger" aria-haspopup="dialog">Q4.2 · Internal lead, end of 2030</button>
+</td>
+<td class="n">2.5 (2–3.25)</td>
+<td class="n">2.25–2.75</td>
+<td class="n">+0.13</td>
+</tr>
+<tr>
+<td>
+<button type="button" class="question-trigger" aria-haspopup="dialog">Q4.3 · Internal lead after both milestones</button>
+</td>
+<td class="n">2.13 (1.63–2.88)</td>
+<td class="n">1.5–2.75</td>
+<td class="n">-0.31</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section class="chart-card questions" id="section-5">
+<h3>5. Expert AGI and AI catastrophe</h3>
+<div class="table-wrap">
+<table class="table">
+<thead>
+<tr>
+<th>Question</th>
+<th class="n" title="Probability, or P50 (P10 to P90)">Ensemble forecast</th>
+<th class="n" title="Lowest to highest">Models</th>
+<th class="n" title="Against the run 7 days before">Week change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>
+<button type="button" class="question-trigger" aria-haspopup="dialog">Q5.1 · Expert AGI by 2050, with a fast year</button>
+</td>
+<td class="n">38.5%</td>
+<td class="n">30%–47%</td>
+<td class="n">+5 pp</td>
+</tr>
+<tr>
+<td>
+<button type="button" class="question-trigger" aria-haspopup="dialog">Q5.2 · Expert AGI by 2050, without a fast year</button>
+</td>
+<td class="n">56.5%</td>
+<td class="n">48%–65%</td>
+<td class="n">+5 pp</td>
+</tr>
+<tr>
+<td>
+<button type="button" class="question-trigger" aria-haspopup="dialog">Q5.3 · AI catastrophe by 2050, with a fast year</button>
+</td>
+<td class="n">43%</td>
+<td class="n">20%–66%</td>
+<td class="n">+5 pp</td>
+</tr>
+<tr>
+<td>
+<button type="button" class="question-trigger" aria-haspopup="dialog">Q5.4 · AI catastrophe by 2050, without a fast year</button>
+</td>
+<td class="n">29.5%</td>
+<td class="n">21%–38%</td>
+<td class="n">+5 pp</td>
+</tr>
+</tbody>
+</table>
 </div>
 </section>
 <section>
-<h2>Download the data</h2>
-<p>
-<button class="download" id="download" type="button">All runs: forecasts + rationales (CSV)</button>
-</p>
-</section>
-<section class="method">
-<div class="label">Method</div>
-<p>Starting December 8, 2026, each weekly run asks up to four frontier LLMs (at most one per lab, selected using the Epoch Capability Index and aggregated by ECI-weighted mean) to research and update each question given the previous week’s ensemble forecast, explaining which evidence moved or confirmed their judgments. An LLM synthesizes the panel’s weekly rationales into the summary above. Runs prior to December 8, 2026 (to the left of the red methodology-change line on the chart) used paired arms—answering under both full web access and with forecastingresearch.org excluded, combined by taking the median across condition ensembles—and those historical forecasts remain unchanged. Code and data: <a href="https://github.com/forecastingresearch/automated-forecasting-monorepo/tree/main/dashboards/rsi">GitHub</a>.</p>
-</section>
-<footer>
-<a href="https://forecastingresearch.org/">FRI</a>
-<a href="https://leap.forecastingresearch.org/">LEAP</a>
-<a href="https://airo.forecastingresearch.org/">AIRO</a>
-<a href="https://github.com/forecastingresearch/automated-forecasting-monorepo">GitHub</a>
-<a href="https://forecastingresearch.org/research/recursive-self-improvement">Report</a>
-</footer>
-</main>
-<dialog id="question-dialog" aria-labelledby="question-title">
-<div class="question-shell">
-<div class="question-top">
-<span id="question-id" class="label">
-</span>
-<button id="question-close" type="button" autofocus="">Close</button>
+<div class="section-head">
+<h2>Derived forecasts</h2>
+<span class="sub">Computed from the forecasts above</span>
 </div>
+<div class="grid2" id="implied">
+<article class="forecast-card" id="implied0">
+<div class="card-head">
+<h3>Expert AGI <span class="when">by 2050</span>
+</h3>
+<button type="button" class="icon" aria-label="Copy a link to this forecast">
+<svg width="18" height="18" viewBox="0 0 20 20" stroke-width="1.7" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+<path d="M8.5 11.5a3.5 3.5 0 0 0 5 0l2.5-2.5a3.5 3.5 0 0 0-5-5l-1 1">
+</path>
+<path d="M11.5 8.5a3.5 3.5 0 0 0-5 0L4 11a3.5 3.5 0 0 0 5 5l1-1">
+</path>
+</svg>
+</button>
+</div>
+<div class="rows">
+<div class="row" data-row="0">
+<span class="row-label">Implied</span>
+<span class="bar" aria-hidden="true">
+<i style="left: 0px; width: 49.57%;">
+</i>
+</span>
+<span class="row-value">49.57%</span>
+</div>
+</div>
+<p class="meta">Q3.2 × Q5.1 + (1 − Q3.2) × Q5.2: the fast-year probability times the forecast with a fast year, plus the rest times the forecast without one.</p>
+</article>
+<article class="forecast-card" id="implied1">
+<div class="card-head">
+<h3>AI catastrophe <span class="when">by 2050</span>
+</h3>
+<button type="button" class="icon" aria-label="Copy a link to this forecast">
+<svg width="18" height="18" viewBox="0 0 20 20" stroke-width="1.7" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+<path d="M8.5 11.5a3.5 3.5 0 0 0 5 0l2.5-2.5a3.5 3.5 0 0 0-5-5l-1 1">
+</path>
+<path d="M11.5 8.5a3.5 3.5 0 0 0-5 0L4 11a3.5 3.5 0 0 0 5 5l1-1">
+</path>
+</svg>
+</button>
+</div>
+<div class="rows">
+<div class="row" data-row="0">
+<span class="row-label">Implied</span>
+<span class="bar" aria-hidden="true">
+<i style="left: 0px; width: 34.6975%;">
+</i>
+</span>
+<span class="row-value">34.7%</span>
+</div>
+</div>
+<p class="meta">Q3.2 × Q5.3 + (1 − Q3.2) × Q5.4: the fast-year probability times the forecast with a fast year, plus the rest times the forecast without one.</p>
+</article>
+</div>
+</section>
+</div>
+</main>
+<footer class="foot">
+<div class="in">
+<b>FRI dashboards</b>
+<a href="https://airo.forecastingresearch.org/">AIRO</a>
+<a href="https://rsi.forecastingresearch.org/" aria-current="page">RSI</a>
+<a href="https://github.com/forecastingresearch/automated-forecasting-monorepo/tree/main/dashboards/rsi">Code</a>
+<a href="/release.json">Release record</a>
+</div>
+</footer>
+</div>
+<dialog id="question-dialog" aria-labelledby="question-title">
+<div class="question-head">
+<div>
+<span id="question-id" class="eyebrow">
+</span>
 <h2 id="question-title">
 </h2>
+</div>
+<button id="question-close" type="button" autofocus="">Close</button>
+</div>
+<div class="question-body">
 <div id="question-views" aria-label="Question details" role="group">
 </div>
 <div id="question-content">
 </div>
 </div>
 </dialog>
-<div id="forecast-detail-hint" role="tooltip" class="detail-hint" hidden="">Click to see forecasts, definitions, and rationales</div>

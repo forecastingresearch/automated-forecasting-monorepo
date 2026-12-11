@@ -1,39 +1,48 @@
-import { type DialogContent, type DialogView, Rationales } from "@fri/dashboard-ui";
+import { Rationales } from "@fri/dashboard-ui";
+import { type DialogContent, type DialogView, formatDate } from "@fri/dashboard-ui/shell";
 import { Comparison } from "./Comparison.tsx";
+import { History } from "./History.tsx";
 import { accessLabel, format, interval, type Model, modelsOf, point } from "./model.ts";
 import { SurveyBlocks, SurveyText } from "./SurveyText.tsx";
 
+/** Every question in survey order, for Previous and Next. */
+export const questionIds = (model: Model) => model.sections.flatMap((section) => section.questions.map((q) => q.id));
+
 /** What the dialog shows for one question: its forecasts, its definition, the models' reasons. */
-export function questionDialog(model: Model, id: string, opener: HTMLElement): DialogContent | null {
+export function questionDialog(model: Model, id: string, go: (id: string) => void): DialogContent | null {
   const q = model.questions.get(id);
   const section = model.sections.find((s) => q && s.questions.includes(q));
   if (!q || !section) return null;
   const latest = model.latest;
   const answer = latest?.answers[id];
+  const range = interval(model, answer, id);
+  const ids = questionIds(model);
+  const index = ids.indexOf(id);
+  const step = (other: string | undefined) => other && { label: other + " · " + model.questions.get(other)!.label, go: () => go(other) };
+  const earlier = model.runs.filter((run) => run !== latest && run.answers[id]).reverse();
 
   const views: DialogView[] = [
     {
       name: "Forecasts",
       render() {
         if (!latest || !answer) return <p>Awaiting the first forecast for this question.</p>;
-        const range = interval(model, answer, id);
         return (
           <>
-            <div className="question-median">
-              <span className="label">{latest.arms.length > 1 ? "Median across ensembles" : "Ensemble forecast"}</span>
-              <strong>{format(model, point(answer), id)}</strong>
-              {range && <small>{"P10–P90 · " + range}</small>}
+            <div className="table-wrap">
+              <Comparison model={model} run={latest} id={id} />
             </div>
-            <Comparison model={model} run={latest} id={id} />
-            {model.runs
-              .filter((run) => run.method && run !== latest && run.answers[id])
-              .map((run) => (
-                <details key={run.id}>
-                  <summary>{run.date + " · Historical forecasts"}</summary>
-                  <p>{run.method}</p>
+            <p className="meta">
+              {latest.date ? `Last updated ${formatDate(latest.date)}` : "Example run"}
+            </p>
+            {earlier.map((run) => (
+              <details key={run.id}>
+                <summary>{(run.date ? formatDate(run.date) : "Example") + (run.method ? " · Historical forecasts" : "")}</summary>
+                {run.method && <p className="meta">{run.method}</p>}
+                <div className="table-wrap">
                   <Comparison model={model} run={run} id={id} />
-                </details>
-              ))}
+                </div>
+              </details>
+            ))}
           </>
         );
       },
@@ -42,6 +51,8 @@ export function questionDialog(model: Model, id: string, opener: HTMLElement): D
       name: "Definition",
       render: () => (
         <>
+          <h3>Question</h3>
+          <SurveyBlocks text={q.prompt} />
           <h3>Answer format</h3>
           <SurveyBlocks text={q.answer} />
           <h3>Resolution</h3>
@@ -69,5 +80,13 @@ export function questionDialog(model: Model, id: string, opener: HTMLElement): D
       ),
     });
   }
-  return { label: id + " · " + section.title, title: <SurveyText text={q.prompt} />, views, opener };
+  return {
+    label: id + " · " + section.title,
+    title: <SurveyText text={q.label} />,
+    value: answer ? format(model, point(answer), id) : undefined,
+    meta: answer && latest ? ["Ensemble forecast", latest.date ? "last updated " + formatDate(latest.date) : "example run", range && "P10 to P90: " + range.replace("–", " to ")].filter(Boolean).join(" · ") : undefined,
+    chart: answer ? <History model={model} id={id} tooltipId="question-tooltip" height={150} /> : undefined,
+    views,
+    steps: { previous: step(ids[index - 1]) || undefined, next: step(ids[index + 1]) || undefined, position: `${index + 1} of ${ids.length}` },
+  };
 }

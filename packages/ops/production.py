@@ -18,6 +18,7 @@ import sys
 from threading import Thread
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import zipfile
@@ -67,6 +68,20 @@ ALERT_STATUS_WINDOW_HOURS = 168
 ALERT_STATUS_LIMIT = 50
 
 DATA_FILES = AIRO_FILES
+# The dashboard shell's page addresses. Each dashboard is one page that reads its
+# address, so these serve index.html. Keep in step with PAGE_ROUTE in
+# packages/ops/cloudflare/worker.js and packages/dashboard-ui/src/shell/route.ts.
+PAGE_ROUTE = re.compile(r'(forecasts(/[a-z0-9-]+)?|data|about)')
+
+
+def page_request(path, root):
+    """The request path to serve. A page address serves the page, unless a file or a
+    directory with its own index.html has that name (the Worker's rule)."""
+    route = urllib.parse.urlsplit(path).path.strip('/')
+    own = Path(root) / route
+    if PAGE_ROUTE.fullmatch(route) and not (own.is_file() or (own / 'index.html').is_file()):
+        return '/'
+    return path
 
 # The published data boundary is the dashboard kit's (packages/dashboard):
 # reading a page's data blocks, a new interface around byte-identical data,
@@ -2105,6 +2120,9 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                 super().__init__(*args, directory=str(root), **kwargs)
             def address_string(self):
                 return 'ingress'
+            def send_head(self):
+                self.path = page_request(self.path, self.directory)
+                return super().send_head()
             def list_directory(self, path):
                 self.send_error(404)
             def log_message(self, *args):

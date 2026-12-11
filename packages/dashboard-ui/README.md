@@ -7,8 +7,8 @@ TypeScript, built with Vite. RSI's page (`dashboards/rsi/web`) and AIRO's
 [Porting a dashboard](#porting-a-dashboard)).
 
 `@fri/dashboard-ui/shell` is the dashboard shell: the frame, cards and pages
-from the shell mock. No dashboard is on it yet. AIRO, then RSI and EEAI, move
-onto it one at a time (see [The shell](#the-shell)).
+from the shell mock. RSI is on it. AIRO and EEAI move onto it one at a time
+(see [The shell](#the-shell)).
 
 The Python kit (`packages/dashboard`) still assembles and publishes every
 page. Nothing here changes that: this package only changes how the page's
@@ -153,9 +153,12 @@ When the last dashboard is on the shell:
 4. Move `shell/Dialog.tsx`, `Download.tsx` and `Legend.tsx` over the ones in `src/components/`. Keep `opensDialog` in `components/Dialog.tsx`.
 5. Export the three from `@fri/dashboard-ui` only, and change the dashboards' imports to match.
 
-The page addresses (`/forecasts`, `/forecasts/<view>`, `/data`, `/about`) need
-the origin server and the R2 Worker to serve `index.html` for them. That change
-comes with the first dashboard that moves onto the shell.
+The origin server and the R2 Worker serve `index.html` at the page addresses
+(`/forecasts`, `/forecasts/<view>`, `/data`, `/about`), unless a file or a
+directory with its own `index.html` has that name (`PAGE_ROUTE` in
+`packages/ops/production.py` and `packages/ops/cloudflare/worker.js`). No
+workflow deploys a Worker: before the first deploy of a dashboard on the shell,
+run `npx wrangler deploy --env <name>` from `packages/ops/cloudflare`.
 
 ## Data: one boundary, one contract
 

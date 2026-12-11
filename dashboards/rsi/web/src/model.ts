@@ -43,25 +43,22 @@ export interface Model {
 }
 
 const WEEK_MS = 7 * 86_400_000;
-const DAY_MS = 86_400_000;
 const FIELDS = ["probability", "p10", "p50", "p90"] as const;
 
 /** Date RSI switched from paired full-web/fri-blocked runs to single-arm sees-last-forecast runs. */
 export const METHODOLOGY_CHANGE_DATE = "2026-12-08";
 
-export function isSeesLastForecast(run: Pick<Run, "arms"> | null | undefined): boolean {
-  return Boolean(run?.arms.some((arm) => arm.web_access === "sees-last-forecast"));
-}
-
 /**
- * Epoch ms for the Dec 8, 2026 methodology-change vertical line.
- * If a pre-change run exists on METHODOLOGY_CHANGE_DATE itself, offset slightly
- * after it so legacy dots sit cleanly to the left and new runs sit to the right.
+ * Epoch ms for the methodology-change line, or null until a run on or after METHODOLOGY_CHANGE_DATE
+ * exists. The line sits midway between the last run before that date and the first run on or after it,
+ * as AIRO's Rule B line does.
  */
-export function methodologyChangeTime(runs: readonly Pick<Run, "date" | "arms">[]): number {
-  const base = Date.parse(METHODOLOGY_CHANGE_DATE);
-  const legacyOnStart = runs.some((run) => run.date === METHODOLOGY_CHANGE_DATE && !isSeesLastForecast(run));
-  return legacyOnStart ? base + 0.75 * DAY_MS : base;
+export function methodologyChangeTime(runs: readonly Pick<Run, "date">[]): number | null {
+  const times = (after: boolean) => runs.filter((run) => run.date && (run.date >= METHODOLOGY_CHANGE_DATE) === after).map((run) => Date.parse(run.date!));
+  const after = times(true);
+  if (!after.length) return null;
+  const before = times(false);
+  return before.length ? (Math.max(...before) + Math.min(...after)) / 2 : Math.min(...after);
 }
 const DEFAULT_LABELS: Record<string, string> = {
   "sees-last-forecast": "Sees last forecast",
@@ -217,7 +214,8 @@ export function csvRows(model: Model): Cell[][] {
       }
     }
   }
-  for (const run of model.runs.filter((r) => !r.method)) {
+  // A single-condition run's ensemble row already is its forecast.
+  for (const run of model.runs.filter((r) => !r.method && r.arms.length > 1)) {
     for (const section of model.sections) {
       for (const q of section.questions) {
         const a = run.answers[q.id];
