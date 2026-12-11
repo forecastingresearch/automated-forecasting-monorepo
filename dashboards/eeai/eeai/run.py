@@ -137,6 +137,11 @@ def main(args):
             sys.exit("--synthetic rows are made up: give them a directory with --out (never results/)")
         from . import synthetic
         harness_run = synthetic.harness_run(survey, history, today)
+    else:
+        # A series FRI added (gdp_growth's annual growth) exists only once `eeai refresh` has read it from FRED.
+        empty = [q["id"] for q in survey["questions"] if not history.get(q["history"])]
+        if empty:
+            sys.exit(f"no history for {', '.join(empty)}: run `python3 -m eeai refresh` first, so the prompt has the record")
     runs = args.out or config.RUNS
     os.makedirs(runs, exist_ok=True)
     now = datetime.now(timezone.utc)

@@ -50,21 +50,33 @@ Instrument: {instrument}. Runs: {runs}.
 """
 
 
+def _retired(survey):
+    """The survey questions an earlier instrument asked the panel and the current one does not
+    (gdp, before v4): their rows stay in the download as the runs gave them."""
+    current = {q["id"] for q in survey["questions"]}
+    return {q["id"]: q for q in survey.get("survey_questions", []) if q["id"] not in current}
+
+
 def forecast_lines(survey, runs):
-    qs = {q["id"]: q for q in survey["questions"]}
+    qs, retired = {q["id"]: q for q in survey["questions"]}, _retired(survey)
     for _, rows in runs:
         for r in rows:
             q = qs.get(r["question_id"])
-            if not q:
+            if q:
+                cells = S.asked(survey, q)
+            elif r["question_id"] in retired:
+                q = retired[r["question_id"]]
+                cells = [(h, s, p) for h, by in r["forecasts"].items() for s, ps in by.items() for p in ps]
+            else:
                 continue
-            for h, s, p in S.asked(survey, q):
+            for h, s, p in cells:
                 v = ((r["forecasts"].get(h) or {}).get(s) or {}).get(p)
                 if v is not None:
                     yield [r["run_id"], r["run_date"], r["label"], r["model"], q["id"], q["short"], q["unit"], h, s, p, v]
 
 
 def rationale_lines(survey, runs):
-    qs = {q["id"]: q for q in survey["questions"]}
+    qs = {q["id"]: q for q in survey["questions"]} | _retired(survey)
     for _, rows in runs:
         for r in rows:
             if r["question_id"] in qs and r.get("rationale"):
@@ -80,8 +92,10 @@ def progress_lines(runs):
                     yield [r["run_id"], r["run_date"], r["label"], r["model"], item, field, v]
 
 
-def bundle(out, survey, runs, runs_dir=None, outcomes=None, history_bytes=None, human=None, vintage=None, baseline=None):
-    """Write the zip. -> its member names."""
+def bundle(out, survey, runs, runs_dir=None, outcomes=None, history_bytes=None, human=None, vintage=None, baseline=None,
+           model_files=()):
+    """Write the zip. -> its member names.
+    model_files: the economy model's files (eeai/model/export.files), written under model/."""
     synthetic = any(r.get("synthetic") for _, rows in runs for r in rows)
     readme = README.format(
         note="PLACEHOLDER DATA: these numbers are made up to show the layout.\n\n" if synthetic else "",
@@ -90,6 +104,10 @@ def bundle(out, survey, runs, runs_dir=None, outcomes=None, history_bytes=None, 
         baseline_description=("- baseline.json: the source and as-of date of history.csv.\n" if baseline else "").rstrip())
     if human:
         readme += f"\nHuman forecasts are cohort aggregates from the original EEAI survey. Warehouse extract dated {vintage}.\n"
+    if model_files:
+        readme += ("\nmodel/: the economy model behind the detailed forecasts (GDP growth built from 22 industries): "
+                   "every component each model forecast, the simulation's summaries, and the run file. "
+                   "model/README.md says what is in it.\n")
     return download.bundle(out, [
         ("README.md", readme),
         *([("human_forecasts.csv", encode_human_summary(human))] if human else []),
@@ -102,4 +120,5 @@ def bundle(out, survey, runs, runs_dir=None, outcomes=None, history_bytes=None, 
         *([("resolutions.json", json.dumps([dict(question=q, horizon=h, **value)
             for (q, h, _), value in sorted(outcomes.items())], indent=2))] if outcomes else []),
         *((f"runs/{run_id}.jsonl", Path(runs_dir or config.RUNS) / f"{run_id}.jsonl") for run_id, _ in runs),
+        *((f"model/{name}", content) for name, content in model_files),
     ])

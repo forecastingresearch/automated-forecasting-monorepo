@@ -352,6 +352,10 @@ What FRI's dashboards share when they ask a standing panel of models (AIRO, EEAI
   (`keenable_tools.py`; `KEENABLE_API_KEY` is optional and removes the limit of 1,000
   requests an hour), with the same tools and result shapes. Keenable writes no summary of
   a search (`answer`), and its publish dates are less exact, so `recent_days` is too. Pass it per run with `harness.run(env=...)`.
+- Optional: `EXA_BASE_URL`, where the Exa requests go instead of `https://api.exa.ai`: a proxy
+  that adds the real key on the way out, so the machine never holds it (for example an exe.dev
+  integration, `https://exa.int.exe.xyz`). `EXA_API_KEY` must still be set, to any placeholder.
+  It is read from the environment, not the env file.
 - Optional: `FORECASTER_BLOCK_URL_PATTERNS`, regular expressions separated by commas or
   newlines, matched case-insensitively against URLs. When set, `web_search` drops matching
   results and `read_page` refuses matching URLs; unset or empty, nothing changes. Pass it

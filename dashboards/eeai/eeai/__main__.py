@@ -47,6 +47,9 @@ def main(argv=None):
     b.add_argument("--out", help="write only the page, to this file (and the download beside it)")
     b.add_argument("--json", help="also write the page's data here")
     b.add_argument("--site", help="the site folder to write (default eeai/site): index.html, the download, web/")
+    b.add_argument("--model-sims", help="the economy model's summaries, for the detailed forecasts (default eeai/results/model/sims)")
+    b.add_argument("--model-runs", help="the economy model's run files, for their rationales and the download (default eeai/results/model/runs)")
+    _model_parser(sub)
     sub.add_parser("resolve", help="record due source revisions and reviewed outcomes under EEAI_RESULTS")
     sub.add_parser("refresh", help="refresh economic baselines and check due outcomes")
     replay = sub.add_parser("replay", help="inspect a historical FRED target without storing it")
@@ -101,8 +104,76 @@ def main(argv=None):
     if args.cmd == "run":
         from . import run
         return run.main(args)
+    if args.cmd == "model":
+        return cmd_model(args)
     from . import build
     return build.main(args)
+
+
+def _model_parser(sub):
+    m = sub.add_parser("model", help="the economy model: prompt, run, simulate, baselines")
+    ms = m.add_subparsers(dest="model_cmd", required=True)
+    p = ms.add_parser("prompt", help="list the workspace's files and sizes (--show: the prompt and README.md); calls nothing")
+    p.add_argument("--today")
+    p.add_argument("--show", action="store_true", help="print the prompt and the workspace's README.md")
+    r = ms.add_parser("run", help="ask the panel (PAID unless --synthetic)")
+    r.add_argument("--smoke", action="store_true", help="the panel's top model only")
+    r.add_argument("--models", help="panel members by key or label, comma-separated")
+    r.add_argument("--model", metavar="PROVIDER/ID",
+                   help="a test: one model outside the panel (e.g. anthropic/claude-sonnet-5-5); never published")
+    r.add_argument("--resume", metavar="RUN_ID", help="add the models an earlier run file lacks")
+    r.add_argument("--workspace-dir", metavar="DIR",
+                   help="keep each model's workspace (its scripts and output files) in DIR/<model key>")
+    r.add_argument("--workers", type=int, default=4)
+    r.add_argument("--retries", type=int, default=1, help="extra calls when the output files still fail validate.py")
+    r.add_argument("--out", help="directory for the run file (default eeai/results/model/runs)")
+    r.add_argument("--today", help="the run date, YYYY-MM-DD (default today, UTC)")
+    r.add_argument("--synthetic", action="store_true", help="no calls: made-up answers (needs --out)")
+    r.add_argument("--allow-ungrounded", action="store_true", help="allow a run without the selected search API key")
+    s = ms.add_parser("simulate", help="a run file -> the summaries the page draws (needs numpy)")
+    s.add_argument("run_file")
+    s.add_argument("--worlds", type=int, default=10000, help="simulated worlds per scenario and model")
+    s.add_argument("--seed", type=int, default=20261118)
+    s.add_argument("--out", help="directory for the summary (default eeai/results/model/sims)")
+    b = ms.add_parser("baselines", help="the hand-downloaded CPS extract + published figures -> data/model/baselines.csv")
+    b.add_argument("--cps", help="the IPUMS CPS extract, CSV (default data/model/source/cps_2025.csv)")
+    b.add_argument("--published", help="the published 2025 figures, CSV (default data/model/source/published_2025.csv)")
+    b.add_argument("--template", action="store_true", help="write a blank published-figures file to fill in, and stop")
+    b.add_argument("--out", help="where to write (default data/model/baselines.csv)")
+
+
+def cmd_model(args):
+    from .model import spec as M
+    if args.model_cmd == "prompt":
+        import tempfile
+        from pathlib import Path
+        from .model import instrument as I, run as mrun, workspace_adapter as WA
+        spec = M.load()
+        today = date.fromisoformat(args.today) if args.today else datetime.now(timezone.utc).date()
+        record = mrun.record_for(True, spec)
+        if not I.load_baselines():
+            print("##### data/model/baselines.csv is missing: the workspace below offers the PLACEHOLDER economy #####")
+        prompt = WA.build_minimal_prompt(spec, today)
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(WA.seed_eeai_workspace(Path(tmp) / "workspace", spec, record, today))
+            files = sorted(p for p in ws.rglob("*") if p.is_file())
+            print(f"##### prompt: {len(prompt):,} chars #####")
+            for p in files:
+                print(f"##### {p.relative_to(ws).as_posix()}: {p.stat().st_size:,} bytes #####")
+            if args.show:
+                print(f"##### the prompt #####\n{prompt}\n##### README.md #####")
+                print((ws / "README.md").read_text(encoding="utf-8"))
+        print(f"##### per model: one workspace call, turn limit {config.MODEL_MAX_TURNS}, no time limit; "
+              f"each run_python call stops after {WA.WORKSPACE_PYTHON_TIMEOUT:g} s #####")
+        return 0
+    if args.model_cmd == "run":
+        from .model import run as mrun
+        return mrun.main(args)
+    if args.model_cmd == "simulate":
+        from .model import simulate
+        return simulate.main(args)
+    from .model import make_baselines
+    return make_baselines.main(args)
 
 
 if __name__ == "__main__":

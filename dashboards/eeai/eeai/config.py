@@ -32,10 +32,33 @@ PAGE_DIR = HERE / "web"
 SITE = HERE / "site"
 
 # What the models may not search or read: FRI's own pages (the human panel's
-# answers to this survey are published there) and FRI's Substack. Regexes for
-# fri_forecaster.tools' URL guard, matched anywhere in a URL, so an archived
-# copy is blocked too. A snippet on someone else's page can still quote them.
-BLOCKED_URLS = (r"forecastingresearch\.org", r"forecastingresearch\.substack\.com")
+# answers to this survey are published there), FRI's Substack, and FRI's code
+# on GitHub (this repository holds the economy model and its checks). Regexes
+# for fri_forecaster.tools' URL guard, matched anywhere in a URL, so an
+# archived copy is blocked too. A snippet on someone else's page can still
+# quote them.
+BLOCKED_URLS = (r"forecastingresearch\.org", r"forecastingresearch\.substack\.com",
+                r"github\.com/forecastingresearch", r"raw\.githubusercontent\.com/forecastingresearch")
 
 EXPERIMENT = "eeai"
 CONDITION = "baseline"
+
+# The economy model (eeai/model): its own definition and record, run files and
+# simulation summaries, beside the survey's. The page's detailed forecasts are
+# built from the summaries.
+MODEL_DATA = DATA / "model"
+MODEL_COMPONENTS = MODEL_DATA / "components.json"
+MODEL_BASELINES = MODEL_DATA / "baselines.csv"
+MODEL_SOURCE = MODEL_DATA / "source"
+MODEL_RESULTS = RESULTS / "model"
+MODEL_RUNS = MODEL_RESULTS / "runs"
+MODEL_SIMS = MODEL_RESULTS / "sims"
+MODEL_EXPERIMENT = "eeai-model"
+# One call per model writes all 21,231 quantile sets to files in a workspace
+# (model/workspace_adapter.py), so it gets more turns than the Baseline
+# condition's 100. Two Sonnet 5.5 runs (2026-12) took 126 and 151 turns; the
+# second reached the old limit of 150 and had to be told to submit.
+# The call has no time limit; only each run_python execution has one
+# (workspace_adapter.WORKSPACE_PYTHON_TIMEOUT). Nothing else about the
+# condition changes.
+MODEL_MAX_TURNS = 200

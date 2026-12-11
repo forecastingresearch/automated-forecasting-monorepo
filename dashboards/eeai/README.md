@@ -19,7 +19,9 @@ eeai/
   build.py             the run files -> the page
   export.py            the download (eeai-data.zip)
   synthetic.py         made-up answers, for the page and the tests
-  data/                questions.json, history.csv (tracked); source/ (FRI's documents, not tracked)
+  model/               the economy model (v0): definition, instrument, run, simulation, the detailed forecasts
+  data/                questions.json, history.csv (tracked); source/ (FRI's documents, not tracked);
+                       model/ (components.json; baselines.csv and model/source/ not tracked)
   web/                 the page's source: chunks, manifest, img/; fonts/ (licensed, not tracked)
   tests/               pytest eeai/tests
   results/             the run files (not tracked)
@@ -32,7 +34,7 @@ Run every command from this directory (`dashboards/eeai`).
 
 The survey's questions, in one call per model (`python3 -m eeai prompt` prints
 it), each also asked at nearer dates that FRI added (instrument
-`eeai-survey-v3`; v3 adds the resolution rules and pins the baseline, v2 added the near dates, and v1 was the survey's own dates only, and its rows continue):
+`eeai-survey-v4`; v4 asks GDP growth by year, v3 adds the resolution rules and pins the baseline, v2 added the near dates, and v1 was the survey's own dates only, and its rows continue):
 
 - **AI progress.** The probability of each of the survey's three scenarios for
   AI capability at the end of 2030 (slow, moderate, rapid), the relative
@@ -45,15 +47,31 @@ it), each also asked at nearer dates that FRI added (instrument
   median household income, life satisfaction, AI-assisted work hours, AI
   electricity use). Each is asked unconditionally and under each scenario; the
   five the survey tags "uncertainty" also ask the 10th and 90th percentiles,
-  unconditionally and under rapid. 396 numbers (156 of them the survey's own),
-  and a rationale per question. A near date is the survey's 2030 wording with
+  unconditionally and under rapid. 464 numbers, and a rationale per question.
+  A near date is the survey's 2030 wording with
   its years moved back, so a five-year growth window stays five years and
   every forecast is a later point on the charted series. Once a date has
   passed, the panel is no longer asked about it and its last forecast stands.
+- **GDP growth, by year.** One question is FRI's own, in place of the
+  survey's. The survey asks for GDP growth annualized over five years
+  (2025–2030 and 2045–2050) only to spare the experts' time. The panel is
+  asked for growth in each year from 2026 to 2030, then the average annual
+  growth over 2031–35, 2036–40, 2041–45 and 2046–50, with the 10th and 90th
+  percentiles under every condition (`gdp_growth`). These are the economy
+  model's own years and definition, so the forecast built from industries
+  (below) and the direct one compare exactly. It resolves on the year's BEA
+  growth rate (`annual_growth`); its record is the annual series, which
+  `python3 -m eeai refresh` reads whole from FRED, and a real run refuses to
+  start without it.
 
 Wording, definitions and resolution sources are the survey's, verbatim
 (`eeai/make_questions.py` -> `eeai/data/questions.json`). Where a human
 respondent saw a chart, the model gets the series (`eeai/data/history.csv`).
+`questions.json` keeps the survey's own questions too (`survey_questions`: its
+wording and its two dates, 156 numbers), because the human forecasts on the
+page answer those. Each panel question names its survey question
+(`survey_question`) and says whether it is that question as worded
+(`as_surveyed`). Only then are the human forecasts drawn beside the panel's.
 
 Not asked, by decision: Part 2 (short-term forecasts) and Part 4 (policies),
 whose dates have passed or are weeks away; the items that measure the respondent
@@ -106,7 +124,7 @@ shows forecasts by target year. History tracks one target across forecast
 runs and shows the outcome once available. The horizon and AI progress
 controls apply across both chart areas. A fresh visit opens on the long-term view with 2050 selected and forecasts conditional on AI progress. Near-term covers the five calendar
 years after the latest run. Long-term shows the original 2030 and 2050
-targets. History includes a year selector within the chosen window.
+targets, and the five-year averages between them for GDP growth. History includes a year selector within the chosen window.
 The page address preserves these choices (for example,
 `#split=1&term=long&horizon=2030&history=hero`).
 
@@ -117,6 +135,26 @@ October 2025–February 2026 fieldwork period reported in the
 In the conditional view, hovering a scenario line reveals its elicited 80%
 interval where available. Open any forecast card for all forecast tables, the question definition and rationales.
 
+**Detailed forecasts.** Real GDP growth is the first forecast the page builds
+up from parts instead of asking for it directly: each model forecasts every
+industry's real output and prices, and the economy model (below) computes GDP
+growth from them. Its card carries a "Detailed forecast" tag and draws the
+built-up forecast. Its dialog has five views:
+
+- **How it's built:** each industry's growth or contribution to GDP growth as
+  bars, with each model's reasoning for the industry chosen, and a diagram of
+  the computation.
+- **Forecasts:** every date and condition, for the panel and each model.
+- **Direct forecast:** the panel's answer to the question asked directly,
+  beside the built-up one, with the models' rationales.
+- **Human forecasts:** the built-up forecast restated for the survey's
+  five-year question, beside the experts' answers.
+- **Scenarios:** the three AI scenarios in full, and each model's probabilities.
+
+The data are `eeai/model/detailed.py`'s, from the latest simulation summary.
+Until a real model run is published, the card shows the direct forecast and
+the dialog says so. Every other card is unchanged.
+
 Motion is small and optional: the modal fades in and out, the control just
 used presses in, and the forecasts (not the record or the axes) fade in when a
 control redraws a chart. A reader who asks for reduced motion gets none.
@@ -126,6 +164,111 @@ forecasts conditional on AI progress (the three scenarios, with no
 unconditional line). `eeai-data.zip` (`eeai/export.py`) holds the forecasts, rationales and AI progress answers as CSV,
 the questions, the history and the run files. The page's "Download data"
 buttons serve it.
+
+## The economy model (v0)
+
+A second instrument, beside the survey, that will eventually replace it. The
+design is FRI's note "Initial economy model for the dashboard" (13 and 18
+November 2026). The panel forecasts the components of an accounting model of
+the US economy, and every top-line outcome is computed from them:
+
+- **Components.** 22 industries and 22 occupation groups. By industry: real
+  value added, its price, labor productivity, hours per worker, capital input,
+  the labor share. The occupation mix (484 cells). By occupation: unemployment,
+  median earnings, and four automation components. Population, the
+  no-occupation unemployed, the earnings deciles, the ECI and the PCE price
+  index. Five direct forecasts as cross-checks. That is 760 components, asked
+  for 3 scenarios and 9 years (2026 to 2030, 2035, 2040, 2045, 2050) as five
+  quantiles each, plus 711 baselines for 2025: 21,231 quantile sets per model,
+  and the scenario probabilities.
+- **Definition.** `eeai/data/model/components.json` is written by hand and
+  compact (one template per kind of component); `eeai/model/spec.py` expands
+  it. The scenarios are copied from the survey, verbatim.
+- **One call per model, in a workspace.** `eeai/model/workspace_adapter.py`
+  runs each model through `fri_forecaster.workspace.run`. The model works in a
+  folder of files:
+  - `README.md`: the task, the scenarios, the conventions and the file formats.
+  - `spec/components.json`: the expanded definition.
+  - `data/baselines.csv`: the 2025 record.
+  - `validate.py`: checks the output's format, completeness, bounds, quantile
+    order and share sums, and rejects boilerplate rationales.
+  - `output/`: the model writes `forecasts.csv`, `rationales.json` and
+    `scenario_probabilities.json` here.
+
+  The first four files are read-only. The model has `web_search` and
+  `read_page`, file tools that cannot leave the folder, and `run_python`.
+  `run_python` runs in a sandbox with no network and no API keys (`bwrap`; it
+  refuses to run without one). `submit_forecast` is refused until the output
+  passes `validate.py`. A call whose output still fails is asked once more to
+  fix it. The call gets 200 turns (`config.MODEL_MAX_TURNS`) and no time
+  limit; each `run_python` stops after 180 seconds. Everything else is the
+  Baseline condition. `validate.py` is a copy of
+  `eeai/model/validate_workspace.py`, which imports nothing from `eeai`. The
+  identities and the simulation are never in the folder, so their
+  cross-checks stay an independent check of the model's answers.
+  `--workspace-dir DIR` keeps each model's folder in `DIR/<model key>`.
+- **Simulation.** `eeai/model/simulate.py`: each quantile set is fitted with a
+  five-term metalog (Keelin 2016) on a log or log-odds scale, falling back to
+  straight lines in normal scores where the metalog is not increasing; 10,000
+  independent worlds per scenario and model; the identities
+  (`eeai/model/identities.py`); the unconditional forecast mixes a model's
+  scenarios by its probabilities; the ensemble mixes the models with equal
+  weight. Growth is the annual rate: year on year to 2030, then the average
+  annual rate since the previous date shown.
+- **On the page.** For now, only GDP growth shows the model's results, as the
+  detailed forecast on its card (see "The page"). The simulation summarizes
+  each outcome as its 5th, 10th, 25th, 50th, 75th, 90th and 95th percentiles,
+  so the card's 80% ranges mean what the survey's do. The model's files are
+  under `model/` in `eeai-data.zip`. A publication refuses a synthetic or
+  incomplete summary.
+
+```bash
+python3 -m eeai model prompt                           # the workspace's files and sizes (--show: the prompt and README.md)
+python3 -m eeai model baselines --template             # data/model/source/published_2025.csv, to fill in
+python3 -m eeai model baselines                        # CPS extract + published figures -> data/model/baselines.csv
+python3 -m eeai model run --synthetic --out DIR        # made-up answers
+python3 -m eeai model run --smoke                      # PAID: the top model only
+python3 -m eeai model run --model PROVIDER/ID --workspace-dir DIR   # PAID: a test of one model; keeps its files
+python3 -m eeai model simulate RUN_FILE                # -> eeai/results/model/sims/ (needs: pip install -e '.[model]')
+python3 -m eeai build                                  # the page, with GDP growth's detailed forecast
+```
+
+**The 2025 record, by hand.** Download an IPUMS CPS extract (cps.ipums.org)
+of the eleven 2025 basic monthly samples (there is no October 2025 survey;
+the federal government shutdown stopped its collection), as CSV, with YEAR, MONTH, WTFINL,
+AGE, EMPSTAT, CLASSWKR, IND, OCC and AHRSWORKT, to
+`eeai/data/model/source/cps_2025.csv` (not tracked). Fill in
+`source/published_2025.csv` from BEA and BLS, then run `model baselines`. A
+real run refuses to start without `data/model/baselines.csv`; synthetic runs
+use a made-up placeholder economy.
+
+> **Handle `baselines.csv` with care.** 552 of its values are totals
+> tabulated from IPUMS CPS. IPUMS's terms ban redistributing its data without
+> permission but do not say whether totals count; IPUMS forum answers say they
+> may be published if cited. Until IPUMS (ipums@umn.edu) confirms it, the file
+> is not tracked in git and is left out of the public download
+> `eeai-data.zip`; each installation builds its own copy. The prompts still
+> quote its values, and the download includes them in each run file. Any
+> publication must cite IPUMS CPS (https://cps.ipums.org/cps/citation.shtml).
+
+**Still open for the model.**
+
+- No real run yet. The checks of the 2025 identities against official totals
+  pass on the placeholder economy only.
+- The CPS extract gives more employment than BLS publishes: 164.4 million
+  against 163.5 million on average in 2025, and 0.5 to 1.3 million more in
+  every month. Participation comes out at 62.8% against 62.4%. The cause is
+  not yet known; the extract's weights are the first suspect.
+- The code ranges in `make_baselines.py` match the Census code lists: the
+  industry ranges match the NAICS codes of the 2022 industry list, and the
+  occupation ranges match the SOC major groups of the 2018 occupation list.
+  "Not specified manufacturing" (3990) goes to durable goods.
+- The submit_cells runs (December 2026) filled the context before the answer
+  was complete. In workspace mode, one test run with Sonnet 5.5 cost $12.29
+  and took 126 turns and 50 minutes. It needed no compaction, and all
+  21,231 quantile sets passed. The other panel models have not run in
+  workspace mode yet.
+- No scoring yet.
 
 ## Economic data and resolution
 

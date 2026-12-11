@@ -15,19 +15,33 @@ from . import config, survey
 from dashboard import resolutions
 
 
+# annual_growth: growth in each single year through this one, then the average
+# over the five years ending in the horizon year (2035 is 2031-2035).
+SINGLE_YEARS_THROUGH = 2030
+
 # Seconds before the second to fourth attempt at one FRED request.
 RETRY_DELAYS = (2, 6, 18)
 TRANSIENT_HTTP = {429, 500, 502, 503, 504}
 
 
 def dates(method, year):
+    """The FRED observation dates a horizon year's outcome is computed from."""
     if method in ("january", "employment_share", "income_2023_dollars", "anchored_index"):
         return [f"{year}-01-01"]
     if method == "q4_five_year_growth":
         return [f"{y}-10-01" for y in range(year - 5, year)]
     if method == "five_year_growth":
         return [f"{y}-01-01" for y in range(year - 5, year)]
+    if method == "annual_growth":
+        first = year if year <= SINGLE_YEARS_THROUGH else year - 4
+        return [f"{y}-01-01" for y in range(first, year + 1)]
     raise ValueError(f"Unknown resolution method {method}")
+
+
+def history_dates(method, year):
+    """The observation dates a year's point on the chart is computed from. The
+    same as the outcome's, except that an annual series charts every single year."""
+    return [f"{year}-01-01"] if method == "annual_growth" else dates(method, year)
 
 
 def fetch(series, periods, as_of, *, latest=False, since=None):
@@ -95,10 +109,13 @@ def calculate(rule, values, periods):
             raise ValueError("Invalid employment or labor force count")
         return 100 * sum(counts) / denominator
     observation = values[rule["series"]]
-    if method in ("five_year_growth", "q4_five_year_growth"):
+    if method in ("five_year_growth", "q4_five_year_growth", "annual_growth"):
         if min(observation.values()) < -100:
             raise ValueError("Invalid annual growth rate")
-        return 100 * (math.prod(1 + observation[p] / 100 for p in periods) ** (1 / 5) - 1)
+        # The average annual rate over the periods: one year's own rate (as published), or five compounded.
+        if len(periods) == 1:
+            return observation[periods[0]]
+        return 100 * (math.prod(1 + observation[p] / 100 for p in periods) ** (1 / len(periods)) - 1)
     value = observation[periods[0]]
     if method == "anchored_index":
         return rule["anchor_percent"] * value / observation[rule["anchor_date"]]

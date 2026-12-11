@@ -72,12 +72,20 @@ AUTO_MODELS = REPO_ROOT / "data" / "auto_models.json"
 # segment): on /v1/chat/completions OpenAI refused function tools for GPT-6
 # Astra (registry.py, 2026-09-08), and every current OpenAI model takes the
 # Responses API.
+#
+# A `base_env` variable, when set, replaces the address before `path`: a proxy
+# that adds the real key on the way out, so the machine never holds it (an
+# exe.dev LLM integration, which pi reaches through models.json). The names and
+# their forms are the providers' SDKs': ANTHROPIC_BASE_URL without /v1,
+# OPENAI_BASE_URL with it.
 PROVIDERS = [
     ("anthropic", {"key": "ANTHROPIC_API_KEY", "route": "anthropic/{id}",
                    "url": "https://api.anthropic.com/v1/models?limit=1000",
+                   "base_env": "ANTHROPIC_BASE_URL", "path": "/v1/models?limit=1000",
                    "headers": lambda k: {"x-api-key": k, "anthropic-version": "2023-06-01"}}),
     ("openai", {"key": "OPENAI_API_KEY", "route": "openai/responses/{id}",
                 "url": "https://api.openai.com/v1/models",
+                "base_env": "OPENAI_BASE_URL", "path": "/models",
                 "headers": lambda k: {"Authorization": f"Bearer {k}"}}),
     ("google", {"key": "GEMINI_API_KEY", "route": "gemini/{id}",
                 "url": "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
@@ -164,16 +172,25 @@ def provider_for(organization):
     return next(((name, p) for name, p in PROVIDERS if name in org), (None, None))
 
 
+def models_url(provider):
+    """Where the provider's model list is: its own address, or `base_env`'s proxy."""
+    base = (os.environ.get(provider.get("base_env") or "") or "").strip().rstrip("/")
+    return base + provider["path"] if base else provider["url"]
+
+
 def list_models(provider):
     """The provider's model ids, with the key from the env (redlines.llm.load_keys)."""
     key = os.environ.get(provider["key"])
     if not key:
         raise RuntimeError(f"{provider['key']} is not set")
-    req = urllib.request.Request(provider["url"], headers=provider["headers"](key))
+    req = urllib.request.Request(models_url(provider), headers=provider["headers"](key))
     with urllib.request.urlopen(req, timeout=30) as resp:
         data = json.load(resp)
     items = data.get("data") or data.get("models") or []
-    return [(m.get("id") or m.get("name") or "").removeprefix("models/") for m in items]
+    # The id after any prefix: Google's "models/gemini-...", and a proxy's
+    # "anthropic/claude-..." (exe.dev's gateway, 2026-12-03). No provider's own
+    # ids contain a slash.
+    return [(m.get("id") or m.get("name") or "").rsplit("/", 1)[-1] for m in items]
 
 
 # ── color: OKLab distance, normal and simulated protan/deutan vision ───────

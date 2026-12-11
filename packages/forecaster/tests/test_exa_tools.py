@@ -33,6 +33,26 @@ SEARCH_REPLY = {"results": [
 ], "costDollars": {"total": 0.007}}
 
 
+class BaseUrl(unittest.TestCase):
+    def _sent(self, env, call):
+        reply = mock.MagicMock()
+        reply.__enter__.return_value.read.return_value = b'{"results": []}'
+        with mock.patch.dict(os.environ, env), mock.patch("urllib.request.urlopen", return_value=reply) as urlopen:
+            call()
+        return urlopen.call_args[0][0]
+
+    def test_exa_by_default(self):
+        req = self._sent({"EXA_API_KEY": "k", exa_tools.BASE_ENV: ""}, lambda: exa_tools.web_search("q"))
+        self.assertEqual(req.full_url, "https://api.exa.ai/search")
+
+    def test_a_proxy_instead(self):
+        env = {"EXA_API_KEY": "implicit", exa_tools.BASE_ENV: "https://exa.int.exe.xyz/"}
+        self.assertEqual(self._sent(env, lambda: exa_tools.web_search("q")).full_url, "https://exa.int.exe.xyz/search")
+        req = self._sent(env, lambda: exa_tools.read_page("https://a.org/1"))
+        self.assertEqual(req.full_url, "https://exa.int.exe.xyz/contents")
+        self.assertEqual(req.get_header("X-api-key"), "implicit")      # sent as ever; the proxy replaces it
+
+
 class WebSearch(unittest.TestCase):
     def test_shape_cost_and_guard(self):
         env = {"EXA_API_KEY": "k", tools.BLOCK_ENV: r"blocked\.org", tools.BLOCK_DOMAINS_ENV: "kalshi.com"}
