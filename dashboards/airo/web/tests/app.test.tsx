@@ -171,10 +171,13 @@ describe("the timeline", () => {
     const line = ruleB!.querySelector("line")!;
     expect(line.getAttribute("stroke")).toBe("#cf222e");
     expect(ruleB!.textContent).toContain("From Dec 11, 2026");
-    expect(ruleB!.textContent).toContain("Rule B (1/lab, ECI-weighted)");
+    expect(ruleB!.textContent).toContain("Methodology change:");
+    expect(ruleB!.textContent).toContain("1 model/lab, ECI-weighted");
+    expect(ruleB!.textContent).not.toContain("Rule B");
     expect(ruleB!.querySelector("text")!.textContent).not.toContain("Dec 8, 2026");
     expect(ruleB!.querySelector("title")!.textContent).toContain("half-life 5");
     expect(ruleB!.querySelector("title")!.textContent).toContain("through Dec 8, 2026");
+    expect(ruleB!.querySelector("title")!.textContent).not.toContain("Rule B");
 
     // Verify the red line's SVG x-coordinate is the exact midpoint between the Dec 8 and Dec 11 median circles.
     const svg = ruleB!.closest("svg")!;
@@ -186,7 +189,8 @@ describe("the timeline", () => {
     expect(lineX).toBeGreaterThan(dec8X);
     expect(lineX).toBeLessThan(dec11X);
 
-    expect(document.body.textContent).toContain("Latest — ensemble (Rule B), by end of 2030");
+    expect(document.body.textContent).toContain("Latest — ensemble (1 model/lab, ECI-weighted), by end of 2030");
+    expect(document.body.textContent).not.toContain("Rule B");
     const allStrips = strips();
     fireEvent.mouseEnter(allStrips[allStrips.length - 1]!);
     expect(tips()[0]!.textContent).toContain("weighted");
@@ -249,7 +253,8 @@ describe("the FAQ", () => {
   it("describes Rule B and shows member weights in the models FAQ item", () => {
     show("current", "?tab=faq&faq=models");
     const item = document.querySelector("#faq-models")!;
-    expect(item.textContent).toContain("Starting December 8, 2026, AIRO uses Rule B");
+    expect(item.textContent).toContain("Starting December 8, 2026, AIRO selects the top four scored models");
+    expect(item.textContent).not.toContain("Rule B");
     expect(item.textContent).toContain("at most one model per developer lab");
     expect(item.textContent).toContain("half-life 5 ECI points");
     expect(item.textContent).toContain("prior to December 8, 2026");
