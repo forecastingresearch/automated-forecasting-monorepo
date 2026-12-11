@@ -62,8 +62,10 @@ service behind an outbound-only Cloudflare Tunnel and Cloudflare Access.
    [`examples/callers.json.example`](examples/callers.json.example):
    - Replace `<cos-main-service-token-common-name>` with the Service Token's
      Client ID (`common_name` claim in the Access JWT).
-   - Default `cos-main` guardrails: `$50` auto-approve per job (`402` unless
-     `confirm_over_budget: true`), `$500/month` budget cap, `2` max concurrent
+   - Default `cos-main` guardrails: `$50` auto-approve per job (jobs estimated
+     above `auto_approve_usd` are held in `pending_approval` and require browser
+     approval by the logged-in human submitter behind Cloudflare Access),
+     `$500/month` budget cap, `2` max concurrent
      ad-hoc jobs, scopes `["submit", "read_own", "cancel_own", "raw_prompt"]`.
 
 3. Install `/etc/fri-forecaster/service.json` (mode `0640`, `root:forecast`)

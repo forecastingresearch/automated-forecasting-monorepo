@@ -30,8 +30,8 @@ REQUIRED WORKFLOW:
 1. Before submitting any paid job, ALWAYS call `estimate_forecast` (and `forecast_usage` if helpful) first.
 2. Show the user the parsed canonical questions (ids, types, horizons, resolution criteria), active ensemble models, estimated USD cost, and their remaining monthly budget. Flag any missing resolution dates, units, or ambiguous wording before spending.
 3. If the questions come from an already-published FRI survey or dashboard, set `block_domains` / `block_url_patterns` so models do not look up FRI's own published forecasts.
-4. Wait for explicit user confirmation before calling `submit_forecast`. If the estimate exceeds the user's auto-approve threshold (default $50), ask explicitly before setting `confirm_over_budget=true`.
-5. After `submit_forecast` succeeds, IMMEDIATELY return the `job_id`, queue position, and estimated cost to the user and STOP — do NOT sleep, wait, or poll in a blocking loop unless the user explicitly asks you to wait. Runs execute asynchronously on `forecast-prod` (minutes to hours); tell the user they can ask "check on my forecast" anytime later.
+4. Wait for explicit user confirmation before calling `submit_forecast`. Jobs estimated at or under the user's auto-approve threshold (default $50) start immediately. Jobs estimated above the threshold are held in `pending_approval` and return an `approve_url` (valid 15 minutes) that the user must open in their browser under their FRI login to Approve or Cancel — relay `Approve $<cost> here: <approve_url>` and wait for them to approve.
+5. After `submit_forecast` returns, IMMEDIATELY report the `job_id`, status (`queued` with queue position, or `pending_approval` with the `approve_url`), and estimated cost to the user and STOP — do NOT sleep, wait, or poll in a blocking loop unless the user explicitly asks you to wait. Runs execute asynchronously on `forecast-prod` (minutes to hours); tell the user they can ask "check on my forecast" anytime later.
 6. When the user checks back, call `get_forecast_job` (or `list_forecast_jobs`) for live per-model progress and cost so far, and `get_forecast_result` once complete. For large surveys or downstream Python analysis, use the short-lived `download_urls` (valid 15 min) with `curl -fsSL -o result.csv "<url>"` to save artifacts directly to disk.
 """
 
@@ -146,7 +146,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "submit_forecast",
-        "description": "Enqueue an asynchronous frontier ensemble forecast job on forecast-prod. Always run estimate_forecast and get explicit user confirmation first. Returns immediately with job_id; report job_id to the user and stop instead of sleeping/polling unless they asked you to wait.",
+        "description": "Submit an asynchronous frontier ensemble forecast job on forecast-prod. Always run estimate_forecast and get explicit user confirmation first. Jobs estimated at or under your auto-approve limit (default $50) queue immediately; jobs above it are held in pending_approval and return an approve_url (valid 15 minutes) for browser approval under your FRI login. Report job_id (and approve_url if held) to the user and stop instead of sleeping/polling unless they asked you to wait.",
         "inputSchema": {
             "type": "object",
             "required": ["project", "title", "questions"],
@@ -177,10 +177,6 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "type": "array",
                     "items": {"type": "string"},
                 },
-                "confirm_over_budget": {
-                    "type": "boolean",
-                    "description": "Set true ONLY after the user explicitly confirms a job estimated above their auto_approve_usd limit (default $50).",
-                },
             },
             "additionalProperties": False,
         },
@@ -194,7 +190,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "project": {"type": "string", "description": "Optional project slug filter."},
                 "status": {
                     "type": "string",
-                    "enum": ["queued", "running", "succeeded", "partial", "failed", "canceled"],
+                    "enum": ["pending_approval", "queued", "running", "succeeded", "partial", "failed", "canceled", "expired"],
                     "description": "Optional job status filter.",
                 },
                 "limit": {
@@ -221,7 +217,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "cancel_forecast_job",
-        "description": "Cancel one of your queued or running forecast jobs (preserves any completed model checkpoints).",
+        "description": "Cancel one of your pending-approval, queued, or running forecast jobs (preserves any completed model checkpoints).",
         "inputSchema": {
             "type": "object",
             "required": ["job_id"],
@@ -276,7 +272,11 @@ def _jsonrpc_error(req_id: Any, code: int, message: str, data: Any = None) -> di
     return {"jsonrpc": "2.0", "id": req_id, "error": err}
 
 
-def _build_questions_spec(args: dict, *, allow_confirm: bool) -> dict:
+_ESTIMATE_ALLOWED_ARGS = frozenset({"project", "title", "questions", "block_domains", "block_url_patterns"})
+_SUBMIT_ALLOWED_ARGS = frozenset({"project", "title", "questions", "idempotency_key", "block_domains", "block_url_patterns"})
+
+
+def _build_questions_spec(args: dict) -> dict:
     if not isinstance(args, dict):
         return {}
     spec: dict[str, Any] = {
@@ -297,7 +297,6 @@ def _build_questions_spec(args: dict, *, allow_confirm: bool) -> dict:
         },
         "execution": {
             "batch_mode": "batched",
-            "confirm_over_budget": bool(args.get("confirm_over_budget", False)) if allow_confirm else False,
         },
     }
     if args.get("idempotency_key"):
@@ -475,18 +474,48 @@ def _dispatch_tool(app, caller: AuthenticatedCaller, name: str, args: dict) -> t
         return app.handle_usage(caller, query)
 
     if name == "estimate_forecast":
-        spec = _build_questions_spec(args, allow_confirm=False)
+        extra = sorted(set(args) - _ESTIMATE_ALLOWED_ARGS)
+        if extra:
+            return 400, {
+                "error": "invalid_arguments",
+                "message": f"Unsupported argument(s) for estimate_forecast: {', '.join(extra)}",
+            }
+        spec = _build_questions_spec(args)
         return app.handle_estimate(caller, spec)
 
     if name == "submit_forecast":
-        spec = _build_questions_spec(args, allow_confirm=True)
+        if "confirm_over_budget" in args:
+            return 400, {
+                "error": "invalid_arguments",
+                "message": (
+                    "confirm_over_budget is no longer supported; jobs estimated above your auto-approve limit "
+                    "are held pending browser approval via the returned approve_url."
+                ),
+            }
+        extra = sorted(set(args) - _SUBMIT_ALLOWED_ARGS)
+        if extra:
+            return 400, {
+                "error": "invalid_arguments",
+                "message": f"Unsupported argument(s) for submit_forecast: {', '.join(extra)}",
+            }
+        spec = _build_questions_spec(args)
         code, data = app.handle_submit(caller, spec)
         if code == 202 and isinstance(data, dict):
             data = dict(data)
-            data["next_step"] = (
-                "Job is running asynchronously on forecast-prod. Report this job_id to the user immediately and stop; "
-                "do NOT sleep or poll in a loop unless the user explicitly asked you to wait."
-            )
+            if data.get("status") == "pending_approval":
+                est_usd = float(data.get("estimated_cost_usd") or 0.0)
+                approve_url = data.get("approve_url") or ""
+                data["next_step"] = (
+                    f"Job is held pending browser approval (estimated cost ${est_usd:.2f} exceeds auto-approve limit). "
+                    f"Relay this approval link to the user: Approve ${est_usd:.2f} here: {approve_url} "
+                    "(expires in ~15 minutes). Stop and wait for the user to approve in their browser; "
+                    "do NOT poll in a loop."
+                )
+            else:
+                data["next_step"] = (
+                    "Job is running asynchronously on forecast-prod. Report this job_id to the user immediately and stop; "
+                    "do NOT sleep or poll in a loop unless the user explicitly asked you to wait."
+                )
         return code, data
 
     if name == "list_forecast_jobs":

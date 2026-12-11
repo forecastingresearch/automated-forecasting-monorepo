@@ -240,9 +240,11 @@ def validate_job_spec(raw: Any) -> dict:
     max_retries = exec_raw.get("max_retries", DEFAULT_MAX_RETRIES)
     if not _is_int(max_retries) or max_retries < 0 or max_retries > 5:
         errors.append("execution.max_retries must be an integer between 0 and 5")
-    confirm_over_budget = exec_raw.get("confirm_over_budget", False)
-    if not isinstance(confirm_over_budget, bool):
-        errors.append("execution.confirm_over_budget must be a boolean")
+    if "confirm_over_budget" in exec_raw:
+        errors.append(
+            "execution.confirm_over_budget is no longer supported; "
+            "jobs exceeding auto_approve_usd require browser approval"
+        )
     execution = {
         "batch_mode": batch_mode,
         "max_turns": int(max_turns) if _is_int(max_turns) else default_max_turns,
@@ -252,7 +254,6 @@ def validate_job_spec(raw: Any) -> dict:
             else (None if mode == "workspace" else DEFAULT_PER_CALL_TIMEOUT_SEC)
         ),
         "max_retries": int(max_retries) if _is_int(max_retries) else DEFAULT_MAX_RETRIES,
-        "confirm_over_budget": bool(confirm_over_budget),
     }
 
     normalized: dict[str, Any] = {

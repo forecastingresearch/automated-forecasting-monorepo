@@ -686,8 +686,9 @@ class ForecastWorker:
         return True
 
     def tick(self) -> int:
-        """One supervisor pass: reap finished subprocesses, signal canceled jobs, reconcile dead jobs, claim & spawn."""
+        """One supervisor pass: reap finished subprocesses, expire stale approvals, signal canceled jobs, reconcile dead jobs, claim & spawn."""
         self.reap_finished()
+        self.store.expire_pending_approvals()
         self.signal_canceled_active()
         self.store.reconcile_dead_running_jobs(
             jobs_dir=self.jobs_dir,

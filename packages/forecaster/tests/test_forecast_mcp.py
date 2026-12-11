@@ -103,7 +103,7 @@ def _sample_questions_spec(*, idempotency_key: str | None = "batch-1") -> dict:
         ],
         "ensemble": {"rule": "rule_b", "require_all_keys": False},
         "research": {"backend": "exa", "min_research": 0},
-        "execution": {"batch_mode": "batched", "confirm_over_budget": False},
+        "execution": {"batch_mode": "batched"},
     }
     if idempotency_key:
         spec["idempotency_key"] = idempotency_key
@@ -869,34 +869,70 @@ class ForecastMCPTest(unittest.TestCase):
         self.assertEqual(code, 400)
         self.assertEqual(json.loads(raw)["error"], "invalid_grant")
 
-        # 2. Over-budget $50 auto-approve gate & large result context truncation
+        # 2. Over-budget $50 server-side browser approval guard & large result context truncation
         tok = self._oauth_login_flow(email="otto@forecastingresearch.org")
         at = tok["access_token"]
         big_questions = [
             {"id": f"q{i}", "question": f"Will event {i} happen by 2028?", "answer_type": "binary", "horizons": ["2028-12-31"]}
             for i in range(60)
         ]
-        _, _, r_gate = self._mcp_call(at, {
-            "jsonrpc": "2.0",
-            "id": 20,
-            "method": "tools/call",
-            "params": {"name": "submit_forecast", "arguments": {"project": "big", "title": "Big batch", "questions": big_questions}},
-        })
-        self.assertTrue(r_gate["result"]["isError"])
-        self.assertEqual(r_gate["result"]["structuredContent"]["error"], "over_auto_approve_budget")
 
-        # Explicitly confirming over-budget succeeds
-        _, _, r_ok = self._mcp_call(at, {
+        # Model-settable confirm_over_budget flag is rejected on MCP tool call
+        _, _, r_flag = self._mcp_call(at, {
             "jsonrpc": "2.0",
-            "id": 21,
+            "id": 19,
             "method": "tools/call",
             "params": {
                 "name": "submit_forecast",
                 "arguments": {"project": "big", "title": "Big batch", "questions": big_questions, "confirm_over_budget": True},
             },
         })
-        self.assertFalse(r_ok["result"]["isError"])
-        big_job_id = r_ok["result"]["structuredContent"]["job_id"]
+        self.assertTrue(r_flag["result"]["isError"])
+        self.assertEqual(r_flag["result"]["structuredContent"]["error"], "invalid_arguments")
+
+        # Submitting >$50 holds job in pending_approval and returns approve_url on forecast.fri-edge.org
+        _, _, r_held = self._mcp_call(at, {
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {"name": "submit_forecast", "arguments": {"project": "big", "title": "Big batch", "questions": big_questions}},
+        })
+        self.assertFalse(r_held["result"]["isError"])
+        held_sc = r_held["result"]["structuredContent"]
+        self.assertEqual(held_sc["status"], "pending_approval")
+        self.assertTrue(held_sc["requires_approval"])
+        self.assertTrue(held_sc["approve_url"].startswith("https://forecast.fri-edge.org/approve/"))
+        self.assertIn(held_sc["approve_url"], held_sc["next_step"])
+        big_job_id = held_sc["job_id"]
+
+        # Browser GET -> POST approval by otto under Cloudflare Access JWT starts the job
+        approve_path = urllib.parse.urlsplit(held_sc["approve_url"]).path
+        otto_jwt = self._access_jwt(common_name=None, email="otto@forecastingresearch.org")
+        code, hdrs, raw = _raw_http(
+            self.port,
+            "GET",
+            approve_path,
+            host="forecast.fri-edge.org",
+            headers={"Cf-Access-Jwt-Assertion": otto_jwt},
+        )
+        self.assertEqual(code, 200)
+        approve_cookie = hdrs["set-cookie"].split(";", 1)[0]
+        approve_csrf = re.search(r'name="csrf_token"\s+value="([^"]+)"', raw.decode()).group(1)
+        code, _, _ = _raw_http(
+            self.port,
+            "POST",
+            approve_path,
+            host="forecast.fri-edge.org",
+            headers={
+                "Cf-Access-Jwt-Assertion": otto_jwt,
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cookie": approve_cookie,
+                "Origin": "https://forecast.fri-edge.org",
+            },
+            body=urllib.parse.urlencode({"csrf_token": approve_csrf, "decision": "approve"}).encode(),
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(self.store.get_job(big_job_id)["status"], "queued")
 
         # Write a >120 KB result.json and verify truncation safeguard preserves aggregate + download_urls
         jdir = self.jobs_dir / big_job_id

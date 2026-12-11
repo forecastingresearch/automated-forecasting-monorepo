@@ -3,21 +3,33 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
+import secrets
 import sqlite3
+import time
 import uuid
 
 from .schema import aggregate_job_results, write_job_artifacts
 
-TERMINAL_STATUSES = frozenset({"succeeded", "partial", "failed", "canceled"})
+APPROVAL_TTL_SEC = 900  # 15 minutes
+PENDING_APPROVAL_STATUS = "pending_approval"
+TERMINAL_STATUSES = frozenset({"succeeded", "partial", "failed", "canceled", "expired"})
 ACTIVE_STATUSES = frozenset({"queued", "running"})
-ALL_JOB_STATUSES = TERMINAL_STATUSES | ACTIVE_STATUSES
+ALL_JOB_STATUSES = TERMINAL_STATUSES | ACTIVE_STATUSES | frozenset({PENDING_APPROVAL_STATUS})
 ALL_MODEL_STATUSES = frozenset({"pending", "running", "succeeded", "failed", "canceled"})
 
-_SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS jobs (
+_JOBS_TABLE_COLUMNS_V1 = (
+    "job_id, caller_id, caller_name, project, title, mode, idempotency_key, "
+    "spec_json, panel_json, status, estimated_cost_usd, actual_cost_usd, "
+    "created_at, month_utc, started_at, finished_at, worker_pid, job_pgid, "
+    "cancel_requested, retry_count, max_retries, error, archived_uri"
+)
+
+_JOBS_TABLE_DEF_SQL = """
     job_id TEXT PRIMARY KEY,
     caller_id TEXT NOT NULL,
     caller_name TEXT NOT NULL,
@@ -27,7 +39,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     idempotency_key TEXT,
     spec_json TEXT NOT NULL,
     panel_json TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'succeeded', 'partial', 'failed', 'canceled')),
+    status TEXT NOT NULL CHECK (status IN ('pending_approval', 'queued', 'running', 'succeeded', 'partial', 'failed', 'canceled', 'expired')),
     estimated_cost_usd REAL NOT NULL,
     actual_cost_usd REAL NOT NULL DEFAULT 0.0,
     created_at TEXT NOT NULL,
@@ -41,7 +53,13 @@ CREATE TABLE IF NOT EXISTS jobs (
     max_retries INTEGER NOT NULL DEFAULT 2,
     error TEXT,
     archived_uri TEXT,
+    approval_expires_at TEXT,
     UNIQUE (caller_id, idempotency_key)
+"""
+
+_SCHEMA_SQL = f"""
+CREATE TABLE IF NOT EXISTS jobs (
+{_JOBS_TABLE_DEF_SQL}
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_status_created ON jobs (status, created_at, job_id);
@@ -82,7 +100,36 @@ CREATE TABLE IF NOT EXISTS usage_ledger (
 );
 
 CREATE INDEX IF NOT EXISTS idx_usage_caller_month ON usage_ledger (caller_id, month_utc);
+
+CREATE TABLE IF NOT EXISTS job_approvals (
+    job_id TEXT PRIMARY KEY REFERENCES jobs(job_id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    approval_token TEXT,
+    caller_id TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    decided_at REAL,
+    decision TEXT CHECK (decision IN ('approved', 'canceled', 'expired')),
+    decided_by TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_job_approvals_expires ON job_approvals (expires_at);
+
+CREATE TABLE IF NOT EXISTS approval_csrf (
+    session_hash TEXT PRIMARY KEY,
+    csrf_hash TEXT NOT NULL,
+    job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+    caller_id TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_approval_csrf_expires ON approval_csrf (expires_at);
 """
+
+
+def _sha256_hex(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 class BudgetExceededError(Exception):
@@ -232,10 +279,25 @@ def _unpack_job(row: sqlite3.Row | None) -> dict | None:
 class JobStore:
     """SQLite WAL-backed job queue and usage ledger."""
 
-    def __init__(self, db_path: str | Path):
+    def __init__(self, db_path: str | Path, *, now_fn=None):
         self.path = Path(db_path).expanduser().resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._now_fn = now_fn
         self._init_db()
+
+    def _now_dt(self, now: datetime | None = None) -> datetime:
+        if now is not None:
+            return now.astimezone(timezone.utc)
+        if self._now_fn is not None:
+            return datetime.fromtimestamp(float(self._now_fn()), tz=timezone.utc)
+        return utc_now()
+
+    def _now_epoch(self, now: datetime | None = None) -> float:
+        if now is not None:
+            return now.astimezone(timezone.utc).timestamp()
+        if self._now_fn is not None:
+            return float(self._now_fn())
+        return time.time()
 
     def _connect(self) -> sqlite3.Connection:
         fd = os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600)
@@ -248,9 +310,44 @@ class JobStore:
         conn.execute("PRAGMA foreign_keys=ON")
         return conn
 
+    def _migrate_jobs_table_if_needed(self, conn: sqlite3.Connection) -> None:
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'"
+        ).fetchone()
+        if row is None:
+            return
+        ddl = row["sql"] or ""
+        if "pending_approval" in ddl and "approval_expires_at" in ddl:
+            return
+        # Standard SQLite 12-step table rebuild to update CHECK constraint & add approval_expires_at.
+        conn.execute("PRAGMA foreign_keys=OFF")
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(f"CREATE TABLE jobs_new ({_JOBS_TABLE_DEF_SQL})")
+                conn.execute(
+                    f"INSERT INTO jobs_new ({_JOBS_TABLE_COLUMNS_V1}, approval_expires_at) "
+                    f"SELECT {_JOBS_TABLE_COLUMNS_V1}, NULL FROM jobs"
+                )
+                conn.execute("DROP TABLE jobs")
+                conn.execute("ALTER TABLE jobs_new RENAME TO jobs")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status_created ON jobs (status, created_at, job_id)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_caller_created ON jobs (caller_id, created_at DESC)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_caller_month ON jobs (caller_id, month_utc)")
+                fk_errs = conn.execute("PRAGMA foreign_key_check").fetchall()
+                if fk_errs:
+                    raise RuntimeError(f"Foreign key check failed during jobs migration: {len(fk_errs)} error(s)")
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        finally:
+            conn.execute("PRAGMA foreign_keys=ON")
+
     def _init_db(self) -> None:
         conn = self._connect()
         try:
+            self._migrate_jobs_table_if_needed(conn)
             conn.executescript(_SCHEMA_SQL)
         finally:
             conn.close()
@@ -296,13 +393,13 @@ class JobStore:
         return round(float(row["total"] if row else 0.0), 6)
 
     def monthly_spend(self, caller_id: str, month: str | None = None) -> float:
-        month = month or utc_month()
+        month = month or utc_month(self._now_dt())
         with self._ro() as conn:
             return self._committed_monthly_spend_in_tx(conn, caller_id, month)
 
     def usage_summary(self, caller_id: str, month: str | None = None) -> dict:
         """Return caller's monthly spend, active job counts, and per-project cost breakdown."""
-        month = month or utc_month()
+        month = month or utc_month(self._now_dt())
         with self._ro() as conn:
             totals = conn.execute(
                 """
@@ -379,6 +476,83 @@ class JobStore:
             ],
         }
 
+    def _expire_pending_approvals_in_tx(self, conn: sqlite3.Connection, now_dt: datetime) -> list[str]:
+        now_epoch = now_dt.timestamp()
+        at = utc_stamp(now_dt)
+        rows = conn.execute(
+            """
+            SELECT a.job_id
+            FROM job_approvals a
+            JOIN jobs j ON j.job_id = a.job_id
+            WHERE j.status = 'pending_approval' AND a.expires_at <= ?
+            """,
+            (now_epoch,),
+        ).fetchall()
+        expired_ids = [r["job_id"] for r in rows]
+        for jid in expired_ids:
+            conn.execute(
+                """
+                UPDATE jobs
+                SET status = 'expired', finished_at = ?, error = 'Spend approval expired after 15 minutes'
+                WHERE job_id = ? AND status = 'pending_approval'
+                """,
+                (at, jid),
+            )
+            conn.execute(
+                """
+                UPDATE job_models
+                SET status = 'canceled', finished_at = ?
+                WHERE job_id = ? AND status = 'pending'
+                """,
+                (at, jid),
+            )
+            conn.execute(
+                """
+                UPDATE job_approvals
+                SET decision = 'expired', decided_at = ?, approval_token = NULL
+                WHERE job_id = ? AND decision IS NULL
+                """,
+                (now_epoch, jid),
+            )
+            conn.execute("DELETE FROM approval_csrf WHERE job_id = ?", (jid,))
+        conn.execute("DELETE FROM approval_csrf WHERE expires_at <= ?", (now_epoch,))
+        return expired_ids
+
+    def expire_pending_approvals(self, *, now: datetime | None = None) -> list[str]:
+        """Expire any unapproved pending_approval jobs past their 15-minute deadline."""
+        now_dt = self._now_dt(now)
+        with self._tx() as conn:
+            return self._expire_pending_approvals_in_tx(conn, now_dt)
+
+    def _maybe_expire_pending_approvals(self, now: datetime | None = None) -> None:
+        now_dt = self._now_dt(now)
+        now_epoch = now_dt.timestamp()
+        with self._ro() as conn:
+            overdue = conn.execute(
+                """
+                SELECT 1
+                FROM job_approvals a
+                JOIN jobs j ON j.job_id = a.job_id
+                WHERE j.status = 'pending_approval' AND a.expires_at <= ?
+                LIMIT 1
+                """,
+                (now_epoch,),
+            ).fetchone()
+        if overdue is not None:
+            self.expire_pending_approvals(now=now_dt)
+
+    @staticmethod
+    def _attach_pending_approval_in_conn(conn: sqlite3.Connection, job: dict) -> dict:
+        if job.get("status") == PENDING_APPROVAL_STATUS:
+            arow = conn.execute(
+                "SELECT approval_token, expires_at FROM job_approvals WHERE job_id = ? AND decision IS NULL",
+                (job["job_id"],),
+            ).fetchone()
+            if arow is not None and arow["approval_token"]:
+                job["approval_token"] = arow["approval_token"]
+                job["approval_expires_epoch"] = float(arow["expires_at"])
+        return job
+
     def create_job(
         self,
         *,
@@ -388,18 +562,24 @@ class JobStore:
         panel_info: dict,
         estimated_cost_usd: float,
         monthly_budget_usd: float,
+        initial_status: str = "queued",
+        approval_ttl_sec: int = APPROVAL_TTL_SEC,
         now: datetime | None = None,
     ) -> tuple[dict, bool]:
-        """Atomically insert a queued job (deduplicating idempotency_key and enforcing monthly budget).
+        """Atomically insert a queued or pending_approval job (deduplicating idempotency_key and enforcing monthly budget).
 
         Returns (job_dict, deduplicated_bool).
         """
-        now = now or utc_now()
-        created = utc_stamp(now)
-        month = utc_month(now)
+        if initial_status not in ("queued", PENDING_APPROVAL_STATUS):
+            raise ValueError(f"invalid initial_status {initial_status!r}")
+        now_dt = self._now_dt(now)
+        now_epoch = now_dt.timestamp()
+        created = utc_stamp(now_dt)
+        month = utc_month(now_dt)
         idem = spec.get("idempotency_key")
 
         with self._tx() as conn:
+            self._expire_pending_approvals_in_tx(conn, now_dt)
             if idem is not None:
                 existing = conn.execute(
                     "SELECT * FROM jobs WHERE caller_id = ? AND idempotency_key = ?",
@@ -414,6 +594,7 @@ class JobStore:
                             (job["job_id"],),
                         ).fetchall()
                     ]
+                    self._attach_pending_approval_in_conn(conn, job)
                     return job, True
 
             current_spend = self._committed_monthly_spend_in_tx(conn, caller_id, month)
@@ -425,15 +606,24 @@ class JobStore:
                     monthly_budget_usd=float(monthly_budget_usd),
                 )
 
-            job_id = new_job_id(now)
+            job_id = new_job_id(now_dt)
             max_retries = int(spec["execution"].get("max_retries", 2))
+            approval_token: str | None = None
+            approval_expires_iso: str | None = None
+            approval_expires_epoch: float | None = None
+            if initial_status == PENDING_APPROVAL_STATUS:
+                ttl = max(60, int(approval_ttl_sec))
+                approval_token = secrets.token_urlsafe(32)
+                approval_expires_epoch = now_epoch + ttl
+                approval_expires_iso = utc_stamp(datetime.fromtimestamp(approval_expires_epoch, tz=timezone.utc))
+
             conn.execute(
                 """
                 INSERT INTO jobs (
                     job_id, caller_id, caller_name, project, title, mode, idempotency_key,
                     spec_json, panel_json, status, estimated_cost_usd, actual_cost_usd,
-                    created_at, month_utc, max_retries
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0.0, ?, ?, ?)
+                    created_at, month_utc, max_retries, approval_expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.0, ?, ?, ?, ?)
                 """,
                 (
                     job_id,
@@ -445,12 +635,30 @@ class JobStore:
                     idem,
                     json.dumps(spec),
                     json.dumps(panel_info),
+                    initial_status,
                     float(estimated_cost_usd),
                     created,
                     month,
                     max_retries,
+                    approval_expires_iso,
                 ),
             )
+            if approval_token is not None and approval_expires_epoch is not None:
+                conn.execute(
+                    """
+                    INSERT INTO job_approvals (
+                        job_id, token_hash, approval_token, caller_id, created_at, expires_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        job_id,
+                        _sha256_hex(approval_token),
+                        approval_token,
+                        caller_id,
+                        now_epoch,
+                        approval_expires_epoch,
+                    ),
+                )
             for m in panel_info.get("members") or []:
                 conn.execute(
                     """
@@ -477,9 +685,206 @@ class JobStore:
                     (job_id,),
                 ).fetchall()
             ]
+            if approval_token is not None:
+                job["approval_token"] = approval_token
+                job["approval_expires_epoch"] = approval_expires_epoch
             return job, False
 
+    def get_approval_by_token(self, token: str, *, now: datetime | None = None) -> tuple[dict | None, dict | None]:
+        """Look up (approval_row, job_dict) by raw approval token after expiring overdue approvals."""
+        if not token or not isinstance(token, str):
+            return None, None
+        self._maybe_expire_pending_approvals(now=now)
+        tok_hash = _sha256_hex(token)
+        with self._ro() as conn:
+            arow = conn.execute(
+                "SELECT * FROM job_approvals WHERE token_hash = ?",
+                (tok_hash,),
+            ).fetchone()
+            if arow is None:
+                return None, None
+            approval = dict(arow)
+            jrow = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (approval["job_id"],)).fetchone()
+            if jrow is None:
+                return approval, None
+            job = _unpack_job(jrow)
+            job["models"] = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM job_models WHERE job_id = ? ORDER BY weight DESC, model_key",
+                    (job["job_id"],),
+                ).fetchall()
+            ]
+            return approval, job
+
+    def create_approval_csrf(
+        self,
+        *,
+        job_id: str,
+        caller_id: str,
+        expires_at: float,
+        now: datetime | None = None,
+    ) -> tuple[str, str]:
+        """Mint a server-stored (cookie_session_token, form_csrf_token) bound to job_id + caller_id."""
+        now_dt = self._now_dt(now)
+        now_epoch = now_dt.timestamp()
+        session_token = secrets.token_urlsafe(32)
+        csrf_token = secrets.token_urlsafe(32)
+        csrf_exp = min(float(expires_at), now_epoch + APPROVAL_TTL_SEC)
+        with self._tx() as conn:
+            conn.execute("DELETE FROM approval_csrf WHERE expires_at <= ?", (now_epoch,))
+            conn.execute(
+                """
+                INSERT INTO approval_csrf (session_hash, csrf_hash, job_id, caller_id, created_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    _sha256_hex(session_token),
+                    _sha256_hex(csrf_token),
+                    job_id,
+                    caller_id,
+                    now_epoch,
+                    csrf_exp,
+                ),
+            )
+        return session_token, csrf_token
+
+    def consume_approval_csrf(
+        self,
+        *,
+        session_token: str | None,
+        csrf_token: str | None,
+        job_id: str,
+        caller_id: str,
+        now: datetime | None = None,
+    ) -> bool:
+        """Atomically consume and validate a single-use CSRF pair bound to job_id + caller_id."""
+        if not session_token or not csrf_token:
+            return False
+        now_epoch = self._now_epoch(now)
+        sess_hash = _sha256_hex(session_token)
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT * FROM approval_csrf WHERE session_hash = ?",
+                (sess_hash,),
+            ).fetchone()
+            if row is not None:
+                conn.execute("DELETE FROM approval_csrf WHERE session_hash = ?", (sess_hash,))
+            conn.execute("DELETE FROM approval_csrf WHERE expires_at <= ?", (now_epoch,))
+        if row is None:
+            return False
+        if float(row["expires_at"]) <= now_epoch:
+            return False
+        if row["job_id"] != job_id:
+            return False
+        if not hmac.compare_digest(str(row["caller_id"]), caller_id):
+            return False
+        return hmac.compare_digest(str(row["csrf_hash"]), _sha256_hex(csrf_token))
+
+    def decide_approval(
+        self,
+        *,
+        token: str,
+        caller_id: str,
+        decision: str,
+        monthly_budget_usd: float,
+        now: datetime | None = None,
+    ) -> tuple[str, dict | None, dict | None]:
+        """Atomically approve or cancel a pending_approval job for its authenticated submitter.
+
+        Returns (outcome, approval_dict, job_dict) where outcome is one of:
+          - 'approved': transitioned pending_approval -> queued
+          - 'canceled': transitioned pending_approval -> canceled
+          - 'not_found': token unknown
+          - 'forbidden': authenticated caller_id does not match submitter
+          - 'expired': approval TTL elapsed
+          - 'already_decided': job is no longer pending_approval
+        Raises BudgetExceededError if approving would exceed monthly_budget_usd.
+        """
+        if decision not in ("approve", "cancel"):
+            raise ValueError(f"invalid approval decision {decision!r}")
+        now_dt = self._now_dt(now)
+        now_epoch = now_dt.timestamp()
+        at = utc_stamp(now_dt)
+        tok_hash = _sha256_hex(token)
+
+        with self._tx() as conn:
+            self._expire_pending_approvals_in_tx(conn, now_dt)
+            arow = conn.execute(
+                "SELECT * FROM job_approvals WHERE token_hash = ?",
+                (tok_hash,),
+            ).fetchone()
+            if arow is None:
+                return "not_found", None, None
+            if not hmac.compare_digest(str(arow["caller_id"]), caller_id):
+                return "forbidden", dict(arow), None
+
+            job_id = arow["job_id"]
+            jrow = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+            if jrow is None:
+                return "not_found", dict(arow), None
+            job = _unpack_job(jrow)
+
+            if job["status"] == "expired" or arow["decision"] == "expired" or float(arow["expires_at"]) <= now_epoch:
+                return "expired", dict(arow), job
+            if job["status"] != PENDING_APPROVAL_STATUS or arow["decision"] is not None:
+                return "already_decided", dict(arow), job
+
+            if decision == "cancel":
+                conn.execute(
+                    """
+                    UPDATE jobs
+                    SET status = 'canceled', cancel_requested = 1, finished_at = ?, error = 'Canceled during spend approval'
+                    WHERE job_id = ? AND status = 'pending_approval'
+                    """,
+                    (at, job_id),
+                )
+                conn.execute(
+                    "UPDATE job_models SET status = 'canceled', finished_at = ? WHERE job_id = ? AND status = 'pending'",
+                    (at, job_id),
+                )
+                conn.execute(
+                    """
+                    UPDATE job_approvals
+                    SET decision = 'canceled', decided_at = ?, decided_by = ?, approval_token = NULL
+                    WHERE job_id = ?
+                    """,
+                    (now_epoch, caller_id, job_id),
+                )
+                conn.execute("DELETE FROM approval_csrf WHERE job_id = ?", (job_id,))
+                upd_a = dict(conn.execute("SELECT * FROM job_approvals WHERE job_id = ?", (job_id,)).fetchone())
+                upd_j = _unpack_job(conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone())
+                return "canceled", upd_a, upd_j
+
+            # decision == "approve": atomically re-check monthly budget before queueing
+            current_spend = self._committed_monthly_spend_in_tx(conn, caller_id, job["month_utc"])
+            est_usd = float(job["estimated_cost_usd"])
+            if current_spend + est_usd > float(monthly_budget_usd) + 1e-9:
+                raise BudgetExceededError(
+                    f"Monthly budget exceeded ({current_spend:.2f} + {est_usd:.2f} > {monthly_budget_usd:.2f} USD)",
+                    month_spend_usd=current_spend,
+                    estimated_cost_usd=est_usd,
+                    monthly_budget_usd=float(monthly_budget_usd),
+                )
+            conn.execute(
+                "UPDATE jobs SET status = 'queued' WHERE job_id = ? AND status = 'pending_approval'",
+                (job_id,),
+            )
+            conn.execute(
+                """
+                UPDATE job_approvals
+                SET decision = 'approved', decided_at = ?, decided_by = ?, approval_token = NULL
+                WHERE job_id = ?
+                """,
+                (now_epoch, caller_id, job_id),
+            )
+            conn.execute("DELETE FROM approval_csrf WHERE job_id = ?", (job_id,))
+            upd_a = dict(conn.execute("SELECT * FROM job_approvals WHERE job_id = ?", (job_id,)).fetchone())
+            upd_j = _unpack_job(conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone())
+            return "approved", upd_a, upd_j
+
     def get_job(self, job_id: str, *, caller_id: str | None = None) -> dict | None:
+        self._maybe_expire_pending_approvals()
         with self._ro() as conn:
             if caller_id is not None:
                 row = conn.execute(
@@ -498,9 +903,11 @@ class JobStore:
                     (job_id,),
                 ).fetchall()
             ]
+            self._attach_pending_approval_in_conn(conn, job)
             return job
 
     def get_job_by_idempotency_key(self, caller_id: str, idempotency_key: str) -> dict | None:
+        self._maybe_expire_pending_approvals()
         with self._ro() as conn:
             row = conn.execute(
                 "SELECT * FROM jobs WHERE caller_id = ? AND idempotency_key = ?",
@@ -516,6 +923,7 @@ class JobStore:
                     (job["job_id"],),
                 ).fetchall()
             ]
+            self._attach_pending_approval_in_conn(conn, job)
             return job
 
     def list_jobs(
@@ -526,6 +934,7 @@ class JobStore:
         status: str | None = None,
         limit: int = 50,
     ) -> list[dict]:
+        self._maybe_expire_pending_approvals()
         query = "SELECT * FROM jobs WHERE caller_id = ?"
         params: list = [caller_id]
         if project:
@@ -560,10 +969,12 @@ class JobStore:
             return int(row["pos"]) if row else None
 
     def queue_counts(self) -> dict:
+        self._maybe_expire_pending_approvals()
         with self._ro() as conn:
             rows = conn.execute("SELECT status, COUNT(*) AS cnt FROM jobs GROUP BY status").fetchall()
             counts = {r["status"]: int(r["cnt"]) for r in rows}
             return {
+                "pending_approval": counts.get(PENDING_APPROVAL_STATUS, 0),
                 "queued": counts.get("queued", 0),
                 "running": counts.get("running", 0),
                 "total": sum(counts.values()),
@@ -578,8 +989,10 @@ class JobStore:
         now: datetime | None = None,
     ) -> dict | None:
         """Atomically claim the earliest eligible queued job respecting global and per-caller concurrency."""
-        at = utc_stamp(now)
+        now_dt = self._now_dt(now)
+        at = utc_stamp(now_dt)
         with self._tx() as conn:
+            self._expire_pending_approvals_in_tx(conn, now_dt)
             running_rows = conn.execute("SELECT caller_id FROM jobs WHERE status = 'running'").fetchall()
             if len(running_rows) >= global_max_concurrent:
                 return None
@@ -766,12 +1179,15 @@ class JobStore:
 
         Returns (job_dict_or_None, action):
           - (None, 'not_found') if missing or owned by another caller
-          - (job, 'canceled') if queued job was canceled immediately
+          - (job, 'canceled') if pending_approval or queued job was canceled immediately
           - (job, 'canceling') if running job was marked cancel_requested
           - (job, 'already_terminal') if already in a terminal state
         """
-        at = utc_stamp(now)
+        now_dt = self._now_dt(now)
+        now_epoch = now_dt.timestamp()
+        at = utc_stamp(now_dt)
         with self._tx() as conn:
+            self._expire_pending_approvals_in_tx(conn, now_dt)
             row = conn.execute(
                 "SELECT * FROM jobs WHERE job_id = ? AND caller_id = ?",
                 (job_id, caller_id),
@@ -781,7 +1197,7 @@ class JobStore:
             status = row["status"]
             if status in TERMINAL_STATUSES:
                 return _unpack_job(row), "already_terminal"
-            if status == "queued":
+            if status in (PENDING_APPROVAL_STATUS, "queued"):
                 conn.execute(
                     """
                     UPDATE jobs
@@ -794,6 +1210,16 @@ class JobStore:
                     "UPDATE job_models SET status = 'canceled', finished_at = ? WHERE job_id = ? AND status = 'pending'",
                     (at, job_id),
                 )
+                if status == PENDING_APPROVAL_STATUS:
+                    conn.execute(
+                        """
+                        UPDATE job_approvals
+                        SET decision = 'canceled', decided_at = ?, decided_by = ?, approval_token = NULL
+                        WHERE job_id = ? AND decision IS NULL
+                        """,
+                        (now_epoch, caller_id, job_id),
+                    )
+                    conn.execute("DELETE FROM approval_csrf WHERE job_id = ?", (job_id,))
                 updated = _unpack_job(conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone())
                 return updated, "canceled"
             # status == 'running'
