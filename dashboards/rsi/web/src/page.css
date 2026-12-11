@@ -1,128 +1,28 @@
 /*
- * The RSI page's own layout, on the serif theme (theme.css) and the shared
- * components (components.css). Colours and fonts come from the tokens.
+ * RSI's own styles, on top of the shell (shell.css): the history chart, the
+ * question rows and the weekly summary. Colours and fonts come from theme.css.
  */
 * {
   box-sizing: border-box;
 }
 body {
   margin: 0;
-  color: var(--ink);
-  font: 300 16px/1.5 var(--font-body);
 }
-/* React's mount point adds no box of its own: header and main lay out as body's children. */
+/* React's mount point adds no box of its own. */
 #root {
   display: contents;
-}
-main {
-  max-width: 1200px;
-  margin: auto;
-  padding: 40px;
-  display: grid;
-  gap: 48px;
-}
-h2,
-h3,
-.number {
-  font: 400 32px/1.15 var(--font-heading);
-  margin: 0;
-}
-h3,
-#history h2 {
-  font-size: 22px;
-}
-h3 {
-  margin: 28px 0 8px;
-}
-p {
-  margin: 6px 0;
-}
-a {
-  color: var(--link);
 }
 summary {
   cursor: pointer;
 }
-.cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
-  gap: 20px;
-}
-.method {
-  background: var(--panel);
-  border-radius: var(--radius);
-  padding: 20px;
-}
-#updated,
-#example,
-th,
-footer {
-  font: 500 12px/1.35 var(--font-mono);
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
-}
-#updated {
-  color: white;
-}
-#example {
-  color: #ff9557;
-  border: 1px solid;
-  padding: 5px 9px;
-}
-.card .label {
-  min-height: 32px;
-}
-.metric {
-  display: grid;
-  grid-template-columns: 42px auto 1fr;
-  gap: 8px;
-  align-items: baseline;
-  margin: 6px 0;
-}
-small {
-  color: var(--ink-soft);
-}
-.card details {
-  font-size: 14px;
-  margin-top: 12px;
-}
-table {
-  width: 100%;
-  border-collapse: collapse;
-}
-th,
-td {
-  padding: 12px 8px;
-  text-align: left;
-  vertical-align: top;
-  border-bottom: 1px solid var(--line);
-}
-th {
-  border-bottom: 1px solid var(--ink);
-}
-th small {
-  display: block;
-  text-transform: none;
-}
-td:first-child {
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: 13px;
-}
-td:nth-child(2) {
-  width: 42%;
-}
-details p {
-  white-space: pre-line;
-}
+
+/* --- History chart --- */
 .history-chart {
-  max-width: 760px;
   width: 100%;
   height: auto;
 }
-/* The run dates under the chart are black, as this page has always drawn them. */
 .history-chart .chart-axis {
-  fill: #000;
+  fill: var(--ink);
 }
 /* Hover/active feedback uses the dashed date guide and focus ring, like AIRO. */
 .history-chart .cluster-target:is(:hover, [aria-describedby]) {
@@ -143,7 +43,7 @@ details p {
   border-radius: var(--radius-small);
   font: 400 13.5px/1.4 var(--font-ui);
 }
-#history .chart-legend span[style*="#cf222e"]::before {
+.chart-legend span[style*="#cf222e"]::before {
   width: 0;
   height: 0.85rem;
   border-radius: 0;
@@ -151,125 +51,50 @@ details p {
   border-left: 2px dashed #cf222e;
   vertical-align: -0.12rem;
 }
-.method,
-#history {
-  max-width: 860px;
-}
-.table-wrap {
-  overflow-x: auto;
-}
-button {
-  background: var(--ink);
-  color: white;
-  border: 0;
-  padding: 14px 20px;
-  font: 16px var(--font-mono);
-  cursor: pointer;
-}
-button:disabled {
-  opacity: 0.5;
-}
-footer {
-  border-top: 1px solid var(--ink);
-  padding-top: 18px;
-}
-footer a {
-  margin-right: 16px;
-}
-@media (max-width: 680px) {
-  header {
-    padding: 20px !important;
-  }
-  main {
-    padding: 24px 16px;
-    gap: 32px;
-  }
-  h1 {
-    font-size: 36px !important;
-  }
-  td,
-  th {
-    padding: 8px 5px;
-  }
-  .table-wrap table {
-    min-width: 640px;
-  }
-}
-@media (prefers-reduced-motion: no-preference) {
-  .metric,
-  #questions tbody tr {
-    transition:
-      background-color 120ms ease,
-      border-color 120ms ease;
-  }
-}
-.question-trigger,
-button.metric {
+
+/* --- Question rows and the dialog's runs --- */
+.question-trigger {
   background: none;
-  color: inherit;
-  font: inherit;
-  line-height: inherit;
-  text-align: left;
+  border: 0;
   padding: 0;
+  color: var(--link);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
-.card .metric {
-  width: 100%;
-  padding: 4px 6px;
-  border-radius: 6px;
-}
-button.metric:is(:hover, :focus-visible) {
-  background: var(--hover);
-}
-.metric .number {
-  font: 400 32px/1.15 var(--font-heading);
-}
-.question-trigger:focus-visible,
-.metric:focus-visible {
+.question-trigger:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 3px;
 }
-#questions tbody tr {
+.questions tbody tr {
   cursor: pointer;
 }
-#questions tbody tr:is(:hover, :focus-within) {
+.questions tbody tr:is(:hover, :focus-within) {
   background: var(--panel);
 }
-.question-median {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 12px 16px;
-  background: var(--panel);
-  border-radius: 8px;
-  margin-bottom: 12px;
+.questions td:first-child {
+  width: 55%;
+  min-width: 200px;
 }
-.question-median strong {
-  font: 400 28px var(--font-heading);
+.questions table {
+  min-width: 560px;
+}
+#question-content details {
+  margin-top: 10px;
+}
+#question-content details .table-wrap {
+  margin-top: 8px;
 }
 #question-content .comparison {
-  font-size: 15px;
+  font-size: 14.5px;
 }
 #question-content .comparison th,
 #question-content .comparison td {
-  padding: 9px 4px;
+  padding: 8px 12px;
 }
-#question-content h3 {
-  font-size: 20px;
-  margin: 18px 0 6px;
-}
-#implied {
-  background: var(--panel);
-  border-radius: 10px;
-  padding: 20px;
-}
-#implied h3 {
-  margin: 0 0 12px;
-}
-#implied small {
-  display: block;
-  margin-bottom: 8px;
-}
+
+/* --- Weekly summary --- */
 .weekly-summary {
   background: var(--panel);
   border: 1px solid var(--line);
@@ -278,6 +103,7 @@ button.metric:is(:hover, :focus-visible) {
 }
 .weekly-summary-toggle {
   width: 100%;
+  border: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -419,4 +245,9 @@ button.metric:is(:hover, :focus-visible) {
   .weekly-summary-body {
     padding: 0 16px 18px;
   }
+}
+/* The note under a column label, as on the page before the shell. */
+.questions thead th small {
+  display: block;
+  font: 400 11.5px var(--font-body);
 }

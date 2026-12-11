@@ -1,89 +1,185 @@
-import { csvText, Dialog, type DialogContent, Download, useHoverHint } from "@fri/dashboard-ui";
+import { csvText } from "@fri/dashboard-ui";
 import type { survey } from "@fri/dashboard-ui/schemas";
-import { useCallback, useMemo, useState } from "react";
-import { Cards } from "./Cards.tsx";
-import { Header, REPORT } from "./Header.tsx";
-import { History } from "./History.tsx";
-import { buildModel, csvRows, format, implied } from "./model.ts";
+import {
+  AboutPage,
+  ChartCard,
+  closeQuestion,
+  DataPage,
+  Dialog,
+  type DownloadAction,
+  Featured,
+  formatDate,
+  Legend,
+  openQuestion,
+  type RunFacts,
+  Shell,
+  Spark,
+  useRoute,
+} from "@fri/dashboard-ui/shell";
+import { useCallback, useMemo, useRef } from "react";
+import { Derived, Headlines } from "./Cards.tsx";
+import { changeOf, History, historyLegend, runsWith } from "./History.tsx";
+import { accessLabel, buildModel, csvRows, format, implied, METHODOLOGY_CHANGE_DATE, type Model, modelsOf, point } from "./model.ts";
 import { questionDialog } from "./questionDialog.tsx";
+import type { OpenQuestion } from "./questions.ts";
 import { Questions } from "./Questions.tsx";
+import { REPORT, SITE } from "./site.ts";
 import { WeeklySummary } from "./WeeklySummary.tsx";
 
-const REPOSITORY = "https://github.com/forecastingresearch/automated-forecasting-monorepo";
+const VIEWS = SITE.views.map((view) => view.id);
+/** The featured question and the history chart's: a public fast year by the end of 2030. */
+const FAST_YEAR = "Q3.2";
 
-export function App({ survey: blob }: { survey: survey.Survey }) {
+export function App({ survey: blob, now }: { survey: survey.Survey; now?: number }) {
   const model = useMemo(() => buildModel(blob), [blob]);
-  const hint = useHoverHint("Click to see forecasts, definitions, and rationales");
-  const [dialog, setDialog] = useState<DialogContent | null>(null);
-  const { hide } = hint;
-  const open = useCallback(
-    (id: string, opener: HTMLElement) => {
-      hide();
-      setDialog(questionDialog(model, id, opener));
-    },
-    [hide, model],
-  );
-  const impliedRows = implied(model);
+  const route = useRoute(VIEWS);
+  const opener = useRef<HTMLElement | null>(null);
+  const open: OpenQuestion = useCallback((id, element) => {
+    opener.current = element;
+    openQuestion(id);
+  }, []);
+  const question = route.params.get("question");
+  const dialog = useMemo(() => {
+    const content = question ? questionDialog(model, question, openQuestion) : null;
+    return content && { ...content, opener: opener.current };
+  }, [model, question]);
+
+  const facts: RunFacts = {
+    lastRun: model.latest?.date ?? null,
+    models: model.latest ? modelsOf(model.latest).map((m) => ({ label: m.label })) : [],
+    example: model.synthetic,
+  };
+  const name = model.synthetic ? "rsi-example.csv" : SITE.download.name;
+  const download: DownloadAction = { name, disabled: !model.arms.length, file: () => ({ name, text: csvText(csvRows(model)) }) };
 
   return (
     <>
-      <Header model={model} />
-      <main>
-        <Cards model={model} hint={hint} open={open} />
-        <WeeklySummary model={model} open={open} />
-        <section id="history">
-          <h2>Public fast year by end of 2030</h2>
-          <History model={model} />
-        </section>
-        <section>
-          <h2>All questions</h2>
-          <p>
-            See the <a href={REPORT}>full report</a> for question context and definitions.
-          </p>
-          <Questions model={model} hint={hint} open={open} />
-        </section>
-        <section id="implied" hidden={model.latest?.answers["Q3.2"] == null}>
-          <h3>Implied, unconditional</h3>
-          {impliedRows.map((row) => (
-            <div key={row.label}>
-              <strong>{row.label + " · " + format(model, row.probability, row.yes)}</strong>
-              <small>{`Q3.2 × ${row.yes} + (1 − Q3.2) × ${row.no}`}</small>
-            </div>
-          ))}
-        </section>
-        <section>
-          <h2>Download the data</h2>
-          <p>
-            <Download
-              id="download"
-              disabled={!model.arms.length}
-              file={() => ({ name: model.synthetic ? "rsi-example.csv" : "rsi-forecasts.csv", text: csvText(csvRows(model)) })}
-            >
-              All runs: forecasts + rationales (CSV)
-            </Download>
-          </p>
-        </section>
-        <section className="method">
-          <div className="label">Method</div>
-          <p>
-            Starting December 8, 2026, each weekly run asks up to four frontier LLMs (at most one per lab, selected using the Epoch Capability Index and
-            aggregated by ECI-weighted mean) to research and update each question given the previous week’s ensemble forecast, explaining which evidence
-            moved or confirmed their judgments. An LLM synthesizes the panel’s weekly rationales into the summary above. Runs prior to December 8, 2026
-            (to the left of the red methodology-change line on the chart) used paired arms—answering under both full web access and with
-            forecastingresearch.org excluded, combined by taking the median across condition ensembles—and those historical forecasts remain unchanged.
-            Code and data: <a href={REPOSITORY + "/tree/main/dashboards/rsi"}>GitHub</a>.
-          </p>
-        </section>
-        <footer>
-          <a href="https://forecastingresearch.org/">FRI</a>
-          <a href="https://leap.forecastingresearch.org/">LEAP</a>
-          <a href="https://airo.forecastingresearch.org/">AIRO</a>
-          <a href={REPOSITORY}>GitHub</a>
-          <a href={REPORT}>Report</a>
-        </footer>
-      </main>
-      <Dialog content={dialog} onClose={() => setDialog(null)} />
-      {hint.element}
+      <Shell site={SITE} facts={facts} route={route} download={download} now={now}>
+        {route.page === "data" ? (
+          <DataPage site={SITE} facts={facts} download={download} />
+        ) : route.page === "about" ? (
+          <AboutPage site={SITE} facts={facts} />
+        ) : (
+          <Forecasts model={model} open={open} />
+        )}
+      </Shell>
+      <Dialog
+        content={dialog}
+        onClose={() => {
+          opener.current = null;
+          closeQuestion();
+        }}
+      />
     </>
+  );
+}
+
+/** "last updated 27 Nov 2026", or "example run". */
+const updated = (model: Model) => (model.latest?.date ? "last updated " + formatDate(model.latest.date) : "example run");
+
+function Forecasts({ model, open }: { model: Model; open: OpenQuestion }) {
+  const derived = implied(model);
+  return (
+    <>
+      <FeaturedFastYear model={model} open={open} />
+      <section>
+        <div className="section-head">
+          <h2>Headline forecasts</h2>
+        </div>
+        <Headlines model={model} open={open} />
+      </section>
+      <WeeklySummary model={model} open={open} />
+      <ChartCard
+        id="history"
+        title="Public fast year"
+        when="by end of 2030"
+        legend={runsWith(model, FAST_YEAR).length > 0 && <Legend items={historyLegend(model, FAST_YEAR)} />}
+        table={<HistoryTable model={model} />}
+        onDetails={(element) => open(FAST_YEAR, element)}
+      >
+        <History model={model} id={FAST_YEAR} />
+      </ChartCard>
+      <section id="questions">
+        <div className="section-head">
+          <h2>All questions</h2>
+          <span className="sub">
+            See the <a href={REPORT}>full report</a> for question context and definitions.
+          </span>
+        </div>
+      </section>
+      <Questions model={model} open={open} />
+      {derived.length > 0 && (
+        <section>
+          <div className="section-head">
+            <h2>Implied, unconditional</h2>
+          </div>
+          <Derived model={model} />
+        </section>
+      )}
+    </>
+  );
+}
+
+/** Q3.2 at the latest run, its change over a week, and its history. */
+function FeaturedFastYear({ model, open }: { model: Model; open: OpenQuestion }) {
+  const latest = model.latest;
+  const now = point(latest?.answers[FAST_YEAR]);
+  if (!latest || now == null) return null;
+  const before = model.weekAgo && point(model.weekAgo.answers[FAST_YEAR]);
+  const runs = runsWith(model, FAST_YEAR).filter((run) => run.date);
+  const changeTime = changeOf(model, runs);
+  const delta = before == null ? null : Number((now - before).toFixed(2));
+  const crossesChange = model.weekAgo?.date != null && latest.date != null && model.weekAgo.date < METHODOLOGY_CHANGE_DATE && latest.date >= METHODOLOGY_CHANGE_DATE;
+  const say =
+    delta == null || !model.weekAgo?.date
+      ? undefined
+      : (delta === 0 ? "Unchanged" : `${delta > 0 ? "Up" : "Down"} ${Math.abs(delta)} points`) +
+        ` since ${formatDate(model.weekAgo.date)}` +
+        (crossesChange ? ` · Methodology change (${formatDate(METHODOLOGY_CHANGE_DATE)})` : "");
+  return (
+    <Featured
+      id="featured"
+      title="Public fast year"
+      when="by end of 2030"
+      value={format(model, now, FAST_YEAR)}
+      meta={"Ensemble forecast · " + updated(model)}
+      say={say}
+      chart={
+        runs.length > 0 && (
+          <Spark
+            points={runs.map((run) => ({ t: Date.parse(run.date!), v: point(run.answers[FAST_YEAR])!, date: run.date! }))}
+            domain={[0, 100]}
+            format={(v) => format(model, v, FAST_YEAR)}
+            label="Probability of a public fast year by the end of 2030, last six runs"
+            change={changeTime == null ? undefined : { t: changeTime, label: "Methodology change" }}
+          />
+        )
+      }
+      onOpen={(element) => open(FAST_YEAR, element)}
+    />
+  );
+}
+
+/** The history chart as a table: one row per run. */
+function HistoryTable({ model }: { model: Model }) {
+  return (
+    <table className="table">
+      <thead>
+        <tr>
+          <th>Run</th>
+          <th className="n">Ensemble forecast</th>
+          <th>Conditions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {runsWith(model, FAST_YEAR).map((run) => (
+          <tr key={run.id}>
+            <td>{run.date ? formatDate(run.date) : "Example"}</td>
+            <td className="n">{format(model, point(run.answers[FAST_YEAR]), FAST_YEAR)}</td>
+            <td>{run.method ?? run.arms.map((arm) => accessLabel(model, arm)).join(" and ")}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }

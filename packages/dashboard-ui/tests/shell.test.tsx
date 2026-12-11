@@ -217,6 +217,15 @@ describe("Segmented", () => {
 });
 
 describe("ForecastCard", () => {
+  it("gives each row of a card with several rows its own button, which opens that row", () => {
+    const onOpen = vi.fn();
+    render(<ForecastCard id="q" title="Question" onOpen={onOpen} rows={[{ label: "2027", value: 1, text: "1%" }, { label: "2030", value: 2, text: "2%" }]} />);
+    const first = screen.getByRole("button", { name: "2027: 1%" });
+    fireEvent.click(first);
+    expect(onOpen).toHaveBeenLastCalledWith(first, 0);
+    fireEvent.click(screen.getByText("Details"));
+    expect(onOpen).toHaveBeenLastCalledWith(screen.getByText("Details"), undefined);
+  });
   it("draws its chart after the rows and before the foot", () => {
     const { container } = render(<ForecastCard id="q" title="Question" rows={[{ label: "2030", value: 1, text: "1%" }]} chart={<svg />} foot="Run of 20 Nov 2026" />);
     expect([...container.querySelector("article")!.children].map((node) => node.className)).toEqual(["card-head", "rows bare", "plot", "meta"]);
