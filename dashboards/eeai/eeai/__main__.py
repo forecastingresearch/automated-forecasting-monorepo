@@ -111,23 +111,21 @@ def main(argv=None):
 
 
 def _model_parser(sub):
-    from .model.instrument import SPLITS
-    splits = [s for s in SPLITS if s]
     m = sub.add_parser("model", help="the economy model: prompt, run, simulate, baselines")
     ms = m.add_subparsers(dest="model_cmd", required=True)
-    p = ms.add_parser("prompt", help="print each call's prompt size and token estimate (--show: the prompt); calls nothing")
+    p = ms.add_parser("prompt", help="list the workspace's files and sizes (--show: the prompt and README.md); calls nothing")
     p.add_argument("--today")
-    p.add_argument("--split", choices=splits, help="a few calls per model instead of one")
-    p.add_argument("--show", action="store_true", help="print the prompts themselves")
+    p.add_argument("--show", action="store_true", help="print the prompt and the workspace's README.md")
     r = ms.add_parser("run", help="ask the panel (PAID unless --synthetic)")
     r.add_argument("--smoke", action="store_true", help="the panel's top model only")
     r.add_argument("--models", help="panel members by key or label, comma-separated")
     r.add_argument("--model", metavar="PROVIDER/ID",
                    help="a test: one model outside the panel (e.g. anthropic/claude-sonnet-5-5); never published")
     r.add_argument("--resume", metavar="RUN_ID", help="add the models an earlier run file lacks")
-    r.add_argument("--split", choices=splits, help="a few calls per model instead of one")
+    r.add_argument("--workspace-dir", metavar="DIR",
+                   help="keep each model's workspace (its scripts and output files) in DIR/<model key>")
     r.add_argument("--workers", type=int, default=4)
-    r.add_argument("--retries", type=int, default=1, help="extra calls, for the missing components only")
+    r.add_argument("--retries", type=int, default=1, help="extra calls when the output files still fail validate.py")
     r.add_argument("--out", help="directory for the run file (default eeai/results/model/runs)")
     r.add_argument("--today", help="the run date, YYYY-MM-DD (default today, UTC)")
     r.add_argument("--synthetic", action="store_true", help="no calls: made-up answers (needs --out)")
@@ -147,23 +145,26 @@ def _model_parser(sub):
 def cmd_model(args):
     from .model import spec as M
     if args.model_cmd == "prompt":
-        from .model import instrument as I, run as mrun
+        import tempfile
+        from pathlib import Path
+        from .model import instrument as I, run as mrun, workspace_adapter as WA
         spec = M.load()
         today = date.fromisoformat(args.today) if args.today else datetime.now(timezone.utc).date()
         record = mrun.record_for(True, spec)
         if not I.load_baselines():
-            print("##### data/model/baselines.csv is missing: the prompt below offers the PLACEHOLDER economy #####")
-        total = {"input_tokens": 0, "output_tokens": 0}
-        for call in I.calls(spec, args.split):
-            prompt, keys = I.build_prompt(spec, call, record, today)
-            est = I.estimate(spec, call, prompt)
-            total = {k: total[k] + est[k] for k in total}
-            print(f"##### call {call['id']}: {I.n_sets(spec, call)} quantile sets, {len(keys)} cells, "
-                  f"{est['prompt_chars']:,} chars, ~{est['input_tokens']:,} prompt tokens, ~{est['output_tokens']:,} output tokens #####")
+            print("##### data/model/baselines.csv is missing: the workspace below offers the PLACEHOLDER economy #####")
+        prompt = WA.build_minimal_prompt(spec, today)
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(WA.seed_eeai_workspace(Path(tmp) / "workspace", spec, record, today))
+            files = sorted(p for p in ws.rglob("*") if p.is_file())
+            print(f"##### prompt: {len(prompt):,} chars #####")
+            for p in files:
+                print(f"##### {p.relative_to(ws).as_posix()}: {p.stat().st_size:,} bytes #####")
             if args.show:
-                print(prompt)
-        print(f"##### per model: ~{total['input_tokens']:,} prompt tokens (before research and the context each turn re-reads), "
-              f"~{total['output_tokens']:,} output tokens; turn limit {config.MODEL_MAX_TURNS}, timeout {config.MODEL_TIMEOUT // 3600} h #####")
+                print(f"##### the prompt #####\n{prompt}\n##### README.md #####")
+                print((ws / "README.md").read_text(encoding="utf-8"))
+        print(f"##### per model: one workspace call, turn limit {config.MODEL_MAX_TURNS}, no time limit; "
+              f"each run_python call stops after {WA.WORKSPACE_PYTHON_TIMEOUT:g} s #####")
         return 0
     if args.model_cmd == "run":
         from .model import run as mrun

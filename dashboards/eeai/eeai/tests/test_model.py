@@ -1,6 +1,7 @@
 """EEAI's economy model: the definition, the instrument, a run without calls, the metalog, the identities,
 and the detailed forecast it gives the page."""
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ import zipfile
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent.parent
 if str(REPO) not in sys.path:
@@ -111,8 +113,6 @@ class TestInstrument(unittest.TestCase):
             self.assertIn(needle, prompt)
         for gone in ("as many calls as you like", "any cells not yet delivered"):
             self.assertNotIn(gone, prompt + submit_cells["description"] + submit_forecast["description"])
-        # and the whole answer still fits the turn limit several times over
-        self.assertLess(len(keys) / I.MAX_CELLS_PER_CALL + 21231 / I.SETS_PER_CALL, config.MODEL_MAX_TURNS / 3)
         # a retry for baselines only (one set each) does not speak of components with many sets
         retry, _ = I.build_prompt(self.spec, one, self.record, TODAY, only={"base.N0.retail"})
         self.assertIn(f"about {I.SETS_PER_CALL} sets of quantiles. A call", retry)
@@ -177,101 +177,102 @@ class TestRun(unittest.TestCase):
     def setUp(self):
         self.spec = M.load()
         self.record = synthetic.placeholder_record(self.spec)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        env = mock.patch.dict("os.environ", {"EEAI_PI_DIR": str(self.tmp / "pi")})
+        env.start()
+        self.addCleanup(env.stop)
 
-    def _rows(self, member, harness_run=None, split=None):
-        return run.ask(member, self.spec, self.record, TODAY, "2026-11-18T0000Z", split=split,
-                       harness_run=harness_run or synthetic.harness_run(self.spec, self.record, TODAY), synthetic=True)
+    def _rows(self, member, harness_run=None, synthetic_rows=True, **kw):
+        return run.ask(member, self.spec, self.record, TODAY, "2026-11-18T0000Z",
+                       harness_run=harness_run or synthetic.harness_run(self.spec, self.record, TODAY),
+                       synthetic=synthetic_rows, **kw)
+
+    def _spy(self, seen):
+        full = synthetic.harness_run(self.spec, self.record, TODAY)
+
+        def spy(**kw):
+            seen.append(kw)
+            return full(**kw)
+        return spy
 
     def test_a_call_becomes_one_row_per_component(self):
         rows = self._rows(MEMBERS[0])
         self.assertEqual(len(rows), 760 + 711)
         call = rows[0]["call"]
-        self.assertEqual((call["values"], call["values_asked"], call["attempts"]), (21231, 21231, {"all": 1}))
+        self.assertEqual((call["values"], call["values_asked"], call["attempts"]), (21231, 21231, {"workspace": 1}))
+        self.assertEqual(call["split"], "workspace")
         self.assertTrue(all(r["call"] is None for r in rows[1:]))
         self.assertTrue(all(r["problems"] == [] for r in rows))
         self.assertEqual(len(call["rationales"]), 1 + 3 * 70)
         self.assertEqual(rows[0]["instrument"], "eeai-model-v0")
         self.assertEqual(call["blocked_urls"], list(config.BLOCKED_URLS))
+        # synthetic rationales are placeholders, which validate.py rejects; the run says so
+        self.assertFalse(call["validation"]["ok"])
 
     def test_the_call_gets_the_models_own_limits(self):
-        seen = {}
-        full = synthetic.harness_run(self.spec, self.record, TODAY)
+        seen = []
+        self._rows(MEMBERS[0], self._spy(seen))
+        (kw,) = seen
+        self.assertEqual((kw["max_turns"], kw["timeout"]), (config.MODEL_MAX_TURNS, None))
+        self.assertEqual(kw["system"], " ")
+        self.assertEqual(kw["min_research"], 0)
 
-        def spy(**kw):
-            seen.update(kw)
-            return full(**kw)
-        self._rows(MEMBERS[0], spy)
-        self.assertEqual((seen["max_turns"], seen["timeout"]), (config.MODEL_MAX_TURNS, config.MODEL_TIMEOUT))
-        self.assertEqual(seen["system"], " ")
-        self.assertEqual(seen["min_research"], 0)
-
-    def test_the_call_keeps_its_deliveries_out_of_the_context(self):
-        seen = {}
-        full = synthetic.harness_run(self.spec, self.record, TODAY)
-
-        def spy(**kw):
-            seen.update(kw)
-            return full(**kw)
-        self._rows(MEMBERS[0], spy)
-        self.assertEqual(seen["flat_context"], {"carry": ["rationale"], "carry_chars": 240000})
-        self.assertEqual(seen["tool_parameters"]["submit_cells"]["properties"]["forecasts"]["maxItems"],
-                         I.MAX_CELLS_PER_CALL)
-        # the harness accepts the option (an unknown loop option is a TypeError there)
-        from fri_forecaster import harness
-        self.assertIn("flat_context", harness.LOOP_OPTIONS)
+    def test_the_call_works_in_a_workspace_not_with_cells(self):
+        seen = []
+        self._rows(MEMBERS[0], self._spy(seen))
+        (kw,) = seen
+        self.assertNotIn("flat_context", kw)
+        self.assertFalse(kw["cells_tool"])
+        self.assertNotIn("submit_cells", kw["tool_descriptions"])
+        names = {t["name"] for t in kw["extra_tools"]}
+        self.assertTrue({"read", "write", "edit", "ls", "grep", "run_python"} <= names)
+        self.assertNotIn("bash", names)
+        self.assertEqual(kw["submit_validator"]["module"], "eeai.model.workspace_adapter")
+        python = next(t for t in kw["extra_tools"] if t["name"] == "run_python")
+        self.assertEqual(python["handler"]["kwargs"]["default_timeout"], 180.0)
 
     def test_a_call_the_harness_stopped_is_asked_again_and_says_why(self):
         full = synthetic.harness_run(self.spec, self.record, TODAY)
-        asked = []
+        prompts = []
 
         def stopped_then_full(**kw):
-            asked.append(list(kw["allowed_keys"]))
-            res = full(**kw)
-            if len(asked) == 1:
-                res["cells"] = {k: v for k, v in res["cells"].items() if k.startswith("base.")}
-                res["fatal"] = res["usage"]["fatal"] = "the context is full and could not be compacted: 400 prompt is too long"
-            return res
-        rows = self._rows(MEMBERS[0], stopped_then_full)
-        self.assertEqual(len(asked), 2)
-        self.assertFalse(any(k.startswith("base.") for k in asked[1]))
+            prompts.append(kw["prompt"])
+            if len(prompts) == 1:
+                fatal = "the context is full and could not be compacted: 400 prompt is too long"
+                return {"rc": 1, "evidence": [], "cells": {}, "answer": None, "fatal": fatal,
+                        "usage": {"turns": 3, "cost_usd": 0.1, "fatal": fatal}, "workdir": kw["workdir"]}
+            return full(**kw)
+        # not synthetic rows: a synthetic run is never asked again
+        rows = self._rows(MEMBERS[0], stopped_then_full, synthetic_rows=False)
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("continuation attempt", prompts[1])
         call = rows[0]["call"]
-        self.assertEqual((call["values"], call["attempts"]), (21231, {"all": 2}))
+        self.assertEqual((call["values"], call["attempts"]), (21231, {"workspace": 2}))
         self.assertIn("the context is full", call["usage"][0]["fatal"])
         self.assertIsNone(call["usage"][1].get("fatal"))
 
     def test_the_call_searches_with_the_backend_given_and_records_it(self):
         from fri_forecaster.tool_cli import SEARCH_ENV
-        seen = {}
-        full = synthetic.harness_run(self.spec, self.record, TODAY)
-
-        def spy(**kw):
-            seen.update(kw)
-            return full(**kw)
-        rows = run.ask(MEMBERS[0], self.spec, self.record, TODAY, "2026-11-18T0000Z", harness_run=spy,
-                       env={SEARCH_ENV: "keenable"}, synthetic=True)
-        self.assertEqual(seen["env"][SEARCH_ENV], "keenable")
+        seen = []
+        rows = self._rows(MEMBERS[0], self._spy(seen), env={SEARCH_ENV: "keenable"})
+        self.assertEqual(seen[0]["env"][SEARCH_ENV], "keenable")
         self.assertEqual(rows[0]["call"]["search"], "keenable")
 
-    def test_a_thin_answer_is_asked_again_for_the_missing_only(self):
-        full = synthetic.harness_run(self.spec, self.record, TODAY)
-        asked = []
-
-        def thin_then_full(**kw):
-            asked.append(list(kw["allowed_keys"]))
-            res = full(**kw)
-            if len(asked) == 1:
-                res["cells"] = {k: v for k, v in res["cells"].items() if not k.startswith("sigma.")}
-            return res
-        rows = self._rows(MEMBERS[0], thin_then_full)
-        self.assertEqual(len(asked), 2)
-        self.assertTrue(asked[1] and all(k.startswith("sigma.") for k in asked[1]))
-        self.assertEqual(len(asked[1]), 484)
-        self.assertEqual(rows[0]["call"]["values"], 21231)
-
-    def test_a_split_run_merges_into_the_same_rows(self):
-        rows = self._rows(MEMBERS[0], split="scenario")
-        self.assertEqual(rows[0]["call"]["values"], 21231)
-        self.assertEqual(set(rows[0]["call"]["attempts"]), {"base", "slow", "moderate", "rapid"})
+    def test_a_workspace_dir_keeps_the_files_and_is_not_reused_by_another_run(self):
+        ws = run.workspace_for(str(self.tmp / "ws"), MEMBERS[0])
+        rows = self._rows(MEMBERS[0], workspace_dir=ws)
+        # the run file goes into the public download: no host paths in it
+        self.assertNotIn(str(self.tmp), json.dumps(rows[0]["call"]))
+        self.assertNotIn(os.path.realpath(self.tmp), json.dumps(rows[0]["call"]))
+        for f in ("README.md", "spec/components.json", "data/baselines.csv", "validate.py",
+                  "output/forecasts.csv", "output/rationales.json", "output/scenario_probabilities.json"):
+            self.assertTrue((Path(ws) / f).is_file(), f)
+        with self.assertRaises(SystemExit):
+            run.workspace_for(str(self.tmp / "ws"), MEMBERS[0])
+        self.assertEqual(run.workspace_for(str(self.tmp / "ws"), MEMBERS[0], resume=True), ws)
+        self.assertNotEqual(run.workspace_for(str(self.tmp / "ws"), MEMBERS[1]), ws)
 
     def test_synthetic_rows_never_go_to_results(self):
         args = SimpleNamespace(synthetic=True, out=None, today=None, smoke=True, models=None)
@@ -387,7 +388,9 @@ class TestIdentities(unittest.TestCase):
         from eeai.model import simulate
         spec = M.load()
         record = synthetic.placeholder_record(spec)
-        rows = run.ask(MEMBERS[0], spec, record, TODAY, "x", harness_run=synthetic.harness_run(spec, record, TODAY), synthetic=True)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ", {"EEAI_PI_DIR": tmp}):
+            rows = run.ask(MEMBERS[0], spec, record, TODAY, "x", harness_run=synthetic.harness_run(spec, record, TODAY),
+                           synthetic=True)
         _, diag = simulate.simulate_system(spec, rows, 200, np.random.default_rng(0), np)
         official = {k.removeprefix("official."): v["value"] for k, v in record.items() if k.startswith("official.")}
         for k, v in diag["baseline_totals"].items():
@@ -405,7 +408,8 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         (cls.dir / "runs").mkdir()
         cls.run_file = cls.dir / "runs" / "2026-11-18T0000Z.jsonl"
         panel = {"members": [{"label": m["label"]} for m in MEMBERS]}
-        with open(cls.run_file, "w", encoding="utf-8") as f:
+        with open(cls.run_file, "w", encoding="utf-8") as f, \
+                mock.patch.dict("os.environ", {"EEAI_PI_DIR": str(cls.dir / "pi")}):
             for m in reversed(MEMBERS):                         # rows land in the order calls finish
                 for r in run.ask(m, spec, record, TODAY, cls.run_file.stem, panel=panel,
                                  harness_run=synthetic.harness_run(spec, record, TODAY), synthetic=True):

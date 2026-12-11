@@ -184,18 +184,29 @@ the US economy, and every top-line outcome is computed from them:
 - **Definition.** `eeai/data/model/components.json` is written by hand and
   compact (one template per kind of component); `eeai/model/spec.py` expands
   it. The scenarios are copied from the survey, verbatim.
-- **One call per model.** The agent delivers in small pieces with submit_cells
-  (at most 24 cells a call, `instrument.MAX_CELLS_PER_CALL`: a reply cut off
-  at the model's output limit is lost whole). Each piece is kept on disk and
-  then leaves the conversation, and when the conversation still fills, the
-  harness compacts it itself to the prompt, a ledger of what is received and
-  missing, and the rationales so far (`fri_forecaster`'s `flat_context`), so
-  the answer is not limited by the context. A call that cannot go on (a full
-  context, reply after reply failing) stops at once and is retried for what is
-  missing. The call gets 500 turns and 12 hours
-  (`config.MODEL_MAX_TURNS`, `MODEL_TIMEOUT`); everything else is the Baseline
-  condition. A retry asks only for the missing components. `--split scenario`
-  or `--split block` asks in a few calls instead.
+- **One call per model, in a workspace.** `eeai/model/workspace_adapter.py`
+  runs each model through `fri_forecaster.workspace.run`. The model works in a
+  folder of files:
+  - `README.md`: the task, the scenarios, the conventions and the file formats.
+  - `spec/components.json`: the expanded definition.
+  - `data/baselines.csv`: the 2025 record.
+  - `validate.py`: checks the output's format, completeness, bounds, quantile
+    order and share sums, and rejects boilerplate rationales.
+  - `output/`: the model writes `forecasts.csv`, `rationales.json` and
+    `scenario_probabilities.json` here.
+
+  The first four files are read-only. The model has `web_search` and
+  `read_page`, file tools that cannot leave the folder, and `run_python`.
+  `run_python` runs in a sandbox with no network and no API keys (`bwrap`; it
+  refuses to run without one). `submit_forecast` is refused until the output
+  passes `validate.py`. A call whose output still fails is asked once more to
+  fix it. The call gets 150 turns (`config.MODEL_MAX_TURNS`) and no time
+  limit; each `run_python` stops after 180 seconds. Everything else is the
+  Baseline condition. `validate.py` is a copy of
+  `eeai/model/validate_workspace.py`, which imports nothing from `eeai`. The
+  identities and the simulation are never in the folder, so their
+  cross-checks stay an independent check of the model's answers.
+  `--workspace-dir DIR` keeps each model's folder in `DIR/<model key>`.
 - **Simulation.** `eeai/model/simulate.py`: each quantile set is fitted with a
   five-term metalog (Keelin 2016) on a log or log-odds scale, falling back to
   straight lines in normal scores where the metalog is not increasing; 10,000
@@ -212,11 +223,12 @@ the US economy, and every top-line outcome is computed from them:
   incomplete summary.
 
 ```bash
-python3 -m eeai model prompt                           # each call's size and token estimate (--show: the prompt)
+python3 -m eeai model prompt                           # the workspace's files and sizes (--show: the prompt and README.md)
 python3 -m eeai model baselines --template             # data/model/source/published_2025.csv, to fill in
 python3 -m eeai model baselines                        # CPS extract + published figures -> data/model/baselines.csv
 python3 -m eeai model run --synthetic --out DIR        # made-up answers
 python3 -m eeai model run --smoke                      # PAID: the top model only
+python3 -m eeai model run --model PROVIDER/ID --workspace-dir DIR   # PAID: a test of one model; keeps its files
 python3 -m eeai model simulate RUN_FILE                # -> eeai/results/model/sims/ (needs: pip install -e '.[model]')
 python3 -m eeai build                                  # the page, with GDP growth's detailed forecast
 ```
@@ -251,15 +263,11 @@ use a made-up placeholder economy.
   industry ranges match the NAICS codes of the 2022 industry list, and the
   occupation ranges match the SOC major groups of the 2018 occupation list.
   "Not specified manufacturing" (3990) goes to durable goods.
-- The first run (Sonnet 5.5, 2026-12-03) never got as far as a compaction:
-  pi's own failed, and the context filled at half the answer. With the
-  harness's ledger in its place, how much a compaction costs in coherence
-  within one call (the reasoning before it is gone; the rationales are kept)
-  is still for a run to show. If it hurts, `--split`, or a lookup tool for the
-  definitions (an engine change).
-- One call is roughly 2.6 million output tokens per model, half of it
-  reasoning (`model prompt` estimates it from the first run's measure: 57
-  tokens a quantile set, and 63 of reasoning).
+- The submit_cells runs (December 2026) filled the context before the answer
+  was complete. In workspace mode, one test run with Sonnet 5.5 cost $12.29
+  and took 126 turns and 50 minutes. It needed no compaction, and all
+  21,231 quantile sets passed. The other panel models have not run in
+  workspace mode yet.
 - No scoring yet.
 
 ## Economic data and resolution

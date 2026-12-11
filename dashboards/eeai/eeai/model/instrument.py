@@ -1,6 +1,12 @@
 """The economy model's instrument: what each call asks, its prompt, the answer tools, the cleaning.
 
-By default one call per model asks for everything: the 2025 baselines, the
+Runs now use workspace mode (workspace_adapter.py), which reads the 2025
+record with load_baselines and cleans answers with clean_cell and
+clean_probabilities. The rest of this module is the earlier submit_cells
+instrument, kept for its tests and as a record of how the first runs were
+asked. run.py no longer calls it.
+
+In that instrument, one call per model asks for everything: the 2025 baselines, the
 scenario probabilities, and every component for every scenario and year. The
 agent delivers with submit_cells in small pieces (MAX_CELLS_PER_CALL); every
 piece is kept on disk and then leaves the conversation, which the harness

@@ -274,9 +274,12 @@ class TestRunAndBuild(unittest.TestCase):
         for url in ("https://forecastingresearch.org/research/economic-effects-of-ai",
                     "https://leap.forecastingresearch.org/forecasts/baseline-scenarios",
                     "https://forecastingresearch.substack.com/p/anything",
-                    "https://web.archive.org/web/2026/https://forecastingresearch.org/research"):
+                    "https://web.archive.org/web/2026/https://forecastingresearch.org/research",
+                    "https://github.com/forecastingresearch/automated-forecasting-monorepo/blob/main/x.py",
+                    "https://raw.githubusercontent.com/forecastingresearch/automated-forecasting-monorepo/main/x.py"):
             self.assertTrue(tools.is_blocked(url, guard), url)
-        for url in ("https://www.bls.gov/news.release/empsit.nr0.htm", "https://metr.org/blog/x"):
+        for url in ("https://www.bls.gov/news.release/empsit.nr0.htm", "https://metr.org/blog/x",
+                    "https://github.com/other-org/forecasting"):
             self.assertFalse(tools.is_blocked(url, guard), url)
 
     def test_a_thin_answer_is_asked_again_and_an_empty_one_fails(self):

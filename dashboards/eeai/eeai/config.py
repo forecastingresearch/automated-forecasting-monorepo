@@ -32,10 +32,13 @@ PAGE_DIR = HERE / "web"
 SITE = HERE / "site"
 
 # What the models may not search or read: FRI's own pages (the human panel's
-# answers to this survey are published there) and FRI's Substack. Regexes for
-# fri_forecaster.tools' URL guard, matched anywhere in a URL, so an archived
-# copy is blocked too. A snippet on someone else's page can still quote them.
-BLOCKED_URLS = (r"forecastingresearch\.org", r"forecastingresearch\.substack\.com")
+# answers to this survey are published there), FRI's Substack, and FRI's code
+# on GitHub (this repository holds the economy model and its checks). Regexes
+# for fri_forecaster.tools' URL guard, matched anywhere in a URL, so an
+# archived copy is blocked too. A snippet on someone else's page can still
+# quote them.
+BLOCKED_URLS = (r"forecastingresearch\.org", r"forecastingresearch\.substack\.com",
+                r"github\.com/forecastingresearch", r"raw\.githubusercontent\.com/forecastingresearch")
 
 EXPERIMENT = "eeai"
 CONDITION = "baseline"
@@ -51,11 +54,10 @@ MODEL_RESULTS = RESULTS / "model"
 MODEL_RUNS = MODEL_RESULTS / "runs"
 MODEL_SIMS = MODEL_RESULTS / "sims"
 MODEL_EXPERIMENT = "eeai-model"
-# One call per model delivers all 21,231 quantile sets, far more than any
-# other call, in pieces of at most 24 cells (a hundred calls or more; submit_cells
-# keeps what was delivered on disk and the harness keeps it out of the
-# context: model/run.py FLAT_CONTEXT), so it gets more turns and time than the
-# Baseline condition's 100 turns and 3 hours. Nothing else about the condition
-# changes.
-MODEL_MAX_TURNS = 500
-MODEL_TIMEOUT = 12 * 3600
+# One call per model writes all 21,231 quantile sets to files in a workspace
+# (model/workspace_adapter.py), so it gets more turns than the Baseline
+# condition's 100. The first workspace run (Sonnet 5.5, 2026-12) took 126.
+# The call has no time limit; only each run_python execution has one
+# (workspace_adapter.WORKSPACE_PYTHON_TIMEOUT). Nothing else about the
+# condition changes.
+MODEL_MAX_TURNS = 150

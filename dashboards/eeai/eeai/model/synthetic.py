@@ -6,8 +6,11 @@ made-up 2025 economy of roughly the right size), with quantiles a fixed
 spread apart on the transformed scale. Rows made this way are stamped
 `synthetic`, and the page says so across the top.
 """
+import csv
 import hashlib
+import json
 import math
+import os
 import random
 
 from . import spec as M
@@ -178,12 +181,42 @@ def answer(spec, record, model, keys, today):
     return cells, final
 
 
+def rationale_ids(spec):
+    """Every rationale id the model is asked for: why.base, then each scenario's groups."""
+    return [g for g, _ in M.baseline_rationale()] + [
+        g for s in M.scenario_ids(spec) for g, _ in M.rationale_groups(spec, s)]
+
+
+def write_outputs(workspace_dir, spec, record, model, today):
+    """Write the three deliverables of workspace mode into `workspace_dir`/output.
+    -> the final answer, as submit_forecast would carry it."""
+    every = M.by_id(spec)
+    cells, final = answer(spec, record, model, list(every) + rationale_ids(spec), today)
+    out = os.path.join(workspace_dir, "output")
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, "forecasts.csv"), "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["question_id", "year", "scenario", *spec["quantiles"]])
+        for cid in every:
+            for y, by_s in cells[cid]["forecasts"].items():
+                for s, q in by_s.items():
+                    w.writerow([cid, y, s, *(q[k] for k in spec["quantiles"])])
+    why = {k: c["rationale"] for k, c in cells.items() if k.startswith("why.")}
+    with open(os.path.join(out, "rationales.json"), "w", encoding="utf-8") as f:
+        json.dump(why, f, indent=1)
+    with open(os.path.join(out, "scenario_probabilities.json"), "w", encoding="utf-8") as f:
+        json.dump(final["scenario_probabilities"], f)
+    return final
+
+
 def harness_run(spec, record, today):
-    """A stand-in for fri_forecaster.harness.run that makes no call."""
-    def run(*, model, workdir, allowed_keys, **_):
-        cells, final = answer(spec, record, model, allowed_keys, today)
-        return {"rc": 0, "seconds": 0.0, "evidence": [], "cells": cells, "answer": final,
+    """A stand-in for fri_forecaster.harness.run that makes no call. It writes
+    made-up deliverables into the workspace, as a model would."""
+    def run(*, model, workdir, submit_validator, **_):
+        # The workspace is the one the submission validator checks.
+        final = write_outputs(submit_validator["kwargs"]["workspace_dir"], spec, record, model, today)
+        return {"rc": 0, "seconds": 0.0, "evidence": [], "cells": {}, "answer": final,
                 "usage": {"turns": 0, "cost_usd": 0.0, "harness": "synthetic"},
-                "delivery": {"cells_calls": 1, "cells_in_pieces": len(cells), "cells_in_final": 0},
+                "delivery": {"cells_calls": 0, "cells_in_pieces": 0, "cells_in_final": 0},
                 "forced": False, "debrief": None, "trace": None, "workdir": workdir}
     return run
