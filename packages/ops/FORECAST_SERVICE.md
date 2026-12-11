@@ -80,8 +80,11 @@ service behind an outbound-only Cloudflare Tunnel and Cloudflare Access.
      production so approval links never depend on the request `Host` header).
    - Optionally set `approval_access_aud` to require a separate Cloudflare
      Access audience on `/approve/*` (off by default).
-   - `runtime_cost_cap_multiplier` (default `1.5`) cancels a running job if its
-     accumulated actual spend exceeds `estimated_cost_usd * multiplier`.
+   - `runtime_cost_cap_multiplier` (default `1.5`) cancels remaining work in a
+     running job if its accumulated actual spend exceeds
+     `max(estimated_cost_usd, auto_approve_usd) * multiplier` (flooring at the
+     caller's `auto_approve_usd`, default `$50`, so normal sub-`$50` forecasts
+     are not canceled mid-run).
    - Set `results_bucket` if you want completed job directories archived via
      `gcloud storage rsync` to `gs://<results_bucket>/jobs/<job_id>/`.
 

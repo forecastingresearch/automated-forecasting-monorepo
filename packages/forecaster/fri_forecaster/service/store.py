@@ -16,7 +16,51 @@ import uuid
 from .schema import aggregate_job_results, write_job_artifacts
 
 APPROVAL_TTL_SEC = 900  # 15 minutes
+DEFAULT_AUTO_APPROVE_USD = 50.0
 PENDING_APPROVAL_STATUS = "pending_approval"
+
+
+def compute_runtime_cost_cap(
+    estimated_cost_usd: float,
+    *,
+    multiplier: float | None,
+    auto_approve_usd: float | None = None,
+) -> tuple[float | None, float]:
+    """Return `(runtime_cap_usd, cap_basis_usd)` for runtime spend enforcement.
+
+    Floors the cap basis at the caller's `auto_approve_usd` (defaulting to
+    `DEFAULT_AUTO_APPROVE_USD = 50.0` when caller policy is unavailable) so
+    normal sub-$50 jobs are not canceled prematurely while runaway spend above
+    `max(estimated_cost_usd, auto_approve_usd) * multiplier` is still stopped.
+    """
+    if multiplier is None or float(multiplier) <= 0:
+        return None, 0.0
+    floor = DEFAULT_AUTO_APPROVE_USD if auto_approve_usd is None else max(0.0, float(auto_approve_usd))
+    est = max(0.0, float(estimated_cost_usd or 0.0))
+    basis = max(est, floor)
+    if basis <= 0:
+        return None, 0.0
+    return round(basis * float(multiplier), 6), basis
+
+
+def format_runtime_cost_cap_error(
+    actual_usd: float,
+    cap_usd: float,
+    *,
+    multiplier: float,
+    estimated_cost_usd: float,
+    cap_basis_usd: float,
+) -> str:
+    est = max(0.0, float(estimated_cost_usd or 0.0))
+    if cap_basis_usd > est + 1e-9:
+        return (
+            f"Runtime cost cap exceeded (${actual_usd:.2f} > ${cap_usd:.2f} cap; "
+            f"{multiplier:g}x ${cap_basis_usd:.2f} auto-approve floor, estimate ${est:.2f})"
+        )
+    return (
+        f"Runtime cost cap exceeded (${actual_usd:.2f} > ${cap_usd:.2f} cap; "
+        f"{multiplier:g}x estimate ${est:.2f})"
+    )
 TERMINAL_STATUSES = frozenset({"succeeded", "partial", "failed", "canceled", "expired"})
 ACTIVE_STATUSES = frozenset({"queued", "running"})
 ALL_JOB_STATUSES = TERMINAL_STATUSES | ACTIVE_STATUSES | frozenset({PENDING_APPROVAL_STATUS})
@@ -1165,12 +1209,13 @@ class JobStore:
             raise ValueError(f"invalid terminal status {status!r}")
         at = utc_stamp(now)
         with self._tx() as conn:
+            cancel_clause = ", cancel_requested = 0" if status == "succeeded" else ""
             res = conn.execute(
-                """
+                f"""
                 UPDATE jobs
                 SET status = ?, finished_at = ?, error = ?,
                     archived_uri = COALESCE(?, archived_uri),
-                    worker_pid = NULL, job_pgid = NULL
+                    worker_pid = NULL, job_pgid = NULL{cancel_clause}
                 WHERE job_id = ? AND status IN ('queued', 'running')
                 """,
                 (status, at, error, archived_uri, job_id),
@@ -1261,6 +1306,7 @@ class JobStore:
         active_job_ids: set[str] | None = None,
         current_worker_pid: int | None = None,
         runtime_cost_cap_multiplier: float | None = None,
+        caller_auto_approve_fn=None,
         now: datetime | None = None,
     ) -> list[dict]:
         """Crash recovery: reconcile running jobs whose process is dead.
@@ -1354,17 +1400,27 @@ class JobStore:
                         succeeded_count += 1
 
                 reconciled_cost = self._refresh_job_actual_cost_in_tx(conn, job_id)
+                unfinished_models = len(model_rows) - succeeded_count
                 cap_exceeded_err: str | None = None
-                if (
-                    runtime_cost_cap_multiplier is not None
-                    and float(runtime_cost_cap_multiplier) > 0
-                    and float(row["estimated_cost_usd"]) > 0
-                ):
-                    cap_usd = round(float(row["estimated_cost_usd"]) * float(runtime_cost_cap_multiplier), 6)
-                    if reconciled_cost > cap_usd + 1e-9:
-                        cap_exceeded_err = (
-                            f"Runtime cost cap exceeded (${reconciled_cost:.2f} > ${cap_usd:.2f} cap; "
-                            f"{float(runtime_cost_cap_multiplier):g}x estimate ${float(row['estimated_cost_usd']):.2f})"
+                if unfinished_models > 0:
+                    auto_approve_usd: float | None = None
+                    if caller_auto_approve_fn is not None:
+                        try:
+                            auto_approve_usd = caller_auto_approve_fn(row["caller_id"])
+                        except Exception:
+                            auto_approve_usd = None
+                    cap_usd, cap_basis = compute_runtime_cost_cap(
+                        float(row["estimated_cost_usd"]),
+                        multiplier=runtime_cost_cap_multiplier,
+                        auto_approve_usd=auto_approve_usd,
+                    )
+                    if cap_usd is not None and reconciled_cost > cap_usd + 1e-9:
+                        cap_exceeded_err = format_runtime_cost_cap_error(
+                            reconciled_cost,
+                            cap_usd,
+                            multiplier=float(runtime_cost_cap_multiplier),
+                            estimated_cost_usd=float(row["estimated_cost_usd"]),
+                            cap_basis_usd=cap_basis,
                         )
 
                 if row["cancel_requested"] or cap_exceeded_err is not None:
@@ -1412,15 +1468,17 @@ class JobStore:
                         "succeeded_models": succeeded_count,
                     })
                 else:
-                    final_status = "partial" if succeeded_count > 0 else "failed"
+                    all_models_succeeded = len(model_rows) > 0 and unfinished_models == 0
+                    final_status = "succeeded" if all_models_succeeded else ("partial" if succeeded_count > 0 else "failed")
+                    final_err = None if all_models_succeeded else "Exceeded max_retries after worker interruption"
                     conn.execute(
                         """
                         UPDATE jobs
                         SET status = ?, finished_at = ?, worker_pid = NULL, job_pgid = NULL,
-                            error = 'Exceeded max_retries after worker interruption'
+                            error = ?
                         WHERE job_id = ?
                         """,
-                        (final_status, at, job_id),
+                        (final_status, at, final_err, job_id),
                     )
                     conn.execute(
                         """

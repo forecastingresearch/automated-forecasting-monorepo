@@ -42,11 +42,12 @@ from fri_forecaster.service import (
     MCPOAuthService,
     MCP_TOOLS,
     estimate_job_cost,
+    validate_job_spec,
 )
 from fri_forecaster.service.auth import b64url_encode, extract_jwt_from_headers
 from fri_forecaster.service.oauth import _extract_cookie
 from fri_forecaster.service.server import ForecastApp, ForecastHTTPServer, main as server_main
-from fri_forecaster.service.worker import execute_job
+from fri_forecaster.service.worker import ForecastWorker, execute_job
 
 
 class _RSATestKey:
@@ -1137,33 +1138,132 @@ class SpendApprovalGuardTest(unittest.TestCase):
         self.assertEqual(est_ws["breakdown"]["turn_scale"], 3.0)
         self.assertGreater(est_ws["estimated_cost_usd"], 50.0)
 
-    def test_worker_runtime_cost_cap_cancels_runaway_job_and_blocks_requeue(self) -> None:
-        # Per-question job estimated at $10.00 -> default 1.5x runtime cap = $15.00
-        spec = _make_spec(4, title="Runaway per-question job")
-        spec["execution"]["batch_mode"] = "per_question"
-        spec["execution"]["max_turns"] = 100
-        spec["execution"]["max_retries"] = 2
-        spec["execution"]["per_call_timeout_sec"] = 10800
-        panel_info = {
+    @staticmethod
+    def _panel_members(count: int = 4) -> dict:
+        all_members = [
+            {
+                "key": "anthropic_opus",
+                "label": "Claude",
+                "epoch_name": "Claude Opus 5.5",
+                "lab": "Anthropic",
+                "pi_model": "anthropic/claude-opus-5-5",
+                "model": "anthropic/claude-opus-5-5",
+                "eci": 168.0,
+                "weight": 0.25,
+            },
+            {
+                "key": "openai_gpt6",
+                "label": "GPT",
+                "epoch_name": "GPT-6 Astra",
+                "lab": "OpenAI",
+                "pi_model": "openai/gpt-6-astra",
+                "model": "openai/gpt-6-astra",
+                "eci": 166.0,
+                "weight": 0.25,
+            },
+            {
+                "key": "google_gemini",
+                "label": "Gemini",
+                "epoch_name": "Gemini 3.1 Pro",
+                "lab": "Google DeepMind",
+                "pi_model": "google/gemini-3-1-pro",
+                "model": "google/gemini-3-1-pro",
+                "eci": 162.0,
+                "weight": 0.25,
+            },
+            {
+                "key": "xai_grok",
+                "label": "Grok",
+                "epoch_name": "Grok 4.20",
+                "lab": "xAI",
+                "pi_model": "xai/grok-4-20",
+                "model": "xai/grok-4-20",
+                "eci": 158.0,
+                "weight": 0.25,
+            },
+        ]
+        chosen = all_members[:count]
+        w = round(1.0 / len(chosen), 6)
+        return {
             "rule": "rule_b",
-            "members": [
-                {
-                    "key": "anthropic_opus",
-                    "label": "Claude",
-                    "epoch_name": "Claude Opus 5.5",
-                    "lab": "Anthropic",
-                    "pi_model": "anthropic/claude-opus-5-5",
-                    "model": "anthropic/claude-opus-5-5",
-                    "eci": 168.0,
-                    "weight": 1.0,
-                }
-            ],
+            "members": [{**m, "weight": w} for m in chosen],
         }
+
+    def test_worker_runtime_cost_cap_allows_normal_small_jobs_under_auto_approve_floor(self) -> None:
+        # Normal 1-question (est $4.80) and 3-question (est $6.40) default 4-model jobs
+        # spending $8-$12 total MUST complete (floor at $50 auto_approve_usd -> $75 cap).
+        panel_info = self._panel_members(4)
+        for n_questions, cost_per_model, expected_total in [(1, 2.5, 10.0), (3, 3.0, 12.0)]:
+            spec = validate_job_spec(_make_spec(n_questions, title=f"Normal {n_questions}-q forecast"))
+            est = estimate_job_cost(spec, panel_size=4)["estimated_cost_usd"]
+            self.assertLess(est, 10.0)
+            self.assertGreater(expected_total, est * 1.5)  # would have been canceled without floor!
+
+            job, _ = self.store.create_job(
+                caller_id="alice@forecastingresearch.org",
+                caller_name="fri-staff",
+                spec=spec,
+                panel_info=panel_info,
+                estimated_cost_usd=est,
+                monthly_budget_usd=200.0,
+                initial_status="queued",
+            )
+            claimed = self.store.claim_next_job(
+                global_max_concurrent=2,
+                caller_max_concurrent_fn=lambda _c: 2,
+                worker_pid=10100 + n_questions,
+            )
+            self.assertIsNotNone(claimed)
+
+            calls = []
+
+            def fake_normal_run(model_id, *_args, _cost=cost_per_model, **kwargs):
+                calls.append(model_id)
+                cells = {}
+                for key in kwargs["allowed_keys"]:
+                    qid, _, horizon = key.partition("|")
+                    cells[key] = {"question_id": qid, "horizon": horizon, "probability": 0.6}
+                return {
+                    "rc": 0,
+                    "seconds": 0.01,
+                    "usage": {"turns": 4, "input_tokens": 1000, "output_tokens": 500, "cost_usd": _cost},
+                    "evidence": [],
+                    "cells": cells,
+                    "answer": {},
+                }
+
+            final_status = execute_job(
+                job["job_id"],
+                store=self.store,
+                jobs_dir=self.jobs_dir,
+                env_file=self.env_file,
+                eci_dir=self.eci_dir,
+                baseline_runner=fake_normal_run,
+                runtime_cost_cap_multiplier=1.5,
+                callers=self.callers,
+            )
+            self.assertEqual(final_status, "succeeded")
+            self.assertEqual(len(calls), 4)
+            done = self.store.get_job(job["job_id"])
+            self.assertEqual(done["status"], "succeeded")
+            self.assertIsNone(done["error"])
+            self.assertAlmostEqual(done["actual_cost_usd"], expected_total, places=4)
+            result = json.loads((self.jobs_dir / job["job_id"] / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(result["items"]), n_questions)
+            for item in result["items"]:
+                self.assertEqual(len(item["models_reporting"]), 4)
+                self.assertAlmostEqual(item["aggregate"]["probability"], 0.6, places=4)
+
+    def test_worker_runtime_cost_cap_cancels_runaway_job_and_blocks_requeue(self) -> None:
+        # Sub-$50 job (est $10.00, default auto_approve_usd=$50.00) -> 1.5x runtime cap = $75.00
+        spec = validate_job_spec(_make_spec(4, title="Runaway sub-50 per-question job"))
+        spec["execution"]["batch_mode"] = "per_question"
+        panel_1 = self._panel_members(1)
         job, _ = self.store.create_job(
             caller_id="alice@forecastingresearch.org",
             caller_name="fri-staff",
             spec=spec,
-            panel_info=panel_info,
+            panel_info=panel_1,
             estimated_cost_usd=10.0,
             monthly_budget_usd=200.0,
             initial_status="queued",
@@ -1175,7 +1275,7 @@ class SpendApprovalGuardTest(unittest.TestCase):
         )
         self.assertIsNotNone(claimed)
 
-        # Each question call costs $9.00: call 1 ($9 <= $15) runs, call 2 ($18 > $15) trips cap, calls 3 & 4 never run!
+        # Each question call costs $40.00: call 1 ($40 <= $75) runs, call 2 ($80 > $75) trips cap, calls 3 & 4 never run!
         call_count = [0]
 
         def fake_expensive_run(*_args, **kwargs):
@@ -1185,7 +1285,7 @@ class SpendApprovalGuardTest(unittest.TestCase):
             return {
                 "rc": 0,
                 "seconds": 0.01,
-                "usage": {"turns": 5, "input_tokens": 1000, "output_tokens": 500, "cost_usd": 9.0},
+                "usage": {"turns": 5, "input_tokens": 1000, "output_tokens": 500, "cost_usd": 40.0},
                 "evidence": [],
                 "cells": {key: {"question_id": qid, "horizon": horizon, "probability": 0.5}},
                 "answer": {},
@@ -1201,17 +1301,54 @@ class SpendApprovalGuardTest(unittest.TestCase):
             runtime_cost_cap_multiplier=1.5,
         )
         self.assertEqual(final_status, "canceled")
-        self.assertEqual(call_count[0], 2)  # Aborted after 2nd call ($18 > $15 cap), skipped calls 3 & 4!
+        self.assertEqual(call_count[0], 2)  # Aborted after 2nd call ($80 > $75 cap), skipped calls 3 & 4!
         done = self.store.get_job(job["job_id"])
         self.assertEqual(done["status"], "canceled")
         self.assertIn("Runtime cost cap exceeded", done["error"])
+        self.assertIn("$75.00 cap", done["error"])
 
-        # Also verify crash reconciliation refuses to requeue a dead job whose checkpoints already exceed the cap
+        # Crash reconciliation with 2-model panel:
+        # (a) unfinished sub-$50 job with $18.50 spent (<= $75 floor) is requeued (not canceled)
+        panel_2 = self._panel_members(2)
+        job_under, _ = self.store.create_job(
+            caller_id="alice@forecastingresearch.org",
+            caller_name="fri-staff",
+            spec=spec,
+            panel_info=panel_2,
+            estimated_cost_usd=10.0,
+            monthly_budget_usd=200.0,
+            initial_status="queued",
+        )
+        self.store.claim_next_job(global_max_concurrent=2, caller_max_concurrent_fn=lambda _c: 2, worker_pid=22221)
+        ckpt_dir_u = self.jobs_dir / job_under["job_id"] / "models"
+        ckpt_dir_u.mkdir(parents=True, exist_ok=True)
+        (ckpt_dir_u / "anthropic_opus.json").write_text(
+            json.dumps({
+                "model_key": "anthropic_opus",
+                "status": "succeeded",
+                "cost_usd": 18.5,
+                "research_cost_usd": 0.0,
+                "usage": {"input_tokens": 10, "output_tokens": 10},
+                "cells": {},
+            }),
+            encoding="utf-8",
+        )
+        actions_u = self.store.reconcile_dead_running_jobs(
+            jobs_dir=self.jobs_dir,
+            pid_alive_fn=lambda _pid: False,
+            runtime_cost_cap_multiplier=1.5,
+            caller_auto_approve_fn=lambda cid: self.callers.policy_for_caller_id(cid).auto_approve_usd,
+        )
+        self.assertEqual(actions_u[0]["action"], "requeued")
+        self.assertEqual(self.store.get_job(job_under["job_id"])["status"], "queued")
+        self.store.request_cancel(job_under["job_id"], caller_id="alice@forecastingresearch.org")
+
+        # (b) unfinished sub-$50 job with $80.00 spent (> $75 cap) is canceled and NOT requeued
         job2, _ = self.store.create_job(
             caller_id="alice@forecastingresearch.org",
             caller_name="fri-staff",
             spec=spec,
-            panel_info=panel_info,
+            panel_info=panel_2,
             estimated_cost_usd=10.0,
             monthly_budget_usd=200.0,
             initial_status="queued",
@@ -1223,7 +1360,7 @@ class SpendApprovalGuardTest(unittest.TestCase):
             json.dumps({
                 "model_key": "anthropic_opus",
                 "status": "succeeded",
-                "cost_usd": 18.5,
+                "cost_usd": 80.0,
                 "research_cost_usd": 0.0,
                 "usage": {"input_tokens": 10, "output_tokens": 10},
                 "cells": {},
@@ -1239,6 +1376,441 @@ class SpendApprovalGuardTest(unittest.TestCase):
         done2 = self.store.get_job(job2["job_id"])
         self.assertEqual(done2["status"], "canceled")
         self.assertIn("Runtime cost cap exceeded", done2["error"])
+
+        # (c) Caller with custom auto_approve_usd=$8.00 gets max($4.80, $8.00) * 1.5 = $12.00 cap
+        job_low, _ = self.store.create_job(
+            caller_id="exact50@forecastingresearch.org",
+            caller_name="exact-boundary",
+            spec=spec,
+            panel_info=panel_1,
+            estimated_cost_usd=4.8,
+            monthly_budget_usd=200.0,
+            initial_status="queued",
+        )
+        # Verify ForecastWorker passes caller's --auto-approve-usd to the job subprocess
+        worker = ForecastWorker(
+            store=self.store,
+            jobs_dir=self.jobs_dir,
+            callers=self.callers,
+            env_file=self.env_file,
+            eci_dir=self.eci_dir,
+        )
+        captured_cmd: list[str] = []
+
+        class _DummyProc:
+            pid = 88881
+
+            def poll(self):
+                return None
+
+        orig_popen = subprocess.Popen
+        try:
+            def _capture_popen(cmd, **_kw):
+                captured_cmd.extend(cmd)
+                return _DummyProc()
+
+            subprocess.Popen = _capture_popen  # type: ignore[assignment]
+            worker._spawn_job_subprocess(job_low["job_id"])
+        finally:
+            subprocess.Popen = orig_popen  # type: ignore[assignment]
+        self.assertIn("--auto-approve-usd", captured_cmd)
+        idx_flag = captured_cmd.index("--auto-approve-usd")
+        self.assertEqual(float(captured_cmd[idx_flag + 1]), 8.0)
+
+        self.store.claim_next_job(global_max_concurrent=2, caller_max_concurrent_fn=lambda _c: 2, worker_pid=22223)
+        low_calls = [0]
+
+        def fake_low_cap_run(*_args, **kwargs):
+            low_calls[0] += 1
+            key = kwargs["allowed_keys"][0]
+            qid, _, horizon = key.partition("|")
+            return {
+                "rc": 0,
+                "seconds": 0.01,
+                "usage": {"turns": 3, "input_tokens": 500, "output_tokens": 200, "cost_usd": 7.0},
+                "evidence": [],
+                "cells": {key: {"question_id": qid, "horizon": horizon, "probability": 0.5}},
+                "answer": {},
+            }
+
+        low_status = execute_job(
+            job_low["job_id"],
+            store=self.store,
+            jobs_dir=self.jobs_dir,
+            env_file=self.env_file,
+            eci_dir=self.eci_dir,
+            baseline_runner=fake_low_cap_run,
+            runtime_cost_cap_multiplier=1.5,
+            callers=self.callers,
+        )
+        self.assertEqual(low_status, "canceled")
+        self.assertEqual(low_calls[0], 2)  # $7 <= $12, $14 > $12 cap -> skipped calls 3 & 4
+        self.assertIn("$12.00 cap", self.store.get_job(job_low["job_id"])["error"])
+
+    def test_worker_runtime_cost_cap_enforces_multiplier_for_approved_over_50_job(self) -> None:
+        # Approved >$50 job (est $100.00, auto_approve_usd=$50.00) keeps 1.5x estimate = $150.00 cap
+        spec = validate_job_spec(_make_spec(4, title="Approved $100 job"))
+        spec["execution"]["batch_mode"] = "per_question"
+        panel_1 = self._panel_members(1)
+        job, _ = self.store.create_job(
+            caller_id="alice@forecastingresearch.org",
+            caller_name="fri-staff",
+            spec=spec,
+            panel_info=panel_1,
+            estimated_cost_usd=100.0,
+            monthly_budget_usd=500.0,
+            initial_status="queued",
+        )
+        self.store.claim_next_job(global_max_concurrent=2, caller_max_concurrent_fn=lambda _c: 2, worker_pid=33331)
+
+        # $60/call: call 1 ($60 <= $150), call 2 ($120 <= $150; NOT stopped at $75!), call 3 ($180 > $150) stops call 4
+        call_count = [0]
+
+        def fake_large_run(*_args, **kwargs):
+            call_count[0] += 1
+            key = kwargs["allowed_keys"][0]
+            qid, _, horizon = key.partition("|")
+            return {
+                "rc": 0,
+                "seconds": 0.01,
+                "usage": {"turns": 10, "input_tokens": 2000, "output_tokens": 1000, "cost_usd": 60.0},
+                "evidence": [],
+                "cells": {key: {"question_id": qid, "horizon": horizon, "probability": 0.5}},
+                "answer": {},
+            }
+
+        status = execute_job(
+            job["job_id"],
+            store=self.store,
+            jobs_dir=self.jobs_dir,
+            env_file=self.env_file,
+            eci_dir=self.eci_dir,
+            baseline_runner=fake_large_run,
+            runtime_cost_cap_multiplier=1.5,
+            callers=self.callers,
+        )
+        self.assertEqual(status, "canceled")
+        self.assertEqual(call_count[0], 3)
+        done = self.store.get_job(job["job_id"])
+        self.assertIn("Runtime cost cap exceeded", done["error"])
+        self.assertIn("$150.00 cap", done["error"])
+        self.assertIn("1.5x estimate $100.00", done["error"])
+
+        # Reconcile dead running $100-estimate job: $100 spent requeues, $155 spent cancels
+        panel_2 = self._panel_members(2)
+        job_ok, _ = self.store.create_job(
+            caller_id="alice@forecastingresearch.org",
+            caller_name="fri-staff",
+            spec=spec,
+            panel_info=panel_2,
+            estimated_cost_usd=100.0,
+            monthly_budget_usd=1000.0,
+            initial_status="queued",
+        )
+        self.store.claim_next_job(global_max_concurrent=2, caller_max_concurrent_fn=lambda _c: 2, worker_pid=33332)
+        ckpt_ok = self.jobs_dir / job_ok["job_id"] / "models"
+        ckpt_ok.mkdir(parents=True, exist_ok=True)
+        (ckpt_ok / "anthropic_opus.json").write_text(
+            json.dumps({
+                "model_key": "anthropic_opus",
+                "status": "succeeded",
+                "cost_usd": 100.0,
+                "research_cost_usd": 0.0,
+                "usage": {"input_tokens": 10, "output_tokens": 10},
+                "cells": {},
+            }),
+            encoding="utf-8",
+        )
+        actions_ok = self.store.reconcile_dead_running_jobs(
+            jobs_dir=self.jobs_dir,
+            pid_alive_fn=lambda _pid: False,
+            runtime_cost_cap_multiplier=1.5,
+        )
+        self.assertEqual(actions_ok[0]["action"], "requeued")
+        self.store.request_cancel(job_ok["job_id"], caller_id="alice@forecastingresearch.org")
+
+        job_over, _ = self.store.create_job(
+            caller_id="alice@forecastingresearch.org",
+            caller_name="fri-staff",
+            spec=spec,
+            panel_info=panel_2,
+            estimated_cost_usd=100.0,
+            monthly_budget_usd=1000.0,
+            initial_status="queued",
+        )
+        self.store.claim_next_job(global_max_concurrent=2, caller_max_concurrent_fn=lambda _c: 2, worker_pid=33333)
+        ckpt_over = self.jobs_dir / job_over["job_id"] / "models"
+        ckpt_over.mkdir(parents=True, exist_ok=True)
+        (ckpt_over / "anthropic_opus.json").write_text(
+            json.dumps({
+                "model_key": "anthropic_opus",
+                "status": "succeeded",
+                "cost_usd": 155.0,
+                "research_cost_usd": 0.0,
+                "usage": {"input_tokens": 10, "output_tokens": 10},
+                "cells": {},
+            }),
+            encoding="utf-8",
+        )
+        actions_over = self.store.reconcile_dead_running_jobs(
+            jobs_dir=self.jobs_dir,
+            pid_alive_fn=lambda _pid: False,
+            runtime_cost_cap_multiplier=1.5,
+        )
+        self.assertEqual(actions_over[0]["action"], "canceled")
+        self.assertIn("$150.00 cap", self.store.get_job(job_over["job_id"])["error"])
+
+    def test_worker_runtime_cost_cap_preserves_already_completed_final_call(self) -> None:
+        # Case A: Single-model batched job (1 call total) whose sole call spends $80 (> $75 cap)
+        # MUST NOT be discarded or canceled — no further calls remain.
+        spec_1 = validate_job_spec(_make_spec(1, title="Single-call final over cap"))
+        panel_1 = self._panel_members(1)
+        job_a, _ = self.store.create_job(
+            caller_id="alice@forecastingresearch.org",
+            caller_name="fri-staff",
+            spec=spec_1,
+            panel_info=panel_1,
+            estimated_cost_usd=4.8,
+            monthly_budget_usd=500.0,
+            initial_status="queued",
+        )
+        self.store.claim_next_job(global_max_concurrent=2, caller_max_concurrent_fn=lambda _c: 2, worker_pid=44441)
+
+        def fake_single_expensive(*_args, **kwargs):
+            key = kwargs["allowed_keys"][0]
+            qid, _, horizon = key.partition("|")
+            return {
+                "rc": 0,
+                "seconds": 0.01,
+                "usage": {"turns": 10, "input_tokens": 2000, "output_tokens": 1000, "cost_usd": 80.0},
+                "evidence": [],
+                "cells": {key: {"question_id": qid, "horizon": horizon, "probability": 0.73}},
+                "answer": {},
+            }
+
+        status_a = execute_job(
+            job_a["job_id"],
+            store=self.store,
+            jobs_dir=self.jobs_dir,
+            env_file=self.env_file,
+            eci_dir=self.eci_dir,
+            baseline_runner=fake_single_expensive,
+            runtime_cost_cap_multiplier=1.5,
+        )
+        self.assertEqual(status_a, "succeeded")
+        done_a = self.store.get_job(job_a["job_id"])
+        self.assertEqual(done_a["status"], "succeeded")
+        self.assertIsNone(done_a["error"])
+        self.assertFalse(done_a["cancel_requested"])
+        res_a = json.loads((self.jobs_dir / job_a["job_id"] / "result.json").read_text(encoding="utf-8"))
+        self.assertAlmostEqual(res_a["items"][0]["aggregate"]["probability"], 0.73, places=4)
+
+        # Case B: Single-model 4-question per_question job where calls 1..3 spend $20 each ($60 <= $75)
+        # and the 4th (final) call spends $20 ($80 > $75) -> keeps all 4 results, status == succeeded!
+        spec_4 = validate_job_spec(_make_spec(4, title="Per-question final call over cap"))
+        spec_4["execution"]["batch_mode"] = "per_question"
+        job_b, _ = self.store.create_job(
+            caller_id="alice@forecastingresearch.org",
+            caller_name="fri-staff",
+            spec=spec_4,
+            panel_info=panel_1,
+            estimated_cost_usd=10.0,
+            monthly_budget_usd=500.0,
+            initial_status="queued",
+        )
+        self.store.claim_next_job(global_max_concurrent=2, caller_max_concurrent_fn=lambda _c: 2, worker_pid=44442)
+        b_calls = [0]
+
+        def fake_per_q_final_over(*_args, **kwargs):
+            b_calls[0] += 1
+            key = kwargs["allowed_keys"][0]
+            qid, _, horizon = key.partition("|")
+            return {
+                "rc": 0,
+                "seconds": 0.01,
+                "usage": {"turns": 5, "input_tokens": 1000, "output_tokens": 500, "cost_usd": 20.0},
+                "evidence": [],
+                "cells": {key: {"question_id": qid, "horizon": horizon, "probability": 0.65}},
+                "answer": {},
+            }
+
+        status_b = execute_job(
+            job_b["job_id"],
+            store=self.store,
+            jobs_dir=self.jobs_dir,
+            env_file=self.env_file,
+            eci_dir=self.eci_dir,
+            baseline_runner=fake_per_q_final_over,
+            runtime_cost_cap_multiplier=1.5,
+        )
+        self.assertEqual(status_b, "succeeded")
+        self.assertEqual(b_calls[0], 4)
+        res_b = json.loads((self.jobs_dir / job_b["job_id"] / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(res_b["items"]), 4)
+        for item in res_b["items"]:
+            self.assertAlmostEqual(item["aggregate"]["probability"], 0.65, places=4)
+
+        # Case C: 4-model batched job where first 3 models spend $20 each ($60) and the 4th (final)
+        # model spends $20 ($80 > $75) -> keeps all 4 models' results, status == succeeded!
+        panel_4 = self._panel_members(4)
+        job_c, _ = self.store.create_job(
+            caller_id="alice@forecastingresearch.org",
+            caller_name="fri-staff",
+            spec=spec_1,
+            panel_info=panel_4,
+            estimated_cost_usd=4.8,
+            monthly_budget_usd=500.0,
+            initial_status="queued",
+        )
+        self.store.claim_next_job(global_max_concurrent=2, caller_max_concurrent_fn=lambda _c: 2, worker_pid=44443)
+        c_first3_done = threading.Event()
+        c_lock = threading.Lock()
+        c_done_n = [0]
+
+        def fake_4model_last_over(model_id, *_args, **kwargs):
+            if "grok" in model_id:
+                c_first3_done.wait(timeout=5.0)
+            key = kwargs["allowed_keys"][0]
+            qid, _, horizon = key.partition("|")
+            res = {
+                "rc": 0,
+                "seconds": 0.01,
+                "usage": {"turns": 5, "input_tokens": 1000, "output_tokens": 500, "cost_usd": 20.0},
+                "evidence": [],
+                "cells": {key: {"question_id": qid, "horizon": horizon, "probability": 0.55}},
+                "answer": {},
+            }
+            if "grok" not in model_id:
+                with c_lock:
+                    c_done_n[0] += 1
+                    if c_done_n[0] == 3:
+                        c_first3_done.set()
+            return res
+
+        status_c = execute_job(
+            job_c["job_id"],
+            store=self.store,
+            jobs_dir=self.jobs_dir,
+            env_file=self.env_file,
+            eci_dir=self.eci_dir,
+            baseline_runner=fake_4model_last_over,
+            runtime_cost_cap_multiplier=1.5,
+        )
+        self.assertEqual(status_c, "succeeded")
+        res_c = json.loads((self.jobs_dir / job_c["job_id"] / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(res_c["items"][0]["models_reporting"]), 4)
+        self.assertAlmostEqual(res_c["items"][0]["aggregate"]["probability"], 0.55, places=4)
+
+        # Case D: 2-model batched job where model 1 finishes at $80 (> $75) while model 2 is still running:
+        # model 1's completed cells are KEPT (status=succeeded), model 2 is canceled, job status=canceled.
+        panel_2 = self._panel_members(2)
+        job_d, _ = self.store.create_job(
+            caller_id="alice@forecastingresearch.org",
+            caller_name="fri-staff",
+            spec=spec_1,
+            panel_info=panel_2,
+            estimated_cost_usd=4.8,
+            monthly_budget_usd=500.0,
+            initial_status="queued",
+        )
+        self.store.claim_next_job(global_max_concurrent=2, caller_max_concurrent_fn=lambda _c: 2, worker_pid=44444)
+        cancel_ev_d = threading.Event()
+        m2_started = threading.Event()
+
+        def fake_2model_mid_cap(model_id, *_args, **kwargs):
+            key = kwargs["allowed_keys"][0]
+            qid, _, horizon = key.partition("|")
+            if "anthropic" in model_id:
+                m2_started.wait(timeout=5.0)
+                return {
+                    "rc": 0,
+                    "seconds": 0.01,
+                    "usage": {"turns": 8, "input_tokens": 1000, "output_tokens": 500, "cost_usd": 80.0},
+                    "evidence": [],
+                    "cells": {key: {"question_id": qid, "horizon": horizon, "probability": 0.81}},
+                    "answer": {},
+                }
+            m2_started.set()
+            cancel_ev_d.wait(timeout=5.0)
+            return {
+                "rc": -15,
+                "seconds": 0.05,
+                "usage": {"turns": 1, "cost_usd": 0.0},
+                "evidence": [],
+                "cells": {},
+                "answer": {},
+            }
+
+        status_d = execute_job(
+            job_d["job_id"],
+            store=self.store,
+            jobs_dir=self.jobs_dir,
+            env_file=self.env_file,
+            eci_dir=self.eci_dir,
+            baseline_runner=fake_2model_mid_cap,
+            cancel_event=cancel_ev_d,
+            runtime_cost_cap_multiplier=1.5,
+        )
+        self.assertEqual(status_d, "canceled")
+        ckpt_m1 = json.loads((self.jobs_dir / job_d["job_id"] / "models" / "anthropic_opus.json").read_text(encoding="utf-8"))
+        self.assertEqual(ckpt_m1["status"], "succeeded")
+        self.assertIn("q0|2028-12-31", ckpt_m1["cells"])
+        res_d = json.loads((self.jobs_dir / job_d["job_id"] / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(res_d["items"][0]["models_reporting"], ["anthropic_opus"])
+        self.assertAlmostEqual(res_d["items"][0]["aggregate"]["probability"], 0.81, places=4)
+
+        # Case E: reconcile_dead_running_jobs does NOT cancel a dead job whose models ALL already succeeded
+        # on disk even when reconciled cost exceeds the cap.
+        job_e, _ = self.store.create_job(
+            caller_id="alice@forecastingresearch.org",
+            caller_name="fri-staff",
+            spec=spec_1,
+            panel_info=panel_1,
+            estimated_cost_usd=4.8,
+            monthly_budget_usd=500.0,
+            initial_status="queued",
+        )
+        self.store.claim_next_job(global_max_concurrent=2, caller_max_concurrent_fn=lambda _c: 2, worker_pid=44445)
+        ckpt_e = self.jobs_dir / job_e["job_id"] / "models"
+        ckpt_e.mkdir(parents=True, exist_ok=True)
+        (ckpt_e / "anthropic_opus.json").write_text(
+            json.dumps({
+                "model_key": "anthropic_opus",
+                "label": "Claude",
+                "epoch_name": "Claude Opus 5.5",
+                "lab": "Anthropic",
+                "pi_model": "anthropic/claude-opus-5-5",
+                "eci": 168.0,
+                "weight": 1.0,
+                "status": "succeeded",
+                "cost_usd": 82.0,
+                "research_cost_usd": 0.0,
+                "usage": {"input_tokens": 10, "output_tokens": 10},
+                "cells": {"q0|2028-12-31": {"question_id": "q0", "horizon": "2028-12-31", "probability": 0.42}},
+            }),
+            encoding="utf-8",
+        )
+        actions_e = self.store.reconcile_dead_running_jobs(
+            jobs_dir=self.jobs_dir,
+            pid_alive_fn=lambda _pid: False,
+            runtime_cost_cap_multiplier=1.5,
+        )
+        self.assertEqual(actions_e[0]["action"], "requeued")
+        self.store.claim_next_job(global_max_concurrent=2, caller_max_concurrent_fn=lambda _c: 2, worker_pid=44446)
+        invoked_e = []
+        status_e = execute_job(
+            job_e["job_id"],
+            store=self.store,
+            jobs_dir=self.jobs_dir,
+            env_file=self.env_file,
+            eci_dir=self.eci_dir,
+            baseline_runner=lambda *a, **kw: invoked_e.append(a),
+            runtime_cost_cap_multiplier=1.5,
+        )
+        self.assertEqual(status_e, "succeeded")
+        self.assertEqual(invoked_e, [])  # 0 new calls made; finished result preserved!
+        res_e = json.loads((self.jobs_dir / job_e["job_id"] / "result.json").read_text(encoding="utf-8"))
+        self.assertAlmostEqual(res_e["items"][0]["aggregate"]["probability"], 0.42, places=4)
 
     # ------------------------------------------------------------------
     # 11. Require public_url in prod (never build approve_url from Host header)

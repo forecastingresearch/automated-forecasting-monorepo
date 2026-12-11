@@ -44,7 +44,13 @@ from .schema import (
     write_json_atomic,
 )
 from .server import DEFAULT_AIRO_CONFIG, DEFAULT_CALLERS_PATH, DEFAULT_JOBS_DIR, ForecastApp, load_service_config
-from .store import JobStore, pid_is_alive
+from .store import (
+    DEFAULT_AUTO_APPROVE_USD,
+    JobStore,
+    compute_runtime_cost_cap,
+    format_runtime_cost_cap_error,
+    pid_is_alive,
+)
 
 DEFAULT_MAX_CONCURRENT_JOBS = 2
 DEFAULT_POLL_INTERVAL_SEC = 1.0
@@ -200,13 +206,15 @@ def execute_job(
     baseline_runner=None,
     cancel_event: threading.Event | None = None,
     runtime_cost_cap_multiplier: float | None = DEFAULT_RUNTIME_COST_CAP_MULTIPLIER,
+    auto_approve_usd: float | None = None,
+    callers: CallerRegistry | None = None,
 ) -> str:
     """Execute a single claimed job in-process (typically inside a dedicated job subprocess).
 
     - Resumes from completed `<job_dir>/models/<model_key>.json` checkpoints.
     - Runs unfinished panel models in parallel.
-    - Enforces a runtime cost cap (`estimated_cost_usd * runtime_cost_cap_multiplier`)
-      and cancels remaining work if running actual spend exceeds it.
+    - Enforces a runtime cost cap (`max(estimated_cost_usd, auto_approve_usd) * runtime_cost_cap_multiplier`)
+      and cancels remaining work if running actual spend exceeds it while calls remain.
     - Handles cancellation cleanly while preserving completed checkpoints.
     - Writes canonical result.json, result.csv, evidence.json, events.jsonl, usage.json, bundle.zip.
     Returns final job status.
@@ -227,36 +235,23 @@ def execute_job(
     run_fn = baseline_runner or baseline.run
     cancel = cancel_event or threading.Event()
 
+    resolved_auto_approve_usd = DEFAULT_AUTO_APPROVE_USD
+    if auto_approve_usd is not None:
+        resolved_auto_approve_usd = float(auto_approve_usd)
+    elif callers is not None:
+        try:
+            policy = callers.policy_for_caller_id(job["caller_id"])
+            if policy is not None:
+                resolved_auto_approve_usd = float(policy.auto_approve_usd)
+        except (AuthError, OSError, ValueError):
+            resolved_auto_approve_usd = DEFAULT_AUTO_APPROVE_USD
+
     est_cost_usd = float(job.get("estimated_cost_usd") or 0.0)
-    runtime_cap_usd: float | None = None
-    if (
-        runtime_cost_cap_multiplier is not None
-        and float(runtime_cost_cap_multiplier) > 0
-        and est_cost_usd > 0
-    ):
-        runtime_cap_usd = round(est_cost_usd * float(runtime_cost_cap_multiplier), 6)
-
-    cost_lock = threading.Lock()
-    running_cost = [0.0]
-    cap_exceeded_msg: list[str | None] = [None]
-
-    def _add_running_cost(delta_usd: float) -> str | None:
-        if delta_usd <= 0:
-            return cap_exceeded_msg[0]
-        newly_exceeded: str | None = None
-        with cost_lock:
-            running_cost[0] = round(running_cost[0] + float(delta_usd), 6)
-            if runtime_cap_usd is not None and running_cost[0] > runtime_cap_usd + 1e-9:
-                if cap_exceeded_msg[0] is None:
-                    cap_exceeded_msg[0] = (
-                        f"Runtime cost cap exceeded (${running_cost[0]:.2f} > ${runtime_cap_usd:.2f} cap; "
-                        f"{float(runtime_cost_cap_multiplier):g}x estimate ${est_cost_usd:.2f})"
-                    )
-                    newly_exceeded = cap_exceeded_msg[0]
-        if newly_exceeded is not None:
-            cancel.set()
-            store.mark_cancel_requested(job_id, reason=newly_exceeded)
-        return cap_exceeded_msg[0]
+    runtime_cap_usd, cap_basis_usd = compute_runtime_cost_cap(
+        est_cost_usd,
+        multiplier=runtime_cost_cap_multiplier,
+        auto_approve_usd=resolved_auto_approve_usd,
+    )
 
     env = build_isolated_env(
         airo_config=airo_config,
@@ -271,12 +266,24 @@ def execute_job(
     per_call_timeout = int(raw_timeout) if raw_timeout is not None else None
     max_turns = int(spec["execution"]["max_turns"])
     batch_mode = spec["execution"]["batch_mode"]
+    calls_per_model = (
+        len(spec["questions"])
+        if spec["mode"] == "questions" and batch_mode == "per_question"
+        else 1
+    )
 
-    def _run_one_model(member: dict) -> dict:
+    # Load already-succeeded checkpoints before spawning unfinished models so both
+    # initial running_cost and remaining_calls are exact before any new call starts.
+    receipts_by_key: dict[str, dict] = {}
+    pending_members: list[dict] = []
+    initial_ckpt_cost = 0.0
+    for member in members:
         mk = member["key"]
         if not is_safe_model_segment(mk):
-            raise ValueError(f"Unsafe model_key {mk!r}")
+            pending_members.append(member)
+            continue
         ckpt_path = models_dir / f"{mk}.json"
+        loaded_ckpt: dict | None = None
         if ckpt_path.is_file():
             try:
                 existing = json.loads(ckpt_path.read_text(encoding="utf-8"))
@@ -293,12 +300,66 @@ def execute_job(
                         input_tokens=int((existing.get("usage") or {}).get("input_tokens") or 0),
                         output_tokens=int((existing.get("usage") or {}).get("output_tokens") or 0),
                     )
-                    _add_running_cost(ckpt_llm + ckpt_res)
-                    return existing
+                    initial_ckpt_cost += ckpt_llm + ckpt_res
+                    loaded_ckpt = existing
             except (OSError, ValueError):
                 pass
+        if loaded_ckpt is not None:
+            receipts_by_key[mk] = loaded_ckpt
+        else:
+            pending_members.append(member)
+
+    cost_lock = threading.Lock()
+    running_cost = [0.0]
+    remaining_calls = [sum(calls_per_model for m in pending_members if is_safe_model_segment(m["key"]))]
+    cap_exceeded_msg: list[str | None] = [None]
+    cap_cancel_triggered = [False]
+
+    def _release_skipped_calls(count: int) -> None:
+        if count <= 0:
+            return
+        with cost_lock:
+            remaining_calls[0] = max(0, remaining_calls[0] - count)
+
+    def _record_call_cost(delta_usd: float, *, finished_calls: int = 0) -> str | None:
+        newly_exceeded: str | None = None
+        with cost_lock:
+            if finished_calls > 0:
+                remaining_calls[0] = max(0, remaining_calls[0] - finished_calls)
+            if delta_usd > 0:
+                running_cost[0] = round(running_cost[0] + float(delta_usd), 6)
+            if (
+                runtime_cap_usd is not None
+                and running_cost[0] > runtime_cap_usd + 1e-9
+                and remaining_calls[0] > 0
+            ):
+                if cap_exceeded_msg[0] is None:
+                    cap_exceeded_msg[0] = format_runtime_cost_cap_error(
+                        running_cost[0],
+                        runtime_cap_usd,
+                        multiplier=float(runtime_cost_cap_multiplier),
+                        estimated_cost_usd=est_cost_usd,
+                        cap_basis_usd=cap_basis_usd,
+                    )
+                    cap_cancel_triggered[0] = True
+                    newly_exceeded = cap_exceeded_msg[0]
+            result_err = cap_exceeded_msg[0]
+        if newly_exceeded is not None:
+            cancel.set()
+            store.mark_cancel_requested(job_id, reason=newly_exceeded)
+        return result_err
+
+    if initial_ckpt_cost > 0:
+        _record_call_cost(initial_ckpt_cost, finished_calls=0)
+
+    def _run_one_model(member: dict) -> dict:
+        mk = member["key"]
+        if not is_safe_model_segment(mk):
+            raise ValueError(f"Unsafe model_key {mk!r}")
+        ckpt_path = models_dir / f"{mk}.json"
 
         if cancel.is_set() or store.is_cancel_requested(job_id):
+            _release_skipped_calls(calls_per_model)
             receipt = {
                 "model_key": mk,
                 "label": member.get("label", mk),
@@ -366,10 +427,14 @@ def execute_job(
                 preserve_existing=True,
             )
 
+        completed_all_calls = False
+        canceled_mid_run = False
+        unaccounted_calls = len(call_specs)
         try:
             for idx, cspec in enumerate(call_specs):
                 if cancel.is_set() or store.is_cancel_requested(job_id):
-                    error_msg = "Canceled during execution"
+                    canceled_mid_run = True
+                    error_msg = cap_exceeded_msg[0] or "Canceled during execution"
                     break
                 call_workdir = model_attempts / (f"q-{idx}" if len(call_specs) > 1 else "call")
                 call_workdir.mkdir(parents=True, exist_ok=True)
@@ -436,17 +501,32 @@ def execute_job(
                 total_compactions += int(usage.get("compactions") or 0)
                 total_compaction_failures += int(usage.get("compaction_failures") or 0)
                 total_refusals += int(usage.get("refusals") or 0)
-                cap_err = _add_running_cost(call_llm_cost + call_research_cost)
-                if cap_err is not None:
-                    error_msg = cap_err
-                    break
+                call_failed = False
                 if res.get("fatal") or usage.get("api_error") or (res.get("rc") not in (0, None)):
                     has_output = bool(res.get("cells") or {}) if spec["mode"] != "workspace" else bool(res.get("answer"))
                     if not has_output:
+                        call_failed = True
                         error_msg = str(res.get("fatal") or usage.get("api_error") or f"exit rc={res.get('rc')}")
-                        break
+                remaining_in_model = len(call_specs) - 1 - idx
+                finished_now = 1 + (remaining_in_model if call_failed else 0)
+                unaccounted_calls = max(0, unaccounted_calls - finished_now)
+                cap_err = _record_call_cost(
+                    call_llm_cost + call_research_cost,
+                    finished_calls=finished_now,
+                )
+                if call_failed:
+                    break
+                if cap_err is not None and remaining_in_model > 0:
+                    canceled_mid_run = True
+                    error_msg = cap_err
+                    break
+            else:
+                completed_all_calls = True
         except Exception as exc:
             error_msg = f"{type(exc).__name__}: {exc}"
+        finally:
+            if unaccounted_calls > 0:
+                _release_skipped_calls(unaccounted_calls)
 
         if spec["mode"] == "workspace" and ws_real is not None and ws_cfg is not None:
             ws_root = Path(ws_real)
@@ -475,7 +555,20 @@ def execute_job(
 
         expected_cells = any(bool(cs.get("allowed_keys")) for cs in call_specs)
         elapsed = round(time.monotonic() - t0, 3)
-        if cancel.is_set() or store.is_cancel_requested(job_id):
+        if canceled_mid_run:
+            status = "canceled"
+            error_msg = error_msg or cap_exceeded_msg[0] or "Canceled by caller"
+        elif completed_all_calls and error_msg is None:
+            if expected_cells and not merged_cells:
+                if cancel.is_set() or store.is_cancel_requested(job_id):
+                    status = "canceled"
+                    error_msg = cap_exceeded_msg[0] or "Canceled by caller"
+                else:
+                    status = "failed"
+                    error_msg = "Model finished without delivering any forecast cells"
+            else:
+                status = "succeeded"
+        elif cancel.is_set() or store.is_cancel_requested(job_id):
             status = "canceled"
             error_msg = error_msg or cap_exceeded_msg[0] or "Canceled by caller"
         elif error_msg is not None:
@@ -540,42 +633,47 @@ def execute_job(
         )
         return receipt
 
-    receipts_by_key: dict[str, dict] = {}
-    with ThreadPoolExecutor(max_workers=max(1, len(members))) as pool:
-        future_map = {pool.submit(_run_one_model, m): m for m in members}
-        for fut in as_completed(future_map):
-            m = future_map[fut]
-            try:
-                rec = fut.result()
-            except Exception as exc:
-                rec = {
-                    "model_key": m["key"],
-                    "epoch_name": m["epoch_name"],
-                    "lab": m.get("lab"),
-                    "pi_model": m["pi_model"],
-                    "status": "failed",
-                    "elapsed_sec": 0.0,
-                    "cost_usd": 0.0,
-                    "research_cost_usd": 0.0,
-                    "usage": {},
-                    "cells": {},
-                    "answer": {},
-                    "evidence": [],
-                    "trace_files": [],
-                    "error": f"{type(exc).__name__}: {exc}",
-                }
-                store.record_model_result(job_id, m["key"], status="failed", error=rec["error"])
-            receipts_by_key[m["key"]] = rec
+    if pending_members:
+        with ThreadPoolExecutor(max_workers=max(1, len(pending_members))) as pool:
+            future_map = {pool.submit(_run_one_model, m): m for m in pending_members}
+            for fut in as_completed(future_map):
+                m = future_map[fut]
+                try:
+                    rec = fut.result()
+                except Exception as exc:
+                    rec = {
+                        "model_key": m["key"],
+                        "epoch_name": m["epoch_name"],
+                        "lab": m.get("lab"),
+                        "pi_model": m["pi_model"],
+                        "status": "failed",
+                        "elapsed_sec": 0.0,
+                        "cost_usd": 0.0,
+                        "research_cost_usd": 0.0,
+                        "usage": {},
+                        "cells": {},
+                        "answer": {},
+                        "evidence": [],
+                        "trace_files": [],
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                    store.record_model_result(job_id, m["key"], status="failed", error=rec["error"])
+                receipts_by_key[m["key"]] = rec
 
     ordered_receipts = [receipts_by_key[m["key"]] for m in members if m["key"] in receipts_by_key]
     succeeded_n = sum(1 for r in ordered_receipts if r["status"] == "succeeded")
-    if cap_exceeded_msg[0] is not None:
-        final_status = "canceled"
-        final_error = cap_exceeded_msg[0]
+    all_succeeded = bool(ordered_receipts) and succeeded_n == len(ordered_receipts)
+    if cap_cancel_triggered[0]:
+        if all_succeeded:
+            final_status = "succeeded"
+            final_error = None
+        else:
+            final_status = "canceled"
+            final_error = cap_exceeded_msg[0]
     elif cancel.is_set() or store.is_cancel_requested(job_id):
         final_status = "canceled"
         final_error = "Canceled by caller"
-    elif succeeded_n == len(ordered_receipts) and ordered_receipts:
+    elif all_succeeded:
         final_status = "succeeded"
         final_error = None
     elif succeeded_n > 0:
@@ -663,6 +761,27 @@ class ForecastWorker:
             return 1
         return policy.max_concurrent_jobs if policy is not None else 1
 
+    def _caller_auto_approve_usd(self, caller_id: str) -> float:
+        try:
+            policy = self.callers.policy_for_caller_id(caller_id)
+        except (AuthError, OSError, ValueError) as exc:
+            sys.stderr.write(
+                f"[fri-forecast-worker] caller policy lookup failed for {caller_id!r}: {exc}; "
+                f"defaulting auto_approve_usd={DEFAULT_AUTO_APPROVE_USD:.2f}\n"
+            )
+            return DEFAULT_AUTO_APPROVE_USD
+        return float(policy.auto_approve_usd) if policy is not None else DEFAULT_AUTO_APPROVE_USD
+
+    def _reconcile_dead(self) -> list[dict]:
+        return self.store.reconcile_dead_running_jobs(
+            jobs_dir=self.jobs_dir,
+            pid_alive_fn=pid_is_alive,
+            active_job_ids=set(self._active),
+            current_worker_pid=os.getpid(),
+            runtime_cost_cap_multiplier=self.runtime_cost_cap_multiplier,
+            caller_auto_approve_fn=self._caller_auto_approve_usd,
+        )
+
     def _spawn_job_subprocess(self, job_id: str) -> subprocess.Popen:
         cmd = [
             sys.executable,
@@ -685,6 +804,9 @@ class ForecastWorker:
             cmd.extend(["--results-bucket", self.results_bucket])
         if self.runtime_cost_cap_multiplier is not None:
             cmd.extend(["--runtime-cost-cap-multiplier", str(self.runtime_cost_cap_multiplier)])
+        job = self.store.get_job(job_id)
+        if job is not None:
+            cmd.extend(["--auto-approve-usd", str(self._caller_auto_approve_usd(job["caller_id"]))])
         child_env = _strip_ambient_secrets(os.environ)
         proc = subprocess.Popen(cmd, env=child_env, start_new_session=True)
         try:
@@ -741,13 +863,7 @@ class ForecastWorker:
         self.reap_finished()
         self.store.expire_pending_approvals()
         self.signal_canceled_active()
-        self.store.reconcile_dead_running_jobs(
-            jobs_dir=self.jobs_dir,
-            pid_alive_fn=pid_is_alive,
-            active_job_ids=set(self._active),
-            current_worker_pid=os.getpid(),
-            runtime_cost_cap_multiplier=self.runtime_cost_cap_multiplier,
-        )
+        self._reconcile_dead()
         started = 0
         while len(self._active) < self.max_concurrent_jobs:
             claimed = self.store.claim_next_job(
@@ -759,12 +875,7 @@ class ForecastWorker:
                 break
             job_id = claimed["job_id"]
             if self.store.is_cancel_requested(job_id):
-                self.store.reconcile_dead_running_jobs(
-                    jobs_dir=self.jobs_dir,
-                    pid_alive_fn=pid_is_alive,
-                    active_job_ids=set(self._active),
-                    current_worker_pid=os.getpid(),
-                )
+                self._reconcile_dead()
                 continue
             try:
                 proc = self._spawn_job_subprocess(job_id)
@@ -772,12 +883,7 @@ class ForecastWorker:
                 sys.stderr.write(
                     f"[fri-forecast-worker] failed to spawn subprocess for {job_id}: {type(exc).__name__}: {exc}\n"
                 )
-                self.store.reconcile_dead_running_jobs(
-                    jobs_dir=self.jobs_dir,
-                    pid_alive_fn=pid_is_alive,
-                    active_job_ids=set(self._active),
-                    current_worker_pid=os.getpid(),
-                )
+                self._reconcile_dead()
                 break
             self._active[job_id] = proc
             started += 1
@@ -785,13 +891,7 @@ class ForecastWorker:
         return started
 
     def run_forever(self, *, once: bool = False) -> None:
-        self.store.reconcile_dead_running_jobs(
-            jobs_dir=self.jobs_dir,
-            pid_alive_fn=pid_is_alive,
-            active_job_ids=set(self._active),
-            current_worker_pid=os.getpid(),
-            runtime_cost_cap_multiplier=self.runtime_cost_cap_multiplier,
-        )
+        self._reconcile_dead()
         while not self._stop:
             self.check_release_update()
             self.tick()
@@ -818,7 +918,13 @@ def main(argv=None) -> int:
         "--runtime-cost-cap-multiplier",
         type=float,
         default=None,
-        help="Cancel a running job if actual spend exceeds estimated_cost_usd * multiplier (default 1.5; <=0 disables)",
+        help="Cancel remaining work in a running job if actual spend exceeds max(estimated_cost_usd, auto_approve_usd) * multiplier (default 1.5; <=0 disables)",
+    )
+    ap.add_argument(
+        "--auto-approve-usd",
+        type=float,
+        default=None,
+        help="Internal: caller auto_approve_usd floor for runtime cost cap (defaults to caller policy or 50.0)",
     )
     ap.add_argument("--poll-interval", type=float, default=DEFAULT_POLL_INTERVAL_SEC)
     ap.add_argument("--once", action="store_true", help="Claim and finish available work once, then exit")
@@ -858,6 +964,12 @@ def main(argv=None) -> int:
 
         signal.signal(signal.SIGTERM, _on_term)
         signal.signal(signal.SIGINT, _on_term)
+        run_callers: CallerRegistry | None = None
+        if args.auto_approve_usd is None and callers_path.is_file():
+            try:
+                run_callers = CallerRegistry(callers_path)
+            except (AuthError, OSError, ValueError):
+                run_callers = None
         status = execute_job(
             args.run_job,
             store=store,
@@ -868,6 +980,8 @@ def main(argv=None) -> int:
             results_bucket=results_bucket,
             cancel_event=cancel_ev,
             runtime_cost_cap_multiplier=runtime_cost_cap_multiplier,
+            auto_approve_usd=args.auto_approve_usd,
+            callers=run_callers,
         )
         return 0 if status in ("succeeded", "partial", "canceled") else 1
 
