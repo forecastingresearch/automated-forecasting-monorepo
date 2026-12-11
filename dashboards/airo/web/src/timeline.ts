@@ -31,6 +31,39 @@ export const tlFmtFor = (q: { value_kind?: string } | null | undefined): ((v: Va
 // This is an explicit publication allowlist, not a fallback color registry.
 // Shadow/unknown conditions in retained snapshots must never reach the UI.
 export const TL_CONDITION_START = "2026-10-21";
+// First scheduled AIRO run under Rule B (top-4 by Epoch ECI, <=1 per lab,
+// H=5 ECI-weighted mean). Rule B deployed after the Tue Dec 8, 2026 12:00 UTC
+// Rule A run, so the first Rule B run is Fri Dec 11, 2026.
+export const TL_RULE_B_START = "2026-12-11";
+export const TL_RULE_B_PANEL_SET = "eci_top4_1perlab";
+
+export const tlIsRuleB = (snapshot: { panel?: readonly string[] } | null | undefined): boolean =>
+  Boolean(snapshot?.panel?.includes(TL_RULE_B_PANEL_SET));
+
+const utcDay = (date: string): number => Date.parse(date + "T00:00:00Z") / 864e5;
+
+/**
+ * X-axis day coordinate (days since epoch) for the Rule B methodology-change
+ * line, or `null` while all plotted runs precede TL_RULE_B_START (Dec 11, 2026).
+ * Once at least one run on or after TL_RULE_B_START exists, places the line at
+ * the exact midpoint between the last pre-cutoff run (e.g. Dec 8) and the first
+ * post-cutoff run (e.g. Dec 11).
+ */
+export function tlRuleBLineDay(snapshots: readonly { date: string; panel?: readonly string[] }[]): number | null {
+  let lastPreDay = -Infinity;
+  let firstPostDay = Infinity;
+  for (const s of snapshots) {
+    const day = utcDay(s.date);
+    if (s.date < TL_RULE_B_START) {
+      if (day > lastPreDay) lastPreDay = day;
+    } else if (day < firstPostDay) {
+      firstPostDay = day;
+    }
+  }
+  if (!Number.isFinite(firstPostDay)) return null;
+  if (!Number.isFinite(lastPreDay)) return firstPostDay;
+  return (lastPreDay + firstPostDay) / 2;
+}
 export const TL_CONDITIONS: Record<string, { label: string; color: string }> = {
   none: { label: "Baseline", color: "#0969da" },
   independent: { label: "Independent", color: "#bc4c00" },

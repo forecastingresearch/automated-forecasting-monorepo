@@ -15,22 +15,20 @@ from fri_forecaster import baseline, panel  # noqa: E402
 class TestSharedWithAiro(unittest.TestCase):
     def test_airo_rows_are_the_shared_rows(self):
         from redlines import registry
-        hand = [m for m in registry.MODELS if not m.get("auto")]
+        hand = [m for m in registry.MODELS if not m.get("auto") and not m.get("direct")]
         self.assertEqual([(m["key"], m["family"], m["label"], m["litellm_id"], m["epoch_name"]) for m in hand],
                          [tuple(m[f] for f in panel._FIELDS) for m in panel.MODELS])
         self.assertEqual(registry.PANEL_K, panel.PANEL_K)
 
-    def test_airo_remains_untouched_while_default_panel_uses_rule_b(self):
+    def test_airo_and_default_panel_both_use_rule_b(self):
         from redlines import eci as airo_eci, registry
-        # AIRO explicitly retains legacy eci_topk (one seat per family) and is untouched by Rule B default.
-        self.assertEqual(registry.PANEL_SET, "eci_topk")
+        self.assertEqual(registry.PANEL_SET, panel.PANEL_SET_RULE_B)
+        self.assertEqual(registry.PANEL_RULE, panel.RULE_LAB)
         self.assertEqual(panel.DEFAULT_RULE, panel.RULE_LAB)
         snap = airo_eci.latest()
         airo_members = registry.panel(snapshot=snap)
-        self.assertEqual([m["label"] for m, _ in airo_members],
-                         ["Opus 5.5", "GPT-6 Astra", "Sonnet 5.5", "Fable 5.1"])
-        # Same snapshot through fri_forecaster.panel.panel() uses Rule B (<=1 model per lab + H=5 weights).
         rule_b_members, prov = panel.panel(snapshot=snap, snapshot_dir=airo_eci.SNAPSHOT_DIR, warn=False)
+        self.assertEqual([m["label"] for m, _ in airo_members], [m["label"] for m in rule_b_members])
         self.assertEqual(prov["rule"], panel.RULE_LAB)
         self.assertEqual(prov["set"], panel.PANEL_SET_RULE_B)
         self.assertEqual(prov["weighting"], {"method": "eci_gap_exp", "half_life": 5.0})
@@ -38,6 +36,10 @@ class TestSharedWithAiro(unittest.TestCase):
         self.assertEqual(len(labs), len(set(labs)))
         self.assertEqual(labs.count("Anthropic"), 1)
         self.assertAlmostEqual(sum(m["weight"] for m in rule_b_members), 1.0, places=9)
+        # Legacy one-per-family rule remains explicitly available for historical runs.
+        legacy_members = registry.panel(snapshot=snap, rule=registry.LEGACY_PANEL_RULE)
+        self.assertEqual([m["label"] for m, _ in legacy_members],
+                         ["Opus 5.5", "GPT-6 Astra", "Sonnet 5.5", "Fable 5.1"])
 
     def test_airo_minimal_instrument_is_the_baseline_condition(self):
         sys.path.insert(0, str(REPO / "code"))

@@ -140,7 +140,7 @@ class ForecastClient:
         url = f"{self.api_url}{path}"
         req = urllib.request.Request(url, headers=self._headers(), method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=max(self.timeout, 120.0)) as resp:
+            with urllib.request.urlopen(req, timeout=max(self.timeout, 300.0)) as resp:
                 return resp.read()
         except urllib.error.HTTPError as exc:
             raw = exc.read().decode("utf-8", errors="replace")
@@ -150,8 +150,38 @@ class ForecastClient:
                 payload = raw
             raise ClientAPIError(exc.code, payload) from None
 
+    def download_artifact_to(self, job_id: str, name: str, dest: str | Path) -> int:
+        """Stream a job artifact directly to disk (handles multi-MB workspace.tar.gz cleanly)."""
+        path = f"/v1/jobs/{urllib.parse.quote(job_id, safe='')}/artifacts/{urllib.parse.quote(name, safe='')}"
+        url = f"{self.api_url}{path}"
+        req = urllib.request.Request(url, headers=self._headers(), method="GET")
+        dest_path = Path(dest)
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        total = 0
+        try:
+            with urllib.request.urlopen(req, timeout=max(self.timeout, 300.0)) as resp, dest_path.open("wb") as out:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    total += len(chunk)
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8", errors="replace")
+            try:
+                payload = json.loads(raw)
+            except ValueError:
+                payload = raw
+            raise ClientAPIError(exc.code, payload) from None
+        return total
+
     def health(self) -> dict:
         _, data = self._request_json("GET", "/v1/health")
+        return data
+
+    def usage(self, *, month: str | None = None) -> dict:
+        qs = f"?{urllib.parse.urlencode({'month': month})}" if month else ""
+        _, data = self._request_json("GET", f"/v1/usage{qs}")
         return data
 
     def estimate(self, spec: dict) -> dict:
@@ -259,6 +289,9 @@ def main(argv=None) -> int:
 
     sub.add_parser("health", help="Check service health, Rule B panel, and key names")
 
+    p_usage = sub.add_parser("usage", help="Show monthly spend, remaining budget, active jobs, and per-project cost")
+    p_usage.add_argument("--month", default=None, help="Optional UTC month in YYYY-MM format")
+
     p_est = sub.add_parser("estimate", help="Free preflight validation, Rule B panel, and USD cost estimate")
     p_est.add_argument("spec", help="Path to ForecastJobSpec JSON file")
 
@@ -266,6 +299,11 @@ def main(argv=None) -> int:
     p_sub.add_argument("spec", help="Path to ForecastJobSpec JSON file")
     p_sub.add_argument("--wait", action="store_true", help="Poll until terminal status and fetch canonical result")
     p_sub.add_argument("--out", default=None, help="Write JSON output/result to file path")
+    p_sub.add_argument(
+        "--workspace-out",
+        default=None,
+        help="With --wait, also download workspace.tar.gz artifact to this path when available",
+    )
     p_sub.add_argument("--confirm-over-budget", action="store_true", help="Approve job estimated above auto_approve_usd")
     p_sub.add_argument("--poll-interval", type=float, default=5.0, help="Initial poll interval in seconds (default 5)")
     p_sub.add_argument("--max-poll-interval", type=float, default=30.0, help="Max backoff poll interval in seconds (default 30)")
@@ -282,7 +320,10 @@ def main(argv=None) -> int:
     p_res.add_argument("job_id")
     p_res.add_argument("--out", default=None, help="Write result JSON to file path")
 
-    p_art = sub.add_parser("artifact", help="Download a job artifact (result.csv, evidence.json, events.jsonl, bundle.zip)")
+    p_art = sub.add_parser(
+        "artifact",
+        help="Download a job artifact (result.csv, evidence.json, events.jsonl, bundle.zip, workspace.tar.gz)",
+    )
     p_art.add_argument("job_id")
     p_art.add_argument("name")
     p_art.add_argument("--out", required=True, help="Destination file path")
@@ -316,6 +357,10 @@ def main(argv=None) -> int:
             _write_json_output(client.health(), None)
             return 0
 
+        if args.cmd == "usage":
+            _write_json_output(client.usage(month=args.month), None)
+            return 0
+
         if args.cmd == "estimate":
             spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
             _write_json_output(client.estimate(spec), None)
@@ -341,6 +386,9 @@ def main(argv=None) -> int:
             except ClientAPIError:
                 output = final_info
             _write_json_output(output, args.out)
+            if args.workspace_out and "workspace.tar.gz" in (final_info.get("artifacts") or []):
+                nbytes = client.download_artifact_to(job_id, "workspace.tar.gz", args.workspace_out)
+                sys.stderr.write(f"wrote {nbytes} bytes to {args.workspace_out}\n")
             if final_status == "succeeded":
                 return 0
             if final_status == "partial":
@@ -360,11 +408,8 @@ def main(argv=None) -> int:
             return 0
 
         if args.cmd == "artifact":
-            raw = client.artifact(args.job_id, args.name)
-            dest = Path(args.out)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(raw)
-            sys.stderr.write(f"wrote {len(raw)} bytes to {dest}\n")
+            nbytes = client.download_artifact_to(args.job_id, args.name, args.out)
+            sys.stderr.write(f"wrote {nbytes} bytes to {args.out}\n")
             return 0
 
         if args.cmd == "cancel":

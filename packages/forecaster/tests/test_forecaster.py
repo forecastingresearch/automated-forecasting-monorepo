@@ -425,5 +425,97 @@ class ExtraToolsValidationTest(unittest.TestCase):
             self.assertFalse(os.path.exists(wd))
 
 
+class StreamDiagnosticsTest(unittest.TestCase):
+    def test_parse_events_merges_stop_details_and_input_transformations(self):
+        lines = [
+            json.dumps({
+                "type": "message_end",
+                "message": {
+                    "role": "assistant",
+                    "responseId": "msg_refusal_01",
+                    "stopReason": "error",
+                    "rawStopReason": "refusal",
+                    "errorMessage": "Blocked by classifier (test)",
+                    "usage": {"input": 100, "output": 50, "cost": {"total": 0.05}},
+                },
+            }),
+            json.dumps({
+                "type": "message_end",
+                "message": {
+                    "role": "assistant",
+                    "responseId": "msg_ok_02",
+                    "stopReason": "stop",
+                    "usage": {"input": 120, "output": 20, "cost": {"total": 0.02}},
+                    "diagnostics": [{
+                        "type": "anthropic_input_transformations",
+                        "details": {"transformations": [{"type": "drop_block", "path": "messages[1]", "reason": "prefix_mismatch"}]},
+                    }],
+                },
+            }),
+            json.dumps({
+                "type": "provider_stream_diagnostic",
+                "reply": 1,
+                "response_id": "msg_refusal_01",
+                "stop_reason": "refusal",
+                "stop_details": {"type": "refusal", "category": "frontier_llm", "explanation": "Blocked by classifier (test)"},
+                "stop_details_category": "frontier_llm",
+                "stop_details_explanation": "Blocked by classifier (test)",
+                "input_transformations": [{"type": "drop_block", "path": "messages[0]", "reason": "prefix_mismatch"}],
+                "refusal": True,
+            }),
+        ]
+        _, usage = harness.parse_events(lines)
+        self.assertEqual((usage["refusals"], usage["refused"]), (1, False))
+        self.assertEqual(len(usage["refusal_details"]), 1)
+        det = usage["refusal_details"][0]
+        self.assertEqual(det["response_id"], "msg_refusal_01")
+        self.assertEqual(det["stop_details_category"], "frontier_llm")
+        self.assertEqual(det["stop_details"]["category"], "frontier_llm")
+        self.assertEqual(len(usage["input_transformations"]), 2)
+        self.assertEqual(usage["input_transformations"][0]["response_id"], "msg_refusal_01")
+        self.assertEqual(usage["input_transformations"][1]["response_id"], "msg_ok_02")
+
+    def test_call_folds_stream_diagnostics_jsonl_into_events_jsonl(self):
+        script = textwrap.dedent("""\
+            #!{py}
+            import json, os
+            out = os.environ["FORECASTER_OUT"]
+            with open(os.path.join(out, "stream_diagnostics.jsonl"), "w") as f:
+                f.write(json.dumps({{
+                    "type": "provider_stream_diagnostic",
+                    "reply": 1,
+                    "response_id": "msg_stream_99",
+                    "stop_reason": "refusal",
+                    "stop_details": {{"type": "refusal", "category": "frontier_llm", "explanation": "Test block"}},
+                    "stop_details_category": "frontier_llm",
+                    "stop_details_explanation": "Test block",
+                    "refusal": True,
+                }}) + "\\n")
+            print(json.dumps({{
+                "type": "message_end",
+                "message": {{
+                    "role": "assistant",
+                    "responseId": "msg_stream_99",
+                    "stopReason": "error",
+                    "rawStopReason": "refusal",
+                    "errorMessage": "Test block",
+                    "usage": {{"input": 10, "output": 5}},
+                }},
+            }}), end="")
+        """).format(py=sys.executable)
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "diag_pi")
+            open(p, "w").write(script)
+            os.chmod(p, 0o755)
+            res = harness.run(model="m/x", system="S", prompt="P", workdir=os.path.join(d, "w"),
+                              cell_schema=SCHEMA, key_fields=["k"], allowed_keys=["a"],
+                              tool_descriptions=DESC, pi=p)
+            ev_lines = [json.loads(ln) for ln in open(res["trace"], encoding="utf-8") if ln.strip()]
+            self.assertTrue(any(e.get("type") == "provider_stream_diagnostic" for e in ev_lines))
+            self.assertEqual(res["usage"]["refusals"], 1)
+            self.assertEqual(res["usage"]["refusal_details"][0]["stop_details_category"], "frontier_llm")
+            self.assertEqual(res["usage"]["refusal_details"][0]["response_id"], "msg_stream_99")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,7 @@ import { History } from "./History.tsx";
 import { buildModel, csvRows, format, implied } from "./model.ts";
 import { questionDialog } from "./questionDialog.tsx";
 import { Questions } from "./Questions.tsx";
+import { WeeklySummary } from "./WeeklySummary.tsx";
 
 const REPOSITORY = "https://github.com/forecastingresearch/automated-forecasting-monorepo";
 
@@ -29,6 +30,7 @@ export function App({ survey: blob }: { survey: survey.Survey }) {
       <Header model={model} />
       <main>
         <Cards model={model} hint={hint} open={open} />
+        <WeeklySummary model={model} open={open} />
         <section id="history">
           <h2>Public fast year by end of 2030</h2>
           <History model={model} />
@@ -64,10 +66,12 @@ export function App({ survey: blob }: { survey: survey.Survey }) {
         <section className="method">
           <div className="label">Method</div>
           <p>
-            Each week, four frontier LLMs selected using the Epoch Capability Index research and forecast each question. Each model answers the same survey
-            twice: once with full web access and once with forecastingresearch.org and its subdomains excluded. We take the median across models within each
-            condition, then the median of the two condition medians for the headline forecast. Code and data:{" "}
-            <a href={REPOSITORY + "/tree/main/dashboards/rsi"}>GitHub</a>.
+            Starting December 8, 2026, each weekly run asks up to four frontier LLMs (at most one per lab, selected using the Epoch Capability Index and
+            aggregated by ECI-weighted mean) to research and update each question given the previous week’s ensemble forecast, explaining which evidence
+            moved or confirmed their judgments. An LLM synthesizes the panel’s weekly rationales into the summary above. Runs prior to December 8, 2026
+            (to the left of the red methodology-change line on the chart) used paired arms—answering under both full web access and with
+            forecastingresearch.org excluded, combined by taking the median across condition ensembles—and those historical forecasts remain unchanged.
+            Code and data: <a href={REPOSITORY + "/tree/main/dashboards/rsi"}>GitHub</a>.
           </p>
         </section>
         <footer>

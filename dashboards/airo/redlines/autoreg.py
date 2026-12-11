@@ -312,12 +312,14 @@ def _candidate(r, listed, keys, lister, day, today):
 
 
 def resolve(k=None, snapshot=None, *, dry_run=False, lister=list_models, prober=probe,
-            path=AUTO_MODELS, today=None):
-    """Walk the newest snapshot as registry.panel() would and add a row for
-    each model above the cut that has none. -> (added, skipped): the new
-    entries, and (model, reason) for each one left out."""
+            path=AUTO_MODELS, today=None, rule=None):
+    """Walk the newest snapshot under `rule` (default: Rule B, one per lab) and
+    add a row for each model in the ideal top-k roster that has none. -> (added,
+    skipped): the new entries, and (model, reason) for each one left out."""
+    from fri_forecaster import panel
     from . import registry
     k = k or registry.PANEL_K
+    rule = rule or registry.PANEL_RULE
     day, snap = snapshot or _eci.latest()
     entries = load(path)
     by_epoch = {m["epoch_name"]: m for m in registry.MODELS}
@@ -325,29 +327,51 @@ def resolve(k=None, snapshot=None, *, dry_run=False, lister=list_models, prober=
         by_epoch.setdefault(e["epoch_name"], e)
     keys = {m["key"] for m in by_epoch.values()}
     seated, added, skipped, listed = {}, [], [], {}
-    for r in _eci.ranked(snap):
-        if len(seated) == k:
-            break
-        m = by_epoch.get(r["model"])
-        new = m is None
-        if new:
-            m, why = _candidate(r, listed, keys, lister, day, today)
-            if m is None:
-                skipped.append((r["model"], why))
-                continue
-        if m["family"] in seated:
-            continue
-        if new:
-            if not dry_run:
-                m["probe"] = prober(m["litellm_id"])
-                if not m["probe"]["ok"]:
-                    skipped.append((r["model"], Skipped(
-                        "probe_failed", f"{m['litellm_id']} failed the probe: {m['probe'].get('error')}")))
+    ranked = _eci.ranked(snap)
+    if rule == panel.RULE_LAB:
+        table = [{**m, "model": m.get("litellm_id") or m.get("model")} for m in by_epoch.values()]
+        for r, lab in panel.rule_b_roster(ranked, k, table=table):
+            m = by_epoch.get(r["model"])
+            new = m is None
+            if new:
+                m, why = _candidate(r, listed, keys, lister, day, today)
+                if m is None:
+                    skipped.append((r["model"], why))
                     continue
-            added.append(m)
-            by_epoch[r["model"]] = m
-            keys.add(m["key"])
-        seated[m["family"]] = m
+                if not dry_run:
+                    m["probe"] = prober(m["litellm_id"])
+                    if not m["probe"]["ok"]:
+                        skipped.append((r["model"], Skipped(
+                            "probe_failed", f"{m['litellm_id']} failed the probe: {m['probe'].get('error')}")))
+                        continue
+                added.append(m)
+                by_epoch[r["model"]] = m
+                keys.add(m["key"])
+            seated[lab] = m
+    else:
+        for r in ranked:
+            if len(seated) == k:
+                break
+            m = by_epoch.get(r["model"])
+            new = m is None
+            if new:
+                m, why = _candidate(r, listed, keys, lister, day, today)
+                if m is None:
+                    skipped.append((r["model"], why))
+                    continue
+            if m["family"] in seated:
+                continue
+            if new:
+                if not dry_run:
+                    m["probe"] = prober(m["litellm_id"])
+                    if not m["probe"]["ok"]:
+                        skipped.append((r["model"], Skipped(
+                            "probe_failed", f"{m['litellm_id']} failed the probe: {m['probe'].get('error')}")))
+                        continue
+                added.append(m)
+                by_epoch[r["model"]] = m
+                keys.add(m["key"])
+            seated[m["family"]] = m
     # Colors last, against the panel each new member joins.
     taken = [e["color"] for e in entries]
     for m in added:
@@ -360,7 +384,7 @@ def resolve(k=None, snapshot=None, *, dry_run=False, lister=list_models, prober=
 
 
 def check(*, dry_run=False, k=None, today=None, fetch=None, held=None, lister=list_models, prober=probe,
-          path=AUTO_MODELS):
+          path=AUTO_MODELS, rule=None):
     """Can the panel of a run started now be seated? Today's index is fetched
     to a temporary directory and walked against a copy of the record, so
     nothing under data/ changes. -> (report, skipped, problems): the report
@@ -382,28 +406,35 @@ def check(*, dry_run=False, k=None, today=None, fetch=None, held=None, lister=li
     from fri_forecaster import eci as index, panel
     from . import registry
     k = k or registry.PANEL_K
+    rule = rule or registry.PANEL_RULE
     today = today or date.today()
     with tempfile.TemporaryDirectory(prefix="panel-check-") as tmp:
         snapshot = (fetch or index.fetch)(today, snapshot_dir=Path(tmp))
         record = Path(tmp) / AUTO_MODELS.name
         save(load(path), record)
         added, skipped = resolve(k, (today, snapshot), dry_run=dry_run, lister=lister, prober=prober,
-                                 path=record, today=today)
+                                 path=record, today=today, rule=rule)
         ranked = _eci.ranked(snapshot)
-    rows = [*registry.MODELS, *added]
-    chosen, _ = panel.select(ranked, rows, k, snapshot.name, rule=panel.RULE_FAMILY)
-    problems, left_out = panel.unseated(ranked, rows, k, snapshot.name, held, rule=panel.RULE_FAMILY)
+    rows = [{**m, "model": m["litellm_id"]} for m in [*registry.MODELS, *added]]
+    problems, left_out = panel.unseated(ranked, rows, k, snapshot.name, held, rule=rule)
+    if rule == panel.RULE_LAB:
+        key_check = panel.validate_ensemble_keys(ranked, rows, k, snapshot.name, rule=panel.RULE_LAB, held=held)
+        panel_names = [e["model"] for e in key_check["roster"] if e["has_key"] and e["runnable"]]
+    else:
+        chosen, _ = panel.select(ranked, rows, k, snapshot.name, rule=rule)
+        panel_names = [r["model"] for _, r in chosen]
 
-    def named(notes, words):
+    def named(notes, prefixes):
         """The models the rule's sentences are about, best first."""
-        return [r["model"] for r in ranked if any(note.startswith(r["model"] + words) for note in notes)]
+        return [r["model"] for r in ranked
+                if any(note.startswith(r["model"] + p) for note in notes for p in prefixes)]
     code = {name: why.code for name, why in skipped}
     report = {"ok": not problems, "dry_run": dry_run, "snapshot": today.isoformat(),
-              "panel": [r["model"] for _, r in chosen],
+              "panel": panel_names,
               "new": [{"model": m["epoch_name"], "id": m["litellm_id"]} for m in added],
-              "omitted": named(left_out, " is left out of the ensemble"),
+              "omitted": named(left_out, (" is left out of the ensemble", " (seat #")),
               "errors": [{"model": name, "reason": code.get(name, "family_seated")}
-                         for name in named(problems, " is in the top ")]}
+                         for name in named(problems, (" is in the top ", " (seat #"))]}
     return report, skipped, problems
 
 

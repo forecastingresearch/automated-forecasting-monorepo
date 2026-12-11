@@ -1,0 +1,1281 @@
+/*
+ * The dashboard shell: top bar, title band, view tabs, page controls, the
+ * question list and side panel, chart and forecast cards, Data and About
+ * pages, footer, the question dialog.
+ * Written against theme.css; the layout follows the shell mock (24 Nov 2026).
+ */
+
+/*
+ * Until every dashboard is on the shell, theme.css and components.css keep the
+ * look and the rules that the pages not on the shell use. The parts marked
+ * "Until every dashboard is on the shell" give a shell page the shell's look
+ * and rules over them. When the last dashboard is on the shell, move the :root
+ * block into theme.css and the legend and table rules into components.css.
+ * Delete the parts that cancel components.css rules (see the README).
+ */
+
+/* Until every dashboard is on the shell: the shell's tokens, over theme.css's :root. */
+:root {
+  --bg: #ffffff;
+  --panel: #f6f8f1;
+  --well: #f6f8f1;
+  --hover: #e3ecdf;
+  --ink: #102b23;
+  --ink-soft: #4a5e57;
+  --ink-faint: #9aa5a1;
+  --link: #1f19cc;
+  --focus: #1f19cc;
+  --line: #d6ded9;
+  --line-soft: #d6ded9;
+  --warn-ink: #8a3a0c;
+  --band: #102b23; /* the title band and primary buttons */
+  --on-band: #ffffff;
+  /* Series colours, in order: one per condition, scenario or cause. */
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+  --series-5: #e87ba4;
+  --font-body: "DM Sans", system-ui, sans-serif;
+  --font-heading: Lora, Georgia, serif;
+  --font-mono: "DM Mono", monospace;
+  --font-ui: "DM Sans", sans-serif;
+}
+
+/* Until every dashboard is on the shell: the legend markers and table headers of components.css. */
+/* components.css draws a marker before every span in a legend: a span inside a label draws none.
+   Delete this when components.css uses `.chart-legend > span`. */
+.chart-legend > span span::before {
+  content: none;
+  display: inline;
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background-color: transparent;
+  margin-right: 0;
+}
+.chart-legend > span[data-marker="ring"]::before {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--legend-color, var(--ink));
+}
+/* Other marks: a line, a dashed line, a band, or none (the label brings its own). */
+.chart-legend > span:is([data-marker="line"], [data-marker="dash"])::before {
+  width: 1rem;
+  height: 2px;
+  border-radius: 0;
+  vertical-align: middle;
+}
+.chart-legend > span[data-marker="dash"]::before {
+  -webkit-mask: repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 6px);
+  mask: repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 6px);
+}
+.chart-legend > span[data-marker="band"]::before {
+  width: 1rem;
+  height: 0.5rem;
+  border-radius: 2px;
+}
+.chart-legend > span[data-marker="none"]::before {
+  content: none;
+}
+.comparison th {
+  text-align: left;
+}
+
+.shell {
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 15px/1.5 var(--font-body);
+  -webkit-font-smoothing: antialiased;
+}
+.shell h1,
+.shell h2,
+.shell h3,
+#question-dialog h2 {
+  font-family: var(--font-heading);
+  font-weight: 400;
+  margin: 0;
+  text-wrap: balance;
+}
+.shell p {
+  margin: 0;
+}
+.shell a {
+  color: var(--link);
+}
+.shell button {
+  cursor: pointer;
+  font-family: inherit;
+  color: inherit;
+}
+.shell .in {
+  max-width: 1140px;
+  margin: 0 auto;
+  padding: 0 24px;
+}
+.rel {
+  position: relative;
+  display: inline-block;
+}
+/* A shared link to a card lands below the sticky top bar. */
+.shell [id] {
+  scroll-margin-top: 84px;
+}
+
+/* --- Top bar: white, sticky; wordmark, rule, project name as picker --- */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: #fff;
+  border-bottom: 1px solid var(--line);
+}
+.topbar .in {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 68px;
+}
+.shell .brand {
+  display: block;
+  color: var(--band);
+  line-height: 0;
+}
+.wordmark {
+  width: 178px;
+  height: auto;
+}
+.topbar .rule {
+  width: 1px;
+  height: 30px;
+  background: var(--ink);
+  flex: none;
+}
+.picker,
+.project {
+  font: 600 20px var(--font-body);
+}
+.picker {
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  padding: 8px 6px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.project {
+  display: none;
+}
+.nav {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+  align-items: center;
+}
+.nav a,
+.nav .rel > button {
+  color: var(--ink-soft);
+  background: none;
+  border: 0;
+  padding: 10px;
+  font: 400 15.5px var(--font-body);
+  text-decoration: none;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.nav a:hover,
+.nav .rel > button:hover {
+  color: var(--ink);
+}
+.nav [aria-current="page"] {
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--ink);
+}
+.shell .download.primary,
+.tool.primary {
+  background: var(--band);
+  color: var(--on-band);
+  border: 1px solid var(--band);
+}
+.topbar .download.primary {
+  border-radius: 6px;
+  padding: 9px 16px;
+  font: 500 15px var(--font-body);
+  min-height: 44px;
+  white-space: nowrap;
+}
+.burger {
+  display: none;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  min-width: 44px;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+}
+
+/* --- Menus --- */
+.menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  min-width: 230px;
+  background: #fff;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 10px 30px rgb(16 43 35 / 18%);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+}
+.menu.right {
+  left: auto;
+  right: 0;
+}
+.menu a,
+.menu button {
+  background: none;
+  border: 0;
+  border-radius: 5px;
+  padding: 9px 10px;
+  font: 400 14.5px var(--font-body);
+  color: var(--ink);
+  text-decoration: none;
+  min-height: 40px;
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  align-items: center;
+  white-space: nowrap;
+}
+.menu a:hover,
+.menu button:hover {
+  background: var(--panel);
+}
+.menu [aria-current="page"],
+.menu [aria-pressed="true"] {
+  font-weight: 600;
+}
+/* A choice with a colour square before it. */
+.menu button[aria-pressed] {
+  justify-content: flex-start;
+  gap: 10px;
+}
+.menu small {
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  font-weight: 400;
+}
+.menu p {
+  padding: 6px 10px 8px;
+  font-size: 13.5px;
+  color: var(--ink-soft);
+  max-width: 300px;
+  white-space: normal;
+}
+.menu .mrow {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 6px 10px;
+  font-size: 14.5px;
+  white-space: nowrap;
+}
+.menu .mrow span + span {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+/* --- Title band --- */
+.band {
+  background: var(--band);
+  color: var(--on-band);
+  padding: 26px 0 30px;
+}
+.band h1 {
+  font-size: clamp(28px, 4.6vw, 42px);
+  line-height: 1.12;
+}
+.band .description {
+  font-weight: 300;
+  font-size: 17px;
+  margin-top: 8px;
+  max-width: 62ch;
+}
+.band .fresh {
+  margin-top: 16px;
+  font-size: 14.5px;
+  color: #dbe5de;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+}
+.band .fresh b {
+  color: #fff;
+  font-weight: 600;
+}
+.band .dot {
+  opacity: 0.6;
+}
+.band .models {
+  background: none;
+  border: 1px solid rgb(255 255 255 / 55%);
+  color: #fff;
+  border-radius: 999px;
+  padding: 3px 10px 3px 11px;
+  font: 500 14px var(--font-body);
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.flag {
+  display: inline-block;
+  border: 1px solid var(--accent-orange);
+  color: #ffd9c2;
+  border-radius: 4px;
+  padding: 2px 8px;
+  font: 500 12.5px var(--font-body);
+  margin-left: 10px;
+  vertical-align: 6px;
+  white-space: nowrap;
+}
+.fresh .flag {
+  margin-left: 0;
+  vertical-align: 0;
+}
+
+/* --- View tabs, page, sections --- */
+.views {
+  border-bottom: 1px solid var(--line);
+  background: #fff;
+}
+.views .in {
+  display: flex;
+  gap: 24px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.views a {
+  border-bottom: 2px solid transparent;
+  padding: 14px 2px 12px;
+  font: 400 15px var(--font-body);
+  color: var(--ink-soft);
+  white-space: nowrap;
+  min-height: 44px;
+  text-decoration: none;
+}
+.views a[aria-current="page"] {
+  color: var(--ink);
+  border-color: var(--ink);
+  font-weight: 600;
+}
+.page {
+  background: #fff;
+  padding: 28px 0 56px;
+}
+.page > .in {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+.page > .in > * {
+  min-width: 0;
+}
+.page-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 26px;
+  align-items: center;
+}
+.section-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 16px;
+  margin-bottom: 14px;
+}
+.section-head h2 {
+  font-size: 26px;
+}
+.section-head .sub {
+  font-size: 14px;
+  color: var(--ink-soft);
+}
+.grid2,
+.grid3,
+.two {
+  display: grid;
+  gap: 18px;
+}
+.grid2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.grid3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.two {
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: stretch;
+}
+
+/* --- A question list beside the content; with a side panel open, the chart beside the panel --- */
+.with-list {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+  scroll-margin-top: 84px;
+}
+.with-list.open {
+  grid-template-columns: minmax(0, 1fr) 400px;
+  align-items: stretch;
+}
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+.question-list {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  position: sticky;
+  top: 84px;
+  /* A list longer than the window scrolls inside itself. */
+  max-height: calc(100vh - 100px);
+  overflow-y: auto;
+}
+.question-list .group {
+  font: 600 14px var(--font-body);
+  padding: 8px 9px 6px;
+}
+.question-list .group:not(:first-child) {
+  border-top: 1px solid var(--line);
+  margin-top: 8px;
+  padding-top: 14px;
+}
+.question-list button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 8px 9px;
+  font: 400 14.5px var(--font-body);
+  min-height: 40px;
+}
+.question-list button:hover {
+  background: #fff;
+}
+.question-list button[aria-pressed="true"] {
+  background: #fff;
+  border-color: var(--ink);
+  font-weight: 600;
+}
+.swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex: none;
+  display: inline-block;
+  background: var(--ink);
+}
+.side {
+  position: relative;
+  scroll-margin-top: 84px;
+  background: #fff;
+  border: 1px solid var(--ink);
+  border-radius: 8px;
+  min-width: 0;
+  min-height: 380px;
+}
+/* The panel is as tall as the chart beside it; longer text scrolls inside. */
+.side-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  padding: 20px;
+}
+.side-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: flex-start;
+}
+.side h3 {
+  font-size: 21px;
+  line-height: 1.25;
+  margin-top: 2px;
+}
+.side details {
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+}
+.side details:first-of-type {
+  margin-top: 16px;
+}
+.side summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 15px;
+  min-height: 28px;
+}
+.side details p {
+  font-size: 14.5px;
+  color: var(--ink-soft);
+  margin-top: 8px;
+}
+
+/* --- Segmented controls: pills; joined for a pair inside a card --- */
+.segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+.segmented .lab {
+  font-size: 13.5px;
+  color: var(--ink-soft);
+  margin-right: 3px;
+}
+.segmented button {
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 999px;
+  padding: 6px 13px;
+  font: 400 14px var(--font-body);
+  min-height: 36px;
+}
+.segmented button[aria-pressed="true"] {
+  background: var(--band);
+  color: var(--on-band);
+  border-color: var(--band);
+}
+.segmented.small button {
+  padding: 4px 11px;
+  font-size: 13.5px;
+  min-height: 34px;
+}
+.segmented.joined {
+  gap: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+  background: #fff;
+}
+.segmented.joined button {
+  border: 0;
+  border-radius: 0;
+  padding: 4px 11px;
+  font-size: 13.5px;
+  min-height: 34px;
+}
+.segmented.joined button + button {
+  border-left: 1px solid var(--line);
+}
+
+/* --- Cards --- */
+.chart-card,
+.forecast-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.chart-card {
+  padding: 22px;
+}
+.forecast-card {
+  padding: 20px;
+  gap: 12px;
+}
+.forecast-card.opens {
+  cursor: pointer;
+}
+.forecast-card.opens:hover,
+.forecast-card.opens:focus-within {
+  border-color: var(--ink);
+}
+.card-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px 20px;
+  align-items: flex-start;
+}
+.card-head > div:first-child {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.forecast-card .card-head {
+  flex-wrap: nowrap;
+}
+.chart-card h2 {
+  font-size: 24px;
+  line-height: 1.2;
+}
+.chart-card h3,
+.forecast-card h3 {
+  font-size: 20px;
+  line-height: 1.25;
+}
+.chart-card > h2 + *,
+.chart-card > h3 + * {
+  margin-top: 6px;
+}
+.when {
+  font: 600 14px var(--font-body);
+  white-space: nowrap;
+  border: 1px solid var(--ink);
+  border-radius: 4px;
+  padding: 1px 7px;
+  margin-left: 4px;
+  display: inline-block;
+  vertical-align: 3px;
+}
+.definition {
+  color: var(--ink-soft);
+  font-size: 14px;
+  margin-top: 6px;
+  max-width: 72ch;
+}
+.actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.tool {
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 6px;
+  padding: 7px 12px;
+  font: 500 14px var(--font-body);
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+}
+.tool:hover {
+  border-color: var(--ink);
+}
+.tool:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 44px;
+  margin-top: 16px;
+  align-items: flex-end;
+}
+.value {
+  font: 400 40px/1.05 var(--font-heading);
+}
+.value.small {
+  font-size: 28px;
+}
+.meta {
+  font-size: 13.5px;
+  color: var(--ink-soft);
+}
+.chart-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  align-items: center;
+  justify-content: space-between;
+  margin: 16px 0 8px;
+}
+.chart-controls .chart-legend {
+  font-size: 13.5px;
+  gap: 6px 16px;
+}
+.plot {
+  position: relative;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px 10px 6px;
+}
+.table-wrap {
+  overflow-x: auto;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.chart-card > .table-wrap,
+.chart-card > .plot {
+  margin-top: 14px;
+}
+.chart-controls + .table-wrap,
+.chart-controls + .plot {
+  margin-top: 0;
+}
+table.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14.5px;
+}
+.table th,
+.table td {
+  text-align: left;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.table thead th {
+  font: 500 13px var(--font-body);
+  color: var(--ink-soft);
+  white-space: nowrap;
+  background: var(--panel);
+}
+.table .n {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.table tbody:last-child tr:last-child > * {
+  border-bottom: 0;
+}
+.note {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-line);
+  color: var(--warn-ink);
+  border-radius: 6px;
+  padding: 11px 14px;
+  font-size: 14px;
+  margin-top: 16px;
+}
+.empty {
+  border: 1px dashed #9fb0a6;
+  border-radius: 6px;
+  padding: 30px 16px;
+  text-align: center;
+  color: var(--ink-soft);
+  background: #fff;
+  margin-top: 14px;
+}
+.empty b {
+  display: block;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* Forecast card rows: label, bar, value; the range under them */
+.rows {
+  display: grid;
+  grid-template-columns: minmax(64px, auto) minmax(50px, 1fr) minmax(64px, auto);
+  gap: 2px 14px;
+  align-items: center;
+}
+.rows.bare {
+  grid-template-columns: minmax(64px, auto) minmax(64px, auto);
+  justify-content: space-between;
+}
+.row {
+  display: contents;
+}
+.row-label {
+  font: 600 15px var(--font-body);
+}
+.bar {
+  height: 10px;
+  background: #e2e8e1;
+  border-radius: 3px;
+  position: relative;
+}
+.bar i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 3px;
+  background: var(--series-1);
+  opacity: 0.6;
+}
+.bar u {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 3px;
+  margin-left: -1.5px;
+  background: var(--ink);
+  border-radius: 1px;
+}
+.row-value {
+  font: 400 24px/1.2 var(--font-heading);
+  text-align: right;
+}
+.row-note {
+  grid-column: 2 / -1;
+  font-size: 13px;
+  color: var(--ink-soft);
+  margin-bottom: 4px;
+}
+.rows.bare .row-note {
+  grid-column: 1 / -1;
+  text-align: right;
+}
+.icon {
+  border: 0;
+  background: none;
+  padding: 0;
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 6px;
+  color: var(--ink-soft);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  flex: none;
+  margin: -6px -8px 0 0;
+}
+.icon:hover {
+  background: #fff;
+  color: var(--ink);
+}
+.icon.copied::after {
+  content: "Copied";
+  position: absolute;
+  right: 0;
+  top: 100%;
+  background: var(--band);
+  color: var(--on-band);
+  font: 500 12.5px var(--font-body);
+  padding: 3px 8px;
+  border-radius: 4px;
+}
+.details {
+  align-self: flex-end;
+  margin-top: auto;
+  background: none;
+  border: 0;
+  padding: 6px 0 0;
+  font: 500 14px var(--font-body);
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  min-height: 32px;
+}
+.featured-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  gap: 28px;
+  align-items: center;
+}
+.eyebrow {
+  font: 600 13.5px var(--font-body);
+  color: var(--link);
+  margin-bottom: 8px;
+}
+.featured h2 {
+  font-size: 28px;
+  line-height: 1.2;
+}
+.featured .say {
+  margin-top: 12px;
+  max-width: 52ch;
+}
+
+/* --- Data and About --- */
+.files {
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+.files li {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 4px 16px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--line);
+}
+.files code,
+pre.text {
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+}
+.files li span {
+  color: var(--ink-soft);
+}
+.files ~ h3 {
+  margin-top: 22px;
+}
+.facts {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  gap: 8px 16px;
+  margin: 18px 0 0;
+}
+.facts dt {
+  color: var(--ink-soft);
+}
+.facts dd {
+  margin: 0;
+}
+pre.text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 14px 16px;
+  margin: 14px 0 0;
+  line-height: 1.55;
+  max-height: 320px;
+  overflow: auto;
+}
+.prose {
+  max-width: 70ch;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+.prose ul {
+  margin: 0;
+  padding-left: 20px;
+}
+
+/* --- Footer --- */
+.foot {
+  background: #fff;
+  border-top: 1px solid var(--ink);
+  padding: 20px 0 28px;
+  font-size: 14px;
+  color: var(--ink-soft);
+}
+.foot .in {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+  align-items: center;
+}
+.foot b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.foot [aria-current="page"] {
+  font-weight: 600;
+}
+
+/* --- Phone menu --- */
+.sheet {
+  margin: 0;
+  width: 100%;
+  max-width: none;
+  max-height: 100dvh;
+  border: 0;
+  padding: 14px 16px 20px;
+  background: #fff;
+  color: var(--ink);
+  font: 400 16px var(--font-body);
+}
+.sheet[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sheet::backdrop {
+  background: var(--scrim);
+}
+.sheet h4 {
+  font: 500 13px var(--font-body);
+  color: var(--ink-soft);
+  margin: 12px 0 2px;
+}
+.sheet a,
+.sheet button {
+  text-align: left;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 12px 2px;
+  font: 400 16px var(--font-body);
+  color: var(--ink);
+  min-height: 48px;
+  text-decoration: none;
+  display: flex;
+  justify-content: space-between;
+}
+.sheet .close {
+  justify-content: flex-end;
+  border: 0;
+}
+.sheet [aria-current="page"] {
+  font-weight: 600;
+}
+
+/* --- Question dialog --- */
+body:has(#question-dialog[open]) {
+  overflow: hidden;
+}
+#question-dialog {
+  width: min(860px, calc(100% - 40px));
+  max-width: none;
+  /* Until every dashboard is on the shell: components.css sets these for its old dialog.
+     fit-content is the browser's own height for a dialog. Delete these with the old dialog. */
+  height: fit-content;
+  overscroll-behavior: auto;
+  max-height: min(86vh, 780px);
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  color: var(--ink);
+  background: #fff;
+  font: 400 15px/1.5 var(--font-body);
+  overflow: hidden;
+}
+#question-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+#question-dialog::backdrop {
+  background: var(--scrim);
+}
+#question-dialog button {
+  cursor: pointer;
+  font-family: inherit;
+  color: inherit;
+}
+/* A chosen option is on a dark fill. */
+#question-dialog :is(.ui-toggle, .model-choices) button[aria-pressed="true"] {
+  color: var(--on-ink);
+}
+.question-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 20px 24px 16px;
+  border-bottom: 1px solid var(--line);
+  align-items: flex-start;
+}
+#question-title {
+  font: 400 24px/1.2 var(--font-heading);
+  max-width: 48ch;
+}
+#question-close {
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 6px;
+  padding: 8px 14px;
+  font: 500 14px var(--font-body);
+  min-height: 44px;
+}
+.question-body {
+  flex-grow: 1;
+  overflow: auto;
+  padding: 18px 24px 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overscroll-behavior: contain;
+}
+.question-body > * {
+  flex: none;
+}
+#question-views {
+  display: flex;
+  /* Until every dashboard is on the shell: components.css sets these for its old dialog.
+     Delete these with the old dialog. */
+  flex-wrap: nowrap;
+  margin: 0;
+  gap: 22px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+#question-views button {
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 10px 2px;
+  font: 400 15px var(--font-body);
+  color: var(--ink-soft);
+  white-space: nowrap;
+  min-height: 44px;
+}
+#question-views button[aria-pressed="true"] {
+  color: var(--ink);
+  border-color: var(--ink);
+  font-weight: 600;
+}
+#question-content h3 {
+  font: 600 15px var(--font-body);
+  margin: 16px 0 6px;
+}
+.question-steps {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  padding: 12px 24px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+.step {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 7px 12px;
+  min-height: 48px;
+  min-width: 0;
+  max-width: 100%;
+  text-align: left;
+  font: 400 14px var(--font-body);
+  justify-self: start;
+}
+.step.next {
+  justify-self: end;
+  text-align: right;
+}
+.step:hover {
+  border-color: var(--ink);
+}
+.step > span {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.step small {
+  color: var(--ink-soft);
+  font-size: 12.5px;
+}
+.step b {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.step svg {
+  flex: none;
+}
+.question-steps .position {
+  font-size: 13px;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+/* --- Phone: under 760px --- */
+@media (max-width: 760px) {
+  .shell .in {
+    padding: 0 16px;
+  }
+  .nav,
+  .topbar .picker {
+    display: none;
+  }
+  .project {
+    display: inline;
+    font-size: 17px;
+  }
+  .topbar .in {
+    gap: 10px;
+    min-height: 60px;
+  }
+  .wordmark {
+    width: 100px;
+  }
+  .topbar .rule {
+    height: 24px;
+  }
+  .burger {
+    display: inline-flex;
+  }
+  .topbar .download.primary {
+    margin-left: auto;
+    padding: 9px 12px;
+  }
+  .grid2,
+  .grid3,
+  .two,
+  .featured-grid,
+  .with-list,
+  .with-list.open {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .segmented button,
+  .segmented.small button,
+  .tool {
+    min-height: 44px;
+  }
+  /* The question list: one row of pills that scrolls sideways, no group headings. */
+  .question-list {
+    position: static;
+    flex-direction: row;
+    align-items: center;
+    max-height: none;
+    overflow-x: auto;
+    padding: 6px;
+  }
+  .question-list .group {
+    display: none;
+  }
+  .question-list button {
+    white-space: nowrap;
+    border-color: var(--line);
+    border-radius: 999px;
+    background: #fff;
+    min-height: 44px;
+  }
+  .side {
+    min-height: 0;
+  }
+  .side-scroll {
+    position: static;
+  }
+  .files li,
+  .facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .value {
+    font-size: 34px;
+  }
+  .chart-card,
+  .forecast-card {
+    padding: 16px;
+  }
+  .menu {
+    max-width: calc(100vw - 32px);
+  }
+  #question-dialog {
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0;
+    border-radius: 0;
+  }
+  .question-steps {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+}

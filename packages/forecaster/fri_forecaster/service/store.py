@@ -300,6 +300,85 @@ class JobStore:
         with self._ro() as conn:
             return self._committed_monthly_spend_in_tx(conn, caller_id, month)
 
+    def usage_summary(self, caller_id: str, month: str | None = None) -> dict:
+        """Return caller's monthly spend, active job counts, and per-project cost breakdown."""
+        month = month or utc_month()
+        with self._ro() as conn:
+            totals = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS jobs_this_month,
+                    COALESCE(SUM(actual_cost_usd), 0.0) AS actual_spend_usd,
+                    COALESCE(SUM(
+                        CASE
+                            WHEN status IN ('queued', 'running') THEN MAX(actual_cost_usd, estimated_cost_usd)
+                            ELSE actual_cost_usd
+                        END
+                    ), 0.0) AS committed_spend_usd
+                FROM jobs
+                WHERE caller_id = ? AND month_utc = ?
+                """,
+                (caller_id, month),
+            ).fetchone()
+
+            active_rows = conn.execute(
+                """
+                SELECT status, COUNT(*) AS cnt
+                FROM jobs
+                WHERE caller_id = ? AND status IN ('queued', 'running')
+                GROUP BY status
+                """,
+                (caller_id,),
+            ).fetchall()
+            active_counts = {r["status"]: int(r["cnt"]) for r in active_rows}
+            queued_jobs = active_counts.get("queued", 0)
+            running_jobs = active_counts.get("running", 0)
+
+            proj_rows = conn.execute(
+                """
+                SELECT
+                    project,
+                    COUNT(*) AS jobs,
+                    SUM(CASE WHEN status IN ('queued', 'running') THEN 1 ELSE 0 END) AS active_jobs,
+                    COALESCE(SUM(actual_cost_usd), 0.0) AS actual_cost_usd,
+                    COALESCE(SUM(
+                        CASE
+                            WHEN status IN ('queued', 'running') THEN MAX(actual_cost_usd, estimated_cost_usd)
+                            ELSE actual_cost_usd
+                        END
+                    ), 0.0) AS committed_cost_usd
+                FROM jobs
+                WHERE caller_id = ? AND month_utc = ?
+                GROUP BY project
+                ORDER BY committed_cost_usd DESC, project ASC
+                """,
+                (caller_id, month),
+            ).fetchall()
+
+        actual = round(float(totals["actual_spend_usd"] if totals else 0.0), 6)
+        committed = round(float(totals["committed_spend_usd"] if totals else 0.0), 6)
+        reserved = round(max(0.0, committed - actual), 6)
+        return {
+            "month": month,
+            "committed_spend_usd": committed,
+            "actual_spend_usd": actual,
+            "in_flight_reserved_usd": reserved,
+            "active_jobs": queued_jobs + running_jobs,
+            "queued_jobs": queued_jobs,
+            "running_jobs": running_jobs,
+            "jobs_this_month": int(totals["jobs_this_month"] if totals else 0),
+            "by_project": [
+                {
+                    "project": r["project"],
+                    "jobs": int(r["jobs"]),
+                    "active_jobs": int(r["active_jobs"] or 0),
+                    "actual_cost_usd": round(float(r["actual_cost_usd"]), 6),
+                    "committed_cost_usd": round(float(r["committed_cost_usd"]), 6),
+                }
+                for r in proj_rows
+            ],
+        }
+
     def create_job(
         self,
         *,

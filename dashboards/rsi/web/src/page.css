@@ -124,6 +124,33 @@ details p {
 .history-chart .chart-axis {
   fill: #000;
 }
+/* Hover/active feedback uses the dashed date guide and focus ring, like AIRO. */
+.history-chart .cluster-target:is(:hover, [aria-describedby]) {
+  fill: transparent;
+}
+.history-chart .cluster-target:focus-visible {
+  stroke: var(--focus);
+}
+.methodology-change-target {
+  cursor: pointer;
+  outline: none;
+}
+.methodology-change-target:focus-visible .methodology-label-hit {
+  stroke: var(--focus);
+}
+.forecast-tooltip[data-note] {
+  padding: 7px 11px;
+  border-radius: var(--radius-small);
+  font: 400 13.5px/1.4 var(--font-ui);
+}
+#history .chart-legend span[style*="#cf222e"]::before {
+  width: 0;
+  height: 0.85rem;
+  border-radius: 0;
+  background: transparent;
+  border-left: 2px dashed #cf222e;
+  vertical-align: -0.12rem;
+}
 .method,
 #history {
   max-width: 860px;
@@ -242,4 +269,154 @@ button.metric:is(:hover, :focus-visible) {
 #implied small {
   display: block;
   margin-bottom: 8px;
+}
+.weekly-summary {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.weekly-summary-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 24px;
+  padding: 18px 22px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+}
+.weekly-summary-toggle:is(:hover, :focus-visible) {
+  background: var(--hover);
+}
+.weekly-summary-toggle:focus-visible,
+.summary-qid:focus-visible,
+.weekly-summary-picker select:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.weekly-summary-lead {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.weekly-summary-lead .label {
+  color: var(--ink-soft);
+}
+.weekly-summary-headline {
+  font: 400 20px/1.3 var(--font-heading);
+  color: var(--ink);
+}
+.weekly-summary-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--bg);
+  color: var(--ink);
+  font: 500 12px/1.2 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+.weekly-summary-chevron {
+  transition: transform 140ms ease;
+}
+.weekly-summary-toggle[aria-expanded="true"] .weekly-summary-chevron {
+  transform: rotate(180deg);
+}
+.weekly-summary-body {
+  padding: 0 22px 22px;
+  border-top: 1px solid var(--line);
+}
+.weekly-summary-picker {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+}
+.weekly-summary-picker select {
+  font: 500 13px var(--font-mono);
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  padding: 5px 10px;
+}
+.weekly-summary-overview {
+  margin: 16px 0 0;
+  max-width: 74ch;
+  color: var(--ink);
+}
+.weekly-summary-list {
+  list-style: none;
+  margin: 18px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 14px;
+}
+.weekly-summary-item {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  max-width: 74ch;
+}
+.weekly-summary-item:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.weekly-summary-item-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.weekly-summary-item strong {
+  font: 500 17px/1.3 var(--font-heading);
+  color: var(--ink);
+}
+.weekly-summary-item p {
+  margin: 4px 0 0;
+  color: var(--ink-soft);
+}
+.weekly-summary-qids {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.summary-qid {
+  background: var(--bg);
+  color: var(--link);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  padding: 2px 7px;
+  font: 500 12px/1.3 var(--font-mono);
+}
+.summary-qid:is(:hover, :focus-visible) {
+  background: var(--hover);
+  border-color: var(--ink-soft);
+}
+.weekly-summary-meta {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font: 500 12px/1.35 var(--font-mono);
+}
+@media (max-width: 680px) {
+  .weekly-summary-toggle {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 16px;
+  }
+  .weekly-summary-headline {
+    font-size: 18px;
+  }
+  .weekly-summary-body {
+    padding: 0 16px 18px;
+  }
 }

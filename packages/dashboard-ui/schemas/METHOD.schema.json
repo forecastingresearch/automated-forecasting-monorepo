@@ -49,11 +49,29 @@
     "set": {
      "type": "string"
     },
+    "rule": {
+     "type": "string"
+    },
     "k": {
      "type": "number"
     },
     "snapshot": {
      "type": "string"
+    },
+    "weighting": {
+     "type": "object",
+     "properties": {
+      "method": {
+       "type": "string"
+      },
+      "half_life": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "method",
+      "half_life"
+     ]
     },
     "members": {
      "type": "array",
@@ -63,10 +81,16 @@
        "label": {
         "type": "string"
        },
+       "lab": {
+        "type": "string"
+       },
        "eci": {
         "type": "number"
        },
        "rank": {
+        "type": "number"
+       },
+       "weight": {
         "type": "number"
        }
       },

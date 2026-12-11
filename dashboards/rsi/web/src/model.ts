@@ -8,6 +8,8 @@ export type Answer = survey.Answer;
 export type Arm = survey.Arm;
 export type Question = survey.Question;
 export type Section = survey.Section;
+export type SummaryItem = survey.SummaryItem;
+export type WeeklySummary = survey.WeeklySummary;
 
 /** One run: its web-access arms, and the median across them for each question. */
 export interface Run {
@@ -16,6 +18,12 @@ export interface Run {
   method?: string;
   arms: Arm[];
   answers: Record<string, Answer>;
+  summary?: WeeklySummary;
+}
+
+export interface RunSummary {
+  runId: string;
+  summary: WeeklySummary;
 }
 
 export interface Model {
@@ -29,11 +37,38 @@ export interface Model {
   latest: Run | undefined;
   /** The run exactly seven days before the latest, for week-on-week change. */
   weekAgo: Run | undefined;
+  /** Weekly LLM summaries across runs, newest first. */
+  summaries: RunSummary[];
   synthetic: boolean;
 }
 
 const WEEK_MS = 7 * 86_400_000;
+const DAY_MS = 86_400_000;
 const FIELDS = ["probability", "p10", "p50", "p90"] as const;
+
+/** Date RSI switched from paired full-web/fri-blocked runs to single-arm sees-last-forecast runs. */
+export const METHODOLOGY_CHANGE_DATE = "2026-12-08";
+
+export function isSeesLastForecast(run: Pick<Run, "arms"> | null | undefined): boolean {
+  return Boolean(run?.arms.some((arm) => arm.web_access === "sees-last-forecast"));
+}
+
+/**
+ * Epoch ms for the Dec 8, 2026 methodology-change vertical line.
+ * If a pre-change run exists on METHODOLOGY_CHANGE_DATE itself, offset slightly
+ * after it so legacy dots sit cleanly to the left and new runs sit to the right.
+ */
+export function methodologyChangeTime(runs: readonly Pick<Run, "date" | "arms">[]): number {
+  const base = Date.parse(METHODOLOGY_CHANGE_DATE);
+  const legacyOnStart = runs.some((run) => run.date === METHODOLOGY_CHANGE_DATE && !isSeesLastForecast(run));
+  return legacyOnStart ? base + 0.75 * DAY_MS : base;
+}
+const DEFAULT_LABELS: Record<string, string> = {
+  "sees-last-forecast": "Sees last forecast",
+  "full-web": "Full web access",
+  "fri-blocked": "FRI domain excluded",
+  legacy: "Earlier run (access unrecorded)",
+};
 
 export function median(numbers: number[]): number {
   const sorted = [...numbers].sort((a, b) => a - b);
@@ -60,7 +95,8 @@ export function groupRuns(arms: Arm[]): Run[] {
       }
       answers[id] = merged;
     }
-    return { id: first.id, date: first.date, method: first.method, arms: batch, answers };
+    const summary = batch.find((arm) => arm.weekly_summary)?.weekly_summary;
+    return { id: first.id, date: first.date, method: first.method, arms: batch, answers, ...(summary ? { summary } : {}) };
   });
 }
 
@@ -68,20 +104,30 @@ export function buildModel(blob: Survey): Model {
   const runs = groupRuns(blob.runs);
   const latest = runs.at(-1);
   const latestDate = latest?.date;
+  const summaries: RunSummary[] = runs
+    .filter((run): run is Run & { summary: WeeklySummary } => run.summary != null)
+    .map((run) => ({ runId: run.id, summary: run.summary }))
+    .reverse();
   return {
     sections: blob.sections,
     questions: new Map(blob.sections.flatMap((section) => section.questions.map((q) => [q.id, q] as const))),
     // Older published blobs remain renderable on frontend-only deployments.
-    labels: blob.conditions ?? { legacy: "Earlier run (access unrecorded)" },
+    labels: blob.conditions ? { ...DEFAULT_LABELS, ...blob.conditions } : { legacy: DEFAULT_LABELS.legacy! },
     arms: blob.runs,
     runs,
     latest,
     weekAgo: latestDate ? runs.findLast((run) => run.date != null && Date.parse(latestDate) - Date.parse(run.date) === WEEK_MS) : undefined,
+    summaries,
     synthetic: blob.synthetic,
   };
 }
 
 export const access = (arm: Arm): string => arm.web_access || "legacy";
+
+export function accessLabel(model: Model, arm: Arm): string {
+  const key = access(arm);
+  return model.labels[key] ?? DEFAULT_LABELS[key] ?? key;
+}
 
 /** The headline number of an answer: its probability, or its median. */
 export function point(answer: Answer | undefined): number | undefined {

@@ -158,6 +158,9 @@ providers', the search key and the news classifier's. Every job reads it
 different keys for one provider. `python -m fri_forecaster.keys` prints the
 names it holds, never a value. A model whose lab's key is not in the file is
 left out of the ensemble; a key that is there and refused fails the run.
+On Compute Engine (`forecast-prod`), this file can optionally be synced from
+GCP Secret Manager via the VM's attached service account (see
+[GCP_SECRETS.md](GCP_SECRETS.md)).
 
 ## Scheduling
 

@@ -843,8 +843,11 @@ def test_survey_forecast_switches_site_and_keeps_results(tmp_path, monkeypatch, 
     runtime = p.Runtime({"dashboard": "rsi", "root": str(tmp_path), "path": "/usr/bin", "socket": str(tmp_path / "site.sock")})
     active = release(runtime, "active")
     p.link(active, runtime.current)
+    seen = {}
     def scripted(argv, **kw):
         if "rsi_dashboard.run" in argv:
+            seen["argv"] = argv
+            seen["rsi_results"] = kw["env"].get("RSI_RESULTS")
             (Path(argv[-1]) / "dated-run").mkdir()
         else:
             results = Path(argv[argv.index("--results") + 1])
@@ -852,6 +855,9 @@ def test_survey_forecast_switches_site_and_keeps_results(tmp_path, monkeypatch, 
             (Path(argv[-1]) / "index.html").write_bytes(dashboard("survey", 42, "SURVEY"))
     monkeypatch.setattr(p, "run", scripted)
     assert runtime.execute_job("rsi-example", {"id": "rsi", "kind": "forecast"})
+    assert "--condition" in seen["argv"] and seen["argv"][seen["argv"].index("--condition") + 1] == "sees-last-forecast"
+    assert "fri-blocked" not in seen["argv"] and "both" not in seen["argv"]
+    assert seen["rsi_results"] == str(runtime.state / "results")
     assert (active / "site").resolve() == runtime.root / "sites/job-rsi-example"
     expected = p.data_snapshot(active / "site", ())
     assert json.loads((active / "release.json").read_text())["data_snapshot"]["sha256"] == expected["sha256"]
@@ -1538,7 +1544,7 @@ def test_read_only_secondary_dashboard_status_reads_primary_alert_log(tmp_path, 
     assert [(item['deployment'], item['title']) for item in out['recent_alerts']] == [('eeai', 'missing API key')]
 
 
-def test_status_reports_missing_rule_b_keys_for_rsi_and_leaves_airo_untouched(runtime, tmp_path, capsys):
+def test_status_reports_missing_rule_b_keys_for_airo_and_rsi(runtime, tmp_path, capsys):
     # Put a realistic published ECI snapshot in the primary (AIRO) state/data dir,
     # and only 3 of the 4 Rule B lab keys in the installation's env file.
     panel_dir = runtime.state / 'data'
@@ -1555,27 +1561,32 @@ def test_status_reports_missing_rule_b_keys_for_rsi_and_leaves_airo_untouched(ru
     env_file.parent.mkdir(parents=True)
     env_file.write_text('ANTHROPIC_API_KEY=sk-ant-secret\nOPENAI_API_KEY=sk-oai-secret\nGEMINI_API_KEY=sk-gem-secret\n')
 
-    # AIRO status must NOT report Rule B key checks (AIRO untouched).
-    assert runtime.ensemble_key_status() is None
-
-    # RSI status (read-only, via panel_runtime_config) reports the missing Meta key and never leaks secret values.
-    airo_cfg = tmp_path / 'airo.json'
-    p.write_json(airo_cfg, runtime.config)
-    rsi = p.Runtime({'root': str(tmp_path / 'rsi'), 'path': '/usr/bin:/bin', 'socket': str(tmp_path / 'rsi.sock'),
-                     'dashboard': 'rsi', 'panel_runtime_config': str(airo_cfg)}, read_only=True)
-    ek = rsi.ensemble_key_status()
-    assert ek == {
+    expected = {
         'ok': False,
         'rule': 'one_per_lab',
         'snapshot': '2026-12-07',
         'missing': [{'model': 'Muse Wonder', 'lab': 'Meta', 'eci': 161.66,
                      'env_vars': ['META_API_KEY']}],
     }
+    # AIRO and RSI statuses both report the missing Meta key and never leak secret values.
+    airo_ek = runtime.ensemble_key_status()
+    assert airo_ek == expected
+    assert 'secret' not in json.dumps(airo_ek)
+    assert 'OPENROUTER' not in json.dumps(airo_ek)
+
+    airo_cfg = tmp_path / 'airo.json'
+    p.write_json(airo_cfg, runtime.config)
+    rsi = p.Runtime({'root': str(tmp_path / 'rsi'), 'path': '/usr/bin:/bin', 'socket': str(tmp_path / 'rsi.sock'),
+                     'dashboard': 'rsi', 'panel_runtime_config': str(airo_cfg)}, read_only=True)
+    ek = rsi.ensemble_key_status()
+    assert ek == expected
     assert 'secret' not in json.dumps(ek)
     assert 'OPENROUTER' not in json.dumps(ek)
 
     # OPENROUTER_API_KEY must NOT satisfy direct-only key check; adding META_API_KEY clears it.
     env_file.write_text(env_file.read_text() + 'OPENROUTER_API_KEY=sk-or-secret\n')
+    assert runtime.ensemble_key_status()['ok'] is False
     assert rsi.ensemble_key_status()['ok'] is False
     env_file.write_text(env_file.read_text() + 'META_API_KEY=sk-meta-secret\n')
+    assert runtime.ensemble_key_status()['ok'] is True
     assert rsi.ensemble_key_status()['ok'] is True

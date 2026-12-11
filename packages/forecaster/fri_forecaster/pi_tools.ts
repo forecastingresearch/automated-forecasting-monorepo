@@ -94,7 +94,7 @@
 // owed. A reply that ends in a provider error is not counted as a turn.
 //
 // Imports match the pi the harness is pinned to (harness.py
-// PINNED_PI_VERSION; package.json: @earendil-works/pi-coding-agent 0.99.2).
+// PINNED_PI_VERSION; package.json: @earendil-works/pi-coding-agent 1.7.0).
 //
 // Tools: the research tools shell out to the Python implementations
 // (tools.py, via tool_cli.py) so every harness shares one search
@@ -118,6 +118,7 @@ const withholdFinal = !!spec.withhold_final;
 const warnMissing = spec.warn_missing_keys !== false;
 const maxTurns: number = spec.max_turns || 0;
 const debrief = spec.debrief || null;
+const submitValidator = spec.submit_validator || null;
 type ExtraToolSpec = {
   name: string;
   description: string;
@@ -234,9 +235,9 @@ function runPyAsync(
   });
 }
 const py = (tool: string, args: any) => runPy([tool, JSON.stringify(args)]);
-// A debrief can outgrow one argv string (128 KB on Linux): it goes on stdin.
-const validated = (value: any): string[] =>
-  (runPy(["validate"], JSON.stringify({ ...debrief.validator, value })).problems || []).map(String);
+// A debrief or submit_validator payload can outgrow one argv string (128 KB on Linux): it goes on stdin.
+const validated = (value: any, validator = debrief.validator): string[] =>
+  (runPy(["validate"], JSON.stringify({ ...validator, value })).problems || []).map(String);
 
 // A refused call: the model reads `body` as the tool's result.
 function refuse(body: any) {
@@ -421,6 +422,8 @@ function ledger() {
     for (const [k, text] of kept) lines.push(level > 0 ? `${k}: ${text.length > level ? text.slice(0, level - 1).trimEnd() + "…" : text}` : k);
   }
   lines.push("", finalDone ? "The final answer has been submitted."
+    : !spec.tools.submit_cells && allowed.size === 0
+      ? "Your work is in the workspace files on disk. Inspect them with ls/read, finish any remaining work and pass validation, then call submit_forecast once."
     : miss.length && spec.tools.submit_cells ? "Go on delivering what is missing with submit_cells, in small pieces, then call submit_forecast once."
     : "Now call submit_forecast with your final answer.");
   return lines.join("\n");
@@ -884,6 +887,21 @@ export default function (pi: ExtensionAPI) {
         finalWarned = true;
         return refuse({ error: "not submitted: fix and call submit_forecast again", unknown_keys: unknown, missing_keys: stillMissing });
       }
+      if (submitValidator && !forcing) {
+        let problems: string[] = [];
+        try {
+          problems = validated(params, submitValidator);
+        } catch (e: any) {
+          return refuse({ error: `submission validator failed: ${cap(String(e?.message || e), 500)}` });
+        }
+        if (problems.length) {
+          return refuse({
+            error: "submission validation failed: fix these issues and call submit_forecast again",
+            total_problems: problems.length,
+            problems: problems.slice(0, 50),
+          });
+        }
+      }
       finalDone = true;
       writeFileSync(`${OUT}/final.json`, JSON.stringify({ t: Date.now(), research, research_failed: researchFailed, forced: forcing, answer: params,
         ...(valueless.length ? { without_values: valueless.map(keyOf) } : {}) }, null, 1));
@@ -1108,9 +1126,160 @@ export default function (pi: ExtensionAPI) {
       context_window: m.contextWindow ?? null, max_tokens: m.maxTokens ?? null, reasoning: !!m.reasoning }, null, 1));
   }
 
+  // Raw provider stream diagnostics: pi-ai drops Anthropic's `stop_details.category`
+  // inside mapStopReason() and skips `input_transformations` diagnostics when a
+  // turn throws on refusal/error. Subscribing to `provider_stream_event` captures
+  // both without patching pi, writing NDJSON records to stream_diagnostics.jsonl
+  // (which harness.py folds into events.jsonl and surfaces in usage).
+  type StreamMeta = {
+    provider?: string;
+    api?: string;
+    model?: string;
+    response_id?: string;
+    response_model?: string;
+    stop_reason?: string;
+    stop_details?: any;
+    input_transformations?: any[];
+    flushed: boolean;
+  };
+  let responseSeq = 0;
+  let streamMeta: StreamMeta | null = null;
+  function writeStreamDiagnostic(rec: Record<string, any>) {
+    appendFileSync(`${OUT}/stream_diagnostics.jsonl`, JSON.stringify({
+      type: "provider_stream_diagnostic",
+      ts: new Date().toISOString(),
+      ...rec,
+    }) + "\n");
+  }
+  function extractStopCategory(sd: any): string | null {
+    if (!sd || typeof sd !== "object") return null;
+    if (typeof sd.category === "string" && sd.category) return sd.category;
+    if (typeof sd.type === "string" && sd.type && sd.type !== "refusal") return sd.type;
+    return null;
+  }
+  function flushStreamMeta(sm: StreamMeta, extra?: Record<string, any>) {
+    sm.flushed = true;
+    const sd = sm.stop_details ?? null;
+    const rec: Record<string, any> = {
+      reply: responseSeq + 1,
+      provider: sm.provider ?? null,
+      api: sm.api ?? null,
+      model: sm.response_model ?? sm.model ?? null,
+      response_id: sm.response_id ?? extra?.response_id ?? null,
+      stop_reason: sm.stop_reason ?? extra?.raw_stop_reason ?? null,
+    };
+    if (sd != null) {
+      rec.stop_details = sd;
+      const cat = extractStopCategory(sd);
+      if (cat) rec.stop_details_category = cat;
+      if (typeof sd === "object" && typeof sd.explanation === "string" && sd.explanation) {
+        rec.stop_details_explanation = sd.explanation;
+      }
+    }
+    if (sm.input_transformations && sm.input_transformations.length > 0) {
+      rec.input_transformations = sm.input_transformations;
+    }
+    if (extra?.diagnostics && extra.diagnostics.length > 0) {
+      rec.diagnostics = extra.diagnostics;
+    }
+    if (extra?.error_message) rec.error_message = extra.error_message;
+    if (extra?.refusal !== undefined) rec.refusal = extra.refusal;
+    writeStreamDiagnostic(rec);
+  }
+
+  pi.on("provider_stream_event", async (event: any) => {
+    const raw = event?.data;
+    if (!raw || typeof raw !== "object") return;
+    if (raw.type === "message_start") {
+      const msg = raw.message || {};
+      const transforms = Array.isArray(msg.input_transformations) && msg.input_transformations.length
+        ? msg.input_transformations : undefined;
+      streamMeta = {
+        provider: event.provider,
+        api: event.api,
+        model: event.model,
+        response_id: typeof msg.id === "string" ? msg.id : undefined,
+        response_model: typeof msg.model === "string" ? msg.model : undefined,
+        input_transformations: transforms,
+        flushed: false,
+      };
+      return;
+    }
+    if (raw.type === "message_delta") {
+      if (!streamMeta) {
+        streamMeta = { provider: event.provider, api: event.api, model: event.model, flushed: false };
+      }
+      if (Array.isArray(raw.input_transformations) && raw.input_transformations.length) {
+        streamMeta.input_transformations = raw.input_transformations;
+      }
+      const delta = raw.delta || {};
+      if (typeof delta.stop_reason === "string" && delta.stop_reason) {
+        streamMeta.stop_reason = delta.stop_reason;
+      }
+      if (delta.stop_details != null) {
+        streamMeta.stop_details = delta.stop_details;
+      }
+      const isRefusalStop = REFUSAL_STOPS.has(String(streamMeta.stop_reason || "").toLowerCase().split(".").pop()!);
+      if (streamMeta.stop_details != null || isRefusalStop || (streamMeta.input_transformations?.length || 0) > 0) {
+        flushStreamMeta(streamMeta, isRefusalStop ? { refusal: true } : undefined);
+      }
+      return;
+    }
+    if (Array.isArray(raw.choices)) {
+      if (!streamMeta) {
+        streamMeta = { provider: event.provider, api: event.api, model: event.model, flushed: false };
+      }
+      if (typeof raw.id === "string" && raw.id && !streamMeta.response_id) {
+        streamMeta.response_id = raw.id;
+      }
+      for (const ch of raw.choices) {
+        const fr = ch?.finish_reason;
+        if (typeof fr === "string" && REFUSAL_STOPS.has(fr.toLowerCase().split(".").pop()!)) {
+          streamMeta.stop_reason = fr;
+          if (!streamMeta.flushed) flushStreamMeta(streamMeta, { refusal: true });
+        }
+      }
+      return;
+    }
+    if (Array.isArray(raw.candidates)) {
+      if (!streamMeta) {
+        streamMeta = { provider: event.provider, api: event.api, model: event.model, flushed: false };
+      }
+      for (const cand of raw.candidates) {
+        const fr = cand?.finishReason;
+        if (typeof fr === "string" && REFUSAL_STOPS.has(fr.toLowerCase().split(".").pop()!)) {
+          streamMeta.stop_reason = fr;
+          streamMeta.stop_details = { finishReason: fr, ...(cand.safetyRatings ? { safetyRatings: cand.safetyRatings } : {}) };
+          if (!streamMeta.flushed) flushStreamMeta(streamMeta, { refusal: true });
+        }
+      }
+    }
+  });
+
   pi.on("turn_end", async (event: any, ctx: any) => {
     const m = event?.message || {};
-    last = { stop: m.stopReason, error: m.errorMessage, refusal: isRefusal(m) };
+    const sm = streamMeta;
+    streamMeta = null;
+    const msgRefusal = isRefusal(m);
+    const msgDiags = Array.isArray(m.diagnostics) ? m.diagnostics : [];
+    const hasTransformDiag = msgDiags.some((d: any) => d?.type === "anthropic_input_transformations");
+    if ((!sm || !sm.flushed) && (msgRefusal || sm?.stop_details != null || (sm?.input_transformations?.length || 0) > 0 || hasTransformDiag)) {
+      const target: StreamMeta = sm || {
+        provider: ctx?.model?.provider,
+        api: ctx?.model?.api,
+        model: ctx?.model?.id,
+        flushed: false,
+      };
+      flushStreamMeta(target, {
+        response_id: m.responseId ?? null,
+        raw_stop_reason: m.rawStopReason ?? null,
+        error_message: m.errorMessage ? cap(String(m.errorMessage), 500) : undefined,
+        diagnostics: msgDiags.length ? msgDiags : undefined,
+        refusal: msgRefusal || undefined,
+      });
+    }
+    responseSeq += 1;
+    last = { stop: m.stopReason, error: m.errorMessage, refusal: msgRefusal };
     const errored = m.stopReason === "error" || m.stopReason === "aborted";
     // A reply the provider refused is not a turn the model took: it is bounded
     // by DEAD_LIMIT, not by max_turns.

@@ -51,7 +51,7 @@ def research_tools():
 
 def run(model, prompt, *, workdir, cell_schema, key_fields, allowed_keys, submit_forecast, submit_cells=None,
         env=None, timeout=TIMEOUT, cwd=None, retries=0, pi=None, harness_run=None, max_turns=MAX_TURNS,
-        flat_context=None, extra_tools=None):
+        flat_context=None, extra_tools=None, submit_validator=None):
     """One Baseline call. `model` is a panel row's `model`; `submit_cells` and
     `submit_forecast` are the dashboard's two answer tools as {description,
     parameters} (the pieces along the way, and the final answer); the cells
@@ -82,7 +82,8 @@ def run(model, prompt, *, workdir, cell_schema, key_fields, allowed_keys, submit
                        thinking=panel.reasoning_for(model), timeout=timeout, env=env, retries=retries,
                        **({"pi": pi} if pi else {}), **dict(LOOP, max_turns=max_turns),
                        **({"flat_context": flat_context} if flat_context else {}),
-                       **({"extra_tools": extra_tools} if extra_tools is not None else {}))
+                       **({"extra_tools": extra_tools} if extra_tools is not None else {}),
+                       **({"submit_validator": submit_validator} if submit_validator is not None else {}))
 
 
 def default_panel(**kwargs):

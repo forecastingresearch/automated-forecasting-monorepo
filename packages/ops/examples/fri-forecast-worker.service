@@ -10,6 +10,8 @@ Group=forecast
 UMask=0077
 # Completely separate from worker-forecast.lock so scheduled AIRO/RSI/EEAI runs
 # always start on time within their 1-minute scheduling window.
+# Optional GCP Secret Manager sync (graceful no-op until /etc/fri-dashboards/secrets-sync.json exists).
+ExecStartPre=-/usr/bin/python3 /srv/dashboards/airo/current/code/packages/ops/sync_gcp_secrets.py --config /etc/fri-dashboards/secrets-sync.json --airo-config /etc/fri-dashboards/airo.json --best-effort
 ExecStart=/srv/dashboards/airo/current/code/.venv/bin/fri-forecast-worker --config /etc/fri-forecaster/service.json
 Restart=always
 RestartSec=3s

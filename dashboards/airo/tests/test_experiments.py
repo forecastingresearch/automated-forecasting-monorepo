@@ -47,7 +47,7 @@ class TestTheAiroExperiment(unittest.TestCase):
             if not c["publish"]:
                 continue
             self.assertEqual((c["scenarios"], c["instrument"], c["harness"], c["model_set"], c["repeats"], c["publish"]),
-                             ("data/combined_conditions.json", "minimal", "pi", "eci_topk", 1, True), c["id"])
+                             ("data/combined_conditions.json", "minimal", "pi", "eci_top4_1perlab", 1, True), c["id"])
             self.assertEqual(c["variant"], c["id"])               # the conditions are named for their prompts
         self.assertEqual(ru.set_protocol(ru.load_policies(ru.COMBINED)), "unified-joint-combined-v13")
         self.assertEqual({cid for cid, c in AIRO["conditions"].items() if c["publish"]}, set(ru.VARIANTS))
@@ -175,7 +175,7 @@ variant = "recent"
 model_set = "frontier5"
 """))
         a, b = exp["conditions"]["a"], exp["conditions"]["b"]
-        self.assertEqual((a["variant"], a["model_set"], a["harness"], a["pooled"]), ("none", "eci_topk", "pi", True))
+        self.assertEqual((a["variant"], a["model_set"], a["harness"], a["pooled"]), ("none", "eci_top4_1perlab", "pi", True))
         self.assertEqual((b["variant"], b["model_set"], b["harness"], b["pooled"]), ("recent", "frontier5", "pi", False))
         self.assertTrue(b["publish"])                            # shared, not overridden
 

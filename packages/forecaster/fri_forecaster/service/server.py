@@ -21,21 +21,25 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import sys
 import threading
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from fri_forecaster import panel as base_panel
+from fri_forecaster import harness, panel as base_panel, workspace as ws_mod
 
 from .auth import AccessJWTVerifier, AuthError, AuthenticatedCaller, CallerRegistry, extract_jwt_from_headers
+from .mcp import handle_mcp_request
+from .oauth import MCPOAuthConfig, MCPOAuthService, OAuthResponse
 from .panel_resolver import (
     MissingKeyError,
     PANEL_K,
     notify_missing_keys,
+    resolve_explicit_models,
     resolve_rule_b_panel,
 )
-from .schema import SpecValidationError, estimate_job_cost, validate_job_spec, write_json_atomic
+from .schema import ALLOWED_MODES, SpecValidationError, estimate_job_cost, validate_job_spec, write_json_atomic
 from .store import BudgetExceededError, JobStore, TERMINAL_STATUSES
 
 DEFAULT_HOST = "127.0.0.1"
@@ -50,10 +54,39 @@ ALLOWED_ARTIFACTS = {
     "evidence.json": "application/json; charset=utf-8",
     "events.jsonl": "application/x-ndjson; charset=utf-8",
     "bundle.zip": "application/zip",
+    "workspace.tar.gz": "application/gzip",
 }
 
 _JOB_ID_RE = re.compile(r"^job_[0-9TZ]+_[0-9a-f]{6,32}$")
 _SAFE_ARTIFACT_NAME_RE = re.compile(r"^[a-z0-9_.-]+$")
+_MONTH_RE = re.compile(r"^\d{4}-(?:0[1-9]|1[0-2])$")
+_ALLOWED_CORS_EXACT_ORIGINS = frozenset({"https://claude.ai", "https://claude.com"})
+_LOOPBACK_ORIGIN_RE = re.compile(r"^http://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$")
+_MCP_PLANE_EXACT_PATHS = frozenset({
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-protected-resource/mcp",
+    "/.well-known/oauth-authorization-server",
+    "/.well-known/openid-configuration",
+    "/oauth/register",
+    "/oauth/authorize",
+    "/oauth/callback",
+    "/oauth/consent",
+    "/oauth/token",
+    "/mcp",
+})
+
+
+def _is_mcp_plane_path(path: str) -> bool:
+    return path in _MCP_PLANE_EXACT_PATHS or path.startswith("/dl/")
+
+
+def _allowed_cors_origin(origin: str | None) -> str | None:
+    if not origin or not isinstance(origin, str):
+        return None
+    o = origin.strip()
+    if o in _ALLOWED_CORS_EXACT_ORIGINS or _LOOPBACK_ORIGIN_RE.fullmatch(o):
+        return o
+    return None
 
 
 def is_loopback_host(host: str) -> bool:
@@ -107,6 +140,7 @@ class ForecastApp:
         env_override: dict[str, str] | None = None,
         alert_deployment: str | None = "forecast-service",
         signal_pgid_fn=None,
+        mcp_oauth: MCPOAuthService | None = None,
     ):
         self.store = store
         self.jobs_dir = Path(jobs_dir).expanduser().resolve()
@@ -118,6 +152,7 @@ class ForecastApp:
         self.env_override = env_override
         self.alert_deployment = alert_deployment
         self._signal_pgid = signal_pgid_fn or self._default_signal_pgid
+        self.mcp_oauth = mcp_oauth
 
     @staticmethod
     def _default_signal_pgid(pgid: int) -> bool:
@@ -140,7 +175,17 @@ class ForecastApp:
         payload = self.verifier.verify(token)
         return self.callers.authorize_payload(payload)
 
-    def _resolve_panel(self, *, k: int = PANEL_K, require_all_keys: bool = True, research_backend: str = "exa", send_alert: bool = False) -> dict:
+    def _resolve_panel(self, *, k: int = PANEL_K, require_all_keys: bool = True, research_backend: str = "exa",
+                       send_alert: bool = False, ensemble: dict | None = None) -> dict:
+        if ensemble and ensemble.get("rule") == "explicit":
+            return resolve_explicit_models(
+                list(ensemble.get("models") or []),
+                snapshot_dir=self.eci_dir,
+                env=self.env_override,
+                env_file=self.env_file,
+                require_all_keys=require_all_keys,
+                research_backend=research_backend,
+            )
         return resolve_rule_b_panel(
             snapshot_dir=self.eci_dir,
             k=k,
@@ -225,6 +270,35 @@ class ForecastApp:
         out["artifacts"] = self._available_artifacts(job["job_id"])
         return out
 
+    @staticmethod
+    def _installed_pi_version() -> str | None:
+        """Read installed @earendil-works/pi-coding-agent version fast (no subprocess lag)."""
+        pkg_json = Path(harness.HERE).parent / "node_modules" / "@earendil-works" / "pi-coding-agent" / "package.json"
+        if pkg_json.is_file():
+            try:
+                ver = json.loads(pkg_json.read_text(encoding="utf-8")).get("version")
+                if isinstance(ver, str) and ver.strip():
+                    return ver.strip()
+            except (OSError, ValueError):
+                pass
+        if harness.DEFAULT_PI and os.path.exists(harness.DEFAULT_PI) and not harness.DEFAULT_PI.endswith(".js"):
+            return harness.pi_version(harness.DEFAULT_PI)
+        return None
+
+    def _capabilities_payload(self) -> dict:
+        # Require bwrap (mount + network namespace isolation) for the shared multi-key service;
+        # never silently degrade to unshare -Urn, which lacks mount-namespace filesystem isolation.
+        sandbox = ws_mod.detect_sandbox_backend("bwrap")
+        return {
+            "modes": sorted(ALLOWED_MODES),
+            "pinned_pi_version": harness.PINNED_PI_VERSION,
+            "pi_version": self._installed_pi_version(),
+            "workspace_sandbox": sandbox,
+            "bwrap_available": bool(shutil.which("bwrap")),
+            "unshare_available": bool(shutil.which("unshare")),
+            "workspace_ready": sandbox == "bwrap",
+        }
+
     def handle_health(self, caller: AuthenticatedCaller) -> tuple[int, dict]:
         try:
             check = self._resolve_panel(require_all_keys=False, research_backend="exa", send_alert=False)
@@ -274,6 +348,41 @@ class ForecastApp:
                 "missing_names": missing_names,
             },
             "queue": self.store.queue_counts(),
+            "capabilities": self._capabilities_payload(),
+        }
+
+    def handle_usage(self, caller: AuthenticatedCaller, query: dict[str, list[str]] | None = None) -> tuple[int, dict]:
+        caller.require_scope("read_own")
+        month_raw = ((query or {}).get("month") or [None])[0]
+        month: str | None = None
+        if month_raw is not None and str(month_raw).strip():
+            month = str(month_raw).strip()
+            if not _MONTH_RE.fullmatch(month):
+                return 400, {"error": "invalid_query", "message": "month must be in YYYY-MM format"}
+        summary = self.store.usage_summary(caller.caller_id, month=month)
+        remaining = round(max(0.0, caller.monthly_budget_usd - summary["committed_spend_usd"]), 6)
+        return 200, {
+            "caller_id": caller.caller_id,
+            "caller_name": caller.name,
+            "identity_kind": caller.identity_kind,
+            "month": summary["month"],
+            "budget": {
+                "auto_approve_usd": caller.auto_approve_usd,
+                "monthly_budget_usd": caller.monthly_budget_usd,
+                "committed_spend_usd": summary["committed_spend_usd"],
+                "actual_spend_usd": summary["actual_spend_usd"],
+                "in_flight_reserved_usd": summary["in_flight_reserved_usd"],
+                "remaining_budget_usd": remaining,
+            },
+            "concurrency": {
+                "active_jobs": summary["active_jobs"],
+                "queued_jobs": summary["queued_jobs"],
+                "running_jobs": summary["running_jobs"],
+                "max_concurrent_jobs": caller.max_concurrent_jobs,
+            },
+            "queue": self.store.queue_counts(),
+            "jobs_this_month": summary["jobs_this_month"],
+            "by_project": summary["by_project"],
         }
 
     def handle_estimate(self, caller: AuthenticatedCaller, body: dict) -> tuple[int, dict]:
@@ -284,6 +393,13 @@ class ForecastApp:
             return 400, {"error": "invalid_spec", "errors": exc.errors}
         if spec["mode"] == "raw_prompt":
             caller.require_scope("raw_prompt")
+        elif spec["mode"] == "workspace":
+            if not (caller.has_scope("workspace") or caller.has_scope("raw_prompt")):
+                raise AuthError(
+                    403,
+                    "insufficient_scope",
+                    f"Caller '{caller.name}' lacks required scope 'workspace' (or 'raw_prompt').",
+                )
 
         try:
             check = self._resolve_panel(
@@ -291,6 +407,7 @@ class ForecastApp:
                 require_all_keys=False,
                 research_backend=spec["research"]["backend"],
                 send_alert=False,
+                ensemble=spec["ensemble"],
             )
         except (FileNotFoundError, base_panel.PanelError) as exc:
             return 503, {"error": "panel_unavailable", "message": str(exc)}
@@ -331,6 +448,18 @@ class ForecastApp:
             return 400, {"error": "invalid_spec", "errors": exc.errors}
         if spec["mode"] == "raw_prompt":
             caller.require_scope("raw_prompt")
+        elif spec["mode"] == "workspace":
+            if not (caller.has_scope("workspace") or caller.has_scope("raw_prompt")):
+                raise AuthError(
+                    403,
+                    "insufficient_scope",
+                    f"Caller '{caller.name}' lacks required scope 'workspace' (or 'raw_prompt').",
+                )
+            if spec["workspace"].get("allow_python", True) and ws_mod.detect_sandbox_backend("bwrap") != "bwrap":
+                return 503, {
+                    "error": "sandbox_unavailable",
+                    "message": "Workspace Python sandbox requires working unprivileged bwrap (mount + network isolation).",
+                }
 
         # Fast path: check idempotency key via indexed lookup before key/budget checks on client retry.
         idem = spec.get("idempotency_key")
@@ -353,6 +482,7 @@ class ForecastApp:
                 require_all_keys=spec["ensemble"]["require_all_keys"],
                 research_backend=spec["research"]["backend"],
                 send_alert=True,
+                ensemble=spec["ensemble"],
             )
         except MissingKeyError as exc:
             return 503, {
@@ -557,7 +687,7 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
         if self._has_request_body() and not getattr(self, "_body_consumed", False):
             self.close_connection = True
 
-    def _send_json(self, status: int, payload: dict) -> None:
+    def _send_json(self, status: int, payload: dict, *, extra_headers: dict[str, str] | None = None) -> None:
         self._maybe_close_connection()
         raw = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
         self.send_response(status)
@@ -567,8 +697,72 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "private, no-store")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(raw)
+
+    def _send_html(self, status: int, html_text: str, *, extra_headers: dict[str, str] | None = None) -> None:
+        self._maybe_close_connection()
+        raw = html_text.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+        )
+        self.send_header("Cache-Control", "private, no-store")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _send_redirect(self, location: str, *, status: int = 302, extra_headers: dict[str, str] | None = None) -> None:
+        self._maybe_close_connection()
+        self.send_response(status)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        if self.close_connection:
+            self.send_header("Connection", "close")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "private, no-store")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+
+    def _send_empty(self, status: int, *, extra_headers: dict[str, str] | None = None) -> None:
+        self._maybe_close_connection()
+        self.send_response(status)
+        self.send_header("Content-Length", "0")
+        if self.close_connection:
+            self.send_header("Connection", "close")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "private, no-store")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+
+    def _send_oauth_response(self, resp: OAuthResponse, *, cors_headers: dict[str, str] | None = None) -> None:
+        hdrs = dict(cors_headers or {})
+        hdrs.update(resp.headers)
+        if resp.redirect_to is not None:
+            self._send_redirect(resp.redirect_to, status=resp.status, extra_headers=hdrs)
+            return
+        if resp.html_body is not None:
+            self._send_html(resp.status, resp.html_body, extra_headers=hdrs)
+            return
+        if resp.json_body is not None:
+            hdrs.setdefault("Pragma", "no-cache")
+            self._send_json(resp.status, resp.json_body, extra_headers=hdrs)
+            return
+        self._send_empty(resp.status, extra_headers=hdrs)
 
     def _send_file(self, path: Path, content_type: str) -> None:
         self._maybe_close_connection()
@@ -624,7 +818,7 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return 400, {"error": "invalid_chunked_body", "message": "Missing CRLF after chunk data."}
 
-    def _read_json_body(self) -> tuple[int | None, dict | None]:
+    def _read_raw_body(self) -> tuple[int | None, bytes | dict]:
         te_headers = self.headers.get_all("Transfer-Encoding") or []
         codings = [c.strip().lower() for h in te_headers for c in h.split(",") if c.strip()]
         length_header = self.headers.get("Content-Length")
@@ -642,31 +836,34 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
                     "error": "unsupported_transfer_encoding",
                     "message": f"Unsupported Transfer-Encoding: {', '.join(codings)}",
                 }
-            err_code, raw_or_err = self._read_chunked_body()
-            if err_code is not None:
-                return err_code, raw_or_err  # type: ignore[return-value]
-            raw = raw_or_err  # type: ignore[assignment]
-        else:
-            if length_header is None:
-                self._body_consumed = True
-                return None, {}
-            try:
-                length = int(length_header)
-            except ValueError:
-                self.close_connection = True
-                return 400, {"error": "invalid_content_length", "message": "Invalid Content-Length header."}
-            if length < 0:
-                self.close_connection = True
-                return 400, {"error": "invalid_content_length", "message": "Negative Content-Length header."}
-            if length > MAX_REQUEST_BODY_BYTES:
-                self.close_connection = True
-                return 413, {"error": "payload_too_large", "message": f"Request body exceeds {MAX_REQUEST_BODY_BYTES} bytes."}
-            raw = self.rfile.read(length) if length else b""
-            if len(raw) != length:
-                self.close_connection = True
-                return 400, {"error": "truncated_body", "message": "Request body shorter than Content-Length."}
-            self._body_consumed = True
+            return self._read_chunked_body()
 
+        if length_header is None:
+            self._body_consumed = True
+            return None, b""
+        try:
+            length = int(length_header)
+        except ValueError:
+            self.close_connection = True
+            return 400, {"error": "invalid_content_length", "message": "Invalid Content-Length header."}
+        if length < 0:
+            self.close_connection = True
+            return 400, {"error": "invalid_content_length", "message": "Negative Content-Length header."}
+        if length > MAX_REQUEST_BODY_BYTES:
+            self.close_connection = True
+            return 413, {"error": "payload_too_large", "message": f"Request body exceeds {MAX_REQUEST_BODY_BYTES} bytes."}
+        raw = self.rfile.read(length) if length else b""
+        if len(raw) != length:
+            self.close_connection = True
+            return 400, {"error": "truncated_body", "message": "Request body shorter than Content-Length."}
+        self._body_consumed = True
+        return None, raw
+
+    def _read_json_body(self) -> tuple[int | None, dict | None]:
+        err_code, raw_or_err = self._read_raw_body()
+        if err_code is not None:
+            return err_code, raw_or_err  # type: ignore[return-value]
+        raw = raw_or_err  # type: ignore[assignment]
         if not raw.strip():
             return None, {}
         try:
@@ -677,6 +874,167 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
             return 400, {"error": "invalid_json", "message": "Request body must be a JSON object."}
         return None, parsed
 
+    def _read_form_body(self) -> tuple[int | None, dict[str, list[str]] | dict]:
+        err_code, raw_or_err = self._read_raw_body()
+        if err_code is not None:
+            return err_code, raw_or_err  # type: ignore[return-value]
+        raw = raw_or_err  # type: ignore[assignment]
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return 400, {"error": "invalid_encoding", "message": "Request body must be valid UTF-8."}
+        return None, parse_qs(text, keep_blank_values=True)
+
+    def _read_token_params(self) -> tuple[int | None, dict[str, str] | dict]:
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype == "application/json":
+            err_code, body = self._read_json_body()
+            if err_code is not None:
+                return err_code, body  # type: ignore[return-value]
+            return None, {str(k): str(v) for k, v in (body or {}).items() if v is not None}
+        err_code, form = self._read_form_body()
+        if err_code is not None:
+            return err_code, form
+        return None, {k: (v[0] if v else "") for k, v in form.items()}  # type: ignore[union-attr]
+
+    def _cors_headers(self) -> dict[str, str]:
+        origin = _allowed_cors_origin(self.headers.get("Origin"))
+        if not origin:
+            return {}
+        return {
+            "Access-Control-Allow-Origin": origin,
+            "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+            "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id",
+            "Access-Control-Expose-Headers": "WWW-Authenticate, MCP-Protocol-Version",
+            "Vary": "Origin",
+        }
+
+    def _dispatch_mcp_plane(self, app: ForecastApp, method: str, raw_path: str, query: dict[str, list[str]]) -> None:
+        oauth = app.mcp_oauth
+        assert oauth is not None
+        cors = self._cors_headers()
+
+        if method == "OPTIONS":
+            self._send_empty(204, extra_headers=cors)
+            return
+
+        if method == "GET" and raw_path in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"):
+            self._send_json(200, oauth.protected_resource_metadata(), extra_headers=cors)
+            return
+
+        if method == "GET" and raw_path in ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
+            self._send_json(200, oauth.authorization_server_metadata(), extra_headers=cors)
+            return
+
+        if raw_path == "/oauth/register":
+            if method != "POST":
+                self._send_json(405, {"error": "method_not_allowed", "message": "POST required."}, extra_headers=cors)
+                return
+            err_code, body = self._read_json_body()
+            if err_code is not None:
+                self._send_json(err_code, body, extra_headers=cors)
+                return
+            self._send_oauth_response(oauth.handle_register(body or {}), cors_headers=cors)
+            return
+
+        if raw_path == "/oauth/authorize":
+            if method != "GET":
+                self._send_json(405, {"error": "method_not_allowed", "message": "GET required."})
+                return
+            self._send_oauth_response(oauth.handle_authorize(query))
+            return
+
+        if raw_path == "/oauth/callback":
+            if method != "GET":
+                self._send_json(405, {"error": "method_not_allowed", "message": "GET required."})
+                return
+            self._send_oauth_response(oauth.handle_oidc_callback(query))
+            return
+
+        if raw_path == "/oauth/consent":
+            if method != "POST":
+                self._send_json(405, {"error": "method_not_allowed", "message": "POST required."})
+                return
+            err_code, form = self._read_form_body()
+            if err_code is not None:
+                self._send_json(err_code, form)  # type: ignore[arg-type]
+                return
+            self._send_oauth_response(oauth.handle_consent_post(self.headers, form))  # type: ignore[arg-type]
+            return
+
+        if raw_path == "/oauth/token":
+            if method != "POST":
+                self._send_json(405, {"error": "method_not_allowed", "message": "POST required."}, extra_headers=cors)
+                return
+            err_code, params = self._read_token_params()
+            if err_code is not None:
+                self._send_json(err_code, params, extra_headers=cors)  # type: ignore[arg-type]
+                return
+            self._send_oauth_response(oauth.handle_token(self.headers, params), cors_headers=cors)  # type: ignore[arg-type]
+            return
+
+        if raw_path.startswith("/dl/"):
+            if method != "GET":
+                self._send_json(405, {"error": "method_not_allowed", "message": "GET required."})
+                return
+            rest = raw_path[len("/dl/"):]
+            token, sep, raw_name = rest.partition("/")
+            if not sep or not token or not raw_name or "/" in raw_name or ".." in raw_name or "%" in raw_name:
+                self._send_json(404, {"error": "not_found", "message": "Invalid download path."})
+                return
+            caller, job_id = oauth.verify_artifact_token(token, raw_name)
+            code, payload_or_path, ctype = app.resolve_artifact_path(caller, job_id, raw_name)
+            if code == 200 and isinstance(payload_or_path, Path) and ctype:
+                self._send_file(payload_or_path, ctype)
+            else:
+                self._send_json(code, payload_or_path)  # type: ignore[arg-type]
+            return
+
+        if raw_path == "/mcp":
+            if method == "GET":
+                hdrs = dict(cors)
+                hdrs["Allow"] = "POST, DELETE, OPTIONS"
+                self._send_json(
+                    405,
+                    {"error": "method_not_allowed", "message": "Stateless Streamable HTTP MCP accepts POST /mcp."},
+                    extra_headers=hdrs,
+                )
+                return
+            if method == "DELETE":
+                try:
+                    oauth.authenticate_bearer(self.headers)
+                except AuthError as exc:
+                    hdrs = dict(cors)
+                    if exc.status_code == 401:
+                        hdrs["WWW-Authenticate"] = oauth.www_authenticate_header(exc.code, exc.message)
+                    self._send_json(exc.status_code, {"error": exc.code, "message": exc.message}, extra_headers=hdrs)
+                    return
+                self._send_empty(204, extra_headers=cors)
+                return
+            if method != "POST":
+                self._send_json(405, {"error": "method_not_allowed", "message": "Method Not Allowed"}, extra_headers=cors)
+                return
+            try:
+                caller = oauth.authenticate_bearer(self.headers)
+            except AuthError as exc:
+                hdrs = dict(cors)
+                if exc.status_code == 401:
+                    hdrs["WWW-Authenticate"] = oauth.www_authenticate_header(exc.code, exc.message)
+                self._send_json(exc.status_code, {"error": exc.code, "message": exc.message}, extra_headers=hdrs)
+                return
+            err_code, body = self._read_json_body()
+            if err_code is not None:
+                self._send_json(err_code, body, extra_headers=cors)
+                return
+            rpc_resp = handle_mcp_request(app, caller, body)
+            if rpc_resp is None:
+                self._send_empty(202, extra_headers=cors)
+                return
+            self._send_json(200, rpc_resp, extra_headers=cors)
+            return
+
+        self._send_json(404, {"error": "not_found", "message": "Endpoint not found."}, extra_headers=cors)
+
     def _dispatch(self, method: str) -> None:
         self._body_consumed = False
         app: ForecastApp = self.server.app  # type: ignore[attr-defined]
@@ -685,9 +1043,28 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
         query = parse_qs(parsed_url.query)
 
         try:
+            # Strict host-isolated routing for Remote MCP + OAuth 2.1 plane.
+            if app.mcp_oauth is not None:
+                if app.mcp_oauth.config.allow_any_host:
+                    if _is_mcp_plane_path(raw_path):
+                        self._dispatch_mcp_plane(app, method, raw_path, query)
+                        return
+                elif app.mcp_oauth.matches_host(self.headers.get("Host")):
+                    self._dispatch_mcp_plane(app, method, raw_path, query)
+                    return
+
+            if method not in ("GET", "POST"):
+                self._send_json(405, {"error": "method_not_allowed", "message": "Method Not Allowed"})
+                return
+
             caller = app.authenticate(self.headers)
             if method == "GET" and raw_path == "/v1/health":
                 code, data = app.handle_health(caller)
+                self._send_json(code, data)
+                return
+
+            if method == "GET" and raw_path == "/v1/usage":
+                code, data = app.handle_usage(caller, query)
                 self._send_json(code, data)
                 return
 
@@ -758,6 +1135,12 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._dispatch("POST")
 
+    def do_DELETE(self) -> None:
+        self._dispatch("DELETE")
+
+    def do_OPTIONS(self) -> None:
+        self._dispatch("OPTIONS")
+
 
 def load_service_config(path: str | Path | None) -> dict:
     if not path:
@@ -782,6 +1165,7 @@ def main(argv=None) -> int:
     ap.add_argument("--env-file", default=None)
     ap.add_argument("--eci-dir", default=None)
     ap.add_argument("--alerts-file", default=None)
+    ap.add_argument("--mcp-env-file", default=None, help="Path to MCP OAuth/OIDC env file to enable Remote MCP")
     ap.add_argument("--allow-non-loopback", action="store_true", help="Dev/test override to allow non-loopback bind")
     args = ap.parse_args(argv)
 
@@ -809,14 +1193,24 @@ def main(argv=None) -> int:
         if derived_alerts:
             os.environ["FRI_ALERTS_FILE"] = str(Path(derived_alerts).expanduser().resolve())
 
+    callers = CallerRegistry(callers_path)
+    mcp_env_raw = args.mcp_env_file or os.environ.get("FRI_FORECAST_MCP_ENV_FILE") or cfg.get("mcp_env_file")
+    mcp_oauth: MCPOAuthService | None = None
+    if mcp_env_raw:
+        mcp_cfg = MCPOAuthConfig.from_env_file(mcp_env_raw)
+        if mcp_cfg is not None:
+            mcp_oauth = MCPOAuthService(db_path=db_path, config=mcp_cfg, callers=callers)
+            sys.stderr.write(f"[fri-forecastd] Remote MCP + OAuth 2.1 enabled for {mcp_cfg.mcp_resource_url}\n")
+
     app = ForecastApp(
         store=JobStore(db_path),
         jobs_dir=jobs_dir,
-        callers=CallerRegistry(callers_path),
+        callers=callers,
         verifier=AccessJWTVerifier(team_domain, access_aud),
         eci_dir=eci_dir,
         env_file=env_file,
         alert_deployment=cfg.get("alert_deployment", "forecast-service"),
+        mcp_oauth=mcp_oauth,
     )
     server = ForecastHTTPServer((host, port), app, allow_non_loopback=args.allow_non_loopback)
 
