@@ -17,11 +17,13 @@ Covers:
 """
 from __future__ import annotations
 
+import base64
 import csv
 from datetime import datetime, timezone
 from email.message import Message
 import hashlib
 import http.client
+import io
 import json
 from pathlib import Path
 import re
@@ -30,6 +32,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.parse
 
 from fri_forecaster import eci
@@ -1124,16 +1127,63 @@ class SpendApprovalGuardTest(unittest.TestCase):
         self.assertEqual(resp["status"], "pending_approval")
         self.assertGreater(resp["estimated_cost_usd"], 50.0)
 
-        # Workspace mode also scales with max_turns above 150
-        ws_spec = {
+        # Workspace mode also scales with max_turns above 150 and workspace seed payloads above 100 KB
+        ws_base_spec = {
             "schema_version": "1",
             "project": "ws-test",
             "title": "Workspace test",
             "mode": "workspace",
             "prompt": "Run analysis.",
             "workspace": {"files": {"data.txt": "x" * 100}},
-            "execution": {"batch_mode": "batched", "max_turns": 450, "max_retries": 2},
+            "execution": {"batch_mode": "batched", "max_turns": 150, "max_retries": 2},
         }
+        est_ws_base = estimate_job_cost(ws_base_spec, panel_size=4)
+        self.assertEqual(est_ws_base["breakdown"]["turn_scale"], 1.0)
+
+        # Raw prompt payload threshold (20_000 chars): exact boundary adds $0, >20_000 chars scales upward
+        raw_at_threshold = json.loads(json.dumps(base_spec))
+        raw_at_threshold["prompt"] = "p" * 20_000
+        est_raw_at = estimate_job_cost(raw_at_threshold, panel_size=4)
+        self.assertEqual(est_raw_at["estimated_cost_usd"], est_default["estimated_cost_usd"])
+
+        raw_oversized = json.loads(json.dumps(base_spec))
+        raw_oversized["prompt"] = "p" * 120_000  # +100_000 chars -> +$1.50/model -> +$6.00 for panel_size=4
+        est_raw_big = estimate_job_cost(raw_oversized, panel_size=4)
+        self.assertGreater(est_raw_big["estimated_cost_usd"], est_default["estimated_cost_usd"])
+        self.assertAlmostEqual(
+            est_raw_big["estimated_cost_usd"] - est_default["estimated_cost_usd"],
+            6.0,
+            places=2,
+        )
+
+        # Workspace seed payload threshold (100_000 bytes): exact boundary adds $0, >100_000 bytes scales upward
+        ws_at_threshold = json.loads(json.dumps(ws_base_spec))
+        ws_at_threshold["workspace"]["files"]["data.txt"] = "x" * 100_000
+        est_ws_at = estimate_job_cost(ws_at_threshold, panel_size=4)
+        self.assertEqual(est_ws_at["estimated_cost_usd"], est_ws_base["estimated_cost_usd"])
+
+        ws_oversized = json.loads(json.dumps(ws_base_spec))
+        ws_oversized["workspace"]["files"]["data.txt"] = "x" * 300_000  # +200 KB -> +$1.00/model -> +$4.00 for panel_size=4
+        est_ws_big = estimate_job_cost(ws_oversized, panel_size=4)
+        self.assertGreater(est_ws_big["estimated_cost_usd"], est_ws_base["estimated_cost_usd"])
+        self.assertAlmostEqual(
+            est_ws_big["estimated_cost_usd"] - est_ws_base["estimated_cost_usd"],
+            4.0,
+            places=2,
+        )
+
+        # Base64-encoded workspace seed crossing 100 KB also scales upward
+        ws_b64_oversized = json.loads(json.dumps(ws_base_spec))
+        ws_b64_oversized["workspace"]["files"]["blob.bin"] = {
+            "encoding": "base64",
+            "content": base64.b64encode(b"z" * 300_000).decode("ascii"),
+        }
+        est_ws_b64 = estimate_job_cost(ws_b64_oversized, panel_size=4)
+        self.assertGreater(est_ws_b64["estimated_cost_usd"], est_ws_base["estimated_cost_usd"])
+
+        # Combining workspace max_turns=450 (3x) with default or oversized seed forces approval >$50
+        ws_spec = json.loads(json.dumps(ws_base_spec))
+        ws_spec["execution"]["max_turns"] = 450
         est_ws = estimate_job_cost(ws_spec, panel_size=4)
         self.assertEqual(est_ws["breakdown"]["turn_scale"], 3.0)
         self.assertGreater(est_ws["estimated_cost_usd"], 50.0)
@@ -1963,6 +2013,543 @@ class SpendApprovalGuardTest(unittest.TestCase):
         )
         self.assertEqual(code_ap, 200)
         self.assertEqual(self.store.get_job(sc["job_id"])["status"], "queued")
+
+    # ------------------------------------------------------------------
+    # 14. Defensive migration for earlier job_approvals schema (plaintext token -> approver_id)
+    # ------------------------------------------------------------------
+
+    def test_legacy_job_approvals_migration_adds_approver_id_and_scrubs_plaintext_token(self) -> None:
+        old_db = self.tmp / "old_approvals_queue.db"
+        raw_secret = "plaintext_approval_token_must_be_scrubbed_123456"
+        tok_hash = hashlib.sha256(raw_secret.encode("utf-8")).hexdigest()
+        now_ep = self.now_val[0]
+        conn = sqlite3.connect(old_db)
+        conn.executescript(f"""
+            PRAGMA foreign_keys=ON;
+            CREATE TABLE jobs (
+                job_id TEXT PRIMARY KEY,
+                caller_id TEXT NOT NULL,
+                caller_name TEXT NOT NULL,
+                project TEXT NOT NULL,
+                title TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                idempotency_key TEXT,
+                spec_json TEXT NOT NULL,
+                panel_json TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('pending_approval', 'queued', 'running', 'succeeded', 'partial', 'failed', 'canceled', 'expired')),
+                estimated_cost_usd REAL NOT NULL,
+                actual_cost_usd REAL NOT NULL DEFAULT 0.0,
+                created_at TEXT NOT NULL,
+                month_utc TEXT NOT NULL,
+                started_at TEXT,
+                finished_at TEXT,
+                worker_pid INTEGER,
+                job_pgid INTEGER,
+                cancel_requested INTEGER NOT NULL DEFAULT 0,
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                max_retries INTEGER NOT NULL DEFAULT 2,
+                error TEXT,
+                archived_uri TEXT,
+                approval_expires_at TEXT,
+                UNIQUE (caller_id, idempotency_key)
+            );
+            CREATE TABLE job_models (
+                job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+                model_key TEXT NOT NULL,
+                epoch_name TEXT NOT NULL,
+                lab TEXT NOT NULL,
+                pi_model TEXT NOT NULL,
+                eci REAL,
+                weight REAL,
+                status TEXT NOT NULL CHECK (status IN ('pending', 'running', 'succeeded', 'failed', 'canceled')),
+                attempts INTEGER NOT NULL DEFAULT 0,
+                started_at TEXT,
+                finished_at TEXT,
+                elapsed_sec REAL NOT NULL DEFAULT 0.0,
+                cost_usd REAL NOT NULL DEFAULT 0.0,
+                research_cost_usd REAL NOT NULL DEFAULT 0.0,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                error TEXT,
+                PRIMARY KEY (job_id, model_key)
+            );
+            CREATE TABLE usage_ledger (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                recorded_at TEXT NOT NULL,
+                month_utc TEXT NOT NULL,
+                caller_id TEXT NOT NULL,
+                job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+                model_key TEXT NOT NULL,
+                source TEXT NOT NULL,
+                cost_usd REAL NOT NULL,
+                UNIQUE (job_id, model_key, source)
+            );
+            CREATE TABLE job_approvals (
+                job_id TEXT PRIMARY KEY REFERENCES jobs(job_id) ON DELETE CASCADE,
+                token_hash TEXT NOT NULL UNIQUE,
+                approval_token TEXT,
+                caller_id TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                expires_at REAL NOT NULL,
+                decided_at REAL,
+                decision TEXT CHECK (decision IN ('approved', 'canceled', 'expired')),
+                decided_by TEXT
+            );
+            INSERT INTO jobs (
+                job_id, caller_id, caller_name, project, title, mode,
+                spec_json, panel_json, status, estimated_cost_usd, actual_cost_usd,
+                created_at, month_utc, approval_expires_at
+            ) VALUES (
+                'job_20261210T120000Z_oldappr001', 'alice@forecastingresearch.org', 'fri-staff',
+                'bio', 'Old Approval Row', 'questions',
+                '{{"mode":"questions"}}', '{{"members":[]}}', 'pending_approval', 60.0, 0.0,
+                '2026-12-10T12:00:00+00:00', '2026-12', '2026-12-10T12:15:00+00:00'
+            );
+            INSERT INTO job_approvals (
+                job_id, token_hash, approval_token, caller_id, created_at, expires_at
+            ) VALUES (
+                'job_20261210T120000Z_oldappr001', '{tok_hash}', '{raw_secret}',
+                'alice@forecastingresearch.org', {now_ep}, {now_ep + 900.0}
+            );
+        """)
+        conn.commit()
+        conn.close()
+
+        # Opening with JobStore migrates job_approvals: adds approver_id and drops/scrubs approval_token.
+        migrated = JobStore(old_db, now_fn=self.now_fn)
+        check_conn = sqlite3.connect(old_db)
+        cols = {r[1] for r in check_conn.execute("PRAGMA table_info(job_approvals)").fetchall()}
+        check_conn.close()
+        self.assertIn("approver_id", cols)
+        self.assertNotIn("approval_token", cols)
+
+        # Pre-existing row still resolves by token hash and backfills approver_id = caller_id.
+        approval, job = migrated.get_approval_by_token(raw_secret)
+        self.assertIsNotNone(approval)
+        self.assertIsNotNone(job)
+        self.assertEqual(approval["approver_id"], "alice@forecastingresearch.org")
+        self.assertNotIn("approval_token", approval)
+
+        # Plaintext token bytes are scrubbed from the migrated SQLite file.
+        self.assertNotIn(raw_secret.encode("utf-8"), old_db.read_bytes())
+
+        # New pending_approval inserts (with explicit approver_id) succeed cleanly.
+        new_job, _ = migrated.create_job(
+            caller_id="cos-main-token.access",
+            caller_name="cos-main",
+            approver_id="approver@forecastingresearch.org",
+            spec=_make_spec(60),
+            panel_info={"members": [{"key": "m1", "epoch_name": "M1", "lab": "L1", "pi_model": "l1/m1", "eci": 160.0, "weight": 1.0}]},
+            estimated_cost_usd=52.0,
+            monthly_budget_usd=500.0,
+            initial_status="pending_approval",
+        )
+        self.assertEqual(new_job["status"], "pending_approval")
+        new_appr, _ = migrated.get_approval_by_token(new_job["approval_token"])
+        self.assertEqual(new_appr["approver_id"], "approver@forecastingresearch.org")
+
+        # Stale-precheck race simulation: re-checking columns under write lock leaves rows intact.
+        real_check = JobStore._job_approvals_is_current
+        seen = []
+
+        def stale_then_real(c):
+            if not seen:
+                seen.append(c)
+                return False
+            return real_check(c)
+
+        with mock.patch.object(JobStore, "_job_approvals_is_current", staticmethod(stale_then_real)):
+            c2 = migrated._connect()
+            try:
+                migrated._migrate_job_approvals_table_if_needed(c2)
+            finally:
+                c2.close()
+        after_appr, _ = migrated.get_approval_by_token(new_job["approval_token"])
+        self.assertEqual(after_appr["approver_id"], "approver@forecastingresearch.org")
+
+    # ------------------------------------------------------------------
+    # 15. Parallel budget reservation, last-call completion preservation, and crash spend persistence
+    # ------------------------------------------------------------------
+
+    def test_parallel_budget_reservation_bounds_overshoot_and_preserves_completed_last_call(self) -> None:
+        def _four_member_panel() -> dict:
+            return {
+                "rule": "rule_b",
+                "members": [
+                    {
+                        "key": f"m{i}",
+                        "label": f"Model {i}",
+                        "epoch_name": f"Model {i}",
+                        "lab": f"Lab {i}",
+                        "pi_model": f"lab{i}/m{i}",
+                        "model": f"lab{i}/m{i}",
+                        "eci": 168.0 - i,
+                        "weight": 0.25,
+                    }
+                    for i in range(1, 5)
+                ],
+            }
+
+        # Case A: 4 parallel models x 3 per-question calls; default $50 auto-approve floor -> $75 cap (1.5x).
+        # Once m1's q0 call costs $30 (observed avg=$30), budget reservation prevents m1 from launching q1
+        # while m2..m4 are still in-flight on q0 ($30 + 4*$30 = $150 > $75), so no model launches q1/q2
+        # once the q0 wave pushes total spend past the $75 cap.
+        spec_pq = _make_spec(3, title="Parallel per-question cap test")
+        spec_pq["execution"]["batch_mode"] = "per_question"
+        spec_pq["execution"]["max_turns"] = 100
+        spec_pq["execution"]["max_retries"] = 2
+        spec_pq["execution"]["per_call_timeout_sec"] = 10800
+        job_pq, _ = self.store.create_job(
+            caller_id="alice@forecastingresearch.org",
+            caller_name="fri-staff",
+            spec=spec_pq,
+            panel_info=_four_member_panel(),
+            estimated_cost_usd=12.0,  # floored at $50 auto_approve_usd -> 1.5x cap = $75.00
+            monthly_budget_usd=500.0,
+            initial_status="queued",
+        )
+        self.store.claim_next_job(global_max_concurrent=4, caller_max_concurrent_fn=lambda _c: 4, worker_pid=33333)
+
+        all_q1_started = threading.Event()
+        release_others = threading.Event()
+        q1_started_lock = threading.Lock()
+        q1_started_count = [0]
+        calls_launched: list[tuple[str, str]] = []
+
+        def fake_parallel_pq(model_id, _prompt, **kwargs):
+            key = kwargs["allowed_keys"][0]
+            qid, _, horizon = key.partition("|")
+            with q1_started_lock:
+                calls_launched.append((model_id, key))
+                if qid == "q0":
+                    q1_started_count[0] += 1
+                    if q1_started_count[0] == 4:
+                        all_q1_started.set()
+            if qid == "q0":
+                all_q1_started.wait(timeout=5.0)
+                if model_id == "lab1/m1":
+                    # Finish m1 q0 quickly; keep m2..m4 held briefly so without reservation m1 would jump to q1!
+                    threading.Timer(0.15, release_others.set).start()
+                else:
+                    release_others.wait(timeout=5.0)
+            return {
+                "rc": 0,
+                "seconds": 0.01,
+                "usage": {"turns": 3, "input_tokens": 100, "output_tokens": 50, "cost_usd": 30.0},
+                "evidence": [],
+                "cells": {key: {"question_id": qid, "horizon": horizon, "probability": 0.5}},
+                "answer": {},
+            }
+
+        status_pq = execute_job(
+            job_pq["job_id"],
+            store=self.store,
+            jobs_dir=self.jobs_dir,
+            env_file=self.env_file,
+            eci_dir=self.eci_dir,
+            baseline_runner=fake_parallel_pq,
+            runtime_cost_cap_multiplier=1.5,
+        )
+        self.assertEqual(status_pq, "canceled")
+        # Only the initial 4 q0 calls ran; NO model launched q1 or q2!
+        self.assertEqual(len(calls_launched), 4)
+        self.assertTrue(all(k.startswith("q0|") for _, k in calls_launched))
+
+        # Case B: 4 parallel single-call models (est $60 -> 1.5x cap = $90) where m1 already spent $70 (checkpoint).
+        # Budget reservation allows only ONE of {m2, m3, m4} to run at a time; when that model finishes
+        # its last (only) call cleanly at $25 ($95 > $90 cap), the other 2 models NEVER start, AND the
+        # model that completed its last call is marked 'succeeded' (NOT 'canceled'), preserving its cells!
+        spec_b = _make_spec(1, title="Parallel single-call tight cap")
+        spec_b["execution"]["batch_mode"] = "batched"
+        spec_b["execution"]["max_turns"] = 100
+        spec_b["execution"]["max_retries"] = 2
+        spec_b["execution"]["per_call_timeout_sec"] = 10800
+        job_b, _ = self.store.create_job(
+            caller_id="alice@forecastingresearch.org",
+            caller_name="fri-staff",
+            spec=spec_b,
+            panel_info=_four_member_panel(),
+            estimated_cost_usd=60.0,  # 1.5x cap = $90.00
+            monthly_budget_usd=500.0,
+            initial_status="queued",
+        )
+        self.store.claim_next_job(global_max_concurrent=4, caller_max_concurrent_fn=lambda _c: 4, worker_pid=44444)
+        ckpt_dir = self.jobs_dir / job_b["job_id"] / "models"
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        (ckpt_dir / "m1.json").write_text(
+            json.dumps({
+                "model_key": "m1",
+                "label": "Model 1",
+                "epoch_name": "Model 1",
+                "lab": "Lab 1",
+                "pi_model": "lab1/m1",
+                "eci": 167.0,
+                "weight": 0.25,
+                "status": "succeeded",
+                "elapsed_sec": 1.0,
+                "cost_usd": 70.0,
+                "research_cost_usd": 0.0,
+                "usage": {"turns": 2, "input_tokens": 100, "output_tokens": 50, "cost_usd": 70.0},
+                "cells": {"q0|2028-12-31": {"question_id": "q0", "horizon": "2028-12-31", "probability": 0.4}},
+                "answer": {},
+                "evidence": [],
+                "trace_files": [],
+                "error": None,
+            }),
+            encoding="utf-8",
+        )
+
+        launched_models: list[str] = []
+        launch_lock = threading.Lock()
+
+        def fake_single_call(model_id, _prompt, **kwargs):
+            with launch_lock:
+                launched_models.append(model_id)
+            key = kwargs["allowed_keys"][0]
+            qid, _, horizon = key.partition("|")
+            return {
+                "rc": 0,
+                "seconds": 0.02,
+                "usage": {"turns": 2, "input_tokens": 200, "output_tokens": 100, "cost_usd": 25.0},
+                "evidence": [],
+                "cells": {key: {"question_id": qid, "horizon": horizon, "probability": 0.8}},
+                "answer": {},
+            }
+
+        status_b = execute_job(
+            job_b["job_id"],
+            store=self.store,
+            jobs_dir=self.jobs_dir,
+            env_file=self.env_file,
+            eci_dir=self.eci_dir,
+            baseline_runner=fake_single_call,
+            runtime_cost_cap_multiplier=1.5,
+        )
+        self.assertEqual(status_b, "canceled")
+        # Only 1 of the 3 remaining models ran; the other 2 waited on budget reservation and were canceled before start!
+        self.assertEqual(len(launched_models), 1)
+        done_b = self.store.get_job(job_b["job_id"])
+        models_by_key = {m["model_key"]: m for m in done_b["models"]}
+        completed_mk = launched_models[0].split("/", 1)[1]
+        self.assertEqual(models_by_key["m1"]["status"], "succeeded")
+        self.assertEqual(models_by_key[completed_mk]["status"], "succeeded")
+        canceled_mks = [mk for mk, m in models_by_key.items() if m["status"] == "canceled"]
+        self.assertEqual(len(canceled_mks), 2)
+        # Completed model's cells are preserved in result.json (2 models reporting: m1 + completed_mk).
+        res_b = json.loads((self.jobs_dir / job_b["job_id"] / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(res_b["items"]), 1)
+        self.assertEqual(res_b["items"][0]["models_reporting"], sorted(["m1", completed_mk]))
+        self.assertIn(completed_mk, res_b["items"][0]["per_model"])
+
+    def test_crash_before_receipt_write_persists_spend_and_blocks_over_cap_requeue(self) -> None:
+        spec = _make_spec(2, title="Crash before receipt write")
+        spec["execution"]["batch_mode"] = "per_question"
+        spec["execution"]["max_turns"] = 100
+        spec["execution"]["max_retries"] = 2
+        spec["execution"]["per_call_timeout_sec"] = 10800
+        panel_info = {
+            "rule": "rule_b",
+            "members": [
+                {
+                    "key": "anthropic_opus",
+                    "label": "Claude",
+                    "epoch_name": "Claude Opus 5.5",
+                    "lab": "Anthropic",
+                    "pi_model": "anthropic/claude-opus-5-5",
+                    "model": "anthropic/claude-opus-5-5",
+                    "eci": 168.0,
+                    "weight": 1.0,
+                }
+            ],
+        }
+
+        # 1) Crash right after Call 1 spends $80 (> $75 cap from $50 floor), BEFORE any receipt file is written.
+        job1, _ = self.store.create_job(
+            caller_id="alice@forecastingresearch.org",
+            caller_name="fri-staff",
+            spec=spec,
+            panel_info=panel_info,
+            estimated_cost_usd=10.0,  # floored at $50 -> 1.5x cap = $75.00
+            monthly_budget_usd=500.0,
+            initial_status="queued",
+        )
+        self.store.claim_next_job(global_max_concurrent=4, caller_max_concurrent_fn=lambda _c: 4, worker_pid=55555)
+
+        class _SimulatedCrash(BaseException):
+            pass
+
+        def fake_over_cap_run(*_args, **kwargs):
+            key = kwargs["allowed_keys"][0]
+            qid, _, horizon = key.partition("|")
+            return {
+                "rc": 0,
+                "seconds": 0.01,
+                "usage": {"turns": 4, "input_tokens": 500, "output_tokens": 250, "cost_usd": 80.0},
+                "evidence": [],
+                "cells": {key: {"question_id": qid, "horizon": horizon, "probability": 0.6}},
+                "answer": {},
+            }
+
+        with mock.patch("fri_forecaster.service.worker.write_json_atomic", side_effect=_SimulatedCrash("killed before receipt")):
+            with self.assertRaises(_SimulatedCrash):
+                execute_job(
+                    job1["job_id"],
+                    store=self.store,
+                    jobs_dir=self.jobs_dir,
+                    env_file=self.env_file,
+                    eci_dir=self.eci_dir,
+                    baseline_runner=fake_over_cap_run,
+                    runtime_cost_cap_multiplier=1.5,
+                )
+
+        # No receipt file was written, yet SQLite durably recorded the $80 spend!
+        self.assertFalse((self.jobs_dir / job1["job_id"] / "models" / "anthropic_opus.json").exists())
+        crashed = self.store.get_job(job1["job_id"])
+        self.assertEqual(crashed["status"], "running")
+        self.assertEqual(crashed["actual_cost_usd"], 80.0)
+
+        # Even if cancel_requested had not been flushed yet (e.g. kill right after add_model_spend),
+        # reconcile_dead_running_jobs sees the persisted $80 spend and refuses to requeue!
+        with self.store._tx() as conn:
+            conn.execute("UPDATE jobs SET cancel_requested = 0, error = NULL WHERE job_id = ?", (job1["job_id"],))
+        actions = self.store.reconcile_dead_running_jobs(
+            jobs_dir=self.jobs_dir,
+            pid_alive_fn=lambda _pid: False,
+            runtime_cost_cap_multiplier=1.5,
+        )
+        self.assertEqual(actions[0]["action"], "canceled")
+        reconciled = self.store.get_job(job1["job_id"])
+        self.assertEqual(reconciled["status"], "canceled")
+        self.assertEqual(reconciled["actual_cost_usd"], 80.0)
+        self.assertIn("Runtime cost cap exceeded", reconciled["error"])
+
+        # 2) Crash mid-model under cap ($45 on Call 1, crash during Call 2 before receipt):
+        # recovery requeues while preserving the $45 prior spend so retry accounts for it against the $75 cap!
+        job2, _ = self.store.create_job(
+            caller_id="alice@forecastingresearch.org",
+            caller_name="fri-staff",
+            spec=spec,
+            panel_info=panel_info,
+            estimated_cost_usd=10.0,  # floored at $50 -> 1.5x cap = $75.00
+            monthly_budget_usd=500.0,
+            initial_status="queued",
+        )
+        self.store.claim_next_job(global_max_concurrent=4, caller_max_concurrent_fn=lambda _c: 4, worker_pid=66666)
+        attempt1_calls = [0]
+
+        def fake_crash_on_call2(*_args, **kwargs):
+            attempt1_calls[0] += 1
+            if attempt1_calls[0] == 2:
+                raise _SimulatedCrash("killed during call 2")
+            key = kwargs["allowed_keys"][0]
+            qid, _, horizon = key.partition("|")
+            return {
+                "rc": 0,
+                "seconds": 0.01,
+                "usage": {"turns": 2, "input_tokens": 300, "output_tokens": 100, "cost_usd": 45.0},
+                "evidence": [],
+                "cells": {key: {"question_id": qid, "horizon": horizon, "probability": 0.5}},
+                "answer": {},
+            }
+
+        with self.assertRaises(_SimulatedCrash):
+            execute_job(
+                job2["job_id"],
+                store=self.store,
+                jobs_dir=self.jobs_dir,
+                env_file=self.env_file,
+                eci_dir=self.eci_dir,
+                baseline_runner=fake_crash_on_call2,
+                runtime_cost_cap_multiplier=1.5,
+            )
+        self.assertFalse((self.jobs_dir / job2["job_id"] / "models" / "anthropic_opus.json").exists())
+        self.assertEqual(self.store.get_job(job2["job_id"])["actual_cost_usd"], 45.0)
+
+        actions2 = self.store.reconcile_dead_running_jobs(
+            jobs_dir=self.jobs_dir,
+            pid_alive_fn=lambda _pid: False,
+            runtime_cost_cap_multiplier=1.5,
+        )
+        self.assertEqual(actions2[0]["action"], "requeued")
+        self.assertEqual(self.store.get_job(job2["job_id"])["actual_cost_usd"], 45.0)
+
+        # Claim retry: Call 1 on retry costs $35 -> cumulative $45 + $35 = $80 > $75 cap -> trips immediately!
+        self.store.claim_next_job(global_max_concurrent=4, caller_max_concurrent_fn=lambda _c: 4, worker_pid=77777)
+        retry_calls = [0]
+
+        def fake_retry_call(*_args, **kwargs):
+            retry_calls[0] += 1
+            key = kwargs["allowed_keys"][0]
+            qid, _, horizon = key.partition("|")
+            return {
+                "rc": 0,
+                "seconds": 0.01,
+                "usage": {"turns": 2, "input_tokens": 300, "output_tokens": 100, "cost_usd": 35.0},
+                "evidence": [],
+                "cells": {key: {"question_id": qid, "horizon": horizon, "probability": 0.5}},
+                "answer": {},
+            }
+
+        retry_status = execute_job(
+            job2["job_id"],
+            store=self.store,
+            jobs_dir=self.jobs_dir,
+            env_file=self.env_file,
+            eci_dir=self.eci_dir,
+            baseline_runner=fake_retry_call,
+            runtime_cost_cap_multiplier=1.5,
+        )
+        self.assertEqual(retry_status, "canceled")
+        self.assertEqual(retry_calls[0], 1)  # Stopped after Call 1 ($45 prior + $35 retry = $80 > $75 cap)!
+        self.assertEqual(self.store.get_job(job2["job_id"])["actual_cost_usd"], 80.0)
+
+    # ------------------------------------------------------------------
+    # 16. Approval tokens are redacted from access logs and unhandled error logs
+    # ------------------------------------------------------------------
+
+    def test_approval_token_redacted_in_access_and_error_logs(self) -> None:
+        sc = self._submit_over_50_via_mcp("alice@forecastingresearch.org", title="Log redaction check")
+        approve_path = urllib.parse.urlsplit(sc["approve_url"]).path
+        secret_token = approve_path.removeprefix("/approve/")
+        self.assertGreater(len(secret_token), 16)
+        alice_jwt = self._access_jwt(email="alice@forecastingresearch.org")
+
+        log_buf = io.StringIO()
+        with mock.patch("sys.stderr", log_buf):
+            # 1) Normal GET /approve/<token> access log
+            code_g, hdrs_g, raw_g = _raw_http(self.port, "GET", approve_path, headers={"Cf-Access-Jwt-Assertion": alice_jwt})
+            self.assertEqual(code_g, 200)
+            cookie_g, csrf_g = self._extract_csrf(hdrs_g, raw_g)
+
+            # 2) Unhandled exception during GET /approve/<token> (even if exception message includes path/token)
+            with mock.patch.object(
+                self.app,
+                "handle_approval_get",
+                side_effect=RuntimeError(f"db glitch on {approve_path} token={secret_token}"),
+            ):
+                code_err, _, _ = _raw_http(self.port, "GET", approve_path, headers={"Cf-Access-Jwt-Assertion": alice_jwt})
+                self.assertEqual(code_err, 500)
+
+            # 3) Normal POST /approve/<token> access log
+            code_p, _, _ = _raw_http(
+                self.port,
+                "POST",
+                approve_path,
+                headers={
+                    "Cf-Access-Jwt-Assertion": alice_jwt,
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Cookie": cookie_g,
+                    "Origin": "https://forecast.fri-edge.org",
+                },
+                body=urllib.parse.urlencode({"csrf_token": csrf_g, "decision": "approve"}).encode("utf-8"),
+            )
+            self.assertEqual(code_p, 200)
+
+        logged = log_buf.getvalue()
+        self.assertNotIn(secret_token, logged)
+        self.assertIn("GET /approve/<redacted>", logged)
+        self.assertIn("POST /approve/<redacted>", logged)
+        self.assertIn("unhandled error on GET /approve/<redacted>", logged)
 
 
 if __name__ == "__main__":

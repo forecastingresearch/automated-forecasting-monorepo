@@ -267,16 +267,20 @@ def execute_job(
     max_turns = int(spec["execution"]["max_turns"])
     batch_mode = spec["execution"]["batch_mode"]
     calls_per_model = (
-        len(spec["questions"])
+        max(1, len(spec["questions"]))
         if spec["mode"] == "questions" and batch_mode == "per_question"
         else 1
     )
+    total_planned_calls = max(1, len(members) * calls_per_model)
+    est_per_call = (est_cost_usd / total_planned_calls) if est_cost_usd > 0 else 0.0
 
-    # Load already-succeeded checkpoints before spawning unfinished models so both
-    # initial running_cost and remaining_calls are exact before any new call starts.
+    # Load already-succeeded checkpoints and all persisted DB spend before spawning unfinished
+    # models so initial running_cost, prior spend, and remaining_calls are exact from t=0.
+    prior_model_rows = {m["model_key"]: m for m in (job.get("models") or [])}
     receipts_by_key: dict[str, dict] = {}
     pending_members: list[dict] = []
-    initial_ckpt_cost = 0.0
+    initial_completed_call_cost = 0.0
+    initial_completed_call_count = 0
     for member in members:
         mk = member["key"]
         if not is_safe_model_segment(mk):
@@ -287,7 +291,7 @@ def execute_job(
         if ckpt_path.is_file():
             try:
                 existing = json.loads(ckpt_path.read_text(encoding="utf-8"))
-                if existing.get("status") == "succeeded":
+                if isinstance(existing, dict) and existing.get("status") == "succeeded":
                     ckpt_llm = float(existing.get("cost_usd") or 0.0)
                     ckpt_res = float(existing.get("research_cost_usd") or 0.0)
                     store.record_model_result(
@@ -300,7 +304,13 @@ def execute_job(
                         input_tokens=int((existing.get("usage") or {}).get("input_tokens") or 0),
                         output_tokens=int((existing.get("usage") or {}).get("output_tokens") or 0),
                     )
-                    initial_ckpt_cost += ckpt_llm + ckpt_res
+                    prior_row = prior_model_rows.get(mk) or {}
+                    prior_total = float(prior_row.get("cost_usd") or 0.0) + float(prior_row.get("research_cost_usd") or 0.0)
+                    initial_completed_call_cost = round(
+                        initial_completed_call_cost + max(ckpt_llm + ckpt_res, prior_total),
+                        6,
+                    )
+                    initial_completed_call_count += calls_per_model
                     loaded_ckpt = existing
             except (OSError, ValueError):
                 pass
@@ -309,25 +319,101 @@ def execute_job(
         else:
             pending_members.append(member)
 
-    cost_lock = threading.Lock()
+    refreshed_job = store.get_job(job_id) or job
+    prior_model_rows = {m["model_key"]: m for m in (refreshed_job.get("models") or [])}
+    initial_persisted_cost = round(
+        sum(
+            float(m.get("cost_usd") or 0.0) + float(m.get("research_cost_usd") or 0.0)
+            for m in prior_model_rows.values()
+        ),
+        6,
+    )
+
+    cost_cond = threading.Condition()
     running_cost = [0.0]
+    completed_call_cost = [initial_completed_call_cost]
+    completed_call_count = [initial_completed_call_count]
+    in_flight_calls = [0]
     remaining_calls = [sum(calls_per_model for m in pending_members if is_safe_model_segment(m["key"]))]
     cap_exceeded_msg: list[str | None] = [None]
     cap_cancel_triggered = [False]
 
+    def _reserve_unit_locked() -> float:
+        unit = est_per_call
+        if completed_call_count[0] > 0:
+            avg_cost = completed_call_cost[0] / completed_call_count[0]
+            if avg_cost > unit:
+                unit = avg_cost
+        return unit
+
     def _release_skipped_calls(count: int) -> None:
         if count <= 0:
             return
-        with cost_lock:
+        with cost_cond:
             remaining_calls[0] = max(0, remaining_calls[0] - count)
+            cost_cond.notify_all()
 
-    def _record_call_cost(delta_usd: float, *, finished_calls: int = 0) -> str | None:
+    def _acquire_call_slot() -> str | None:
+        """Reserve budget capacity before launching a harness call to bound parallel overshoot."""
+        while True:
+            if store.is_cancel_requested(job_id):
+                cancel.set()
+            newly_exceeded: str | None = None
+            with cost_cond:
+                if cap_exceeded_msg[0] is not None:
+                    return cap_exceeded_msg[0]
+                if cancel.is_set():
+                    return "Canceled during execution"
+                if (
+                    runtime_cap_usd is not None
+                    and running_cost[0] > runtime_cap_usd + 1e-9
+                    and remaining_calls[0] > 0
+                ):
+                    cap_exceeded_msg[0] = format_runtime_cost_cap_error(
+                        running_cost[0],
+                        runtime_cap_usd,
+                        multiplier=float(runtime_cost_cap_multiplier),
+                        estimated_cost_usd=est_cost_usd,
+                        cap_basis_usd=cap_basis_usd,
+                    )
+                    cap_cancel_triggered[0] = True
+                    newly_exceeded = cap_exceeded_msg[0]
+                    cost_cond.notify_all()
+                else:
+                    if runtime_cap_usd is None:
+                        in_flight_calls[0] += 1
+                        return None
+                    unit = _reserve_unit_locked()
+                    if in_flight_calls[0] == 0 or (
+                        running_cost[0] + (in_flight_calls[0] + 1) * unit <= runtime_cap_usd + 1e-9
+                    ):
+                        in_flight_calls[0] += 1
+                        return None
+                    cost_cond.wait(timeout=0.25)
+            if newly_exceeded is not None:
+                cancel.set()
+                store.mark_cancel_requested(job_id, reason=newly_exceeded)
+                return newly_exceeded
+
+    def _record_call_cost(
+        delta_usd: float,
+        *,
+        finished_calls: int = 0,
+        release_in_flight: bool = False,
+        count_as_completed: bool = False,
+    ) -> str | None:
         newly_exceeded: str | None = None
-        with cost_lock:
+        with cost_cond:
+            if release_in_flight:
+                in_flight_calls[0] = max(0, in_flight_calls[0] - 1)
             if finished_calls > 0:
                 remaining_calls[0] = max(0, remaining_calls[0] - finished_calls)
             if delta_usd > 0:
                 running_cost[0] = round(running_cost[0] + float(delta_usd), 6)
+            if count_as_completed:
+                completed_call_count[0] += 1
+                if delta_usd > 0:
+                    completed_call_cost[0] = round(completed_call_cost[0] + float(delta_usd), 6)
             if (
                 runtime_cap_usd is not None
                 and running_cost[0] > runtime_cap_usd + 1e-9
@@ -344,22 +430,29 @@ def execute_job(
                     cap_cancel_triggered[0] = True
                     newly_exceeded = cap_exceeded_msg[0]
             result_err = cap_exceeded_msg[0]
+            cost_cond.notify_all()
         if newly_exceeded is not None:
             cancel.set()
             store.mark_cancel_requested(job_id, reason=newly_exceeded)
         return result_err
 
-    if initial_ckpt_cost > 0:
-        _record_call_cost(initial_ckpt_cost, finished_calls=0)
+    if initial_persisted_cost > 0:
+        _record_call_cost(initial_persisted_cost, finished_calls=0)
 
     def _run_one_model(member: dict) -> dict:
         mk = member["key"]
         if not is_safe_model_segment(mk):
             raise ValueError(f"Unsafe model_key {mk!r}")
         ckpt_path = models_dir / f"{mk}.json"
+        prior_row = prior_model_rows.get(mk) or {}
+        prior_llm_cost = float(prior_row.get("cost_usd") or 0.0)
+        prior_research_cost = float(prior_row.get("research_cost_usd") or 0.0)
+        prior_in_tok = int(prior_row.get("input_tokens") or 0)
+        prior_out_tok = int(prior_row.get("output_tokens") or 0)
 
         if cancel.is_set() or store.is_cancel_requested(job_id):
             _release_skipped_calls(calls_per_model)
+            cancel_err = cap_exceeded_msg[0] or "Canceled before start"
             receipt = {
                 "model_key": mk,
                 "label": member.get("label", mk),
@@ -370,20 +463,34 @@ def execute_job(
                 "weight": member.get("weight"),
                 "status": "canceled",
                 "elapsed_sec": 0.0,
-                "cost_usd": 0.0,
-                "research_cost_usd": 0.0,
-                "usage": {},
+                "cost_usd": round(prior_llm_cost, 6),
+                "research_cost_usd": round(prior_research_cost, 6),
+                "usage": {
+                    "input_tokens": prior_in_tok,
+                    "output_tokens": prior_out_tok,
+                    "cost_usd": round(prior_llm_cost, 6),
+                    "research_cost_usd": round(prior_research_cost, 6),
+                },
                 "cells": {},
                 "answer": {},
                 "evidence": [],
                 "trace_files": [],
-                "error": "Canceled before start",
+                "error": cancel_err,
             }
-            store.record_model_result(job_id, mk, status="canceled", error="Canceled before start")
+            store.record_model_result(
+                job_id,
+                mk,
+                status="canceled",
+                cost_usd=prior_llm_cost,
+                research_cost_usd=prior_research_cost,
+                input_tokens=prior_in_tok,
+                output_tokens=prior_out_tok,
+                error=cancel_err,
+            )
             return receipt
 
-        store.mark_model_running(job_id, mk)
         t0 = time.monotonic()
+        marked_running = False
         model_attempts = attempts_dir / mk
         model_attempts.mkdir(parents=True, exist_ok=True)
         cwd_dir = Path(tempfile.gettempdir()) / "fri-forecast-w"
@@ -398,11 +505,11 @@ def execute_job(
         merged_evidence: list[dict] = []
         merged_answer: dict = {}
         trace_paths: list[str] = []
-        total_llm_cost = 0.0
-        total_research_cost = 0.0
-        total_in_tok = 0
+        attempt_llm_cost = 0.0
+        attempt_research_cost = 0.0
+        attempt_in_tok = 0
         total_cached_tok = 0
-        total_out_tok = 0
+        attempt_out_tok = 0
         total_turns = 0
         total_compactions = 0
         total_compaction_failures = 0
@@ -432,10 +539,14 @@ def execute_job(
         unaccounted_calls = len(call_specs)
         try:
             for idx, cspec in enumerate(call_specs):
-                if cancel.is_set() or store.is_cancel_requested(job_id):
+                slot_err = _acquire_call_slot()
+                if slot_err is not None:
                     canceled_mid_run = True
-                    error_msg = cap_exceeded_msg[0] or "Canceled during execution"
+                    error_msg = slot_err
                     break
+                if not marked_running:
+                    store.mark_model_running(job_id, mk)
+                    marked_running = True
                 call_workdir = model_attempts / (f"q-{idx}" if len(call_specs) > 1 else "call")
                 call_workdir.mkdir(parents=True, exist_ok=True)
                 extra_kwargs: dict = {}
@@ -462,58 +573,81 @@ def execute_job(
                                 "sandbox_backend": "bwrap",
                             },
                         }
-                res = run_fn(
-                    member["model"],
-                    cspec["prompt"],
-                    workdir=str(call_workdir),
-                    cell_schema=cspec["cell_schema"],
-                    key_fields=cspec["key_fields"],
-                    allowed_keys=cspec["allowed_keys"],
-                    submit_forecast=cspec["submit_forecast"],
-                    submit_cells=cspec.get("submit_cells"),
-                    env=env,
-                    timeout=per_call_timeout,
-                    cwd=str(cwd_dir),
-                    retries=0,
-                    max_turns=max_turns,
-                    flat_context=cspec.get("flat_context"),
-                    **extra_kwargs,
-                )
-                usage = res.get("usage") or {}
-                evidence = res.get("evidence") or []
-                merged_cells.update(res.get("cells") or {})
-                merged_evidence.extend(evidence)
-                if res.get("answer"):
-                    if len(call_specs) == 1:
-                        merged_answer = res["answer"]
-                    else:
-                        merged_answer[f"call_{idx}"] = res["answer"]
-                if res.get("trace"):
-                    trace_paths.append(str(res["trace"]))
-                call_llm_cost = float(usage.get("cost_usd") or 0.0)
-                call_research_cost = _extract_research_cost(evidence)
-                total_llm_cost += call_llm_cost
-                total_research_cost += call_research_cost
-                total_in_tok += int(usage.get("input_tokens") or 0)
-                total_cached_tok += int(usage.get("cached_tokens") or 0)
-                total_out_tok += int(usage.get("output_tokens") or 0)
-                total_turns += int(usage.get("turns") or 0)
-                total_compactions += int(usage.get("compactions") or 0)
-                total_compaction_failures += int(usage.get("compaction_failures") or 0)
-                total_refusals += int(usage.get("refusals") or 0)
+                call_llm_cost = 0.0
+                call_research_cost = 0.0
                 call_failed = False
-                if res.get("fatal") or usage.get("api_error") or (res.get("rc") not in (0, None)):
-                    has_output = bool(res.get("cells") or {}) if spec["mode"] != "workspace" else bool(res.get("answer"))
-                    if not has_output:
-                        call_failed = True
-                        error_msg = str(res.get("fatal") or usage.get("api_error") or f"exit rc={res.get('rc')}")
+                call_finished = False
+                finished_now = 0
                 remaining_in_model = len(call_specs) - 1 - idx
-                finished_now = 1 + (remaining_in_model if call_failed else 0)
-                unaccounted_calls = max(0, unaccounted_calls - finished_now)
-                cap_err = _record_call_cost(
-                    call_llm_cost + call_research_cost,
-                    finished_calls=finished_now,
-                )
+                cap_err: str | None = None
+                try:
+                    res = run_fn(
+                        member["model"],
+                        cspec["prompt"],
+                        workdir=str(call_workdir),
+                        cell_schema=cspec["cell_schema"],
+                        key_fields=cspec["key_fields"],
+                        allowed_keys=cspec["allowed_keys"],
+                        submit_forecast=cspec["submit_forecast"],
+                        submit_cells=cspec.get("submit_cells"),
+                        env=env,
+                        timeout=per_call_timeout,
+                        cwd=str(cwd_dir),
+                        retries=0,
+                        max_turns=max_turns,
+                        flat_context=cspec.get("flat_context"),
+                        **extra_kwargs,
+                    )
+                    usage = res.get("usage") or {}
+                    evidence = res.get("evidence") or []
+                    merged_cells.update(res.get("cells") or {})
+                    merged_evidence.extend(evidence)
+                    if res.get("answer"):
+                        if len(call_specs) == 1:
+                            merged_answer = res["answer"]
+                        else:
+                            merged_answer[f"call_{idx}"] = res["answer"]
+                    if res.get("trace"):
+                        trace_paths.append(str(res["trace"]))
+                    call_llm_cost = float(usage.get("cost_usd") or 0.0)
+                    call_research_cost = _extract_research_cost(evidence)
+                    call_in_tok = int(usage.get("input_tokens") or 0)
+                    call_out_tok = int(usage.get("output_tokens") or 0)
+                    attempt_llm_cost += call_llm_cost
+                    attempt_research_cost += call_research_cost
+                    attempt_in_tok += call_in_tok
+                    total_cached_tok += int(usage.get("cached_tokens") or 0)
+                    attempt_out_tok += call_out_tok
+                    total_turns += int(usage.get("turns") or 0)
+                    total_compactions += int(usage.get("compactions") or 0)
+                    total_compaction_failures += int(usage.get("compaction_failures") or 0)
+                    total_refusals += int(usage.get("refusals") or 0)
+                    # Persist spend durably to SQLite immediately after each harness call returns,
+                    # before launching any next call or writing the model receipt.
+                    if call_llm_cost > 0 or call_research_cost > 0 or call_in_tok > 0 or call_out_tok > 0:
+                        store.add_model_spend(
+                            job_id,
+                            mk,
+                            cost_usd=call_llm_cost,
+                            research_cost_usd=call_research_cost,
+                            input_tokens=call_in_tok,
+                            output_tokens=call_out_tok,
+                        )
+                    if res.get("fatal") or usage.get("api_error") or (res.get("rc") not in (0, None)):
+                        has_output = bool(res.get("cells") or {}) if spec["mode"] != "workspace" else bool(res.get("answer"))
+                        if not has_output:
+                            call_failed = True
+                            error_msg = str(res.get("fatal") or usage.get("api_error") or f"exit rc={res.get('rc')}")
+                    finished_now = 1 + (remaining_in_model if call_failed else 0)
+                    unaccounted_calls = max(0, unaccounted_calls - finished_now)
+                    call_finished = True
+                finally:
+                    cap_err = _record_call_cost(
+                        call_llm_cost + call_research_cost,
+                        finished_calls=finished_now,
+                        release_in_flight=True,
+                        count_as_completed=call_finished,
+                    )
                 if call_failed:
                     break
                 if cap_err is not None and remaining_in_model > 0:
@@ -579,6 +713,11 @@ def execute_job(
         else:
             status = "succeeded"
 
+        total_llm_cost = round(prior_llm_cost + attempt_llm_cost, 6)
+        total_research_cost = round(prior_research_cost + attempt_research_cost, 6)
+        total_in_tok = prior_in_tok + attempt_in_tok
+        total_out_tok = prior_out_tok + attempt_out_tok
+
         receipt = {
             "model_key": mk,
             "label": member.get("label", mk),
@@ -589,8 +728,8 @@ def execute_job(
             "weight": member.get("weight"),
             "status": status,
             "elapsed_sec": elapsed,
-            "cost_usd": round(total_llm_cost, 6),
-            "research_cost_usd": round(total_research_cost, 6),
+            "cost_usd": total_llm_cost,
+            "research_cost_usd": total_research_cost,
             "usage": {
                 "turns": total_turns,
                 "input_tokens": total_in_tok,
@@ -599,8 +738,8 @@ def execute_job(
                 "compactions": total_compactions,
                 "compaction_failures": total_compaction_failures,
                 "refusals": total_refusals,
-                "cost_usd": round(total_llm_cost, 6),
-                "research_cost_usd": round(total_research_cost, 6),
+                "cost_usd": total_llm_cost,
+                "research_cost_usd": total_research_cost,
             },
             "cells": merged_cells,
             "answer": merged_answer,
@@ -641,6 +780,7 @@ def execute_job(
                 try:
                     rec = fut.result()
                 except Exception as exc:
+                    prior_row = prior_model_rows.get(m["key"]) or {}
                     rec = {
                         "model_key": m["key"],
                         "epoch_name": m["epoch_name"],
@@ -648,8 +788,8 @@ def execute_job(
                         "pi_model": m["pi_model"],
                         "status": "failed",
                         "elapsed_sec": 0.0,
-                        "cost_usd": 0.0,
-                        "research_cost_usd": 0.0,
+                        "cost_usd": round(float(prior_row.get("cost_usd") or 0.0), 6),
+                        "research_cost_usd": round(float(prior_row.get("research_cost_usd") or 0.0), 6),
                         "usage": {},
                         "cells": {},
                         "answer": {},

@@ -69,6 +69,12 @@ ALLOWED_ARTIFACTS = {
 
 _JOB_ID_RE = re.compile(r"^job_[0-9TZ]+_[0-9a-f]{6,32}$")
 _APPROVAL_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+_APPROVE_PATH_TOKEN_RE = re.compile(r"(/approve/)([^/\s?#\"']+)")
+
+
+def _redact_approval_tokens(text: str) -> str:
+    """Redact the secret token segment of any `/approve/<token>` path before logging."""
+    return _APPROVE_PATH_TOKEN_RE.sub(r"\1<redacted>", text)
 _SAFE_HOST_RE = re.compile(r"^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?$")
 _SAFE_ARTIFACT_NAME_RE = re.compile(r"^[a-z0-9_.-]+$")
 _MONTH_RE = re.compile(r"^\d{4}-(?:0[1-9]|1[0-2])$")
@@ -1095,7 +1101,8 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
-        sys.stderr.write(f"[fri-forecastd] {self.address_string()} {format % args}\n")
+        msg = _redact_approval_tokens(format % args)
+        sys.stderr.write(f"[fri-forecastd] {self.address_string()} {msg}\n")
 
     def _has_request_body(self) -> bool:
         if self.headers.get("Transfer-Encoding"):
@@ -1596,7 +1603,13 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(exc.status_code, {"error": exc.code, "message": exc.message})
         except Exception as exc:
             self.close_connection = True
-            sys.stderr.write(f"[fri-forecastd] unhandled error on {method} {raw_path}: {type(exc).__name__}: {exc}\n")
+            safe_path = _redact_approval_tokens(raw_path)
+            safe_exc = _redact_approval_tokens(f"{type(exc).__name__}: {exc}")
+            if raw_path.startswith("/approve/"):
+                tok = raw_path[len("/approve/"):].split("/", 1)[0]
+                if tok:
+                    safe_exc = safe_exc.replace(tok, "<redacted>")
+            sys.stderr.write(f"[fri-forecastd] unhandled error on {method} {safe_path}: {safe_exc}\n")
             self._send_json(500, {"error": "internal_error", "message": "Internal server error."})
 
     def do_GET(self) -> None:

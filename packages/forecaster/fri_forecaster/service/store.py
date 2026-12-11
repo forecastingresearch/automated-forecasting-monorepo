@@ -101,6 +101,18 @@ _JOBS_TABLE_DEF_SQL = """
     UNIQUE (caller_id, idempotency_key)
 """
 
+_JOB_APPROVALS_TABLE_DEF_SQL = """
+    job_id TEXT PRIMARY KEY REFERENCES jobs(job_id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    caller_id TEXT NOT NULL,
+    approver_id TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    decided_at REAL,
+    decision TEXT CHECK (decision IN ('approved', 'canceled', 'expired')),
+    decided_by TEXT
+"""
+
 _SCHEMA_SQL = f"""
 CREATE TABLE IF NOT EXISTS jobs (
 {_JOBS_TABLE_DEF_SQL}
@@ -146,15 +158,7 @@ CREATE TABLE IF NOT EXISTS usage_ledger (
 CREATE INDEX IF NOT EXISTS idx_usage_caller_month ON usage_ledger (caller_id, month_utc);
 
 CREATE TABLE IF NOT EXISTS job_approvals (
-    job_id TEXT PRIMARY KEY REFERENCES jobs(job_id) ON DELETE CASCADE,
-    token_hash TEXT NOT NULL UNIQUE,
-    caller_id TEXT NOT NULL,
-    approver_id TEXT NOT NULL,
-    created_at REAL NOT NULL,
-    expires_at REAL NOT NULL,
-    decided_at REAL,
-    decision TEXT CHECK (decision IN ('approved', 'canceled', 'expired')),
-    decided_by TEXT
+{_JOB_APPROVALS_TABLE_DEF_SQL}
 );
 
 CREATE INDEX IF NOT EXISTS idx_job_approvals_expires ON job_approvals (expires_at);
@@ -401,10 +405,63 @@ class JobStore:
         finally:
             conn.execute("PRAGMA foreign_keys=ON")
 
+    @staticmethod
+    def _job_approvals_columns(conn: sqlite3.Connection) -> set[str] | None:
+        rows = conn.execute("PRAGMA table_info(job_approvals)").fetchall()
+        if not rows:
+            return None
+        return {str(r["name"]) for r in rows}
+
+    @staticmethod
+    def _job_approvals_is_current(cols: set[str]) -> bool:
+        return "approver_id" in cols and "approval_token" not in cols
+
+    def _migrate_job_approvals_table_if_needed(self, conn: sqlite3.Connection) -> None:
+        """Defensive migration for pre-1c0c456 job_approvals tables (adds approver_id, drops plaintext approval_token)."""
+        cols = self._job_approvals_columns(conn)
+        if cols is None or self._job_approvals_is_current(cols):
+            return
+        conn.execute("PRAGMA foreign_keys=OFF")
+        try:
+            conn.execute("PRAGMA secure_delete=ON")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                locked_cols = self._job_approvals_columns(conn)
+                if locked_cols is None or self._job_approvals_is_current(locked_cols):
+                    conn.execute("COMMIT")
+                    return
+                if "approval_token" in locked_cols:
+                    conn.execute("UPDATE job_approvals SET approval_token = NULL")
+                approver_expr = (
+                    "COALESCE(NULLIF(TRIM(approver_id), ''), caller_id)"
+                    if "approver_id" in locked_cols
+                    else "caller_id"
+                )
+                conn.execute(f"CREATE TABLE job_approvals_new ({_JOB_APPROVALS_TABLE_DEF_SQL})")
+                conn.execute(
+                    "INSERT INTO job_approvals_new "
+                    "(job_id, token_hash, caller_id, approver_id, created_at, expires_at, decided_at, decision, decided_by) "
+                    f"SELECT job_id, token_hash, caller_id, {approver_expr}, created_at, expires_at, decided_at, decision, decided_by "
+                    "FROM job_approvals"
+                )
+                conn.execute("DROP TABLE job_approvals")
+                conn.execute("ALTER TABLE job_approvals_new RENAME TO job_approvals")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_job_approvals_expires ON job_approvals (expires_at)")
+                fk_errs = conn.execute("PRAGMA foreign_key_check").fetchall()
+                if fk_errs:
+                    raise RuntimeError(f"Foreign key check failed during job_approvals migration: {len(fk_errs)} error(s)")
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        finally:
+            conn.execute("PRAGMA foreign_keys=ON")
+
     def _init_db(self) -> None:
         conn = self._connect()
         try:
             self._migrate_jobs_table_if_needed(conn)
+            self._migrate_job_approvals_table_if_needed(conn)
             conn.executescript(_SCHEMA_SQL)
         finally:
             conn.close()
@@ -1141,6 +1198,56 @@ class JobStore:
         conn.execute("UPDATE jobs SET actual_cost_usd = ? WHERE job_id = ?", (total, job_id))
         return total
 
+    def add_model_spend(
+        self,
+        job_id: str,
+        model_key: str,
+        *,
+        cost_usd: float = 0.0,
+        research_cost_usd: float = 0.0,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        now: datetime | None = None,
+    ) -> float:
+        """Durably increment per-model spend and usage ledger immediately after a harness call returns."""
+        c_delta = max(0.0, float(cost_usd))
+        r_delta = max(0.0, float(research_cost_usd))
+        in_delta = max(0, int(input_tokens))
+        out_delta = max(0, int(output_tokens))
+        now = now or utc_now()
+        at = utc_stamp(now)
+        with self._tx() as conn:
+            job_row = conn.execute("SELECT caller_id, month_utc FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+            if job_row is None:
+                return 0.0
+            conn.execute(
+                """
+                UPDATE job_models
+                SET cost_usd = ROUND(cost_usd + ?, 6),
+                    research_cost_usd = ROUND(research_cost_usd + ?, 6),
+                    input_tokens = input_tokens + ?,
+                    output_tokens = output_tokens + ?
+                WHERE job_id = ? AND model_key = ?
+                """,
+                (round(c_delta, 6), round(r_delta, 6), in_delta, out_delta, job_id, model_key),
+            )
+            mrow = conn.execute(
+                "SELECT cost_usd, research_cost_usd FROM job_models WHERE job_id = ? AND model_key = ?",
+                (job_id, model_key),
+            ).fetchone()
+            if mrow is not None:
+                self._upsert_usage_ledger_in_tx(
+                    conn,
+                    job_id=job_id,
+                    caller_id=job_row["caller_id"],
+                    month_utc=job_row["month_utc"],
+                    model_key=model_key,
+                    cost_usd=float(mrow["cost_usd"] or 0.0),
+                    research_cost_usd=float(mrow["research_cost_usd"] or 0.0),
+                    at=at,
+                )
+            return self._refresh_job_actual_cost_in_tx(conn, job_id)
+
     def record_model_result(
         self,
         job_id: str,
@@ -1167,8 +1274,11 @@ class JobStore:
                 """
                 UPDATE job_models
                 SET status = ?, finished_at = ?, elapsed_sec = ?,
-                    cost_usd = ?, research_cost_usd = ?,
-                    input_tokens = ?, output_tokens = ?, error = ?
+                    cost_usd = MAX(cost_usd, ?),
+                    research_cost_usd = MAX(research_cost_usd, ?),
+                    input_tokens = MAX(input_tokens, ?),
+                    output_tokens = MAX(output_tokens, ?),
+                    error = ?
                 WHERE job_id = ? AND model_key = ?
                 """,
                 (
@@ -1184,14 +1294,20 @@ class JobStore:
                     model_key,
                 ),
             )
+            mrow = conn.execute(
+                "SELECT cost_usd, research_cost_usd FROM job_models WHERE job_id = ? AND model_key = ?",
+                (job_id, model_key),
+            ).fetchone()
+            eff_cost = float(mrow["cost_usd"] or 0.0) if mrow is not None else float(cost_usd)
+            eff_research = float(mrow["research_cost_usd"] or 0.0) if mrow is not None else float(research_cost_usd)
             self._upsert_usage_ledger_in_tx(
                 conn,
                 job_id=job_id,
                 caller_id=job_row["caller_id"],
                 month_utc=job_row["month_utc"],
                 model_key=model_key,
-                cost_usd=cost_usd,
-                research_cost_usd=research_cost_usd,
+                cost_usd=eff_cost,
+                research_cost_usd=eff_research,
                 at=at,
             )
             self._refresh_job_actual_cost_in_tx(conn, job_id)
@@ -1356,10 +1472,14 @@ class JobStore:
                     if mstatus != "succeeded" and ckpt_path.is_file():
                         try:
                             ckpt = json.loads(ckpt_path.read_text(encoding="utf-8"))
+                            existing_c = float(mr["cost_usd"] or 0.0)
+                            existing_r = float(mr["research_cost_usd"] or 0.0)
+                            c_usd = round(max(existing_c, float(ckpt.get("cost_usd") or 0.0)), 6)
+                            r_usd = round(max(existing_r, float(ckpt.get("research_cost_usd") or 0.0)), 6)
+                            in_tok = max(int(mr["input_tokens"] or 0), int((ckpt.get("usage") or {}).get("input_tokens") or 0))
+                            out_tok = max(int(mr["output_tokens"] or 0), int((ckpt.get("usage") or {}).get("output_tokens") or 0))
                             if ckpt.get("status") == "succeeded":
                                 mstatus = "succeeded"
-                                c_usd = round(float(ckpt.get("cost_usd") or 0.0), 6)
-                                r_usd = round(float(ckpt.get("research_cost_usd") or 0.0), 6)
                                 conn.execute(
                                     """
                                     UPDATE job_models
@@ -1378,11 +1498,33 @@ class JobStore:
                                         round(float(ckpt.get("elapsed_sec") or 0.0), 3),
                                         c_usd,
                                         r_usd,
-                                        int((ckpt.get("usage") or {}).get("input_tokens") or 0),
-                                        int((ckpt.get("usage") or {}).get("output_tokens") or 0),
+                                        in_tok,
+                                        out_tok,
                                         job_id,
                                         mk,
                                     ),
+                                )
+                                self._upsert_usage_ledger_in_tx(
+                                    conn,
+                                    job_id=job_id,
+                                    caller_id=row["caller_id"],
+                                    month_utc=row["month_utc"],
+                                    model_key=mk,
+                                    cost_usd=c_usd,
+                                    research_cost_usd=r_usd,
+                                    at=at,
+                                )
+                            elif c_usd > existing_c + 1e-9 or r_usd > existing_r + 1e-9:
+                                conn.execute(
+                                    """
+                                    UPDATE job_models
+                                    SET cost_usd = ?,
+                                        research_cost_usd = ?,
+                                        input_tokens = ?,
+                                        output_tokens = ?
+                                    WHERE job_id = ? AND model_key = ?
+                                    """,
+                                    (c_usd, r_usd, in_tok, out_tok, job_id, mk),
                                 )
                                 self._upsert_usage_ledger_in_tx(
                                     conn,
