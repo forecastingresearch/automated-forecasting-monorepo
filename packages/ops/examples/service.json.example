@@ -7,8 +7,10 @@
   "airo_config": "/etc/fri-dashboards/airo.json",
   "access_team_domain": "<team-name>.cloudflareaccess.com",
   "access_aud": "<access-application-aud-tag>",
+  "approval_access_aud": "",
   "public_url": "https://forecast.<utility-domain>",
   "max_concurrent_jobs": 2,
+  "runtime_cost_cap_multiplier": 1.5,
   "results_bucket": "",
   "alert_deployment": "forecast-service"
 }

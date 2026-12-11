@@ -104,8 +104,8 @@ CREATE INDEX IF NOT EXISTS idx_usage_caller_month ON usage_ledger (caller_id, mo
 CREATE TABLE IF NOT EXISTS job_approvals (
     job_id TEXT PRIMARY KEY REFERENCES jobs(job_id) ON DELETE CASCADE,
     token_hash TEXT NOT NULL UNIQUE,
-    approval_token TEXT,
     caller_id TEXT NOT NULL,
+    approver_id TEXT NOT NULL,
     created_at REAL NOT NULL,
     expires_at REAL NOT NULL,
     decided_at REAL,
@@ -522,7 +522,7 @@ class JobStore:
             conn.execute(
                 """
                 UPDATE job_approvals
-                SET decision = 'expired', decided_at = ?, approval_token = NULL
+                SET decision = 'expired', decided_at = ?
                 WHERE job_id = ? AND decision IS NULL
                 """,
                 (now_epoch, jid),
@@ -554,18 +554,6 @@ class JobStore:
         if overdue is not None:
             self.expire_pending_approvals(now=now_dt)
 
-    @staticmethod
-    def _attach_pending_approval_in_conn(conn: sqlite3.Connection, job: dict) -> dict:
-        if job.get("status") == PENDING_APPROVAL_STATUS:
-            arow = conn.execute(
-                "SELECT approval_token, expires_at FROM job_approvals WHERE job_id = ? AND decision IS NULL",
-                (job["job_id"],),
-            ).fetchone()
-            if arow is not None and arow["approval_token"]:
-                job["approval_token"] = arow["approval_token"]
-                job["approval_expires_epoch"] = float(arow["expires_at"])
-        return job
-
     def create_job(
         self,
         *,
@@ -577,11 +565,14 @@ class JobStore:
         monthly_budget_usd: float,
         initial_status: str = "queued",
         approval_ttl_sec: int = APPROVAL_TTL_SEC,
+        approver_id: str | None = None,
         now: datetime | None = None,
     ) -> tuple[dict, bool]:
         """Atomically insert a queued or pending_approval job (deduplicating idempotency_key and enforcing monthly budget).
 
-        Returns (job_dict, deduplicated_bool).
+        Returns (job_dict, deduplicated_bool). For newly created `pending_approval` jobs,
+        the plaintext `approval_token` is returned once in-memory and never stored at rest
+        (only its SHA-256 `token_hash` is persisted).
         """
         if initial_status not in ("queued", PENDING_APPROVAL_STATUS):
             raise ValueError(f"invalid initial_status {initial_status!r}")
@@ -607,7 +598,6 @@ class JobStore:
                             (job["job_id"],),
                         ).fetchall()
                     ]
-                    self._attach_pending_approval_in_conn(conn, job)
                     return job, True
 
             current_spend = self._committed_monthly_spend_in_tx(conn, caller_id, month)
@@ -624,6 +614,7 @@ class JobStore:
             approval_token: str | None = None
             approval_expires_iso: str | None = None
             approval_expires_epoch: float | None = None
+            effective_approver = (approver_id or caller_id).strip()
             if initial_status == PENDING_APPROVAL_STATUS:
                 ttl = max(60, int(approval_ttl_sec))
                 approval_token = secrets.token_urlsafe(32)
@@ -660,14 +651,14 @@ class JobStore:
                 conn.execute(
                     """
                     INSERT INTO job_approvals (
-                        job_id, token_hash, approval_token, caller_id, created_at, expires_at
+                        job_id, token_hash, caller_id, approver_id, created_at, expires_at
                     ) VALUES (?, ?, ?, ?, ?, ?)
                     """,
                     (
                         job_id,
                         _sha256_hex(approval_token),
-                        approval_token,
                         caller_id,
+                        effective_approver,
                         now_epoch,
                         approval_expires_epoch,
                     ),
@@ -829,7 +820,7 @@ class JobStore:
             ).fetchone()
             if arow is None:
                 return "not_found", None, None
-            if not hmac.compare_digest(str(arow["caller_id"]), caller_id):
+            if not hmac.compare_digest(str(arow["approver_id"]), caller_id):
                 return "forbidden", dict(arow), None
 
             job_id = arow["job_id"]
@@ -859,7 +850,7 @@ class JobStore:
                 conn.execute(
                     """
                     UPDATE job_approvals
-                    SET decision = 'canceled', decided_at = ?, decided_by = ?, approval_token = NULL
+                    SET decision = 'canceled', decided_at = ?, decided_by = ?
                     WHERE job_id = ?
                     """,
                     (now_epoch, caller_id, job_id),
@@ -870,10 +861,12 @@ class JobStore:
                 return "canceled", upd_a, upd_j
 
             # decision == "approve": atomically re-check monthly budget before queueing.
-            # Charge the job to the month it is approved in (spend happens now), not the month it was
-            # submitted in; otherwise a job held across a month boundary escapes the new month's cap.
+            # Charge the job to the submitting owner's monthly budget in the approval month
+            # (spend happens now), not the submit month, so cross-month approvals cannot bypass
+            # the new month's cap and service-token jobs charge the service token's budget.
             approve_month = utc_month(now_dt)
-            current_spend = self._committed_monthly_spend_in_tx(conn, caller_id, approve_month)
+            owner_id = str(job["caller_id"])
+            current_spend = self._committed_monthly_spend_in_tx(conn, owner_id, approve_month)
             est_usd = float(job["estimated_cost_usd"])
             if current_spend + est_usd > float(monthly_budget_usd) + 1e-9:
                 raise BudgetExceededError(
@@ -889,7 +882,7 @@ class JobStore:
             conn.execute(
                 """
                 UPDATE job_approvals
-                SET decision = 'approved', decided_at = ?, decided_by = ?, approval_token = NULL
+                SET decision = 'approved', decided_at = ?, decided_by = ?
                 WHERE job_id = ?
                 """,
                 (now_epoch, caller_id, job_id),
@@ -919,7 +912,6 @@ class JobStore:
                     (job_id,),
                 ).fetchall()
             ]
-            self._attach_pending_approval_in_conn(conn, job)
             return job
 
     def get_job_by_idempotency_key(self, caller_id: str, idempotency_key: str) -> dict | None:
@@ -939,7 +931,6 @@ class JobStore:
                     (job["job_id"],),
                 ).fetchall()
             ]
-            self._attach_pending_approval_in_conn(conn, job)
             return job
 
     def list_jobs(
@@ -1230,7 +1221,7 @@ class JobStore:
                     conn.execute(
                         """
                         UPDATE job_approvals
-                        SET decision = 'canceled', decided_at = ?, decided_by = ?, approval_token = NULL
+                        SET decision = 'canceled', decided_at = ?, decided_by = ?
                         WHERE job_id = ? AND decision IS NULL
                         """,
                         (now_epoch, caller_id, job_id),
@@ -1242,6 +1233,20 @@ class JobStore:
             conn.execute("UPDATE jobs SET cancel_requested = 1 WHERE job_id = ?", (job_id,))
             updated = _unpack_job(conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone())
             return updated, "canceling"
+
+    def mark_cancel_requested(self, job_id: str, *, reason: str | None = None) -> None:
+        """Internal worker hook to cancel an in-flight job (e.g. runtime cost cap exceeded)."""
+        with self._tx() as conn:
+            if reason:
+                conn.execute(
+                    "UPDATE jobs SET cancel_requested = 1, error = COALESCE(error, ?) WHERE job_id = ? AND status = 'running'",
+                    (reason, job_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE jobs SET cancel_requested = 1 WHERE job_id = ? AND status = 'running'",
+                    (job_id,),
+                )
 
     def is_cancel_requested(self, job_id: str) -> bool:
         with self._ro() as conn:
@@ -1255,6 +1260,7 @@ class JobStore:
         pid_alive_fn=pid_is_alive,
         active_job_ids: set[str] | None = None,
         current_worker_pid: int | None = None,
+        runtime_cost_cap_multiplier: float | None = None,
         now: datetime | None = None,
     ) -> list[dict]:
         """Crash recovery: reconcile running jobs whose process is dead.
@@ -1347,17 +1353,30 @@ class JobStore:
                     if mstatus == "succeeded":
                         succeeded_count += 1
 
-                self._refresh_job_actual_cost_in_tx(conn, job_id)
+                reconciled_cost = self._refresh_job_actual_cost_in_tx(conn, job_id)
+                cap_exceeded_err: str | None = None
+                if (
+                    runtime_cost_cap_multiplier is not None
+                    and float(runtime_cost_cap_multiplier) > 0
+                    and float(row["estimated_cost_usd"]) > 0
+                ):
+                    cap_usd = round(float(row["estimated_cost_usd"]) * float(runtime_cost_cap_multiplier), 6)
+                    if reconciled_cost > cap_usd + 1e-9:
+                        cap_exceeded_err = (
+                            f"Runtime cost cap exceeded (${reconciled_cost:.2f} > ${cap_usd:.2f} cap; "
+                            f"{float(runtime_cost_cap_multiplier):g}x estimate ${float(row['estimated_cost_usd']):.2f})"
+                        )
 
-                if row["cancel_requested"]:
+                if row["cancel_requested"] or cap_exceeded_err is not None:
+                    cancel_err = cap_exceeded_err or row["error"] or "Canceled while running"
                     conn.execute(
                         """
                         UPDATE jobs
-                        SET status = 'canceled', finished_at = ?, worker_pid = NULL, job_pgid = NULL,
-                            error = COALESCE(error, 'Canceled while running')
+                        SET status = 'canceled', cancel_requested = 1, finished_at = ?, worker_pid = NULL, job_pgid = NULL,
+                            error = ?
                         WHERE job_id = ?
                         """,
-                        (at, job_id),
+                        (at, cancel_err, job_id),
                     )
                     conn.execute(
                         "UPDATE job_models SET status = 'canceled', finished_at = ? WHERE job_id = ? AND status != 'succeeded'",

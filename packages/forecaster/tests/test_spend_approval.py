@@ -18,6 +18,9 @@ Covers:
 from __future__ import annotations
 
 import csv
+from datetime import datetime, timezone
+from email.message import Message
+import hashlib
 import http.client
 import json
 from pathlib import Path
@@ -38,9 +41,12 @@ from fri_forecaster.service import (
     MCPOAuthConfig,
     MCPOAuthService,
     MCP_TOOLS,
+    estimate_job_cost,
 )
-from fri_forecaster.service.auth import b64url_encode
-from fri_forecaster.service.server import ForecastApp, ForecastHTTPServer
+from fri_forecaster.service.auth import b64url_encode, extract_jwt_from_headers
+from fri_forecaster.service.oauth import _extract_cookie
+from fri_forecaster.service.server import ForecastApp, ForecastHTTPServer, main as server_main
+from fri_forecaster.service.worker import execute_job
 
 
 class _RSATestKey:
@@ -186,6 +192,14 @@ class SpendApprovalGuardTest(unittest.TestCase):
                         "name": "cos-main",
                         "scopes": ["submit", "read_own", "cancel_own", "raw_prompt"],
                         "max_concurrent_jobs": 2,
+                        "auto_approve_usd": 50.0,
+                        "monthly_budget_usd": 500.0,
+                        "approver_email": "approver@forecastingresearch.org",
+                    },
+                    "unmapped-svc-token.access": {
+                        "name": "unmapped-svc",
+                        "scopes": ["submit", "read_own", "cancel_own"],
+                        "max_concurrent_jobs": 1,
                         "auto_approve_usd": 50.0,
                         "monthly_budget_usd": 500.0,
                     },
@@ -407,12 +421,26 @@ class SpendApprovalGuardTest(unittest.TestCase):
         )
         self.assertIsNone(claimed)
 
-        # get_forecast_job shows pending_approval + approve_url
+        # get_forecast_job shows pending_approval + expiry, but NEVER exposes plaintext approve_url
         at = self._issue_mcp_bearer("alice@forecastingresearch.org")
         _, r_get = self._mcp_call(at, "tools/call", {"name": "get_forecast_job", "arguments": {"job_id": sc["job_id"]}})
         detail = r_get["result"]["structuredContent"]
         self.assertEqual(detail["status"], "pending_approval")
-        self.assertEqual(detail["approve_url"], sc["approve_url"])
+        self.assertTrue(detail["requires_approval"])
+        self.assertIn("approval_expires_at", detail)
+        self.assertNotIn("approve_url", detail)
+
+        # Plaintext approval token MUST NOT exist anywhere in SQLite queue.db (only SHA-256 hash)
+        raw_token = sc["approve_url"].rsplit("/", 1)[-1]
+        conn = sqlite3.connect(self.db_path)
+        try:
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(job_approvals)").fetchall()]
+            self.assertNotIn("approval_token", cols)
+            row = conn.execute("SELECT token_hash FROM job_approvals WHERE job_id = ?", (sc["job_id"],)).fetchone()
+            self.assertEqual(row[0], hashlib.sha256(raw_token.encode("utf-8")).hexdigest())
+        finally:
+            conn.close()
+        self.assertNotIn(raw_token.encode("utf-8"), self.db_path.read_bytes())
 
     # ------------------------------------------------------------------
     # 2. Browser GET (read-only) & POST approve / cancel by submitter
@@ -582,21 +610,23 @@ class SpendApprovalGuardTest(unittest.TestCase):
         self.assertEqual(code_bp, 403)
         self.assertEqual(self.store.get_job(job_id)["status"], "pending_approval")
 
-    def test_service_token_cannot_approve_via_browser_endpoint(self) -> None:
-        # Even if a service token submits a >$50 job, it cannot self-approve over HTTP
+    def test_service_token_cannot_approve_and_routes_to_configured_human_approver(self) -> None:
+        # 1) Service token WITH configured approver_email: held with approve_url for that named human
         svc_jwt = self._access_jwt(common_name="cos-main-token.access")
         code, _, raw = _raw_http(
             self.port,
             "POST",
             "/v1/jobs",
             headers={"Cf-Access-Jwt-Assertion": svc_jwt, "Content-Type": "application/json"},
-            body=json.dumps(_make_spec(60)).encode("utf-8"),
+            body=json.dumps(_make_spec(60, title="COS Batch")).encode("utf-8"),
         )
         self.assertEqual(code, 202)
         created = json.loads(raw.decode("utf-8"))
         self.assertEqual(created["status"], "pending_approval")
+        self.assertEqual(created["approver_email"], "approver@forecastingresearch.org")
         approve_path = urllib.parse.urlsplit(created["approve_url"]).path
 
+        # Service token itself CANNOT GET or POST /approve/*
         code_g, _, _ = _raw_http(self.port, "GET", approve_path, headers={"Cf-Access-Jwt-Assertion": svc_jwt})
         self.assertEqual(code_g, 403)
         code_p, _, _ = _raw_http(
@@ -607,7 +637,51 @@ class SpendApprovalGuardTest(unittest.TestCase):
             body=b"decision=approve",
         )
         self.assertEqual(code_p, 403)
-        self.assertEqual(self.store.get_job(created["job_id"])["status"], "pending_approval")
+
+        # A different human (bob@) CANNOT approve cos-main's job
+        bob_jwt = self._access_jwt(email="bob@forecastingresearch.org")
+        code_bob, _, _ = _raw_http(self.port, "GET", approve_path, headers={"Cf-Access-Jwt-Assertion": bob_jwt})
+        self.assertEqual(code_bob, 403)
+
+        # Configured human approver (approver@) sees cos-main's $500 budget and CAN approve
+        approver_jwt = self._access_jwt(email="approver@forecastingresearch.org")
+        code_a, hdrs_a, raw_a = _raw_http(self.port, "GET", approve_path, headers={"Cf-Access-Jwt-Assertion": approver_jwt})
+        self.assertEqual(code_a, 200)
+        body_a = raw_a.decode("utf-8")
+        self.assertIn("cos-main", body_a)
+        self.assertIn("$500.00", body_a)
+        cookie_a, csrf_a = self._extract_csrf(hdrs_a, raw_a)
+        code_ok, _, _ = _raw_http(
+            self.port,
+            "POST",
+            approve_path,
+            headers={
+                "Cf-Access-Jwt-Assertion": approver_jwt,
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cookie": cookie_a,
+                "Origin": "https://forecast.fri-edge.org",
+            },
+            body=urllib.parse.urlencode({"csrf_token": csrf_a, "decision": "approve"}).encode("utf-8"),
+        )
+        self.assertEqual(code_ok, 200)
+        self.assertEqual(self.store.get_job(created["job_id"])["status"], "queued")
+        # Spend is booked against the service token's budget, NOT approver@'s personal budget!
+        self.assertEqual(self.store.monthly_spend("cos-main-token.access"), 52.0)
+        self.assertEqual(self.store.monthly_spend("approver@forecastingresearch.org"), 0.0)
+
+        # 2) Service token WITHOUT approver_email: rejected immediately at submit (403, never held)
+        unmapped_jwt = self._access_jwt(common_name="unmapped-svc-token.access")
+        code_u, _, raw_u = _raw_http(
+            self.port,
+            "POST",
+            "/v1/jobs",
+            headers={"Cf-Access-Jwt-Assertion": unmapped_jwt, "Content-Type": "application/json"},
+            body=json.dumps(_make_spec(60, title="Dead-end batch")).encode("utf-8"),
+        )
+        self.assertEqual(code_u, 403)
+        err_u = json.loads(raw_u.decode("utf-8"))
+        self.assertEqual(err_u["error"], "approver_not_configured")
+        self.assertEqual(self.store.list_jobs(caller_id="unmapped-svc-token.access"), [])
 
     def test_missing_or_invalid_access_jwt_and_bearer_token_rejected(self) -> None:
         sc = self._submit_over_50_via_mcp("alice@forecastingresearch.org")
@@ -1001,6 +1075,322 @@ class SpendApprovalGuardTest(unittest.TestCase):
         self.assertFalse(dedup)
         self.assertEqual(new_job["status"], "pending_approval")
         self.assertTrue(new_job["approval_token"])
+
+    # ------------------------------------------------------------------
+    # 10. Estimate scaling (max_turns / max_retries / prompt size) & worker runtime cap
+    # ------------------------------------------------------------------
+
+    def test_estimate_scales_with_max_turns_max_retries_and_prompt_size(self) -> None:
+        base_spec = {
+            "schema_version": "1",
+            "project": "raw-test",
+            "title": "Raw prompt test",
+            "mode": "raw_prompt",
+            "prompt": "Forecast these cells.",
+            "cell_schema": {"type": "object"},
+            "key_fields": ["id"],
+            "allowed_keys": [f"c{i}" for i in range(10)],
+            "ensemble": {"rule": "rule_b", "require_all_keys": False},
+            "research": {"backend": "exa", "min_research": 0},
+            "execution": {"batch_mode": "batched", "max_turns": 100, "max_retries": 2},
+        }
+        est_default = estimate_job_cost(base_spec, panel_size=4)
+        self.assertEqual(est_default["breakdown"]["turn_scale"], 1.0)
+        self.assertEqual(est_default["breakdown"]["retry_scale"], 1.0)
+        self.assertLess(est_default["estimated_cost_usd"], 50.0)
+
+        # Dialing max_turns=500 (5x) and max_retries=5 (2x) scales estimate 10x -> forces approval >$50!
+        heavy_spec = json.loads(json.dumps(base_spec))
+        heavy_spec["execution"]["max_turns"] = 500
+        heavy_spec["execution"]["max_retries"] = 5
+        est_heavy = estimate_job_cost(heavy_spec, panel_size=4)
+        self.assertEqual(est_heavy["breakdown"]["turn_scale"], 5.0)
+        self.assertEqual(est_heavy["breakdown"]["retry_scale"], 2.0)
+        self.assertAlmostEqual(est_heavy["estimated_cost_usd"], est_default["estimated_cost_usd"] * 10.0, places=2)
+        self.assertGreater(est_heavy["estimated_cost_usd"], 50.0)
+
+        # Submitting heavy raw_prompt via REST API is held in pending_approval instead of sneaking under $50
+        svc_jwt = self._access_jwt(common_name="cos-main-token.access")
+        code, _, raw = _raw_http(
+            self.port,
+            "POST",
+            "/v1/jobs",
+            headers={"Cf-Access-Jwt-Assertion": svc_jwt, "Content-Type": "application/json"},
+            body=json.dumps(heavy_spec).encode("utf-8"),
+        )
+        self.assertEqual(code, 202)
+        resp = json.loads(raw.decode("utf-8"))
+        self.assertEqual(resp["status"], "pending_approval")
+        self.assertGreater(resp["estimated_cost_usd"], 50.0)
+
+        # Workspace mode also scales with max_turns above 150
+        ws_spec = {
+            "schema_version": "1",
+            "project": "ws-test",
+            "title": "Workspace test",
+            "mode": "workspace",
+            "prompt": "Run analysis.",
+            "workspace": {"files": {"data.txt": "x" * 100}},
+            "execution": {"batch_mode": "batched", "max_turns": 450, "max_retries": 2},
+        }
+        est_ws = estimate_job_cost(ws_spec, panel_size=4)
+        self.assertEqual(est_ws["breakdown"]["turn_scale"], 3.0)
+        self.assertGreater(est_ws["estimated_cost_usd"], 50.0)
+
+    def test_worker_runtime_cost_cap_cancels_runaway_job_and_blocks_requeue(self) -> None:
+        # Per-question job estimated at $10.00 -> default 1.5x runtime cap = $15.00
+        spec = _make_spec(4, title="Runaway per-question job")
+        spec["execution"]["batch_mode"] = "per_question"
+        spec["execution"]["max_turns"] = 100
+        spec["execution"]["max_retries"] = 2
+        spec["execution"]["per_call_timeout_sec"] = 10800
+        panel_info = {
+            "rule": "rule_b",
+            "members": [
+                {
+                    "key": "anthropic_opus",
+                    "label": "Claude",
+                    "epoch_name": "Claude Opus 5.5",
+                    "lab": "Anthropic",
+                    "pi_model": "anthropic/claude-opus-5-5",
+                    "model": "anthropic/claude-opus-5-5",
+                    "eci": 168.0,
+                    "weight": 1.0,
+                }
+            ],
+        }
+        job, _ = self.store.create_job(
+            caller_id="alice@forecastingresearch.org",
+            caller_name="fri-staff",
+            spec=spec,
+            panel_info=panel_info,
+            estimated_cost_usd=10.0,
+            monthly_budget_usd=200.0,
+            initial_status="queued",
+        )
+        claimed = self.store.claim_next_job(
+            global_max_concurrent=2,
+            caller_max_concurrent_fn=lambda _c: 2,
+            worker_pid=11111,
+        )
+        self.assertIsNotNone(claimed)
+
+        # Each question call costs $9.00: call 1 ($9 <= $15) runs, call 2 ($18 > $15) trips cap, calls 3 & 4 never run!
+        call_count = [0]
+
+        def fake_expensive_run(*_args, **kwargs):
+            call_count[0] += 1
+            key = kwargs["allowed_keys"][0]
+            qid, _, horizon = key.partition("|")
+            return {
+                "rc": 0,
+                "seconds": 0.01,
+                "usage": {"turns": 5, "input_tokens": 1000, "output_tokens": 500, "cost_usd": 9.0},
+                "evidence": [],
+                "cells": {key: {"question_id": qid, "horizon": horizon, "probability": 0.5}},
+                "answer": {},
+            }
+
+        final_status = execute_job(
+            job["job_id"],
+            store=self.store,
+            jobs_dir=self.jobs_dir,
+            env_file=self.env_file,
+            eci_dir=self.eci_dir,
+            baseline_runner=fake_expensive_run,
+            runtime_cost_cap_multiplier=1.5,
+        )
+        self.assertEqual(final_status, "canceled")
+        self.assertEqual(call_count[0], 2)  # Aborted after 2nd call ($18 > $15 cap), skipped calls 3 & 4!
+        done = self.store.get_job(job["job_id"])
+        self.assertEqual(done["status"], "canceled")
+        self.assertIn("Runtime cost cap exceeded", done["error"])
+
+        # Also verify crash reconciliation refuses to requeue a dead job whose checkpoints already exceed the cap
+        job2, _ = self.store.create_job(
+            caller_id="alice@forecastingresearch.org",
+            caller_name="fri-staff",
+            spec=spec,
+            panel_info=panel_info,
+            estimated_cost_usd=10.0,
+            monthly_budget_usd=200.0,
+            initial_status="queued",
+        )
+        self.store.claim_next_job(global_max_concurrent=2, caller_max_concurrent_fn=lambda _c: 2, worker_pid=22222)
+        ckpt_dir = self.jobs_dir / job2["job_id"] / "models"
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        (ckpt_dir / "anthropic_opus.json").write_text(
+            json.dumps({
+                "model_key": "anthropic_opus",
+                "status": "succeeded",
+                "cost_usd": 18.5,
+                "research_cost_usd": 0.0,
+                "usage": {"input_tokens": 10, "output_tokens": 10},
+                "cells": {},
+            }),
+            encoding="utf-8",
+        )
+        actions = self.store.reconcile_dead_running_jobs(
+            jobs_dir=self.jobs_dir,
+            pid_alive_fn=lambda _pid: False,
+            runtime_cost_cap_multiplier=1.5,
+        )
+        self.assertEqual(actions[0]["action"], "canceled")
+        done2 = self.store.get_job(job2["job_id"])
+        self.assertEqual(done2["status"], "canceled")
+        self.assertIn("Runtime cost cap exceeded", done2["error"])
+
+    # ------------------------------------------------------------------
+    # 11. Require public_url in prod (never build approve_url from Host header)
+    # ------------------------------------------------------------------
+
+    def test_public_url_required_and_host_header_never_used_for_approve_url(self) -> None:
+        # App without public_url and without mcp_oauth MUST fail closed (503), never trusting Host header!
+        no_pub_app = ForecastApp(
+            store=self.store,
+            jobs_dir=self.jobs_dir,
+            callers=self.callers,
+            verifier=self.access_verifier,
+            eci_dir=self.eci_dir,
+            env_file=self.env_file,
+            mcp_oauth=None,
+            public_url=None,
+            now_fn=self.now_fn,
+        )
+        no_pub_srv = ForecastHTTPServer(("127.0.0.1", 0), no_pub_app)
+        no_pub_port = no_pub_srv.server_address[1]
+        t = threading.Thread(target=no_pub_srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            alice_jwt = self._access_jwt(email="alice@forecastingresearch.org")
+            code, _, raw = _raw_http(
+                no_pub_port,
+                "POST",
+                "/v1/jobs",
+                host="evil.example",
+                headers={"Cf-Access-Jwt-Assertion": alice_jwt, "Content-Type": "application/json"},
+                body=json.dumps(_make_spec(60)).encode("utf-8"),
+            )
+            self.assertEqual(code, 503)
+            self.assertEqual(json.loads(raw.decode("utf-8"))["error"], "approval_url_not_configured")
+        finally:
+            no_pub_srv.shutdown()
+            no_pub_srv.server_close()
+            t.join(timeout=5)
+
+        # Production startup via server_main() without public_url (and without mcp_env_file) refuses to start (exit 2)
+        rc = server_main([
+            "--config", str(self.tmp / "nonexistent.json"),
+            "--jobs-dir", str(self.jobs_dir),
+            "--db", str(self.db_path),
+            "--callers", str(self.callers_path),
+            "--access-team-domain", self.access_team,
+            "--access-aud", self.access_aud,
+        ])
+        self.assertEqual(rc, 2)
+
+    # ------------------------------------------------------------------
+    # 12. Minor review hardening: Origin scheme check, month rollover display, split Cookie headers
+    # ------------------------------------------------------------------
+
+    def test_origin_scheme_mismatch_month_rollover_display_and_split_cookie_headers(self) -> None:
+        # 1) Origin scheme mismatch: http://forecast.fri-edge.org MUST NOT match https://forecast.fri-edge.org
+        sc = self._submit_over_50_via_mcp("alice@forecastingresearch.org")
+        approve_path = urllib.parse.urlsplit(sc["approve_url"]).path
+        alice_jwt = self._access_jwt(email="alice@forecastingresearch.org")
+        _, hdrs, raw = _raw_http(self.port, "GET", approve_path, headers={"Cf-Access-Jwt-Assertion": alice_jwt})
+        cookie_pair, csrf_tok = self._extract_csrf(hdrs, raw)
+
+        code_http_orig, _, _ = _raw_http(
+            self.port,
+            "POST",
+            approve_path,
+            headers={
+                "Cf-Access-Jwt-Assertion": alice_jwt,
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cookie": cookie_pair,
+                "Origin": "http://forecast.fri-edge.org",
+            },
+            body=urllib.parse.urlencode({"csrf_token": csrf_tok, "decision": "approve"}).encode("utf-8"),
+        )
+        self.assertEqual(code_http_orig, 403)
+        self.assertEqual(self.store.get_job(sc["job_id"])["status"], "pending_approval")
+
+        # 2) Month-rollover display consistency in handle_approval_get:
+        # Hold job on Nov 30 23:55, advance to Dec 1 00:05 with $120 already committed in December ->
+        # GET /approve/<token> must display December's remaining budget ($80.00), matching decide_approval!
+        self.now_val[0] = datetime(2026, 11, 30, 23, 55, tzinfo=timezone.utc).timestamp()
+        sc_roll = self._submit_over_50_via_mcp("bob@forecastingresearch.org", n_questions=60, title="Rollover Job")
+        roll_path = urllib.parse.urlsplit(sc_roll["approve_url"]).path
+
+        self.now_val[0] = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc).timestamp()
+        self.store.create_job(
+            caller_id="bob@forecastingresearch.org",
+            caller_name="fri-staff",
+            spec=_make_spec(10, title="Dec committed"),
+            panel_info={"members": [{"key": "m1", "epoch_name": "M1", "lab": "L1", "pi_model": "l1/m1", "eci": 160.0, "weight": 1.0}]},
+            estimated_cost_usd=120.0,
+            monthly_budget_usd=200.0,
+            initial_status="queued",
+        )
+        self.now_val[0] = datetime(2026, 12, 1, 0, 5, tzinfo=timezone.utc).timestamp()
+        bob_jwt = self._access_jwt(email="bob@forecastingresearch.org")
+        code_r, _, raw_r = _raw_http(self.port, "GET", roll_path, headers={"Cf-Access-Jwt-Assertion": bob_jwt})
+        self.assertEqual(code_r, 200)
+        self.assertIn("$80.00 / $200.00", raw_r.decode("utf-8"))
+
+        # 3) Multi-header Cookie parsing (HTTP/2 / proxy split Cookie headers)
+        msg = Message()
+        msg.add_header("Cookie", "other=1")
+        msg.add_header("Cookie", "CF_Authorization=jwt-from-second-header")
+        msg.add_header("Cookie", "__Host-fri_approve_csrf=csrf-from-third-header")
+        self.assertEqual(extract_jwt_from_headers(msg), "jwt-from-second-header")
+        self.assertEqual(_extract_cookie(msg, "__Host-fri_approve_csrf"), "csrf-from-third-header")
+
+    # ------------------------------------------------------------------
+    # 13. Optional separate Cloudflare Access AUD for /approve/*
+    # ------------------------------------------------------------------
+
+    def test_optional_separate_approval_access_aud(self) -> None:
+        approval_aud = "separate-approval-app-aud"
+        self.app.approval_verifier = AccessJWTVerifier(
+            self.access_team,
+            approval_aud,
+            jwks_provider=self.access_verifier.jwks,
+            now_fn=self.now_fn,
+        )
+        sc = self._submit_over_50_via_mcp("alice@forecastingresearch.org")
+        approve_path = urllib.parse.urlsplit(sc["approve_url"]).path
+
+        api_jwt = self._access_jwt(email="alice@forecastingresearch.org", aud=self.access_aud)
+        approval_jwt = self._access_jwt(email="alice@forecastingresearch.org", aud=approval_aud)
+
+        # API JWT works on /v1/health, but is REJECTED (403) on /approve/*
+        code_h1, _, _ = _raw_http(self.port, "GET", "/v1/health", headers={"Cf-Access-Jwt-Assertion": api_jwt})
+        self.assertEqual(code_h1, 200)
+        code_ag1, _, _ = _raw_http(self.port, "GET", approve_path, headers={"Cf-Access-Jwt-Assertion": api_jwt})
+        self.assertEqual(code_ag1, 403)
+
+        # Approval JWT is REJECTED (403) on /v1/health, and ACCEPTED on GET + POST /approve/*
+        code_h2, _, _ = _raw_http(self.port, "GET", "/v1/health", headers={"Cf-Access-Jwt-Assertion": approval_jwt})
+        self.assertEqual(code_h2, 403)
+        code_ag2, hdrs, raw = _raw_http(self.port, "GET", approve_path, headers={"Cf-Access-Jwt-Assertion": approval_jwt})
+        self.assertEqual(code_ag2, 200)
+        cookie_pair, csrf_tok = self._extract_csrf(hdrs, raw)
+        code_ap, _, _ = _raw_http(
+            self.port,
+            "POST",
+            approve_path,
+            headers={
+                "Cf-Access-Jwt-Assertion": approval_jwt,
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cookie": cookie_pair,
+                "Origin": "https://forecast.fri-edge.org",
+            },
+            body=urllib.parse.urlencode({"csrf_token": csrf_tok, "decision": "approve"}).encode("utf-8"),
+        )
+        self.assertEqual(code_ap, 200)
+        self.assertEqual(self.store.get_job(sc["job_id"])["status"], "queued")
 
 
 if __name__ == "__main__":

@@ -48,6 +48,7 @@ from .store import JobStore, pid_is_alive
 
 DEFAULT_MAX_CONCURRENT_JOBS = 2
 DEFAULT_POLL_INTERVAL_SEC = 1.0
+DEFAULT_RUNTIME_COST_CAP_MULTIPLIER = 1.5
 FORECASTER_REL = Path("packages/forecaster")
 DISALLOWED_ENV_FILE_KEYS = frozenset({"OPENROUTER_API_KEY", "OPENAI_AUTH_TOKEN", *harness.LOGIN_TOKENS})
 AMBIENT_SECRET_EXACT_KEYS = frozenset({"OPENAI_AUTH_TOKEN", *harness.LOGIN_TOKENS})
@@ -198,11 +199,14 @@ def execute_job(
     results_bucket: str | None = None,
     baseline_runner=None,
     cancel_event: threading.Event | None = None,
+    runtime_cost_cap_multiplier: float | None = DEFAULT_RUNTIME_COST_CAP_MULTIPLIER,
 ) -> str:
     """Execute a single claimed job in-process (typically inside a dedicated job subprocess).
 
     - Resumes from completed `<job_dir>/models/<model_key>.json` checkpoints.
     - Runs unfinished panel models in parallel.
+    - Enforces a runtime cost cap (`estimated_cost_usd * runtime_cost_cap_multiplier`)
+      and cancels remaining work if running actual spend exceeds it.
     - Handles cancellation cleanly while preserving completed checkpoints.
     - Writes canonical result.json, result.csv, evidence.json, events.jsonl, usage.json, bundle.zip.
     Returns final job status.
@@ -222,6 +226,37 @@ def execute_job(
 
     run_fn = baseline_runner or baseline.run
     cancel = cancel_event or threading.Event()
+
+    est_cost_usd = float(job.get("estimated_cost_usd") or 0.0)
+    runtime_cap_usd: float | None = None
+    if (
+        runtime_cost_cap_multiplier is not None
+        and float(runtime_cost_cap_multiplier) > 0
+        and est_cost_usd > 0
+    ):
+        runtime_cap_usd = round(est_cost_usd * float(runtime_cost_cap_multiplier), 6)
+
+    cost_lock = threading.Lock()
+    running_cost = [0.0]
+    cap_exceeded_msg: list[str | None] = [None]
+
+    def _add_running_cost(delta_usd: float) -> str | None:
+        if delta_usd <= 0:
+            return cap_exceeded_msg[0]
+        newly_exceeded: str | None = None
+        with cost_lock:
+            running_cost[0] = round(running_cost[0] + float(delta_usd), 6)
+            if runtime_cap_usd is not None and running_cost[0] > runtime_cap_usd + 1e-9:
+                if cap_exceeded_msg[0] is None:
+                    cap_exceeded_msg[0] = (
+                        f"Runtime cost cap exceeded (${running_cost[0]:.2f} > ${runtime_cap_usd:.2f} cap; "
+                        f"{float(runtime_cost_cap_multiplier):g}x estimate ${est_cost_usd:.2f})"
+                    )
+                    newly_exceeded = cap_exceeded_msg[0]
+        if newly_exceeded is not None:
+            cancel.set()
+            store.mark_cancel_requested(job_id, reason=newly_exceeded)
+        return cap_exceeded_msg[0]
 
     env = build_isolated_env(
         airo_config=airo_config,
@@ -246,16 +281,19 @@ def execute_job(
             try:
                 existing = json.loads(ckpt_path.read_text(encoding="utf-8"))
                 if existing.get("status") == "succeeded":
+                    ckpt_llm = float(existing.get("cost_usd") or 0.0)
+                    ckpt_res = float(existing.get("research_cost_usd") or 0.0)
                     store.record_model_result(
                         job_id,
                         mk,
                         status="succeeded",
                         elapsed_sec=float(existing.get("elapsed_sec") or 0.0),
-                        cost_usd=float(existing.get("cost_usd") or 0.0),
-                        research_cost_usd=float(existing.get("research_cost_usd") or 0.0),
+                        cost_usd=ckpt_llm,
+                        research_cost_usd=ckpt_res,
                         input_tokens=int((existing.get("usage") or {}).get("input_tokens") or 0),
                         output_tokens=int((existing.get("usage") or {}).get("output_tokens") or 0),
                     )
+                    _add_running_cost(ckpt_llm + ckpt_res)
                     return existing
             except (OSError, ValueError):
                 pass
@@ -387,8 +425,10 @@ def execute_job(
                         merged_answer[f"call_{idx}"] = res["answer"]
                 if res.get("trace"):
                     trace_paths.append(str(res["trace"]))
-                total_llm_cost += float(usage.get("cost_usd") or 0.0)
-                total_research_cost += _extract_research_cost(evidence)
+                call_llm_cost = float(usage.get("cost_usd") or 0.0)
+                call_research_cost = _extract_research_cost(evidence)
+                total_llm_cost += call_llm_cost
+                total_research_cost += call_research_cost
                 total_in_tok += int(usage.get("input_tokens") or 0)
                 total_cached_tok += int(usage.get("cached_tokens") or 0)
                 total_out_tok += int(usage.get("output_tokens") or 0)
@@ -396,6 +436,10 @@ def execute_job(
                 total_compactions += int(usage.get("compactions") or 0)
                 total_compaction_failures += int(usage.get("compaction_failures") or 0)
                 total_refusals += int(usage.get("refusals") or 0)
+                cap_err = _add_running_cost(call_llm_cost + call_research_cost)
+                if cap_err is not None:
+                    error_msg = cap_err
+                    break
                 if res.get("fatal") or usage.get("api_error") or (res.get("rc") not in (0, None)):
                     has_output = bool(res.get("cells") or {}) if spec["mode"] != "workspace" else bool(res.get("answer"))
                     if not has_output:
@@ -433,7 +477,7 @@ def execute_job(
         elapsed = round(time.monotonic() - t0, 3)
         if cancel.is_set() or store.is_cancel_requested(job_id):
             status = "canceled"
-            error_msg = error_msg or "Canceled by caller"
+            error_msg = error_msg or cap_exceeded_msg[0] or "Canceled by caller"
         elif error_msg is not None:
             status = "failed"
         elif expected_cells and not merged_cells:
@@ -525,7 +569,10 @@ def execute_job(
 
     ordered_receipts = [receipts_by_key[m["key"]] for m in members if m["key"] in receipts_by_key]
     succeeded_n = sum(1 for r in ordered_receipts if r["status"] == "succeeded")
-    if cancel.is_set() or store.is_cancel_requested(job_id):
+    if cap_exceeded_msg[0] is not None:
+        final_status = "canceled"
+        final_error = cap_exceeded_msg[0]
+    elif cancel.is_set() or store.is_cancel_requested(job_id):
         final_status = "canceled"
         final_error = "Canceled by caller"
     elif succeeded_n == len(ordered_receipts) and ordered_receipts:
@@ -576,6 +623,7 @@ class ForecastWorker:
         poll_interval_sec: float = DEFAULT_POLL_INTERVAL_SEC,
         release_code_path: Path | None = None,
         signal_pgid_fn=None,
+        runtime_cost_cap_multiplier: float | None = DEFAULT_RUNTIME_COST_CAP_MULTIPLIER,
     ):
         self.store = store
         self.jobs_dir = Path(jobs_dir).expanduser().resolve()
@@ -591,6 +639,7 @@ class ForecastWorker:
         self._stop = False
         self._startup_release = release_code_path or self._current_release_code()
         self._signal_pgid = signal_pgid_fn or ForecastApp._default_signal_pgid
+        self.runtime_cost_cap_multiplier = runtime_cost_cap_multiplier
 
     def _current_release_code(self) -> Path | None:
         if not self.airo_config or not self.airo_config.is_file():
@@ -634,6 +683,8 @@ class ForecastWorker:
             cmd.extend(["--eci-dir", str(self.eci_dir)])
         if self.results_bucket:
             cmd.extend(["--results-bucket", self.results_bucket])
+        if self.runtime_cost_cap_multiplier is not None:
+            cmd.extend(["--runtime-cost-cap-multiplier", str(self.runtime_cost_cap_multiplier)])
         child_env = _strip_ambient_secrets(os.environ)
         proc = subprocess.Popen(cmd, env=child_env, start_new_session=True)
         try:
@@ -695,6 +746,7 @@ class ForecastWorker:
             pid_alive_fn=pid_is_alive,
             active_job_ids=set(self._active),
             current_worker_pid=os.getpid(),
+            runtime_cost_cap_multiplier=self.runtime_cost_cap_multiplier,
         )
         started = 0
         while len(self._active) < self.max_concurrent_jobs:
@@ -738,6 +790,7 @@ class ForecastWorker:
             pid_alive_fn=pid_is_alive,
             active_job_ids=set(self._active),
             current_worker_pid=os.getpid(),
+            runtime_cost_cap_multiplier=self.runtime_cost_cap_multiplier,
         )
         while not self._stop:
             self.check_release_update()
@@ -761,6 +814,12 @@ def main(argv=None) -> int:
     ap.add_argument("--eci-dir", default=None)
     ap.add_argument("--max-concurrent", type=int, default=None)
     ap.add_argument("--results-bucket", default=None)
+    ap.add_argument(
+        "--runtime-cost-cap-multiplier",
+        type=float,
+        default=None,
+        help="Cancel a running job if actual spend exceeds estimated_cost_usd * multiplier (default 1.5; <=0 disables)",
+    )
     ap.add_argument("--poll-interval", type=float, default=DEFAULT_POLL_INTERVAL_SEC)
     ap.add_argument("--once", action="store_true", help="Claim and finish available work once, then exit")
     ap.add_argument("--run-job", default=None, help="Internal: execute a single claimed job_id inside this subprocess")
@@ -777,6 +836,16 @@ def main(argv=None) -> int:
     max_concurrent = args.max_concurrent or int(
         os.environ.get("FRI_FORECAST_MAX_CONCURRENT") or cfg.get("max_concurrent_jobs") or DEFAULT_MAX_CONCURRENT_JOBS
     )
+    raw_cap_mult = (
+        args.runtime_cost_cap_multiplier
+        if args.runtime_cost_cap_multiplier is not None
+        else (
+            os.environ.get("FRI_FORECAST_RUNTIME_COST_CAP_MULTIPLIER")
+            if os.environ.get("FRI_FORECAST_RUNTIME_COST_CAP_MULTIPLIER") not in (None, "")
+            else cfg.get("runtime_cost_cap_multiplier", DEFAULT_RUNTIME_COST_CAP_MULTIPLIER)
+        )
+    )
+    runtime_cost_cap_multiplier = float(raw_cap_mult) if raw_cap_mult is not None else DEFAULT_RUNTIME_COST_CAP_MULTIPLIER
 
     store = JobStore(db_path)
 
@@ -798,6 +867,7 @@ def main(argv=None) -> int:
             eci_dir=eci_dir,
             results_bucket=results_bucket,
             cancel_event=cancel_ev,
+            runtime_cost_cap_multiplier=runtime_cost_cap_multiplier,
         )
         return 0 if status in ("succeeded", "partial", "canceled") else 1
 
@@ -811,6 +881,7 @@ def main(argv=None) -> int:
         eci_dir=eci_dir,
         results_bucket=results_bucket,
         poll_interval_sec=args.poll_interval,
+        runtime_cost_cap_multiplier=runtime_cost_cap_multiplier,
     )
 
     def _stop(_signum, _frame):

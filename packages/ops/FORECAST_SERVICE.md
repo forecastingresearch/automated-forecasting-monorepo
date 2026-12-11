@@ -41,10 +41,14 @@ service behind an outbound-only Cloudflare Tunnel and Cloudflare Access.
      Secret for Step 3; note the token's `common_name` / Client ID for
      `callers.json`).
    - Add a **Service Auth** policy allowing that Service Token.
-   - (Optional / Phase 3) Add an **Allow** policy for `@forecastingresearch.org`
-     human logins.
+   - Add an **Allow** policy for `@forecastingresearch.org` human logins
+     (required for the browser spend approval page on `/approve/*`).
    - Copy the application's **Audience (AUD) Tag** and your Access team domain
      (`<team-name>.cloudflareaccess.com`).
+   - (Optional) To prevent API-minted Access JWTs from approving jobs, put
+     `/approve/*` behind a separate Cloudflare Access application with a short
+     session and set its AUD tag in `service.json` as `approval_access_aud`
+     (off by default).
 
 ---
 
@@ -64,13 +68,20 @@ service behind an outbound-only Cloudflare Tunnel and Cloudflare Access.
      Client ID (`common_name` claim in the Access JWT).
    - Default `cos-main` guardrails: `$50` auto-approve per job (jobs estimated
      above `auto_approve_usd` are held in `pending_approval` and require browser
-     approval by the logged-in human submitter behind Cloudflare Access),
+     approval behind Cloudflare Access by the configured `approver_email` for
+     service tokens, or by the submitting human for human callers; service
+     tokens without `approver_email` are rejected above `auto_approve_usd`),
      `$500/month` budget cap, `2` max concurrent
      ad-hoc jobs, scopes `["submit", "read_own", "cancel_own", "raw_prompt"]`.
 
 3. Install `/etc/fri-forecaster/service.json` (mode `0640`, `root:forecast`)
    from [`examples/service.json.example`](examples/service.json.example):
-   - Fill in `access_team_domain` and `access_aud`.
+   - Fill in `access_team_domain`, `access_aud`, and `public_url` (required in
+     production so approval links never depend on the request `Host` header).
+   - Optionally set `approval_access_aud` to require a separate Cloudflare
+     Access audience on `/approve/*` (off by default).
+   - `runtime_cost_cap_multiplier` (default `1.5`) cancels a running job if its
+     accumulated actual spend exceeds `estimated_cost_usd * multiplier`.
    - Set `results_bucket` if you want completed job directories archived via
      `gcloud storage rsync` to `gs://<results_bucket>/jobs/<job_id>/`.
 

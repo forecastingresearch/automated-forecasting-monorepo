@@ -197,6 +197,7 @@ def _sample_callers_config() -> dict:
                 "max_concurrent_jobs": 1,
                 "auto_approve_usd": 5.0,
                 "monthly_budget_usd": 12.0,
+                "approver_email": "approver@forecastingresearch.org",
             },
         }
     }
@@ -532,6 +533,7 @@ class TestForecastDaemonAndClient(unittest.TestCase):
         self.server = ForecastHTTPServer(("127.0.0.1", 0), self.app)
         self.port = self.server.server_address[1]
         self.base_url = f"http://127.0.0.1:{self.port}"
+        self.app.public_url = self.base_url
         self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self._thread.start()
 
@@ -638,12 +640,13 @@ class TestForecastDaemonAndClient(unittest.TestCase):
         self.assertIn("/approve/", j1["approve_url"])
         self.assertIsNone(j1["queue_position"])
 
-        # Retry with same idempotency_key -> deduplicated 202, same job_id & approve_url!
+        # Retry with same idempotency_key -> deduplicated 202, same job_id (token not stored in plaintext!)
         code, j1_dup = _http_request(f"{self.base_url}/v1/jobs", method="POST", headers=hdr_svc, body=spec_over)
         self.assertEqual(code, 202)
         self.assertTrue(j1_dup["deduplicated"])
         self.assertEqual(j1_dup["job_id"], j1["job_id"])
-        self.assertEqual(j1_dup["approve_url"], j1["approve_url"])
+        self.assertEqual(j1_dup["status"], "pending_approval")
+        self.assertNotIn("approve_url", j1_dup)
 
         # A job exceeding the $12 monthly cap is rejected immediately with 402 monthly_budget_exceeded
         spec_too_big = _sample_questions_spec(idempotency_key="idem-over-cap", extra_questions=15)
@@ -1270,6 +1273,8 @@ class TestPR140Regressions(unittest.TestCase):
                     self.team,
                     "--access-aud",
                     self.aud,
+                    "--public-url",
+                    "https://forecast.example.org",
                 ],
                 env=env,
                 stdout=subprocess.PIPE,

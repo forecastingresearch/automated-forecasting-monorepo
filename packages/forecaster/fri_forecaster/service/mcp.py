@@ -505,12 +505,19 @@ def _dispatch_tool(app, caller: AuthenticatedCaller, name: str, args: dict) -> t
             if data.get("status") == "pending_approval":
                 est_usd = float(data.get("estimated_cost_usd") or 0.0)
                 approve_url = data.get("approve_url") or ""
-                data["next_step"] = (
-                    f"Job is held pending browser approval (estimated cost ${est_usd:.2f} exceeds auto-approve limit). "
-                    f"Relay this approval link to the user: Approve ${est_usd:.2f} here: {approve_url} "
-                    "(expires in ~15 minutes). Stop and wait for the user to approve in their browser; "
-                    "do NOT poll in a loop."
-                )
+                if approve_url:
+                    data["next_step"] = (
+                        f"Job is held pending browser approval (estimated cost ${est_usd:.2f} exceeds auto-approve limit). "
+                        f"Relay this approval link to the user: Approve ${est_usd:.2f} here: {approve_url} "
+                        "(expires in ~15 minutes). Stop and wait for the user to approve in their browser; "
+                        "do NOT poll in a loop."
+                    )
+                else:
+                    data["next_step"] = (
+                        f"Job {data.get('job_id')} is already held pending browser approval (deduplicated submission; "
+                        "approval links are issued only once on initial submit). Use the approve link from the "
+                        "initial submission, or cancel this job and resubmit with a new idempotency_key."
+                    )
             else:
                 data["next_step"] = (
                     "Job is running asynchronously on forecast-prod. Report this job_id to the user immediately and stop; "

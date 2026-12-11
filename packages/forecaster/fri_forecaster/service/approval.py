@@ -279,6 +279,7 @@ def render_pending_approval_page(
     committed_spend_usd: float,
     expires_epoch: float,
     now_epoch: float,
+    submitted_by: str | None = None,
 ) -> str:
     est_usd = float(job["estimated_cost_usd"])
     remaining_before = max(0.0, float(monthly_budget_usd) - float(committed_spend_usd))
@@ -299,11 +300,17 @@ def render_pending_approval_page(
 
     questions_html = _render_questions_section(job["spec"])
     action_url = f"/approve/{html.escape(token, quote=True)}"
+    submitter_row = (
+        f'<div><span class="label">Submitted by:</span> {html.escape(submitted_by)}</div>'
+        if submitted_by and submitted_by != caller_email
+        else ""
+    )
+    account_label = "Approving as:" if submitter_row else "Account:"
 
     body_html = f"""
 <div class="eyebrow"><span class="dot"></span>Spend approval required</div>
 <h1>{html.escape(str(job["title"]))}</h1>
-<p>Estimated cost is above your ${auto_approve_usd:.2f} auto-approve limit. Review the forecast below and approve to start running it on FRI's frontier ensemble.</p>
+<p>Estimated cost is above the ${auto_approve_usd:.2f} auto-approve limit. Review the forecast below and approve to start running it on FRI's frontier ensemble.</p>
 
 <div class="summary">
   <div class="summary-grid">
@@ -321,7 +328,8 @@ def render_pending_approval_page(
     </div>
   </div>
   <div class="meta-rows">
-    <div><span class="label">Account:</span> {html.escape(caller_email)}</div>
+    {submitter_row}
+    <div><span class="label">{account_label}</span> {html.escape(caller_email)}</div>
     <div><span class="label">Project:</span> {html.escape(str(job["project"]))} &middot; <span class="label">Job ID:</span> {html.escape(str(job["job_id"]))}</div>
     <div><span class="label">Ensemble:</span> {html.escape(model_names or "Rule B frontier panel")}</div>
     <div><span class="label">Expires in:</span> {html.escape(_format_expiry(expires_epoch, now_epoch))}</div>

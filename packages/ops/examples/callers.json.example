@@ -5,7 +5,8 @@
       "scopes": ["submit", "read_own", "cancel_own", "raw_prompt"],
       "max_concurrent_jobs": 2,
       "auto_approve_usd": 50.0,
-      "monthly_budget_usd": 500.0
+      "monthly_budget_usd": 500.0,
+      "approver_email": "approver@forecastingresearch.org"
     },
     "*@forecastingresearch.org": {
       "name": "fri-staff",

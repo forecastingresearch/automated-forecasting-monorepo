@@ -596,18 +596,49 @@ def count_job_items(spec: dict) -> tuple[int, int]:
     return 1, total_cells
 
 
+def _workspace_seed_total_bytes(spec: dict) -> int:
+    ws = spec.get("workspace") or {}
+    files = ws.get("files") or {}
+    total = 0
+    for val in files.values():
+        if isinstance(val, str):
+            total += len(val.encode("utf-8"))
+        elif isinstance(val, dict):
+            content = val.get("content") or ""
+            if val.get("encoding") == "base64":
+                total += (len(content) * 3) // 4
+            else:
+                total += len(str(content).encode("utf-8"))
+    return total
+
+
 def estimate_job_cost(
     spec: dict,
     panel_size: int = PANEL_K,
     *,
     historical_cost_per_call_usd: float | None = None,
 ) -> dict:
-    """Free deterministic USD preflight cost estimate."""
+    """Free deterministic USD preflight cost estimate.
+
+    Scales upward when callers raise `execution.max_turns` or `execution.max_retries`
+    above their defaults (or pass oversized raw prompts / workspace seeds) so a
+    REST/CLI caller cannot shape an artificially cheap estimate.
+    """
     calls_per_model, total_cells = count_job_items(spec)
     n_models = max(1, int(panel_size))
+    exec_cfg = spec.get("execution") or {}
+    default_turns = DEFAULT_WORKSPACE_MAX_TURNS if spec["mode"] == "workspace" else DEFAULT_MAX_TURNS
+    max_turns = int(exec_cfg.get("max_turns", default_turns))
+    max_retries = int(exec_cfg.get("max_retries", DEFAULT_MAX_RETRIES))
+    turn_scale = max(1.0, float(max_turns) / float(default_turns))
+    retry_scale = max(1.0, float(1 + max_retries) / float(1 + DEFAULT_MAX_RETRIES))
+    effort_scale = turn_scale * retry_scale
+
     if spec["mode"] == "workspace":
-        model_cost_each = DEFAULT_WORKSPACE_COST_PER_MODEL_USD
-        research_per_model = DEFAULT_WORKSPACE_RESEARCH_COST_USD
+        seed_bytes = _workspace_seed_total_bytes(spec)
+        seed_extra = max(0.0, (seed_bytes - 100_000) / 100_000.0) * 0.50
+        model_cost_each = (DEFAULT_WORKSPACE_COST_PER_MODEL_USD + seed_extra) * effort_scale
+        research_per_model = DEFAULT_WORKSPACE_RESEARCH_COST_USD * effort_scale
         calibrated = False
     else:
         base_per_call = (
@@ -615,11 +646,16 @@ def estimate_job_cost(
             if historical_cost_per_call_usd is not None and historical_cost_per_call_usd > 0
             else DEFAULT_BASE_COST_PER_MODEL_CALL_USD
         )
-        if spec["execution"]["batch_mode"] == "per_question" and spec["mode"] == "questions":
+        if exec_cfg.get("batch_mode") == "per_question" and spec["mode"] == "questions":
             model_cost_each = calls_per_model * base_per_call + max(0, total_cells - calls_per_model) * DEFAULT_COST_PER_ITEM_PER_MODEL_USD
         else:
             model_cost_each = base_per_call + total_cells * DEFAULT_COST_PER_ITEM_PER_MODEL_USD
-        research_per_model = calls_per_model * DEFAULT_EXA_COST_PER_MODEL_CALL_USD
+        if spec["mode"] == "raw_prompt":
+            prompt_chars = len(spec.get("prompt") or "")
+            if prompt_chars > 20_000:
+                model_cost_each += ((prompt_chars - 20_000) / 10_000.0) * 0.15
+        model_cost_each *= effort_scale
+        research_per_model = calls_per_model * DEFAULT_EXA_COST_PER_MODEL_CALL_USD * effort_scale
         calibrated = historical_cost_per_call_usd is not None and historical_cost_per_call_usd > 0
 
     per_model_total = round(model_cost_each + research_per_model, 4)
@@ -630,6 +666,10 @@ def estimate_job_cost(
             "models": n_models,
             "calls_per_model": calls_per_model,
             "total_cells": total_cells,
+            "max_turns": max_turns,
+            "max_retries": max_retries,
+            "turn_scale": round(turn_scale, 4),
+            "retry_scale": round(retry_scale, 4),
             "per_model_llm_usd": round(model_cost_each, 4),
             "per_model_research_usd": round(research_per_model, 4),
             "per_model_total_usd": per_model_total,
