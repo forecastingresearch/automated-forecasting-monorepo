@@ -41,7 +41,7 @@ describe.each(["SURVEY.empty", "SURVEY.synthetic", "SURVEY.history"] as const)("
     expect(texts("#cards h3")).toEqual([
       "Public fast year",
       "AL5 share of AI R&D",
-      "Internal lead over public models, index points",
+      "Internal lead over public models (ECI points)",
       "If a public fast year: caused by AI R&D automation",
     ]);
   });
@@ -82,7 +82,7 @@ describe("with a history of runs", () => {
     expect(document.querySelector("#featured .value")!.textContent).toBe("38.5%");
     expect(document.querySelector("#featured .say")!.textContent).toBe("Up 5 points since 20 Nov 2026");
     expect(texts(".row-label, .row-value", cardRow(0, 0))).toEqual(["2027", "20.5%"]);
-    expect(texts(".row-note", cardRow(1, 0))[0]).toMatch(/^P10 to P90: [\d.]+% to [\d.]+%$/);
+    expect(texts(".row-note", cardRow(1, 0))[0]).toMatch(/^[\d.]+%–[\d.]+%$/);
     // Index points have no bounded scale: no bars.
     expect(document.querySelectorAll("#cards .forecast-card")[2]!.querySelector(".bar")).toBeNull();
     expect(texts("td", questionRow("Q3.2")).slice(1)).toEqual(["38.5%", "30%–47%", "+5 pp"]);
@@ -100,7 +100,7 @@ describe("with a history of runs", () => {
     after.answers["Q3.2"]!.probability = 40;
     data.runs.push(before, after);
     render(<App survey={data} now={Date.parse("2026-12-12")} />);
-    expect(document.querySelector("#featured .say")!.textContent).toBe("Up 1.5 points since 4 Dec 2026 · Methodology update: 8 Dec 2026");
+    expect(document.querySelector("#featured .say")!.textContent).toBe("Up 1.5 points since 4 Dec 2026 · Methodology change (8 Dec 2026)");
   });
 
   it("marks a late update", () => {
@@ -175,7 +175,7 @@ describe("with a history of runs", () => {
     expect(chart.querySelectorAll(".chart-dot-ensemble")).toHaveLength(5);
     expect(chart.querySelectorAll(".chart-dot-arm")).toHaveLength(2 + 2);
     expect(chart.querySelectorAll("circle")).toHaveLength(5 + 4);
-    expect(texts("#history .chart-legend span")).toEqual(["Ensemble forecast", "Condition ensembles (paired runs)"]);
+    expect(texts("#history .chart-legend span")).toEqual(["Ensemble forecast", "Condition ensembles (paired runs)", "Methodology change (8 Dec 2026)"]);
     // Hovering a date renders the active dashed guide and focus halo ring (matching AIRO).
     expect(chart.querySelector(".chart-active-line")).toBeNull();
     fireEvent.pointerEnter(targets[3]!);
@@ -193,10 +193,13 @@ describe("with a history of runs", () => {
     expect(texts("#history tbody tr").at(-2)).toBe("20 Nov 2026" + "33.5%" + "Full web access and FRI domain excluded");
   });
 
-  it("hides the methodology-change line until a run after Dec 8, then draws it between Dec 4 and Dec 11, and adapts label placement", () => {
+  it("draws the red Dec 8 methodology-change line today, between Dec 4 and Dec 11+, and adapts label placement", () => {
     show("SURVEY.history");
-    expect(document.querySelector('g[data-methodology-change="sees-last-forecast"]')).toBeNull();
-    expect(document.querySelector("#featured svg")!.textContent).not.toContain("Methodology update");
+    const today = document.querySelector<SVGGElement>('g[data-methodology-change="sees-last-forecast"]');
+    expect(today).not.toBeNull();
+    expect(Number(today!.querySelector("line")!.getAttribute("x1"))).toBeLessThanOrEqual(710);
+    // The featured chart marks the change only between two of its runs.
+    expect(document.querySelector("#featured svg")!.textContent).not.toContain("Methodology change");
 
     // Once Friday Dec 11 lands, the red line sits strictly between Dec 4 and Dec 11.
     cleanup();
@@ -218,9 +221,9 @@ describe("with a history of runs", () => {
     const line = marker!.querySelector("line")!;
     expect(line.getAttribute("stroke")).toBe("#cf222e");
     expect(line.getAttribute("stroke-dasharray")).toBe("4 3");
-    expect(document.querySelector("#featured svg")!.textContent).toContain("Methodology update");
-    expect(texts("#history .chart-legend span")).toContain("Methodology update: 8 Dec 2026");
-    expect(marker!.querySelector("text")!.textContent).toBe("Methodology update");
+    expect(document.querySelector("#featured svg")!.textContent).toContain("Methodology change");
+    expect(texts("#history .chart-legend span")).toContain("Methodology change (8 Dec 2026)");
+    expect(marker!.querySelector("text")!.textContent).toBe("Methodology change");
     expect(marker!.querySelector("title")!.textContent).toBe("Ensemble sees prior forecast.");
     const tooltip = document.getElementById("forecast-tooltip")!;
     expect(tooltip.hidden).toBe(true);
@@ -298,7 +301,7 @@ describe("with a history of runs", () => {
     expect(texts("details summary", content())).toEqual(["20 Nov 2026", "13 Nov 2026", "6 Nov 2026", "29 Oct 2026 · Historical forecasts"]);
 
     fireEvent.click(screen.getByText("Definition"));
-    expect(texts("h3", content())).toEqual(["Question", "Answer format", "Resolution", "Section definitions"]);
+    expect(texts("h3", content())).toEqual(["Answer format", "Resolution", "Section definitions"]);
 
     fireEvent.click(screen.getByText("Rationales"));
     expect(texts(".model-choices button", content())).toEqual(["Example Alpha", "example/beta"]);
@@ -316,7 +319,7 @@ describe("with a history of runs", () => {
     show("SURVEY.history");
     fireEvent.click(cardRow(1, 0));
     expect(document.getElementById("question-id")!.textContent).toMatch(/^Q1\.1 · /);
-    expect(document.querySelector("#question-dialog .question-head .meta")!.textContent).toMatch(/· P10 to P90: [\d.]+% to [\d.]+%$/);
+    expect(document.querySelector("#question-dialog .question-head .meta")!.textContent).toMatch(/· P10–P90 · [\d.]+%–[\d.]+%$/);
   });
 
   it("steps through all 19 questions without adding Back steps, and Back closes the dialog", async () => {
@@ -387,8 +390,7 @@ describe("with a history of runs", () => {
     expect(names).toEqual(["rsi-forecasts.csv"]);
     const lines = (await blobs[0]!.text()).split("\r\n");
     expect(lines[0]).toBe('"run","date","web_access","model","question","probability","p10","p50","p90","section_rationale","method","question_rationales_by_prompt"');
-    // One median row per question for each of the two paired runs.
-    expect(lines.filter((line) => line.includes('"median-across-ensembles"')).length).toBe(19 + 19);
+    expect(lines.filter((line) => line.includes('"median-across-ensembles"')).length).toBe(18 + 19 + 19 + 19);
     cleanup();
     show("SURVEY.synthetic");
     fireEvent.click(screen.getByRole("button", { name: "Download" }));
@@ -414,7 +416,7 @@ describe("the Data and About pages", () => {
     show("SURVEY.history");
     expect(texts(".page h2")).toEqual(["What RSI is", "Models", "Method"]);
     expect(texts(".page .table td")).toEqual(["Example Alpha", "example/beta"]);
-    expect(texts(".page li")[0]).toContain("From 8 Dec 2026 the ensemble forecast is a weighted mean");
+    expect(texts(".page li")[0]).toContain("Starting December 8, 2026, each weekly run asks up to four frontier LLMs");
   });
 });
 

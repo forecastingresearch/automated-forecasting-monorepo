@@ -51,9 +51,8 @@ and ensemble medians, and embeds the public forecasts and section rationales.
 The latest run fills the featured forecast, the headline cards and the
 question tables. The Q3.2 chart plots each run's ensemble forecast, and each
 paired run's two condition ensembles in grey. Hover, tap or focus a date
-cluster to compare model forecasts by condition. The CSV has each condition's
-rows and, for each paired run, the median across its condition ensembles. The
-page is built on the shared dashboard shell: `/forecasts`, `/data` and
+cluster to compare model forecasts by condition. The CSV includes each
+condition and the overall median. The page is built on the shared dashboard shell: `/forecasts`, `/data` and
 `/about` are its pages, and `?question=Q3.2` opens a question. Week-on-week change requires a run
 exactly seven days earlier. Unfinished runs have no ensemble file and are
 skipped. A completed run that fails validation stops the build before writing.

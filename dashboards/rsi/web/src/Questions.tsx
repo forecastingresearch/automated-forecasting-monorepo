@@ -1,10 +1,10 @@
 import { type Model, modelRange, weekChange, withInterval } from "./model.ts";
 import { type OpenQuestion, questionRow } from "./questions.ts";
 
-const COLUMNS: [label: string, hint: string][] = [
-  ["Ensemble forecast", "Probability, or P50 (P10 to P90)"],
-  ["Models", "Lowest to highest"],
-  ["Week change", "Against the run 7 days before"],
+const COLUMNS: [label: string, note: string][] = [
+  ["Forecast", "P50 (P10–P90) or probability"],
+  ["Models", "Min–max of P50 or probability"],
+  ["Change", "Week-on-week"],
 ];
 
 /** Every question, section by section, with the latest ensemble forecast. */
@@ -19,9 +19,10 @@ export function Questions({ model, open }: { model: Model; open: OpenQuestion })
                 <thead>
                   <tr>
                     <th>Question</th>
-                    {COLUMNS.map(([label, hint]) => (
-                      <th key={label} className="n" title={hint}>
+                    {COLUMNS.map(([label, note]) => (
+                      <th key={label} className="n">
                         {label}
+                        <small>{note}</small>
                       </th>
                     ))}
                   </tr>

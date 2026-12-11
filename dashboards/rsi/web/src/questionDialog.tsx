@@ -31,9 +31,6 @@ export function questionDialog(model: Model, id: string, go: (id: string) => voi
             <div className="table-wrap">
               <Comparison model={model} run={latest} id={id} />
             </div>
-            <p className="meta">
-              {latest.date ? `Last updated ${formatDate(latest.date)}` : "Example run"}
-            </p>
             {earlier.map((run) => (
               <details key={run.id}>
                 <summary>{(run.date ? formatDate(run.date) : "Example") + (run.method ? " · Historical forecasts" : "")}</summary>
@@ -51,8 +48,6 @@ export function questionDialog(model: Model, id: string, go: (id: string) => voi
       name: "Definition",
       render: () => (
         <>
-          <h3>Question</h3>
-          <SurveyBlocks text={q.prompt} />
           <h3>Answer format</h3>
           <SurveyBlocks text={q.answer} />
           <h3>Resolution</h3>
@@ -82,9 +77,9 @@ export function questionDialog(model: Model, id: string, go: (id: string) => voi
   }
   return {
     label: id + " · " + section.title,
-    title: <SurveyText text={q.label} />,
+    title: <SurveyText text={q.prompt} />,
     value: answer ? format(model, point(answer), id) : undefined,
-    meta: answer && latest ? ["Ensemble forecast", latest.date ? "last updated " + formatDate(latest.date) : "example run", range && "P10 to P90: " + range.replace("–", " to ")].filter(Boolean).join(" · ") : undefined,
+    meta: answer && latest ? [latest.arms.length > 1 ? "Median across ensembles" : "Ensemble forecast", latest.date ? "last updated " + formatDate(latest.date) : "example run", range && "P10–P90 · " + range].filter(Boolean).join(" · ") : undefined,
     chart: answer ? <History model={model} id={id} tooltipId="question-tooltip" height={150} /> : undefined,
     views,
     steps: { previous: step(ids[index - 1]) || undefined, next: step(ids[index + 1]) || undefined, position: `${index + 1} of ${ids.length}` },

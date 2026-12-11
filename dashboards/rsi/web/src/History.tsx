@@ -8,7 +8,7 @@ const INK = "#102b23";
 const FAINT = "#9aa5a1";
 const GRID = "#d6ded9";
 const METHODOLOGY_CHANGE_COLOR = "#cf222e";
-const METHODOLOGY_CHANGE_LABEL = "Methodology update";
+const METHODOLOGY_CHANGE_LABEL = "Methodology change";
 const METHODOLOGY_CHANGE_TOOLTIP = "Ensemble sees prior forecast.";
 const X_MIN = 56;
 const X_MAX = 710;
@@ -48,12 +48,16 @@ export function historyLegend(model: Model, id: string): LegendItem[] {
   return [
     { label: "Ensemble forecast" },
     ...(runs.some((run) => run.arms.length > 1) ? [{ label: "Condition ensembles (paired runs)" }] : []),
-    ...(changeOf(model, runs) != null ? [{ label: `Methodology update: ${formatDate(METHODOLOGY_CHANGE_DATE)}`, color: METHODOLOGY_CHANGE_COLOR }] : []),
+    ...(changeOf(model, runs) != null ? [{ label: `Methodology change (${formatDate(METHODOLOGY_CHANGE_DATE)})`, color: METHODOLOGY_CHANGE_COLOR }] : []),
   ];
 }
 
-/** Where the methodology-change line sits, or null when the chart has none. */
-const changeOf = (model: Model, runs: Run[]) => (model.synthetic ? null : methodologyChangeTime(runs));
+/** Where the methodology-change line sits, or null when the chart has none: no dated runs, or all runs after the change. */
+export function changeOf(model: Model, runs: Run[]): number | null {
+  if (model.synthetic || !runs.some((run) => run.date)) return null;
+  const change = methodologyChangeTime(runs);
+  return change >= Math.min(...runs.map((run) => time(run.date || "2000-01-01"))) ? change : null;
+}
 
 /**
  * How one question's ensemble forecast has moved, run by run, plotted as dots
@@ -77,7 +81,7 @@ export function History({ model, id, tooltipId = "forecast-tooltip", height = 23
     runs.flatMap((run) => [run.answers, ...run.arms.map((arm) => arm.answers)].map((answers) => value(answers, id)).filter((v): v is number => v != null)),
     scale,
   );
-  const x = linear([firstTime, lastTime], [X_MIN, X_MAX], 380);
+  const x = linear([firstTime, changeTime == null ? lastTime : Math.max(lastTime, changeTime)], [X_MIN, X_MAX], 380);
   const y = linear([grid[0]!, grid.at(-1)!], [yBottom, Y_TOP]);
   const dateOf = (run: Run) => (run.date ? formatDate(run.date) : "Example");
 
@@ -117,7 +121,7 @@ export function History({ model, id, tooltipId = "forecast-tooltip", height = 23
 
   return (
     <>
-      <ChartFrame width={760} height={height} className="history-chart" label={`${id} ensemble forecast by run date`}>
+      <ChartFrame width={760} height={height} className="history-chart" label={scale === "probability" ? `${id} probability by run date, condition medians and overall median` : `${id} ensemble forecast by run date`}>
         <GridY values={grid} y={y} x1={48} x2={GRID_X2} format={(v) => format(model, v, id)} stroke={GRID} fill="#4a5e57" />
         {grouped.map(({ cx }) => (
           <line
@@ -139,7 +143,7 @@ export function History({ model, id, tooltipId = "forecast-tooltip", height = 23
             className="methodology-change-target"
             tabIndex={0}
             role="button"
-            aria-label={`Methodology update: ${formatDate(METHODOLOGY_CHANGE_DATE)}`}
+            aria-label={`Methodology change (${formatDate(METHODOLOGY_CHANGE_DATE)})`}
             {...tooltip.target("methodology-change")}
           >
             <title>{METHODOLOGY_CHANGE_TOOLTIP}</title>

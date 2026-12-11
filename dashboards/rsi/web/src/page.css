@@ -246,3 +246,8 @@ summary {
     padding: 0 16px 18px;
   }
 }
+/* The note under a column label, as on the page before the shell. */
+.questions thead th small {
+  display: block;
+  font: 400 11.5px var(--font-body);
+}

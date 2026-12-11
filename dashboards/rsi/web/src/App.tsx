@@ -18,12 +18,12 @@ import {
 } from "@fri/dashboard-ui/shell";
 import { useCallback, useMemo, useRef } from "react";
 import { Derived, Headlines } from "./Cards.tsx";
-import { History, historyLegend, runsWith } from "./History.tsx";
-import { accessLabel, buildModel, csvRows, format, implied, METHODOLOGY_CHANGE_DATE, methodologyChangeTime, type Model, modelsOf, point } from "./model.ts";
+import { changeOf, History, historyLegend, runsWith } from "./History.tsx";
+import { accessLabel, buildModel, csvRows, format, implied, METHODOLOGY_CHANGE_DATE, type Model, modelsOf, point } from "./model.ts";
 import { questionDialog } from "./questionDialog.tsx";
 import type { OpenQuestion } from "./questions.ts";
 import { Questions } from "./Questions.tsx";
-import { SITE } from "./site.ts";
+import { REPORT, SITE } from "./site.ts";
 import { WeeklySummary } from "./WeeklySummary.tsx";
 
 const VIEWS = SITE.views.map((view) => view.id);
@@ -85,7 +85,6 @@ function Forecasts({ model, open }: { model: Model; open: OpenQuestion }) {
       <section>
         <div className="section-head">
           <h2>Headline forecasts</h2>
-          {model.latest && <span className="sub">Ensemble forecast · {updated(model)}</span>}
         </div>
         <Headlines model={model} open={open} />
       </section>
@@ -94,19 +93,25 @@ function Forecasts({ model, open }: { model: Model; open: OpenQuestion }) {
         id="history"
         title="Public fast year"
         when="by end of 2030"
-        definition="Ensemble forecast by run."
         legend={runsWith(model, FAST_YEAR).length > 0 && <Legend items={historyLegend(model, FAST_YEAR)} />}
         table={<HistoryTable model={model} />}
         onDetails={(element) => open(FAST_YEAR, element)}
       >
         <History model={model} id={FAST_YEAR} />
       </ChartCard>
+      <section id="questions">
+        <div className="section-head">
+          <h2>All questions</h2>
+          <span className="sub">
+            See the <a href={REPORT}>full report</a> for question context and definitions.
+          </span>
+        </div>
+      </section>
       <Questions model={model} open={open} />
       {derived.length > 0 && (
         <section>
           <div className="section-head">
-            <h2>Derived forecasts</h2>
-            <span className="sub">Computed from the forecasts above</span>
+            <h2>Implied, unconditional</h2>
           </div>
           <Derived model={model} />
         </section>
@@ -122,7 +127,7 @@ function FeaturedFastYear({ model, open }: { model: Model; open: OpenQuestion })
   if (!latest || now == null) return null;
   const before = model.weekAgo && point(model.weekAgo.answers[FAST_YEAR]);
   const runs = runsWith(model, FAST_YEAR).filter((run) => run.date);
-  const changeTime = model.synthetic ? null : methodologyChangeTime(runs);
+  const changeTime = changeOf(model, runs);
   const delta = before == null ? null : Number((now - before).toFixed(2));
   const crossesChange = model.weekAgo?.date != null && latest.date != null && model.weekAgo.date < METHODOLOGY_CHANGE_DATE && latest.date >= METHODOLOGY_CHANGE_DATE;
   const say =
@@ -130,7 +135,7 @@ function FeaturedFastYear({ model, open }: { model: Model; open: OpenQuestion })
       ? undefined
       : (delta === 0 ? "Unchanged" : `${delta > 0 ? "Up" : "Down"} ${Math.abs(delta)} points`) +
         ` since ${formatDate(model.weekAgo.date)}` +
-        (crossesChange ? ` · Methodology update: ${formatDate(METHODOLOGY_CHANGE_DATE)}` : "");
+        (crossesChange ? ` · Methodology change (${formatDate(METHODOLOGY_CHANGE_DATE)})` : "");
   return (
     <Featured
       id="featured"
@@ -146,7 +151,7 @@ function FeaturedFastYear({ model, open }: { model: Model; open: OpenQuestion })
             domain={[0, 100]}
             format={(v) => format(model, v, FAST_YEAR)}
             label="Probability of a public fast year by the end of 2030, last six runs"
-            change={changeTime == null ? undefined : { t: changeTime, label: "Methodology update" }}
+            change={changeTime == null ? undefined : { t: changeTime, label: "Methodology change" }}
           />
         )
       }

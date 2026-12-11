@@ -1,5 +1,5 @@
 import { ForecastCard, type ForecastRow } from "@fri/dashboard-ui/shell";
-import { format, implied, type Model, point, unit } from "./model.ts";
+import { format, implied, interval, type Model, point, unit } from "./model.ts";
 import type { OpenQuestion } from "./questions.ts";
 
 /** The headline cards: one quantity each, at 2027 and at 2030. */
@@ -7,7 +7,7 @@ function headlines(model: Model): { title: string; ids: [string | null, string |
   return [
     { title: "Public fast year", ids: ["Q3.1", "Q3.2"] },
     { title: "AL5 share of AI R&D", ids: ["Q1.1", "Q1.2"] },
-    { title: "Internal lead over public models, index points", ids: ["Q4.1", "Q4.2"] },
+    { title: "Internal lead over public models (ECI points)", ids: ["Q4.1", "Q4.2"] },
     // Q3.5 joined the survey after the first runs; 2027 stays blank without it.
     { title: "If a public fast year: caused by AI R&D automation", ids: [model.questions.has("Q3.5") ? "Q3.5" : null, "Q3.4"] },
   ];
@@ -23,7 +23,7 @@ function row(model: Model, label: string, id: string | null): ForecastRow {
     value,
     text: format(model, value, id),
     range,
-    note: !id ? "Not in this version of the survey" : range ? `P10 to P90: ${format(model, range[0], id)} to ${format(model, range[1], id)}` : undefined,
+    note: interval(model, answer, id) || undefined,
   };
 }
 
@@ -60,7 +60,7 @@ export function Derived({ model }: { model: Model }) {
           when="by 2050"
           rows={[{ label: "Implied", value: r.probability, text: format(model, r.probability, r.yes) }]}
           max={100}
-          foot={`Q3.2 × ${r.yes} + (1 − Q3.2) × ${r.no}: the fast-year probability times the forecast with a fast year, plus the rest times the forecast without one.`}
+          foot={`Q3.2 × ${r.yes} + (1 − Q3.2) × ${r.no}`}
         />
       ))}
     </div>
