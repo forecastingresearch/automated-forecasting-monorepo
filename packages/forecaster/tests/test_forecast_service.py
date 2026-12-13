@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+from dataclasses import replace
 import fcntl
 import http.client
 import json
@@ -665,6 +666,102 @@ class TestForecastDaemonAndClient(unittest.TestCase):
         self.assertEqual(code, 503)
         self.assertEqual(data["error"], "missing_api_key")
         self.assertEqual(data["missing_keys"][0]["env_var"], "XAI_API_KEY")
+
+    def test_owner_reads_survive_unreadable_model_row(self):
+        headers = self._headers_for()
+        url = f"{self.base_url}/v1/jobs"
+        code, created = _http_request(
+            url, method="POST", headers=headers, body=_sample_questions_spec(idempotency_key="model-row")
+        )
+        self.assertEqual(code, 202)
+        job_id = created["job_id"]
+        endpoint = f"{url}/{job_id}"
+        job_dir = self.jobs_dir / job_id
+        claimed = self.store.claim_next_job(
+            global_max_concurrent=2, caller_max_concurrent_fn=lambda _: 2, worker_pid=os.getpid()
+        )
+        self.assertEqual(claimed["job_id"], job_id)
+        code, clean = _http_request(endpoint, headers=headers)
+        self.assertEqual(code, 200)
+        self.assertNotIn("model_read_error", clean)
+        with self.store._tx() as conn:
+            conn.execute(
+                "UPDATE job_models SET error = CAST(? AS TEXT) WHERE job_id = ? AND model_key = ?",
+                (b"\xffprivate-marker", job_id, clean["models"][0]["model_key"]),
+            )
+        with self.assertRaises(sqlite3.OperationalError):
+            self.store.get_job(job_id)
+        self.assertEqual(_http_request(url, headers=headers)[1]["jobs"][0]["status"], "running")
+        code, detail = _http_request(endpoint, headers=headers)
+        self.assertEqual(code, 200)
+        self.assertEqual(detail.pop("model_read_error"), "invalid_text")
+        self.assertEqual(detail, clean)
+        self.assertEqual(_http_request(f"{endpoint}/result", headers=headers)[0], 409)
+        events = f"{endpoint}/artifacts/events.jsonl"
+        self.assertEqual(_http_request(events, headers=headers)[0], 404)
+        with self.store._tx() as conn:
+            conn.execute("UPDATE job_models SET error = ? WHERE job_id = ?", (b"private-marker", job_id))
+        code, detail = _http_request(endpoint, headers=headers)
+        self.assertEqual(code, 200)
+        self.assertEqual(detail.pop("model_read_error"), "invalid_text")
+        self.assertEqual(detail, clean)
+        (job_dir / "events.jsonl").write_bytes(b"{}\n")
+        self.assertEqual(_http_request(events, headers=headers), (200, b"{}\n"))
+        self.store.finish_job(job_id, "succeeded")
+        self.assertEqual(_http_request(f"{endpoint}/result", headers=headers)[0], 404)
+        (job_dir / "result.json").write_text("{}")
+        client = ForecastClient(self.base_url, jwt_assertion=headers["Cf-Access-Jwt-Assertion"])
+        updates = []
+        self.assertEqual(client.wait_for_job(job_id, on_update=updates.append)["status"], "succeeded")
+        self.assertIn("models=incomplete", updates[-1])
+        self.assertEqual(_http_request(f"{endpoint}/result", headers=headers), (200, {}))
+        foreign = self._headers_for(common_name="low-budget-svc")
+        for path in (endpoint, events, f"{endpoint}/result"):
+            self.assertEqual(_http_request(path, headers=foreign)[0], 404)
+        denied = replace(self.app.authenticate(headers), scopes=frozenset())
+        for handler, args in (
+            (self.app.handle_get_job, (job_id,)),
+            (self.app.handle_get_result, (job_id,)),
+            (self.app.resolve_artifact_path, (job_id, "events.jsonl")),
+        ):
+            with self.assertRaises(AuthError) as caught:
+                handler(denied, *args)
+            self.assertEqual(caught.exception.status_code, 403)
+
+    def test_missing_model_does_not_hide_pending_approval(self):
+        headers = self._headers_for(common_name="low-budget-svc")
+        url = f"{self.base_url}/v1/jobs"
+        code, created = _http_request(url, method="POST", headers=headers, body=_sample_questions_spec())
+        self.assertEqual(code, 202)
+        job_id = created["job_id"]
+        with self.store._tx() as conn:
+            conn.execute("DELETE FROM job_models WHERE job_id = ?", (job_id,))
+        code, detail = _http_request(f"{url}/{job_id}", headers=headers)
+        self.assertEqual(code, 200)
+        self.assertEqual(detail["model_read_error"], "count_mismatch")
+        self.assertEqual(detail["status"], "pending_approval")
+        self.assertTrue(detail["requires_approval"])
+        self.assertNotIn("approve_url", detail)
+        self.assertEqual(_http_request(f"{url}/{job_id}/result", headers=headers)[0], 409)
+        self.assertIsNone(self.store.claim_next_job(
+            global_max_concurrent=2, caller_max_concurrent_fn=lambda _: 2, worker_pid=os.getpid()
+        ))
+
+    def test_model_query_failure_does_not_expose_sql_or_hide_job(self):
+        headers = self._headers_for()
+        url = f"{self.base_url}/v1/jobs"
+        code, created = _http_request(url, method="POST", headers=headers, body=_sample_questions_spec())
+        self.assertEqual(code, 202)
+        job_id = created["job_id"]
+        with self.store._tx() as conn:
+            conn.execute("ALTER TABLE job_models RENAME TO unavailable_models")
+        code, detail = _http_request(f"{url}/{job_id}", headers=headers)
+        self.assertEqual(code, 200)
+        self.assertEqual(detail["model_read_error"], "database")
+        self.assertEqual(detail["models"], [])
+        self.assertNotIn("job_models", json.dumps(detail))
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.store.get_job(job_id)
 
     def test_artifact_path_traversal_and_symlink_rejection(self):
         hdr = self._headers_for()

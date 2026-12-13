@@ -993,10 +993,27 @@ class JobStore:
             upd_j = _unpack_job(conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone())
             return "approved", upd_a, upd_j
 
-    def get_job(self, job_id: str, *, caller_id: str | None = None) -> dict | None:
+    def owned_job_status(self, job_id: str, *, caller_id: str) -> str | None:
+        """Authorize downloads independently of model receipts."""
         self._maybe_expire_pending_approvals()
         with self._ro() as conn:
-            if caller_id is not None:
+            row = conn.execute(
+                "SELECT status FROM jobs WHERE job_id = ? AND caller_id = ?",
+                (job_id, caller_id),
+            ).fetchone()
+            return row["status"] if row else None
+
+    def get_owned_job_detail(self, job_id: str, *, caller_id: str) -> dict | None:
+        """Keep a bad model receipt from hiding the owner's job status."""
+        return self._read_job(job_id, caller_id=caller_id, for_display=True)
+
+    def get_job(self, job_id: str, *, caller_id: str | None = None) -> dict | None:
+        return self._read_job(job_id, caller_id=caller_id, for_display=False)
+
+    def _read_job(self, job_id: str, *, caller_id: str | None, for_display: bool) -> dict | None:
+        self._maybe_expire_pending_approvals()
+        with self._ro() as conn:
+            if for_display or caller_id is not None:
                 row = conn.execute(
                     "SELECT * FROM jobs WHERE job_id = ? AND caller_id = ?",
                     (job_id, caller_id),
@@ -1006,13 +1023,37 @@ class JobStore:
             if row is None:
                 return None
             job = _unpack_job(row)
-            job["models"] = [
-                dict(r)
-                for r in conn.execute(
+
+            def display_text(raw: bytes) -> str | None:
+                try:
+                    return raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    job["model_read_error"] = "invalid_text"
+                    return None
+
+            if for_display:
+                conn.text_factory = display_text
+            try:
+                rows = conn.execute(
                     "SELECT * FROM job_models WHERE job_id = ? ORDER BY weight DESC, model_key",
                     (job_id,),
                 ).fetchall()
-            ]
+            except sqlite3.DatabaseError:
+                if not for_display:
+                    raise
+                job["models"] = []
+                job["model_read_error"] = "database"
+                return job
+            job["models"] = [dict(row) for row in rows]
+            if for_display:
+                for model in job["models"]:
+                    for field, value in model.items():
+                        if isinstance(value, bytes):
+                            model[field] = None
+                            job["model_read_error"] = "invalid_text"
+                members = (job.get("panel") or {}).get("members") or []
+                if len(job["models"]) != len(members):
+                    job.setdefault("model_read_error", "count_mismatch")
             return job
 
     def get_job_by_idempotency_key(self, caller_id: str, idempotency_key: str) -> dict | None:
