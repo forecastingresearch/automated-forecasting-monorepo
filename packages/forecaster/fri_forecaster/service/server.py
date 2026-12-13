@@ -339,6 +339,8 @@ class ForecastApp:
 
     def _format_job_detail(self, job: dict) -> dict:
         out = self._format_job_summary(job)
+        if "model_read_error" in job:
+            out["model_read_error"] = job["model_read_error"]
         out["queue_position"] = self.store.queue_position(job["job_id"]) if job["status"] == "queued" else None
         out["idempotency_key"] = job["idempotency_key"]
         out["archived_uri"] = job["archived_uri"]
@@ -1013,7 +1015,7 @@ class ForecastApp:
         caller.require_scope("read_own")
         if not _JOB_ID_RE.fullmatch(job_id):
             return 404, {"error": "not_found", "message": "Job not found."}
-        job = self.store.get_job(job_id, caller_id=caller.caller_id)
+        job = self.store.get_owned_job_detail(job_id, caller_id=caller.caller_id)
         if job is None:
             return 404, {"error": "not_found", "message": "Job not found."}
         return 200, self._format_job_detail(job)
@@ -1040,14 +1042,14 @@ class ForecastApp:
         caller.require_scope("read_own")
         if not _JOB_ID_RE.fullmatch(job_id):
             return 404, {"error": "not_found", "message": "Job not found."}
-        job = self.store.get_job(job_id, caller_id=caller.caller_id)
-        if job is None:
+        status = self.store.owned_job_status(job_id, caller_id=caller.caller_id)
+        if status is None:
             return 404, {"error": "not_found", "message": "Job not found."}
-        if job["status"] not in TERMINAL_STATUSES:
+        if status not in TERMINAL_STATUSES:
             return 409, {
                 "error": "job_not_finished",
-                "status": job["status"],
-                "message": f"Job is currently {job['status']}; result is available once terminal.",
+                "status": status,
+                "message": f"Job is currently {status}; result is available once terminal.",
             }
         result_path = self.jobs_dir / job_id / "result.json"
         if not result_path.is_file() or result_path.is_symlink():
@@ -1065,8 +1067,8 @@ class ForecastApp:
         if not _SAFE_ARTIFACT_NAME_RE.fullmatch(name) or name not in ALLOWED_ARTIFACTS:
             return 400, {"error": "invalid_artifact_name", "message": f"Allowed artifacts: {sorted(ALLOWED_ARTIFACTS)}"}, None
 
-        job = self.store.get_job(job_id, caller_id=caller.caller_id)
-        if job is None:
+        status = self.store.owned_job_status(job_id, caller_id=caller.caller_id)
+        if status is None:
             return 404, {"error": "not_found", "message": "Job not found."}, None
 
         job_dir = (self.jobs_dir / job_id).resolve()
