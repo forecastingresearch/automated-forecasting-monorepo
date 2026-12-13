@@ -9,7 +9,7 @@ there for the forecasting server.
 
 | Workflow | What it does | Needs approval |
 |---|---|---|
-| `dashboard-status` | Read-only status of all three dashboards. Also runs every four hours and alerts Slack on a problem. | no (`production-status` environment: `main` only, no reviewers) |
+| `dashboard-status` | Read-only status of all three dashboards. The monitor polls the results of each four-hourly check. Slack is optional. | no (`production-status` environment: `main` only, no reviewers) |
 | `dashboard-deploy` | Deploys one dashboard at a commit on `main`, then checks status and the public URL. | `production` environment |
 | `dashboard-rollback` | Selects one dashboard's previous release, then checks status and the public URL. | `production` environment |
 | `dashboard-probe` | Asks whether the next forecast run's model panel can be called, with the server's own provider keys: one short request to any model Epoch's index has newly ranked into it. Changes nothing. | `production` environment |
@@ -792,7 +792,7 @@ on any branch that someone with write access pushes.
 | Environment | Used by | Branches | Required reviewers | Secrets |
 |---|---|---|---|---|
 | `production` | `dashboard-deploy`, `dashboard-rollback` | `main` only | owner and one coworker, self-approval allowed | `DASHBOARD_DEPLOY_SSH_KEY`, `DASHBOARD_DEPLOY_HOST`, `DASHBOARD_DEPLOY_KNOWN_HOSTS`, `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET` |
-| `production-status` | `dashboard-status` | `main` only | none, so the four-hourly run is unattended | `DASHBOARD_STATUS_SSH_KEY`, `DASHBOARD_DEPLOY_HOST`, `DASHBOARD_DEPLOY_KNOWN_HOSTS`, `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`, `DASHBOARD_OPS_SLACK_WEBHOOK` (optional), `DASHBOARD_DEADMAN_NTFY_URL` (optional), `DASHBOARD_DEADMAN_NTFY_TOKEN` (optional) |
+| `production-status` | `dashboard-status` | `main` only | none, so the four-hourly run is unattended | `DASHBOARD_STATUS_SSH_KEY`, `DASHBOARD_DEPLOY_HOST`, `DASHBOARD_DEPLOY_KNOWN_HOSTS`, `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`, `DASHBOARD_OPS_SLACK_WEBHOOK` (optional) |
 
 On the IAP route (0e) each environment holds `GCP_WIF_PROVIDER`,
 `GCP_SERVICE_ACCOUNT`, `GCP_PROJECT`, `GCP_ZONE` and `GCP_INSTANCE` in place
@@ -978,8 +978,6 @@ gh secret set GCP_INSTANCE                 --repo "$R" --env production-status -
 gh secret set TS_OAUTH_CLIENT_ID           --repo "$R" --env production-status   # same client ID
 gh secret set TS_OAUTH_SECRET              --repo "$R" --env production-status   # same client secret
 gh secret set DASHBOARD_OPS_SLACK_WEBHOOK  --repo "$R" --env production-status   # optional; paste the webhook URL when prompted
-gh secret set DASHBOARD_DEADMAN_NTFY_URL   --repo "$R" --env production-status   # optional; raw dead-man ntfy URL for unreachable host or unhealthy storage
-gh secret set DASHBOARD_DEADMAN_NTFY_TOKEN --repo "$R" --env production-status   # optional; Bearer token if the ntfy topic requires auth
 
 # Check: no DASHBOARD_*, GCP_*, or TS_OAUTH_* secrets at repository level.
 gh secret list --repo "$R" --env production
@@ -1033,23 +1031,10 @@ re-run `dashboard-status.yml` rather than deploying again.
 
 #### Before this setup is done
 
-Merging the workflows changes nothing in production. The scheduled
-`dashboard-status` starts running on `main` every four hours and, until the
-status key, host, pinned host key and both `TS_OAUTH_*` secrets exist in
-`production-status`, prints a notice, skips every later step and ends green:
-no tailnet join, no SSH, no alert. That holds in each state the environment
-can be in:
-
-- **It does not exist yet.** GitHub creates an environment the first time a
-  job names one, with no protection rules and no secrets, and the job then
-  runs. So the first scheduled run after the merge creates an empty
-  `production-status` and skips. This is GitHub's documented behaviour; it
-  has not been observed in this repository, so look at the first scheduled
-  run after merging. To avoid relying on it, run the `production-status`
-  commands of 6a before merging.
-- **It exists and is empty**, created that way or by 6a: the run skips.
-- **Some of the five secrets are set:** the scheduled run still skips, and a
-  manual run fails with a message listing the five names.
+The scheduled and manual checks both fail at `configured?` before connecting
+if the status key, host, pinned host key or a complete route (IAP or Tailscale)
+is missing. This keeps a loss of credentials visible in Actions. If the
+environment does not exist yet, GitHub can create an empty one on first use.
 
 An environment that GitHub created this way has **no branch rule**, and
 anyone with write access can cause one to be created by naming it in a
@@ -1062,12 +1047,26 @@ tailnet step with nothing changed. Before 6a it also starts without waiting
 for an approval, because an automatically created `production` has no
 reviewers.
 
+#### Monitoring dashboard status
+
+The external Chief of Staff (COS) watcher polls completed `dashboard-status` runs every 15
+minutes. It reads the failed `status` step's public report, or the failed
+step name if setup prevented a report. It routes unreachable hosts, unhealthy
+storage and setup failures to the operations inbox and deduplicates repeated
+incidents. A separate watchdog checks for stale runs and polling failures.
+No phone push is sent by this workflow.
+
+If the watcher is offline, check **Actions → dashboard-status** directly.
+Inspect the failed step for setup errors or the Summary for dashboard problems.
+Review intervening failures after an outage, since only the latest run triggers
+new work. The optional Slack webhook only covers failures of the status step.
+
 #### The Deployments list
 
 GitHub records a deployment each time a job uses an environment. The
 repository's **Deployments** page (and the "Deployments" box on its front
 page) therefore gains a `production-status` entry every four hours, about six
-a day, plus one for each manual status run, including runs that skipped. They
+a day, plus one for each manual status run, including failed checks. They
 are records only: nothing is deployed, and a red status run shows there as a
 failed deployment. Real changes are the entries under `production`; filter the
 page by environment to see only those. (The workflow syntax has
@@ -1302,9 +1301,8 @@ with "Required checks could not be read" and changes nothing.
       scheduled job, as a unit beside the tick timer otherwise. Disable the
       old copy only after the new one has run once.
 - [ ] `dashboard-status` shows `Jobs enabled: yes` for every dashboard that
-      should be scheduled, and the Slack alert has been seen to arrive (run
-      `dashboard-status` with a large `since_hours` that includes a known old
-      failure, or temporarily point the webhook at a test channel).
+      should be scheduled. Confirm the watcher recorded the latest completed
+      run and has no polling errors.
 - [ ] The coworker, from their own account, without help:
   - [ ] runs `dashboard-status` and reads the Summary;
   - [ ] runs `dashboard-deploy` for one dashboard in `standard` mode at
