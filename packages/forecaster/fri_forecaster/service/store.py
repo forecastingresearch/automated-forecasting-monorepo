@@ -1051,6 +1051,9 @@ class JobStore:
                         if isinstance(value, bytes):
                             model[field] = None
                             job["model_read_error"] = "invalid_text"
+                members = (job.get("panel") or {}).get("members") or []
+                if len(job["models"]) != len(members):
+                    job.setdefault("model_read_error", "count_mismatch")
             return job
 
     def get_job_by_idempotency_key(self, caller_id: str, idempotency_key: str) -> dict | None:

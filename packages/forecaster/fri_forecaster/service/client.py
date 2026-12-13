@@ -256,7 +256,8 @@ class ForecastClient:
             status = info.get("status")
             done_models = sum(1 for m in (info.get("models") or []) if m.get("status") == "succeeded")
             total_models = len(info.get("models") or [])
-            summary = f"job={job_id} status={status} models={done_models}/{total_models} cost=${info.get('total_cost_usd', 0):.4f}"
+            progress = "incomplete" if info.get("model_read_error") else f"{done_models}/{total_models}"
+            summary = f"job={job_id} status={status} models={progress} cost=${info.get('total_cost_usd', 0):.4f}"
             if on_update and summary != last_summary:
                 on_update(summary)
                 last_summary = summary
