@@ -38,6 +38,8 @@ PLACEMENT = {
 }
 # (workflow, job) -> environment. A job not listed here must not read a secret.
 JOBS = {
+    ('forecast-operator.yml', 'observer'): 'production-status',
+    ('forecast-operator.yml', 'operator'): 'production',
     ('dashboard-deploy.yml', 'deploy'): 'production',
     ('dashboard-rollback.yml', 'rollback'): 'production',
     ('dashboard-probe.yml', 'probe'): 'production',
@@ -91,6 +93,12 @@ def test_job_reads_only_secrets_its_environment_holds(name, job_id):
     job = parts(name)[1][job_id]
     used = secrets_in(job)
     held = PLACEMENT[JOBS[name, job_id]]
+    if name == 'forecast-operator.yml':
+        held = {key for key in ROUTE if key.startswith('GCP_')} | {
+            'DASHBOARD_DEPLOY_KNOWN_HOSTS',
+            'FORECAST_OBSERVER_KEY' if job_id == 'observer' else 'FORECAST_OPERATOR_KEY',
+        }
+        assert used == held
     assert None not in used, 'a computed secret name cannot be checked against the environment'
     assert used <= held, f'{sorted(used - held)} would be empty or would need a repository secret'
     # No inherited or wholesale access.
