@@ -77,7 +77,7 @@ END
 PYTHON
 cat > "$tmp/rule" <<'RULE'
 forecast-observer ALL=(root) NOPASSWD: /usr/local/sbin/forecast-operator status, /usr/local/sbin/forecast-operator logs
-forecast-operator ALL=(root) NOPASSWD: /usr/local/sbin/forecast-operator verify, /usr/local/sbin/forecast-operator preserve, /usr/local/sbin/forecast-operator stop-api, /usr/local/sbin/forecast-operator stop-worker, /usr/local/sbin/forecast-operator start-api, /usr/local/sbin/forecast-operator start-worker
+forecast-operator ALL=(root) NOPASSWD: /usr/local/sbin/forecast-operator verify, /usr/local/sbin/forecast-operator preserve, /usr/local/sbin/forecast-operator stop-api, /usr/local/sbin/forecast-operator stop-worker, /usr/local/sbin/forecast-operator start-api, /usr/local/sbin/forecast-operator start-worker, /usr/local/sbin/forecast-operator stop-tunnel, /usr/local/sbin/forecast-operator start-tunnel, /usr/local/sbin/forecast-operator check-restore, /usr/local/sbin/forecast-operator recover, /usr/local/sbin/forecast-operator deploy-service, /usr/local/sbin/forecast-operator rollback-service
 RULE
 visudo -cf "$tmp/rule"
 install -m755 "$tmp/bin" "$tmp/test"

@@ -1,12 +1,16 @@
 name: forecast-operator
-run-name: forecast operator ${{ inputs.operation }}
+run-name: forecast operator ${{ inputs.operation }} ${{ inputs.target }}
 on:
   workflow_dispatch:
     inputs:
       operation:
         type: choice
         required: true
-        options: [status, logs, verify, preserve, stop-api, stop-worker, start-api, start-worker]
+        options: [status, logs, verify, preserve, stop-api, stop-worker, start-api, start-worker, stop-tunnel, start-tunnel, check-restore, recover, deploy-service, rollback-service]
+      target:
+        description: "Service currentSHA-nextSHA or opaque restore slot ID (64 hex). Otherwise empty."
+        type: string
+        required: false
 permissions:
   contents: read
   id-token: write
@@ -53,7 +57,7 @@ jobs:
       - if: always()
         run: packages/ops/gate_iap_tunnel.sh stop
   operator:
-    if: github.repository == 'forecastingresearch/automated-forecasting-monorepo' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (inputs.operation == 'verify' || inputs.operation == 'preserve' || inputs.operation == 'stop-api' || inputs.operation == 'stop-worker' || inputs.operation == 'start-api' || inputs.operation == 'start-worker')
+    if: github.repository == 'forecastingresearch/automated-forecasting-monorepo' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (inputs.operation == 'verify' || inputs.operation == 'preserve' || inputs.operation == 'stop-api' || inputs.operation == 'stop-worker' || inputs.operation == 'start-api' || inputs.operation == 'start-worker' || inputs.operation == 'stop-tunnel' || inputs.operation == 'start-tunnel' || inputs.operation == 'check-restore' || inputs.operation == 'recover' || inputs.operation == 'deploy-service' || inputs.operation == 'rollback-service')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production
@@ -81,15 +85,22 @@ jobs:
       - name: Fixed service command
         env:
           OP: ${{ inputs.operation }}
+          TARGET: ${{ inputs.target }}
           GATE_SSH_KEY: ${{ secrets.FORECAST_OPERATOR_KEY }}
           GATE_KNOWN_HOSTS: ${{ secrets.DASHBOARD_DEPLOY_KNOWN_HOSTS }}
         run: |
           test "$GATE_TRANSPORT" = iap
           case "$OP" in
-            verify|preserve|stop-api|stop-worker|start-api|start-worker) ;;
+            verify|preserve|stop-api|stop-worker|start-api|start-worker|stop-tunnel|start-tunnel|check-restore|recover|deploy-service|rollback-service) ;;
             *) exit 64 ;;
           esac
-          packages/ops/gate_ssh.sh "$OP" 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY"
+          case "$OP" in
+            deploy-service|rollback-service) [[ "$TARGET" =~ ^[0-9a-f]{40}-[0-9a-f]{40}$ ]] ;;
+            check-restore|recover) [[ "$TARGET" =~ ^[0-9a-f]{64}$ ]] ;;
+            *) test -z "$TARGET" ;;
+          esac
+          printf '%s\n' "$TARGET" | \
+            packages/ops/gate_ssh.sh "$OP" 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
       - if: always()
         run: packages/ops/gate_iap_tunnel.sh stop
