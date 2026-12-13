@@ -2,13 +2,13 @@
 """Root-owned forced SSH command and fixed sudo entry points."""
 import collections
 import ctypes
-import re
-import stat
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import stat
 import subprocess
 import sys
 import syslog
@@ -29,7 +29,7 @@ def check(*args):
 
 
 def status(*, inventory=False):
-    # Keep the tunnel outside the command targets and preservation checks.
+    # Keep tunnel controls separate from the API and worker routes.
     units = dict(UNITS)
     properties = 'LoadState,ActiveState,NRestarts,TasksCurrent'
     if inventory:
@@ -155,6 +155,19 @@ def sync_dir(path):
         os.close(fd)
 
 
+def verify_release(revision):
+    release = ROOT / 'releases' / revision
+    for path in (release, release / '.venv', release / '.venv/bin'):
+        trusted(path)
+    for unit in UNITS.values():
+        launcher = release / '.venv/bin' / unit.removesuffix('.service')
+        trusted(launcher, directory=False)
+        require(launcher.stat().st_mode & 0o001)
+    marker = release / 'approved-commit'
+    trusted(marker, directory=False)
+    require(marker.read_bytes() == (revision + '\n').encode())
+
+
 def select_release(action, target):
     # A selection contains both the active and the previous revision. Publish
     # both in one rename. Never run release code as the operator.
@@ -169,17 +182,11 @@ def select_release(action, target):
     for parent in ('selections', 'releases', old):
         trusted(ROOT / parent)
     require(os.readlink(ROOT / old / 'code') == '../../releases/' + current)
-    release = ROOT / 'releases' / new
-    for path in (release, release / '.venv', release / '.venv/bin'):
-        trusted(path)
-    for unit in UNITS.values():
-        launcher = release / '.venv/bin' / unit.removesuffix('.service')
-        trusted(launcher, directory=False)
-        require(launcher.stat().st_mode & 0o001)
-    marker = release / 'approved-commit'
-    trusted(marker, directory=False)
-    require(marker.read_bytes() == (new + '\n').encode())
+    # A deployment must leave a usable rollback target as well.
+    for revision in (current, new):
+        verify_release(revision)
     pair = ROOT / 'selections' / (new + '-' + current)
+
     pair.mkdir(mode=0o755, exist_ok=True)
     trusted(pair)
     # The operator umask is 077. The service must be able to traverse this.
@@ -208,7 +215,7 @@ def tree_digest():
     # No SQLite parser, tar extraction, network, or production queue reads.
     digest = hashlib.sha256()
     root = os.stat('.')
-    require(root.st_uid == os.getuid() and root.st_mode & 0o077 == 0)
+    require(root.st_uid == os.getuid() and stat.S_IMODE(root.st_mode) == 0o700)
     def fail(error):
         raise error
     for base, dirs, files, fd in os.fwalk('.', onerror=fail):
@@ -222,9 +229,10 @@ def tree_digest():
                     and not info.st_mode & 0o077)
             record = [base, name, info.st_mode]
             if name in dirs:
-                require(stat.S_ISDIR(info.st_mode))
+                require(stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700)
             else:
-                require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+                require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                        and stat.S_IMODE(info.st_mode) == 0o600)
                 flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOATIME
                 with os.fdopen(os.open(name, flags, dir_fd=fd), 'rb') as stream:
                     require(os.path.samestat(info, os.fstat(stream.fileno())))
@@ -243,6 +251,7 @@ def restore(action, target):
     require(vault.stat().st_mode & 0o077 == 0)
     slot = vault / target
     trusted(slot)
+    require(stat.S_IMODE(slot.stat().st_mode) == 0o700)
     candidate = slot / 'jobs'
     require(stat.S_ISDIR(candidate.lstat().st_mode))
     marker = slot / 'cleared'

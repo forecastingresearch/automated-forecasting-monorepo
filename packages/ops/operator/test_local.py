@@ -71,6 +71,10 @@ class Tests(unittest.TestCase):
         with mock.patch.object(op.os, 'replace', side_effect=OSError):
             self.assertRaises(OSError, op.execute, 'deploy-service', target)
         self.assertEqual(selected.resolve(), pair)
+        marker = root / 'releases' / a / 'approved-commit'
+        marker.write_text('invalid')
+        self.assertRaises(ValueError, op.execute, 'deploy-service', target)
+        marker.write_text(a + '\n')
         self.assertEqual(op.execute('deploy-service', target)['selected'], b)
         self.assertEqual((selected / 'code').resolve(), root / 'releases' / b)
         self.assertRaises(ValueError, op.execute, 'deploy-service', target)
@@ -88,21 +92,30 @@ class Tests(unittest.TestCase):
         (root / 'jobs').mkdir()
         (root / 'jobs/queue.db').write_text('original')
         db = candidate / 'queue.db'
-        db.write_text('sealed synthetic bytes')
+        import sqlite3
+        import contextlib
+        import validate_restore
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            for name in ('jobs', 'job_models', 'job_approvals', 'approval_csrf', 'usage_ledger'):
+                conn.execute(f'CREATE TABLE {name}(status TEXT)')
+            conn.commit()
         db.chmod(0o600)
+        with contextlib.chdir(candidate):
+            digest = validate_restore.validate()
+        runner = subprocess.check_output
         def hash_copy(args, *, cwd, **kwargs):
-            import contextlib
             self.assertEqual(args[:4], ['/usr/sbin/runuser', '-u', 'forecast', '--'])
             self.assertEqual(args[-1], 'hash-staged')
-            with contextlib.chdir(cwd):
-                return (op.tree_digest() + '\n').encode()
+            if os.getuid() == 0:
+                with contextlib.chdir(cwd):
+                    return (op.tree_digest() + '\n').encode()
+            return runner([*args[4:7], str(Path(op.__file__).resolve()), args[-1]], cwd=cwd, **kwargs)
         self.enterContext(mock.patch.object(op.subprocess, 'check_output', side_effect=hash_copy))
-        import contextlib
-        with contextlib.chdir(candidate):
-            digest = op.tree_digest()
-        stage.rename(vault / digest)
-        (vault / digest / 'cleared').write_text(digest + '\n')
-        return root, rows, digest
+        slot = 'd' * 64
+        stage.chmod(0o700)
+        stage.rename(vault / slot)
+        (vault / slot / 'cleared').write_text(digest + '\n')
+        return root, rows, slot
 
     def test_recovery_outage(self):
         root, rows, digest = self.staged()
@@ -112,7 +125,7 @@ class Tests(unittest.TestCase):
         self.assertRaises(ValueError, op.execute, 'recover', digest)
         rows['tunnel']['disabled'] = True
         self.assertTrue(op.execute('recover', digest)['exchanged'])
-        self.assertEqual((root / 'jobs/queue.db').read_text(), 'sealed synthetic bytes')
+        self.assertTrue((root / 'jobs/queue.db').read_bytes().startswith(b'SQLite format 3'))
         prior = root / 'recovery' / ('used-' + digest) / 'jobs/queue.db'
         self.assertEqual(prior.read_text(), 'original')
         self.assertRaises(FileNotFoundError, op.execute, 'recover', digest)
@@ -122,7 +135,7 @@ class Tests(unittest.TestCase):
         stage = root / 'recovery' / digest / 'jobs'
         for name in ('queue.db-wal', 'link'):
             (stage / name).symlink_to('queue.db')
-            self.assertRaises(ValueError, op.execute, 'recover', digest)
+            self.assertRaises((ValueError, subprocess.CalledProcessError), op.execute, 'recover', digest)
             (stage / name).unlink()
         (stage / 'queue.db').write_text('drift')
         self.assertRaises(ValueError, op.execute, 'recover', digest)
@@ -165,6 +178,34 @@ class Tests(unittest.TestCase):
         for action in op.EXTENDED:
             for bad in ('../', 'a' * 64 + '\n', 'x;id', 'A' * 64):
                 self.assertRaises(ValueError, op.execute, action, bad)
+
+    def test_workflow_transport(self):
+        import yaml
+        path = Path(__file__).resolve().parents[3] / '.github/workflows/forecast-operator.yml'
+        workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+        script = workflow['jobs']['operator']['steps'][-2]['run']
+        with tempfile.TemporaryDirectory() as tmp:
+            gate = Path(tmp) / 'packages/ops/gate_ssh.sh'
+            gate.parent.mkdir(parents=True)
+            gate.write_text('#!/bin/bash\nset -eu\ntest "$#" = 1\necho "$1"\ncat\n')
+            gate.chmod(0o700)
+            def send(action, target):
+                return subprocess.run(
+                    ['bash', '-eo', 'pipefail', '-c', script], cwd=tmp, text=True,
+                    capture_output=True, env=dict(PATH=os.environ['PATH'], OP=action,
+                        GATE_TRANSPORT='iap', GITHUB_STEP_SUMMARY=tmp + '/summary', TARGET=target))
+            for action in op.EXTENDED:
+                if action.endswith('service'):
+                    target = 'a' * 40 + '-' + 'b' * 40
+                elif action.endswith('tunnel'):
+                    target = ''
+                else:
+                    target = 'c' * 64
+                result = send(action, target)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, action + '\n' + target + '\n')
+                self.assertNotEqual(send(action, target + '\nother').returncode, 0)
+            self.assertNotEqual(send('shell', '').returncode, 0)
 
     def test_routes(self):
         for role, allowed in [('observe', op.READ), ('operate', op.CHANGE), ('bad', ())]:
