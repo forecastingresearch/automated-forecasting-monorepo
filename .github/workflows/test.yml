@@ -51,6 +51,11 @@ jobs:
         working-directory: packages/forecaster
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
       - run: pip install -e './packages/forecaster[dev]' -e ./packages/dashboard -e './dashboards/airo[test]' -e ./dashboards/eeai -e ./dashboards/rsi -e ./submissions/forecastbench -e ./submissions/leap
+      - name: Synthetic operator checks
+        if: matrix.python-version == '3.12'
+        run: |
+          python -m pip install PyYAML==6.0.2
+          python -B packages/ops/operator/test_local.py
       - run: python -m pytest -q -rs
       - run: node --test packages/ops/cloudflare/worker.test.mjs packages/ops/cloudflare/router.test.mjs
       # The frontend workspace, once (it does not depend on the Python version),

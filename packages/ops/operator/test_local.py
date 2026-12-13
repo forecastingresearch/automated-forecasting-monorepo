@@ -10,6 +10,162 @@ import operator319 as op
 
 
 class Tests(unittest.TestCase):
+    def setUp(self):
+        sandbox = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(op, 'ROOT', sandbox))
+        original = op.check
+        def no_services(*args):
+            if args[0] in ('/usr/bin/systemctl', '/usr/bin/journalctl'):
+                raise AssertionError('live service access')
+            return original(*args)
+        self.enterContext(mock.patch.object(op, 'check', no_services))
+
+    def fixture(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.multiple(op, ROOT=root, JOBS=root / 'jobs'))
+        self.enterContext(mock.patch.object(op, 'trusted', side_effect=lambda path, **kw:
+            op.require(not path.is_symlink() and not path.stat().st_mode & 0o022)))
+        rows = {name: dict(state='inactive', disabled=True, tasks=0, reload_pending=False,
+                           service_path=True) for name in ('api', 'worker', 'tunnel')}
+        self.enterContext(mock.patch.object(op, 'status', return_value=rows))
+        return root, rows
+
+    def test_tunnel(self):
+        root, rows = self.fixture()
+        def control(*args):
+            self.assertEqual(args[0], '/usr/bin/systemctl')
+            self.assertEqual(args[2], 'cloudflared-forecastd.service')
+            rows['tunnel']['state'] = {'stop': 'inactive', 'start': 'active'}[args[1]]
+        with mock.patch.object(op, 'check', side_effect=control) as run:
+            self.assertRaises(ValueError, op.execute, 'start-tunnel')
+            run.assert_not_called()
+            rows['api']['state'] = 'active'
+            self.assertEqual(op.execute('start-tunnel')['tunnel']['state'], 'active')
+            rows['api']['state'] = 'failed'
+            self.assertEqual(op.execute('stop-tunnel')['tunnel']['state'], 'inactive')
+
+    def test_release_outage(self):
+        root, rows = self.fixture()
+        a, b, c = (x * 40 for x in 'abc')
+        for sha in (a, b, c):
+            release = root / 'releases' / sha
+            bins = release / '.venv/bin'
+            bins.mkdir(parents=True)
+            for unit in op.UNITS.values():
+                launcher = bins / unit.removesuffix('.service')
+                launcher.write_text('fiction')
+                launcher.chmod(0o755)
+            (release / 'approved-commit').write_text(sha + '\n')
+        pair = root / 'selections' / (a + '-' + c)
+        pair.mkdir(parents=True)
+        (pair / 'code').symlink_to('../../releases/' + a)
+        selected = root / 'selected'
+        selected.symlink_to(pair.relative_to(root))
+        target = a + '-' + b
+        rows['worker']['state'] = 'active'
+        self.assertRaises(ValueError, op.execute, 'deploy-service', target)
+        rows['worker']['state'] = 'inactive'
+        rows['api']['service_path'] = False
+        self.assertRaises(ValueError, op.execute, 'deploy-service', target)
+        rows['api']['service_path'] = True
+        with mock.patch.object(op.os, 'replace', side_effect=OSError):
+            self.assertRaises(OSError, op.execute, 'deploy-service', target)
+        self.assertEqual(selected.resolve(), pair)
+        self.assertEqual(op.execute('deploy-service', target)['selected'], b)
+        self.assertEqual((selected / 'code').resolve(), root / 'releases' / b)
+        self.assertRaises(ValueError, op.execute, 'deploy-service', target)
+        self.assertRaises(ValueError, op.execute, 'rollback-service', b + '-' + c)
+        self.assertEqual(op.execute('rollback-service', b + '-' + a)['selected'], a)
+        self.assertEqual((selected / 'code').resolve(), root / 'releases' / a)
+
+    def staged(self):
+        root, rows = self.fixture()
+        vault = root / 'recovery'
+        vault.mkdir(mode=0o700)
+        stage = vault / 'stage'
+        candidate = stage / 'jobs'
+        candidate.mkdir(parents=True, mode=0o700)
+        (root / 'jobs').mkdir()
+        (root / 'jobs/queue.db').write_text('original')
+        db = candidate / 'queue.db'
+        db.write_text('sealed synthetic bytes')
+        db.chmod(0o600)
+        def hash_copy(args, *, cwd, **kwargs):
+            import contextlib
+            self.assertEqual(args[:4], ['/usr/sbin/runuser', '-u', 'forecast', '--'])
+            self.assertEqual(args[-1], 'hash-staged')
+            with contextlib.chdir(cwd):
+                return (op.tree_digest() + '\n').encode()
+        self.enterContext(mock.patch.object(op.subprocess, 'check_output', side_effect=hash_copy))
+        import contextlib
+        with contextlib.chdir(candidate):
+            digest = op.tree_digest()
+        stage.rename(vault / digest)
+        (vault / digest / 'cleared').write_text(digest + '\n')
+        return root, rows, digest
+
+    def test_recovery_outage(self):
+        root, rows, digest = self.staged()
+        self.assertTrue(op.execute('check-restore', digest)['staged_match'])
+        self.assertEqual((root / 'jobs/queue.db').read_text(), 'original')
+        rows['tunnel']['disabled'] = False
+        self.assertRaises(ValueError, op.execute, 'recover', digest)
+        rows['tunnel']['disabled'] = True
+        self.assertTrue(op.execute('recover', digest)['exchanged'])
+        self.assertEqual((root / 'jobs/queue.db').read_text(), 'sealed synthetic bytes')
+        prior = root / 'recovery' / ('used-' + digest) / 'jobs/queue.db'
+        self.assertEqual(prior.read_text(), 'original')
+        self.assertRaises(FileNotFoundError, op.execute, 'recover', digest)
+
+    def test_restore_failures(self):
+        root, rows, digest = self.staged()
+        stage = root / 'recovery' / digest / 'jobs'
+        for name in ('queue.db-wal', 'link'):
+            (stage / name).symlink_to('queue.db')
+            self.assertRaises(ValueError, op.execute, 'recover', digest)
+            (stage / name).unlink()
+        (stage / 'queue.db').write_text('drift')
+        self.assertRaises(ValueError, op.execute, 'recover', digest)
+        self.assertEqual((root / 'jobs/queue.db').read_text(), 'original')
+
+    def test_exchange_failure(self):
+        root, rows, digest = self.staged()
+        self.assertRaises(FileNotFoundError, op.execute, 'recover', digest)
+        op.execute('check-restore', digest)
+        with mock.patch.object(op.ctypes, 'CDLL') as lib:
+            lib.return_value.renameat2.return_value = -1
+            self.assertRaises(OSError, op.execute, 'recover', digest)
+        self.assertEqual((root / 'jobs/queue.db').read_text(), 'original')
+        self.assertRaises(FileNotFoundError, op.execute, 'recover', digest)
+
+    def test_offline_validation(self):
+        import contextlib
+        import sqlite3
+        import validate_restore
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            with contextlib.closing(sqlite3.connect('queue.db')) as db:
+                Path('queue.db').chmod(0o600)
+                for name in ('jobs', 'job_models', 'job_approvals', 'approval_csrf'):
+                    db.execute(f'CREATE TABLE {name}(id INTEGER PRIMARY KEY, status TEXT)')
+                db.execute('CREATE TABLE usage_ledger(job INTEGER REFERENCES jobs(id))')
+                db.commit()
+                self.assertEqual(validate_restore.validate(), op.tree_digest())
+                db.execute("INSERT INTO jobs VALUES (1, 'queued')")
+                db.commit()
+                self.assertRaises(ValueError, validate_restore.validate)
+                db.execute("UPDATE jobs SET status='failed'")
+                db.execute("INSERT INTO usage_ledger VALUES (2)")
+                db.commit()
+                self.assertRaises(ValueError, validate_restore.validate)
+            Path('queue.db').write_bytes(b'broken synthetic db')
+            self.assertRaises(sqlite3.DatabaseError, validate_restore.validate)
+
+    def test_bad_targets(self):
+        self.fixture()
+        for action in op.EXTENDED:
+            for bad in ('../', 'a' * 64 + '\n', 'x;id', 'A' * 64):
+                self.assertRaises(ValueError, op.execute, action, bad)
+
     def test_routes(self):
         for role, allowed in [('observe', op.READ), ('operate', op.CHANGE), ('bad', ())]:
             for cmd in op.READ + op.CHANGE + ('status;id', 'logs\n', 'stop-api --now', 'shell', ''):
@@ -52,6 +208,59 @@ class Tests(unittest.TestCase):
                     check.assert_called_once_with('/usr/bin/systemctl', verb, unit)
                     check.reset_mock()
 
+    def test_inventory(self):
+        def show(*args):
+            self.assertEqual(args[:2], ('/usr/bin/systemctl', 'show'))
+            unit = args[-1]
+            if args[-2] == 'ExecStart':
+                self.assertIn(unit, op.UNITS.values())
+                path = '/srv/dashboards/airo/current/code/.venv/bin/' + unit.removesuffix('.service')
+                if unit == op.UNITS['worker']:
+                    path += '-other'
+                return '{ path=' + path + ' ; argv[]=private ; }'
+            return ('LoadState=loaded\nActiveState=inactive\nNRestarts=0\nTasksCurrent=[not set]\n'
+                    'UnitFileState=disabled\nNeedDaemonReload=no\n')
+
+        with mock.patch.object(op, 'check', side_effect=show):
+            result = op.execute('status')
+            self.assertEqual(set(result), {'api', 'worker', 'tunnel'})
+            self.assertTrue(result['api']['airo_path'])
+            self.assertFalse(result['worker']['airo_path'])
+            self.assertNotIn('private', str(result))
+            self.assertNotIn('/srv', str(result))
+            self.assertTrue(result['tunnel']['disabled'])
+            self.assertFalse(result['api']['reload_pending'])
+            self.assertEqual(set(op.execute('verify')), {'api', 'worker'})
+        for verb in ('start', 'stop'):
+            self.assertRaises(ValueError, op.route, 'observe', verb + '-tunnel')
+
+    def test_inventory_unknown(self):
+        def show(*args):
+            if args[-1] == 'cloudflared-forecastd.service':
+                return 'LoadState=not-found'
+            if args[-2] == 'ExecStart':
+                return 'unknown format'
+            return 'LoadState=loaded\nActiveState=active\nNRestarts=1\nTasksCurrent=2'
+        with mock.patch.object(op, 'check', side_effect=show):
+            result = op.execute('status')
+            self.assertEqual(result['tunnel'], {'state': 'unknown'})
+            self.assertFalse(result['api']['disabled'])
+            self.assertTrue(result['api']['reload_pending'])
+            self.assertFalse(result['worker']['airo_path'])
+
+    def test_archive_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / 'jobs.tar').write_bytes(b'changed')
+            digest = '0' * 64
+            manifest = folder / 'SHA256SUMS'
+            manifest.write_text(digest + '  jobs.tar\n')
+            self.assertRaises(ValueError, op.verify_archive, folder, digest)
+            manifest.write_text(digest + '  other\n')
+            with mock.patch.object(op, 'check') as check:
+                self.assertRaises(ValueError, op.verify_archive, folder, digest)
+                check.assert_not_called()
+
     def test_logs(self):
         with mock.patch.object(op, 'check', return_value='private Traceback\nsecret'):
             self.assertEqual(op.logs(), {name: {'traceback': 1} for name in op.UNITS})
@@ -65,6 +274,9 @@ class Tests(unittest.TestCase):
                 (jobs / name).write_text('fiction')
             run = subprocess.run
             def fake(args, **kwargs):
+                if args[0] == "/usr/bin/sha256sum":
+                    self.assertEqual(args[1:], (str(next(root.glob("*/jobs.tar"))),))
+                    return run(args, **kwargs)
                 assert list(args[:4]) == ['/usr/sbin/runuser', '-u', 'forecast', '--']
                 return run(args[4:], **kwargs)
             with mock.patch.multiple(op, JOBS=jobs, VAULT=root), mock.patch.object(
