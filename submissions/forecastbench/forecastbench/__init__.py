@@ -63,7 +63,7 @@ import threading
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from fri_forecaster import baseline, harness, panel
+from fri_forecaster import baseline, eci, harness, panel
 from fri_forecaster.eligibility import is_resolved
 from fri_forecaster.keys import load_keys
 from fri_forecaster.tool_cli import BACKENDS, DEFAULT_SEARCH, SEARCH_ENV, SEARCH_KEYS
@@ -71,7 +71,7 @@ from fri_forecaster.variants import VARIANTS
 
 QSETS = "https://raw.githubusercontent.com/forecastingresearch/forecastbench-datasets/main/datasets/question_sets"
 MARKET = {"kalshi", "manifold", "metaculus", "polymarket", "infer"}
-DATASET = {"acled", "dbnomics", "fred", "wikipedia", "yfinance"}
+DATASET = {"acled", "dbnomics", "fred", "serpapi", "wikipedia", "yfinance"}
 
 SYSTEM = """You are a careful, calibrated forecaster. You will be given one forecasting question and must give a probability that it resolves Yes.
 
@@ -288,23 +288,122 @@ def coverage(qset, results):
     return out
 
 
-def combine(qset, members, aggregate="mean"):
+def resolve_member_eci_weights(
+    member_manifests,
+    *,
+    eci_snapshot=None,
+    eci_dir=None,
+    half_life=panel.ECI_WEIGHT_HALF_LIFE,
+):
+    """Resolve Rule B ECI scores and normalized H=5 exponential weights for build members.
+
+    Lookup order per member:
+      1. Explicit `manifest["eci"]` when `--eci-snapshot` is not overriding it.
+      2. ECI snapshot (`eci_snapshot` or `eci.latest(eci_dir)`) joined by `manifest["epoch_name"]`
+         or by matching `manifest["model"]` against `fri_forecaster.panel.models()`.
+    Returns `(weights_by_member, eci_by_member)`.
+    """
+    ordered = list(member_manifests)
+    if not ordered:
+        return {}, {}
+
+    scores = {}
+    need_snapshot = []
+    for mkey, manifest in ordered:
+        m_eci = manifest.get("eci")
+        if eci_snapshot is None and isinstance(m_eci, (int, float)) and not isinstance(m_eci, bool):
+            scores[mkey] = float(m_eci)
+        else:
+            need_snapshot.append((mkey, manifest))
+
+    if need_snapshot:
+        snap_path = eci_snapshot
+        if snap_path is None:
+            try:
+                _, snap_path = eci.latest(eci_dir)
+            except FileNotFoundError as exc:
+                missing_names = ", ".join(k for k, _ in need_snapshot)
+                sys.exit(
+                    f"--aggregate eci-weighted needs ECI scores for [{missing_names}], "
+                    f"but no ECI snapshot was found ({exc}). Pass --eci-snapshot or --eci-dir."
+                )
+        idx = eci.load(snap_path)
+        table = panel.models(snapshot_dir=eci_dir)
+        by_model = {}
+        for row in table:
+            if row.get("model") and row.get("epoch_name"):
+                by_model[row["model"]] = row["epoch_name"]
+                by_model[panel.pi_model(row["model"])] = row["epoch_name"]
+
+        def _norm_key(s):
+            return "".join(c for c in str(s).lower() if c.isalnum())
+
+        by_norm = {}
+        for name, rec in idx.items():
+            by_norm.setdefault(_norm_key(name), []).append(rec)
+
+        unresolved = []
+        for mkey, manifest in need_snapshot:
+            epoch_name = manifest.get("epoch_name")
+            model_id = manifest.get("model") or ""
+            if not epoch_name and model_id:
+                epoch_name = by_model.get(model_id) or by_model.get(panel.pi_model(model_id))
+            rec = idx.get(epoch_name) if epoch_name else None
+            if rec is None and model_id in idx:
+                rec = idx[model_id]
+            if rec is None and model_id:
+                suffix = model_id.rsplit("/", 1)[-1]
+                hits = by_norm.get(_norm_key(suffix), [])
+                if len(hits) == 1:
+                    rec = hits[0]
+            if rec is None:
+                unresolved.append(f"{mkey} (model={model_id!r}, epoch_name={epoch_name!r})")
+            else:
+                scores[mkey] = float(rec["eci"])
+        if unresolved:
+            sys.exit(
+                f"--aggregate eci-weighted: could not resolve ECI score in {snap_path} for: "
+                + "; ".join(unresolved)
+            )
+
+    ws = panel.eci_weights([scores[k] for k, _ in ordered], half_life=half_life)
+    weights = {k: w for (k, _), w in zip(ordered, ws)}
+    return weights, scores
+
+
+def combine(qset, members, aggregate="mean", *, weights=None, eci_scores=None, half_life=panel.ECI_WEIGHT_HALF_LIFE):
     """{member: results} -> {(source, id): result} with each cell the registered aggregate of
     the members that answered it; `n_members` per cell is kept."""
+    if aggregate not in ("mean", "median", "eci-weighted"):
+        raise ValueError(f"unknown aggregate {aggregate!r}; expected 'mean', 'median', or 'eci-weighted'")
+    if aggregate == "eci-weighted" and weights is None and eci_scores is None:
+        raise ValueError("aggregate='eci-weighted' requires weights or eci_scores")
     out = {}
+    member_items = list(members.items())
     for q in questions_of(qset):
         k = (q["source"], str(q["id"]))
-        rs = [m[k] for m in members.values() if k in m]
-        if not rs:
+        present = [(mkey, m[k]) for mkey, m in member_items if k in m]
+        if not present:
             continue
         probs, n = {}, {}
         for d in dates_of(q):
-            vals = [r["probabilities"][d] for r in rs if d in r["probabilities"]]
-            if vals:
-                probs[d] = statistics.median(vals) if aggregate == "median" else sum(vals) / len(vals)
+            cell_pairs = [(mkey, r["probabilities"][d]) for mkey, r in present if d in r["probabilities"]]
+            if cell_pairs:
+                vals = [v for _, v in cell_pairs]
+                if aggregate == "median":
+                    probs[d] = statistics.median(vals)
+                elif aggregate == "eci-weighted":
+                    if weights is not None:
+                        cell_w = [weights[mkey] for mkey, _ in cell_pairs]
+                        probs[d] = panel.weighted_mean(vals, weights=cell_w, half_life=half_life)
+                    else:
+                        cell_e = [eci_scores[mkey] for mkey, _ in cell_pairs]
+                        probs[d] = panel.weighted_mean(vals, eci_scores=cell_e, half_life=half_life)
+                else:
+                    probs[d] = sum(vals) / len(vals)
                 n[d] = len(vals)
         out[k] = {"id": q["id"], "source": q["source"], "wanted": dates_of(q), "probabilities": probs,
-                  "n_members": n, "rationale": rs[0].get("rationale") if len(rs) == 1 else None}
+                  "n_members": n, "rationale": present[0][1].get("rationale") if len(present) == 1 else None}
     return out
 
 
@@ -387,7 +486,11 @@ def cmd_run(args):
     check_manifest(os.path.join(mdir, "manifest.json"),
                    manifest_of(qset, args.model, args.thinking, args.mode, args.min_research, args.pi, args.search))
     if args.sample:
-        qs = sample_of(qs, args.sample)
+        if getattr(args, "sample_seed", None) is not None:
+            from forecastbench.workspace_adapter import sample_stratified
+            qs = sample_stratified(qs, n=args.sample, seed=args.sample_seed)
+        else:
+            qs = sample_of(qs, args.sample)
     log = os.path.join(mdir, "results.jsonl")
     results = read_results(log)
     todo = [q for q in qs if not complete(results.get((q["source"], str(q["id"]))))]
@@ -453,23 +556,56 @@ def member_dir_for_spec(root, spec, default_mode="airo-none", default_thinking=N
 def cmd_build(args):
     root = os.path.abspath(args.root)
     qset = json.load(open(os.path.join(root, "question_set.json")))
+    member_specs = list(args.member or [])
+    member_dirs = list(getattr(args, "member_dir", None) or [])
+    if not member_specs and not member_dirs:
+        sys.exit("build requires at least one --member or --member-dir")
     members = {}
-    for spec in args.member:
+    manifests = []
+    for spec in member_specs:
         mdir = member_dir_for_spec(root, spec, args.mode, args.thinking)
-        if not os.path.exists(os.path.join(mdir, "manifest.json")):
+        mpath = os.path.join(mdir, "manifest.json")
+        if not os.path.exists(mpath):
             sys.exit(f"no member run at {mdir}")
-        members[os.path.basename(mdir)] = read_results(os.path.join(mdir, "results.jsonl"))
-    results = combine(qset, members, args.aggregate)
+        mkey = os.path.basename(mdir)
+        members[mkey] = read_results(os.path.join(mdir, "results.jsonl"))
+        manifests.append((mkey, json.load(open(mpath))))
+    for raw_dir in member_dirs:
+        mdir = os.path.abspath(raw_dir)
+        mpath = os.path.join(mdir, "manifest.json")
+        if not os.path.exists(mpath):
+            sys.exit(f"no member run at {mdir}")
+        mkey = os.path.basename(mdir)
+        if mkey in members:
+            mkey = f"{mkey}__{len(members)}"
+        members[mkey] = read_results(os.path.join(mdir, "results.jsonl"))
+        manifests.append((mkey, json.load(open(mpath))))
+    member_weights, member_eci = None, None
+    half_life = getattr(args, "half_life", panel.ECI_WEIGHT_HALF_LIFE)
+    if args.aggregate == "eci-weighted":
+        member_weights, member_eci = resolve_member_eci_weights(
+            manifests,
+            eci_snapshot=getattr(args, "eci_snapshot", None),
+            eci_dir=getattr(args, "eci_dir", None),
+            half_life=half_life,
+        )
+    results = combine(qset, members, args.aggregate, weights=member_weights, half_life=half_life)
     model_org = args.model_org or args.org
     fs = build_forecast_set(qset, results, args.org, args.name, model_org, args.reasoning)
     path = os.path.join(root, f"{qset['forecast_due_date']}.{file_org(args.org)}.{args.set_number}.json")
     json.dump(fs, open(path, "w"), indent=1)
     member_cov = {m: coverage(qset, r) for m, r in members.items()}
-    json.dump({"members": list(members), "aggregate": args.aggregate, "name": args.name, "organization": args.org,
-               "member_coverage": member_cov,
-               "submission_sha256": hashlib.sha256(open(path, "rb").read()).hexdigest(),
-               "question_set_sha256": hashlib.sha256(open(os.path.join(root, "question_set.json"), "rb").read()).hexdigest()},
-              open(path + ".provenance.json", "w"), indent=1)
+    provenance = {
+        "members": list(members), "aggregate": args.aggregate, "name": args.name, "organization": args.org,
+        "member_coverage": member_cov,
+        "submission_sha256": hashlib.sha256(open(path, "rb").read()).hexdigest(),
+        "question_set_sha256": hashlib.sha256(open(os.path.join(root, "question_set.json"), "rb").read()).hexdigest(),
+    }
+    if args.aggregate == "eci-weighted" and member_weights is not None:
+        provenance["weighting"] = {"method": "eci_gap_exp", "half_life": half_life}
+        provenance["member_weights"] = {k: round(v, 6) for k, v in member_weights.items()}
+        provenance["member_eci"] = member_eci
+    json.dump(provenance, open(path + ".provenance.json", "w"), indent=1)
     print(f"{len(fs['forecasts'])} forecasts from {len(members)} member(s) -> {path}")
     errs = validate(fs, qset)
     cov = coverage(qset, results)
@@ -518,14 +654,21 @@ def main(argv=None):
     r.add_argument("--workers", type=int, default=8)
     r.add_argument("--limit", type=int, default=None, help="only the first N questions (smoke test)")
     r.add_argument("--sample", type=int, default=None, help="N questions, half market and half dataset (practice run)")
+    r.add_argument("--sample-seed", type=int, default=None, help="if set with --sample, use deterministic stratified sampling with this seed")
     r.add_argument("--timeout", type=int, default=900, help="seconds per pi call")
     r.add_argument("--pi", default=harness.DEFAULT_PI)
     b = sub.add_parser("build", help="combine members into a forecast set")
     b.add_argument("--root", required=True)
-    b.add_argument("--aggregate", choices=("mean", "median"), default="mean")
-    b.add_argument("--member", action="append", required=True,
+    b.add_argument("--aggregate", choices=("mean", "median", "eci-weighted"), default="mean")
+    b.add_argument("--eci-snapshot", default=None, help="ECI snapshot CSV for --aggregate eci-weighted (default: latest)")
+    b.add_argument("--eci-dir", default=None, help="ECI snapshot directory for --aggregate eci-weighted")
+    b.add_argument("--half-life", type=float, default=panel.ECI_WEIGHT_HALF_LIFE,
+                   help="ECI-gap weighting half-life H (default: 5.0, Rule B)")
+    b.add_argument("--member", action="append", default=[],
                    help="MODEL[@THINKING][,MODE][,exa|tavily|keenable]; MODE is research, noresearch or airo-<condition>; "
                         "defaults to exa with research; repeat for an ensemble")
+    b.add_argument("--member-dir", action="append", default=[],
+                   help="Explicit member directory path containing manifest.json and results.jsonl (repeatable)")
     b.add_argument("--thinking", default=None, help="default thinking for --member")
     b.set_defaults(mode="airo-none")
     build_mode = b.add_mutually_exclusive_group()

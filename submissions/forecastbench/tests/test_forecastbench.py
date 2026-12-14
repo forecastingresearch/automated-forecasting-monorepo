@@ -285,6 +285,70 @@ class ForecastBenchTest(unittest.TestCase):
             open(p, "w").write(json.dumps({"id": "a", "source": "s", "probabilities": {"x": 0.1}, "wanted": ["x"]}) + "\n{\"id\": \"b")
             self.assertEqual(list(fb.read_results(p)), [("s", "a")])
 
+    def test_serpapi_is_in_dataset_sources(self):
+        self.assertIn("serpapi", fb.DATASET)
+        q = {"id": "sp1", "source": "serpapi", "question": "Will query rank?", "resolution_dates": ["2026-12-27"]}
+        self.assertFalse(fb.is_market(q))
+        self.assertEqual(fb.dates_of(q), ["2026-12-27"])
+
+    def test_combine_eci_weighted_h5_and_renormalization(self):
+        key = ("metaculus", "m1")
+        # 5 ECI points apart with H=5 => weights 1 : 0.5 => normalized 2/3 and 1/3
+        members = {
+            "top": {key: {"probabilities": {"final": 0.8}}},
+            "second": {key: {"probabilities": {"final": 0.2}}},
+        }
+        res = fb.combine(QSET, members, "eci-weighted", eci_scores={"top": 170.0, "second": 165.0})
+        self.assertAlmostEqual(res[key]["probabilities"]["final"], (2 / 3) * 0.8 + (1 / 3) * 0.2, places=6)
+        # Missing cell on one member renormalizes over answering members
+        members["top"][key]["probabilities"].clear()
+        res2 = fb.combine(QSET, members, "eci-weighted", eci_scores={"top": 170.0, "second": 165.0})
+        self.assertAlmostEqual(res2[key]["probabilities"]["final"], 0.2, places=6)
+        with self.assertRaises(ValueError):
+            fb.combine(QSET, members, "eci-weighted")
+
+    def test_build_eci_weighted_from_snapshot_and_member_dir(self):
+        with tempfile.TemporaryDirectory() as d:
+            qpath, root = self._round(d)
+            pi = fake_pi(d)
+            snap = os.path.join(d, "epoch_capabilities_index_2026-12-14.csv")
+            with open(snap, "w", encoding="utf-8") as f:
+                f.write(
+                    "Model,eci,eci_ci_low,eci_ci_high,date,Country (of organization),Organization\n"
+                    "Claude Fable 5.1,175.0,174,176,2026-09-08,United States of America,Anthropic\n"
+                    "GPT-6 Astra,170.0,169,171,2026-09-08,United States of America,OpenAI\n"
+                )
+            with unittest.mock.patch.dict(os.environ, {"FAKE_ALL": "1", "ANTHROPIC_API_KEY": "u", "OPENAI_API_KEY": "u"}):
+                os.environ["FAKE_P"] = "0.8"
+                fb.main(["run", "--root", root, "--question-set", qpath, "--model", "anthropic/claude-fable-5-1", "--pi", pi])
+                os.environ["FAKE_P"] = "0.2"
+                fb.main(["run", "--root", root, "--question-set", qpath, "--model", "openai/gpt-6-astra", "--pi", pi])
+                os.environ.pop("FAKE_P", None)
+
+            rc = fb.main([
+                "build", "--root", root, "--aggregate", "eci-weighted", "--eci-snapshot", snap,
+                "--member", "anthropic/claude-fable-5-1", "--member", "openai/gpt-6-astra",
+                "--name", "ensemble-w5", "--model-org", "FRI", "--org", "Example Team", "--set-number", "2",
+            ])
+            self.assertEqual(rc, 0)
+            fs = json.load(open(os.path.join(root, "2026-10-11.example-team.2.json")))
+            self.assertEqual(fb.validate(fs, QSET), [])
+            expected_p = (2.0 / 3.0) * 0.8 + (1.0 / 3.0) * 0.2
+            for row in fs["forecasts"]:
+                self.assertAlmostEqual(row["forecast"], expected_p, places=6)
+            prov = json.load(open(os.path.join(root, "2026-10-11.example-team.2.json.provenance.json")))
+            self.assertEqual(prov["aggregate"], "eci-weighted")
+            self.assertEqual(prov["weighting"], {"method": "eci_gap_exp", "half_life": 5.0})
+            self.assertAlmostEqual(sum(prov["member_weights"].values()), 1.0, places=5)
+
+            # Also verify --member-dir works directly
+            mdir_a = os.path.join(root, "members", "anthropic_claude-fable-5-1--max--airo-none--exa")
+            rc2 = fb.main([
+                "build", "--root", root, "--member-dir", mdir_a,
+                "--name", "solo-dir", "--model-org", "FRI", "--org", "Example Team", "--set-number", "4",
+            ])
+            self.assertEqual(rc2, 0)
+
 EXAMPLE_REGISTRY = os.path.join(os.path.dirname(__file__), "..", "examples", "names.example.json")
 
 
