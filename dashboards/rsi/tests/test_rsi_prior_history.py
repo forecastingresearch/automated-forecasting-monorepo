@@ -151,3 +151,38 @@ def test_rsi_workspace_history_preserves_full_rationales_and_self_isolation(tmp_
     cfg_none = prior.workspace_history_config(tmp_path, survey, sections, scope="none")
     bundle_none = prior_history.materialize_config(cfg_none)
     assert bundle_none.files == {}
+
+
+def test_rsi_workspace_history_handles_legacy_oct29_per_variant_rationale_dicts(tmp_path, monkeypatch):
+    from rsi_dashboard import results as rsi_results
+
+    survey = run.SOURCE.read_text(encoding="utf-8")
+    sections = parse(survey)
+    fake_oct29 = {
+        "id": "2026-10-29-airo",
+        "date": "2026-10-29",
+        "web_access": "full-web",
+        "method": "AIRO five-prompt average per model, then median across models",
+        "answers": {"Q1.1": {"p10": 5, "p50": 15, "p90": 35}},
+        "models": [
+            {
+                "id": "anthropic/claude-opus-5-5",
+                "label": "Opus 5.5",
+                "answers": {"Q1.1": {"p10": 5, "p50": 15, "p90": 35}},
+                "question_rationales": {
+                    "Q1.1": {
+                        "none": "Baseline variant rationale for Q1.1.",
+                        "recent": "Recent-news variant rationale for Q1.1.",
+                    }
+                },
+            }
+        ],
+    }
+    monkeypatch.setattr(rsi_results, "load_runs", lambda *a, **kw: [fake_oct29])
+    rounds = prior.load_workspace_history(tmp_path, survey, sections)
+    assert len(rounds) == 1
+    q11_rat = rounds[0]["models"][0]["rationales"]["Q1.1"]
+    assert "[none] Baseline variant rationale for Q1.1." in q11_rat
+    assert "[recent] Recent-news variant rationale for Q1.1." in q11_rat
+    bundle = prior_history.build_workspace_files(rounds, scope="ensemble")
+    assert "Baseline variant rationale for Q1.1." in "\n".join(bundle.files.values())

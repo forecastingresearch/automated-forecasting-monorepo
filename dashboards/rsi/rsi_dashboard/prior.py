@@ -160,6 +160,18 @@ def _filter_answers(answers, open_qids):
     return {qid: val for qid, val in answers.items() if qid in open_qids}
 
 
+def _normalize_question_rationale(val):
+    """Normalize legacy per-question rationales (plain string, list, or Oct-29 per-variant dict)."""
+    if isinstance(val, str):
+        return val
+    if isinstance(val, list):
+        return [str(item) for item in val if isinstance(item, str) and item.strip()]
+    if isinstance(val, dict):
+        parts = [f"[{variant}] {text.strip()}" for variant, text in val.items() if isinstance(text, str) and text.strip()]
+        return "\n\n".join(parts)
+    return str(val)
+
+
 def load_workspace_history(
     results_dir,
     survey,
@@ -218,11 +230,13 @@ def load_workspace_history(
             if "rationales" in m and m["rationales"]:
                 rats = dict(m["rationales"])
             elif "question_rationales" in m and m["question_rationales"]:
-                rats = {
-                    qid: val
-                    for qid, val in m["question_rationales"].items()
-                    if open_qids is None or qid in open_qids
-                }
+                rats = {}
+                for qid, val in m["question_rationales"].items():
+                    if open_qids is not None and qid not in open_qids:
+                        continue
+                    norm = _normalize_question_rationale(val)
+                    if norm:
+                        rats[qid] = norm
             else:
                 rats = None
             model_records.append(
