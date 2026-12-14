@@ -1775,7 +1775,8 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                                                 == eeai_operator.proxy_settings(os.environ) else 'mismatched')
             report['fred'] = eeai_operator.check_fred(route)
         report['completed_runs'] = {'source': 'state/results',
-                                    'result': ('run_files_present' if any(p.is_file() for p in (self.state / 'results').glob('*.jsonl'))
+                                    'result': ('run_files_present' if any(p.is_file() for pattern in ('*.jsonl', '*/answers.jsonl')
+                                                                         for p in (self.state / 'results').glob(pattern))
                                                else 'missing_run_files')}
         try:
             active = self.current.resolve(strict=True)

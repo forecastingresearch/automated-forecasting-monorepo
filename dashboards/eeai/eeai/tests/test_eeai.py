@@ -14,7 +14,7 @@ REPO = Path(__file__).resolve().parent.parent.parent
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from eeai import build, config  # noqa: E402
+from eeai import build, config, runs as runs_  # noqa: E402
 from eeai.instruments.direct import instrument, questions as S, run, synthetic  # noqa: E402
 from eeai.outcomes import past_values  # noqa: E402
 from fri_forecaster import baseline, panel  # noqa: E402
@@ -307,7 +307,7 @@ class TestRunAndBuild(unittest.TestCase):
             for day in (date(2026, 11, 4), TODAY):
                 with open(Path(tmp) / f"{day}T0000Z.jsonl", "w") as f:
                     f.writelines(json.dumps(r) + "\n" for r in self._rows(day))
-            runs = build.load_runs(tmp, self.survey["instrument"])
+            runs = runs_.load(tmp, self.survey["instrument"])
             blob = build.build(self.survey, self.history, runs)
         self.assertTrue(blob["synthetic"])
         self.assertEqual(blob["latest"]["date"], "2026-11-11")
@@ -319,6 +319,7 @@ class TestRunAndBuild(unittest.TestCase):
         # The history view places a run by when it was asked.
         self.assertEqual([s["at"] for s in gdp["series"]], ["2026-11-04T00:00:00Z", "2026-11-11T00:00:00Z"])
         self.assertEqual(build._asked_at("2026-11-11T2258Z", "2026-11-11"), "2026-11-11T22:58:00Z")
+        self.assertEqual(build._asked_at("2026-12-14T0905Z-direct", "2026-12-14"), "2026-12-14T09:05:00Z")
         self.assertEqual(build._asked_at("r1", "2026-11-11"), "2026-11-11T00:00:00Z")
         # ... and carries each model's own answers, for the tooltips' breakdown.
         last = gdp["series"][-1]["models"]
@@ -367,9 +368,9 @@ class TestRunAndBuild(unittest.TestCase):
             r["forecasts"] = {h: v for h, v in r["forecasts"].items() if h in ("2030", "2050")}
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "old.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-            self.assertEqual(len(build.load_runs(tmp, S.instruments(self.survey))), 1)
-            self.assertEqual(build.load_runs(tmp, "some-other-instrument"), [])
-            gdp = build.build(self.survey, self.history, build.load_runs(tmp, S.instruments(self.survey)))["questions"][0]
+            self.assertEqual(len(runs_.load(tmp, S.instruments(self.survey))), 1)
+            self.assertEqual(runs_.load(tmp, "some-other-instrument"), [])
+            gdp = build.build(self.survey, self.history, runs_.load(tmp, S.instruments(self.survey)))["questions"][0]
             self.assertEqual(sorted(gdp["ensemble"]), ["2030", "2050"])
 
     def test_the_site_folder_is_self_contained(self):
@@ -382,8 +383,7 @@ class TestRunAndBuild(unittest.TestCase):
             site = Path(tmp) / "site"
             import contextlib, io
             with contextlib.redirect_stdout(io.StringIO()):
-                build.main(SimpleNamespace(runs=str(runs), out=None, json=None, site=str(site),
-                                           model_sims=str(Path(tmp) / "no-sims"), model_runs=None))
+                build.main(SimpleNamespace(runs=str(runs), out=None, json=None, site=str(site)))
             # (a box that has the licensed fonts under web/fonts gets them too)
             have = sorted(str(p.relative_to(site)) for p in site.rglob("*") if p.is_file() and "fonts" not in p.parts)
             self.assertEqual(have, ["eeai-data.zip", "index.html", "web/img/fri-logo.svg"])
@@ -397,7 +397,7 @@ class TestRunAndBuild(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             rows = self._rows(TODAY)
             (Path(tmp) / "r1.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-            runs = build.load_runs(tmp)
+            runs = runs_.load(tmp)
             self.assertEqual(build.build(self.survey, self.history, runs)["download"], export.NAME)
             self.assertEqual(build.build(self.survey, self.history, [])["download"], None)
             names = export.bundle(Path(tmp) / export.NAME, self.survey, runs, tmp)
@@ -425,20 +425,20 @@ class TestRunAndBuild(unittest.TestCase):
             args = SimpleNamespace(today="2026-11-11", smoke=True, models=None, synthetic=True, out=out,
                                    allow_ungrounded=False, retries=0, workers=1, resume=None)
             self.assertEqual(run.main(args), 0)
-            args.smoke, args.resume, args.today = False, "2026-11-11T0000Z", "2026-11-12"
+            args.smoke, args.resume, args.today = False, "2026-11-11T0000Z-direct", "2026-11-12"
             self.assertEqual(run.main(args), 0)
             # A fetched page can carry U+2028 inside a string: still one row per line.
-            path = next(Path(out).glob("*.jsonl"))
+            path = runs_.answers_path(out, "2026-11-11T0000Z-direct")
             first, _, rest = path.read_text(encoding="utf-8").partition("\n")
             row = json.loads(first)
             row["call"]["evidence"] = [{"tool": "read_page", "args": {}, "result": {"text": "a\u2028b\x85c"}}]
             path.write_text(json.dumps(row, ensure_ascii=False) + "\n" + rest, encoding="utf-8")
-            runs = build.load_runs(out)
+            runs = runs_.load(out)
             self.assertEqual(len(runs), 1)
             rows = runs[0][1]
             self.assertEqual(len({r["key"] for r in rows}), panel.PANEL_K)
             self.assertEqual(len(rows), panel.PANEL_K * len(self.survey["questions"]))
-            self.assertEqual({(r["run_id"], r["run_date"]) for r in rows}, {("2026-11-11T0000Z", "2026-11-11")})
+            self.assertEqual({(r["run_id"], r["run_date"]) for r in rows}, {("2026-11-11T0000Z-direct", "2026-11-11")})
             self.assertEqual(len({r["prompt_sha256"] for r in rows}), 1)
             with self.assertRaises(SystemExit):
                 run.main(args)

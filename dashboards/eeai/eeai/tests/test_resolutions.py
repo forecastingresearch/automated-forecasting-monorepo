@@ -259,7 +259,8 @@ class ResolutionTest(unittest.TestCase):
         source.write_bytes(history)
         site = self.root / "site"
         row = {"run_id": "test", "label": "fixture", "run_date": "2025-01-01", "model": "fixture",
-               "question_id": "gdp", "forecasts": {}, "rationale": None}
+               "question_id": "gdp", "forecasts": {}, "rationale": None,
+               "instrument": survey.load()["instrument"]}
         (self.root / "test.jsonl").write_text(json.dumps(row))
         assemble = build.page
 
@@ -271,10 +272,8 @@ class ResolutionTest(unittest.TestCase):
             (baseline / "2025-11-22.csv").write_bytes(b"newer snapshot")
             return assemble(blob)
 
-        # (model_sims: an empty folder, so the build never reads this machine's own results/model/sims)
-        args = SimpleNamespace(runs=str(self.root), out=None, json=None, site=str(site),
-                               model_sims=str(self.root / "model" / "sims"), model_runs=None)
-        with patch.object(build, "page", concurrent_refresh), patch.object(build, "load_runs", return_value=[("test", [row])]):
+        args = SimpleNamespace(runs=str(self.root), out=None, json=None, site=str(site))
+        with patch.object(build, "page", concurrent_refresh):
             build.main(args)
         with zipfile.ZipFile(site / export.NAME) as archive:
             self.assertEqual(json.loads(archive.read("baseline.json")), {"source": "fred", "as_of": "2025-11-21"})

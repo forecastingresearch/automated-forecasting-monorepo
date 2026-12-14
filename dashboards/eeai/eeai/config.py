@@ -30,7 +30,7 @@ SURVEY_SOURCE = HERE / "data" / "source"
 # from: AIRO's data/ (dashboards/airo), which its scheduled jobs keep current.
 ECI_DIR = Path(os.environ.get("EEAI_ECI_DIR") or REPO_ROOT / "dashboards" / "airo" / "data")
 RESULTS = Path(os.environ.get("EEAI_RESULTS") or HERE / "results")
-RUNS = RESULTS / "runs"
+RUNS = RESULTS / "runs"       # every instrument's runs (runs.py)
 PAGE_DIR = HERE / "web"
 # The built site: index.html, the download, and the files the page links to.
 SITE = HERE / "site"
@@ -47,13 +47,10 @@ BLOCKED_URLS = (r"forecastingresearch\.org", r"forecastingresearch\.substack\.co
 EXPERIMENT = "eeai"
 CONDITION = "baseline"
 
-# The composed instrument: its definition, the 2025 record (not tracked), and
-# its run files and simulation summaries.
+# The composed instrument: its definition, and the 2025 record (not tracked).
 COMPONENTS = INSTRUMENTS / "composed" / "components.json"
 COMPOSED_BASELINES = INSTRUMENTS / "composed" / "data" / "baselines.csv"
 COMPOSED_SOURCE = INSTRUMENTS / "composed" / "data" / "source"
-COMPOSED_RUNS = RESULTS / "model" / "runs"
-COMPOSED_SIMS = RESULTS / "model" / "sims"
 # (the name in the run files, from when it was called the economy model)
 COMPOSED_EXPERIMENT = "eeai-model"
 # One call per model writes all 21,231 quantile sets to files in a workspace

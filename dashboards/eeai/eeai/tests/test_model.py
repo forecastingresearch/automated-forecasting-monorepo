@@ -1,5 +1,6 @@
 """EEAI's economy model: the definition, the instrument, a run without calls, the metalog, the identities,
 and the detailed forecast it gives the page."""
+import copy
 import json
 import os
 import sys
@@ -15,7 +16,7 @@ REPO = Path(__file__).resolve().parent.parent.parent
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from eeai import config
+from eeai import config, runs as R
 from eeai.instruments.composed import clean as I
 from eeai.instruments.composed import forecasts as mdetailed
 from eeai.instruments.composed import run, synthetic
@@ -405,15 +406,13 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         cls.dir = Path(cls.tmp.name)
         spec = M.load()
         record = synthetic.placeholder_record(spec)
-        (cls.dir / "runs").mkdir()
-        cls.run_file = cls.dir / "runs" / "2026-11-18T0000Z.jsonl"
-        panel = {"members": [{"label": m["label"]} for m in MEMBERS]}
-        with open(cls.run_file, "w", encoding="utf-8") as f, \
-                mock.patch.dict("os.environ", {"EEAI_PI_DIR": str(cls.dir / "pi")}):
+        run_id, cls.run_file = R.start(cls.dir / "runs", "composed", TODAY, synthetic=True)
+        panel = {"k": len(MEMBERS), "members": [{"label": m["label"]} for m in MEMBERS]}
+        with mock.patch.dict("os.environ", {"EEAI_PI_DIR": str(cls.dir / "pi")}):
             for m in reversed(MEMBERS):                         # rows land in the order calls finish
-                for r in run.ask(m, spec, record, TODAY, cls.run_file.stem, panel=panel,
-                                 harness_run=synthetic.harness_run(spec, record, TODAY), synthetic=True):
-                    f.write(json.dumps(r) + "\n")
+                R.append(cls.run_file, run.ask(m, spec, record, TODAY, run_id, panel=panel,
+                                               harness_run=synthetic.harness_run(spec, record, TODAY), synthetic=True))
+        cls.rows = R.read(cls.run_file)
 
     @classmethod
     def tearDownClass(cls):
@@ -437,7 +436,7 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
 
     def test_an_incomplete_model_is_skipped_and_named(self):
         from eeai.instruments.composed import simulate
-        rows = [json.loads(line) for line in self.run_file.read_text().splitlines()]
+        rows = copy.deepcopy(self.rows)
         for r in rows:
             if r["label"] == "Model B" and r["question_id"] == "Q.retail":
                 r["forecasts"] = {}
@@ -457,7 +456,7 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         s = self.summary()
         horizons = [h["id"] for h in next(q for q in json.loads(config.QUESTIONS.read_text())["questions"]
                                           if q["id"] == "gdp_growth")["horizons"]]
-        d = mdetailed.gdp((s["run_id"], s), self.dir / "runs", [("2025-01-01", 2.0)], horizons)
+        d = mdetailed.gdp((s["run_id"], s), self.rows, [("2025-01-01", 2.0)], horizons)
         self.assertEqual(d["years"], horizons)                                     # the question's dates are the model's
         self.assertEqual(d["models"], ["Model A", "Model B"])
         cell = d["ensemble"]["2030"]["moderate"]
@@ -473,19 +472,19 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         self.assertIsInstance(d["sectors"]["models"]["Model B"]["slow"]["contribution"][0][0], float)
         self.assertEqual(d["diagram"]["moderate"]["gdp_index"][0], 1.0)            # 2025 first, an index with 2025 = 1
         with self.assertRaisesRegex(ValueError, "not the question's"):
-            mdetailed.gdp((s["run_id"], s), self.dir / "runs", [], horizons[:-1])
+            mdetailed.gdp((s["run_id"], s), self.rows, [], horizons[:-1])
 
     def test_each_models_industry_rationales_come_from_its_run(self):
         s = self.summary()
-        d = mdetailed.gdp((s["run_id"], s), self.dir / "runs")
+        d = mdetailed.gdp((s["run_id"], s), self.rows)
         self.assertEqual(set(d["rationales"]), {"Model A", "Model B"})
         self.assertEqual(set(d["rationales"]["Model A"]), {"slow", "moderate", "rapid"})
         self.assertEqual(set(d["rationales"]["Model A"]["moderate"]), {i["id"] for i in M.load()["industries"]})
-        self.assertEqual(mdetailed.gdp((s["run_id"], s), self.dir / "no-runs")["rationales"], {})
+        self.assertEqual(mdetailed.gdp((s["run_id"], s))["rationales"], {})
 
     def test_the_human_windows_restate_the_forecast_as_the_survey_asked(self):
         s = self.summary()
-        d = mdetailed.gdp((s["run_id"], s), self.dir / "runs", [("2024-01-01", 2.8), ("2025-01-01", 2.0)])
+        d = mdetailed.gdp((s["run_id"], s), self.rows, [("2024-01-01", 2.8), ("2025-01-01", 2.0)])
         pcts, ens = s["percentiles"], s["summaries"]["ensemble"]
         # 2030: the survey's window is growth from 2024 to 2029 -- 2025's published growth, then the model's 2025 to 2029.
         g = ens["rapid"]["gdp_index"][s["years"].index("2029")][pcts.index(50)]
@@ -495,18 +494,15 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         self.assertEqual(d["human"]["2050"]["slow"]["p50"],
                          round(ens["slow"]["gdp_growth"][s["years"].index("2050")][pcts.index(50)], 3))
         # Without 2025's figure, 2030 is left out.
-        self.assertEqual(mdetailed.gdp((s["run_id"], s), self.dir / "runs")["human"]["2030"], {})
+        self.assertEqual(mdetailed.gdp((s["run_id"], s), self.rows)["human"]["2030"], {})
 
     def test_the_site_carries_the_detailed_forecast_and_the_models_files(self):
         from eeai import build
         from dashboard import page as kit
         s = self.summary()
-        sims = self.dir / "sims"
-        sims.mkdir(exist_ok=True)
-        (sims / f"{s['run_id']}.json").write_text(json.dumps(s))
+        R.simulation_path(self.dir / "runs", s["run_id"]).write_text(json.dumps(s))
         site = self.dir / "site"
-        build.main(SimpleNamespace(runs=str(self.dir / "no-survey-runs"), out=None, site=str(site), json=None,
-                                   model_sims=str(sims), model_runs=str(self.dir / "runs")))
+        build.main(SimpleNamespace(runs=str(self.dir / "runs"), out=None, site=str(site), json=None))
         self.assertEqual(sorted(p.name for p in site.iterdir() if p.is_file()), ["eeai-data.zip", "index.html"])
         html = (site / "index.html").read_bytes()
         data = json.loads(kit.blocks(html)["EEAI_DATA"].split(b"= ", 1)[1].rsplit(b";</script>", 1)[0])
@@ -519,7 +515,7 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         with zipfile.ZipFile(site / "eeai-data.zip") as z:
             names = z.namelist()
         self.assertIn("model/quantiles.csv", names)
-        self.assertIn("model/runs/2026-11-18T0000Z.jsonl", names)
+        self.assertIn("model/runs/2026-11-18T0000Z-composed.jsonl", names)
 
     def test_the_download_leaves_out_the_2025_record(self):
         # baselines.csv holds IPUMS CPS totals, which may need IPUMS's permission to publish.
@@ -529,7 +525,7 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         record = self.dir / "baselines.csv"
         record.write_text("id,value,source,vintage\n")
         with patch.object(config, "COMPOSED_BASELINES", record):
-            names = [name for name, _ in mexport.files((s["run_id"], s), self.dir / "runs")]
+            names = [name for name, _ in mexport.files((s["run_id"], s), self.rows)]
         self.assertIn("quantiles.csv", names)
         self.assertNotIn("baselines.csv", names)
 
@@ -544,8 +540,7 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
     def test_a_run_outside_the_panel_is_never_published(self):
         from eeai.instruments.composed import simulate
         _, provenance = run.off_panel("anthropic/claude-sonnet-5-5")
-        rows = [json.loads(line) for line in self.run_file.read_text().splitlines()]
-        rows = [{**r, "panel": provenance} for r in rows if r["label"] == "Model A"]
+        rows = [{**r, "panel": provenance} for r in self.rows if r["label"] == "Model A"]
         test = self.dir / "off-panel.jsonl"
         test.write_text("".join(json.dumps(r) + "\n" for r in rows))
         blob = simulate.run(test, worlds=50)
@@ -560,10 +555,13 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "simulate its run file again"):
             mdetailed.gdp((s["run_id"], old))
 
-    def test_a_synthetic_run_is_never_simulated_into_results(self):
+    def test_the_simulation_is_stored_in_the_runs_folder(self):
         from eeai.instruments.composed import simulate
+        args = SimpleNamespace(run_id=self.run_file.parent.name, runs=str(self.dir / "runs"), worlds=50, seed=1)
+        self.assertEqual(simulate.main(args), 0)
+        self.assertEqual(json.loads((self.run_file.parent / "simulation.json").read_text())["run_id"], args.run_id)
         with self.assertRaises(SystemExit):
-            simulate.main(SimpleNamespace(run_file=str(self.run_file), out=None, worlds=10, seed=1))
+            simulate.main(SimpleNamespace(**{**vars(args), "run_id": "no-such-run"}))
 
 
 if __name__ == "__main__":

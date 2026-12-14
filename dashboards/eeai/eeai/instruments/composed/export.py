@@ -13,7 +13,6 @@ tabulated from IPUMS CPS, which may need IPUMS's permission to publish
 (see the README).
 """
 import json
-from pathlib import Path
 
 from dashboard import download
 
@@ -31,15 +30,9 @@ independently (so intervals understate uncertainty). Run {run_id}; models: {mode
 """
 
 
-def _rows(path):
-    return [json.loads(line) for line in Path(path).read_text(encoding="utf-8").split("\n") if line.strip()]
-
-
-def files(sim, runs_dir=None):
-    """One simulation summary (run_id, summary) and its run file -> [(name, text or path)] for the download."""
+def files(sim, rows=(), path=None):
+    """One run's simulation (run_id, summary), its rows and its file of answers -> [(name, text or path)] for the download."""
     run_id, s = sim
-    path = Path(runs_dir or config.COMPOSED_RUNS) / f"{run_id}.jsonl"
-    rows = _rows(path) if path.exists() else []
     q, probs, why = [], [], []
     for r in rows:
         for y, by in (r.get("forecasts") or {}).items():
@@ -58,6 +51,6 @@ def files(sim, runs_dir=None):
              ("rationales.csv", download.csv_text(["run_id", "model", "model_id", "group", "rationale"], why)),
              ("summary.json", json.dumps(s, ensure_ascii=False, indent=1)),
              ("components.json", config.COMPONENTS)]
-    if path.exists():
+    if path and path.exists():
         out.append((f"runs/{run_id}.jsonl", path))
     return out

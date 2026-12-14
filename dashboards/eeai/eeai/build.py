@@ -22,9 +22,8 @@ import json
 import statistics
 from pathlib import Path
 
+from . import config, export, runs as R
 from fri_forecaster import panel as forecaster_panel
-
-from . import config, export
 from .instruments.direct import questions as S
 from .outcomes import past_values
 
@@ -32,24 +31,11 @@ from .outcomes import past_values
 DETAILED = {"gdp_growth": "gdp"}
 
 
-def load_runs(runs_dir=None, instrument=None):
-    """[(run_id, rows)] oldest first, rows under `instrument` (a name or a list of names) only."""
-    instrument = [instrument] if isinstance(instrument, str) else instrument
-    runs = []
-    for p in sorted(Path(runs_dir or config.RUNS).glob("*.jsonl")):
-        # split("\n"), not splitlines(): fetched pages carry U+2028 and the like inside strings.
-        rows = [json.loads(line) for line in p.read_text(encoding="utf-8").split("\n") if line.strip()]
-        rows = [r for r in rows if instrument is None or r.get("instrument") in instrument]
-        if rows:
-            runs.append((p.stem, rows))
-    return runs
-
-
 def _asked_at(run_id, run_date):
-    """When a run was made, as an ISO time: from its id (2026-11-11T2258Z), else its date."""
+    """When a run was made, as an ISO time: from its id (2026-11-11T2258Z-direct), else its date."""
     from datetime import datetime
     try:
-        return datetime.strptime(run_id, "%Y-%m-%dT%H%MZ").strftime("%Y-%m-%dT%H:%M:00Z")
+        return datetime.strptime(run_id[:16], R.STAMP).strftime("%Y-%m-%dT%H:%M:00Z")
     except ValueError:
         return f"{run_date}T00:00:00Z"
 
@@ -57,14 +43,6 @@ def _asked_at(run_id, run_date):
 def _median(values):
     values = [v for v in values if v is not None]
     return round(statistics.median(values), 4) if values else None
-
-
-def _is_eci_weighted(panel_meta):
-    if not isinstance(panel_meta, dict):
-        return False
-    return (panel_meta.get("rule") == forecaster_panel.RULE_LAB
-            or panel_meta.get("set") == forecaster_panel.PANEL_SET_RULE_B
-            or bool(panel_meta.get("weighting")))
 
 
 def _weights_by_label(panel_meta, labels):
@@ -81,7 +59,7 @@ def ensemble(survey, question, rows, panel_meta=None):
     """
     if panel_meta is None and rows:
         panel_meta = next((r.get("panel") for r in rows if r.get("panel")), None)
-    weighted = _is_eci_weighted(panel_meta)
+    weighted = R.is_eci_weighted(panel_meta)
     wmap = _weights_by_label(panel_meta, [r["label"] for r in rows]) if weighted and rows else None
     out = {}
     for h, s, p in S.asked(survey, question):
@@ -97,7 +75,7 @@ def ensemble(survey, question, rows, panel_meta=None):
 
 
 def _part1(survey, calls, panel_meta=None):
-    weighted = _is_eci_weighted(panel_meta)
+    weighted = R.is_eci_weighted(panel_meta)
     wmap = _weights_by_label(panel_meta, [label for label, _ in calls]) if weighted and calls else None
     out = {}
     for p in survey["part1"]:
@@ -138,7 +116,7 @@ def build(survey=None, history=None, runs=None, outcomes=None, detailed=None):
     detailed = detailed or {}
     survey = survey or S.load()
     history = history if history is not None else past_values.history()
-    runs = runs if runs is not None else load_runs(instrument=S.instruments(survey))
+    runs = runs if runs is not None else R.load(labels=S.instruments(survey))
     scenarios = [{"id": S.UNCONDITIONAL, "label": "Unconditional", "summary": None}] + [
         {"id": s["id"], "label": s["label"], "summary": s["indicators"][0]["text"]} for s in survey["scenarios"]["items"]]
     blob = {"instrument": survey["instrument"], "source": survey["source"], "scenarios": scenarios,
@@ -250,54 +228,32 @@ def page(blob):
     return kit.render(config.PAGE_DIR, {"EEAI": blob})
 
 
-def _panel_size_complete(panel_meta):
-    """True when the panel has all k members, or (for Rule B) all keyed labs
-    from the ideal top-k roster with unkeyed seats explicitly recorded."""
-    members = panel_meta.get("members") or []
-    k = panel_meta.get("k")
-    if not members:
-        return False
-    if len(members) == k:
-        return True
-    if _is_eci_weighted(panel_meta):
-        missing = panel_meta.get("missing_keys") or []
-        return bool(missing) and len(members) + len(missing) == k
-    return False
-
-
 def main(args):
+    from .instruments.composed import export as model_export, forecasts as model_detailed
     survey = S.load()
-    runs = load_runs(args.runs, S.instruments(survey))
+    every = R.load(args.runs)
+    of = lambda labels: [(run_id, kept) for run_id, rows in every
+                         if (kept := [r for r in rows if r.get("instrument") in labels])]
+    runs, composed = of(S.instruments(survey)), of(model_detailed.labels())
+    # A composed run is on the page once it has been simulated.
+    sims = model_detailed.load_sims(args.runs, composed)
     if getattr(args, "publication", False):
-        if not runs:
+        if not runs and not sims:
             raise ValueError("EEAI publication requires a completed run")
-        questions = {q["id"] for q in survey["questions"]}
-        for run_id, rows in runs:
-            panel = rows[0]["panel"]
-            expected = {(member["label"], q) for member in panel["members"] for q in questions}
-            actual = {(row["label"], row["question_id"]) for row in rows}
-            if (actual != expected or len(rows) != len(expected)
-                    or not _panel_size_complete(panel)
-                    or any(row.get("synthetic") or row["run_id"] != run_id for row in rows)):
-                raise ValueError(f"EEAI publication requires a complete real panel for {run_id}")
+        for run_id, rows in runs + [run for run in composed if run[0] in dict(sims)]:
+            R.check_publishable(run_id, rows)
+        model_detailed.check_publishable(sims)
     from dashboard import resolutions
     snapshot_id, histories = resolutions.history(config.RESULTS / "resolutions.sqlite")
     outcomes = resolutions.project(histories)
     baseline, history_bytes = past_values.snapshot()
     history = past_values.read_history(io.StringIO(history_bytes.decode()))
-    # The detailed forecasts: the economy model's latest simulation summary (a
-    # publication refuses synthetic or incomplete ones, as it does survey runs).
-    from .instruments.composed import export as model_export, forecasts as model_detailed
-    sims = model_detailed.load_sims(getattr(args, "model_sims", None))
-    if getattr(args, "publication", False):
-        model_detailed.check_publishable(sims)
-    model_runs = getattr(args, "model_runs", None)
-    detailed = {}
+    detailed, answers = {}, dict(composed).get(sims[-1][0], []) if sims else []
     if sims:
         for q in survey["questions"]:
             if q["id"] in DETAILED:
                 detailed[q["id"]] = getattr(model_detailed, DETAILED[q["id"]])(
-                    sims[-1], model_runs, history.get(q["history"], []), [h["id"] for h in q["horizons"]])
+                    sims[-1], answers, history.get(q["history"], []), [h["id"] for h in q["horizons"]])
     blob = build(survey, history=history, runs=runs, outcomes=outcomes, detailed=detailed)
     blob["outcome_snapshot_id"] = snapshot_id
     from .instruments.human.human import load as load_human_summary
@@ -320,7 +276,7 @@ def main(args):
                              assets={f"web/{sub}": config.PAGE_DIR / sub for sub in ("img", "fonts")}) / "index.html"
     if runs or human:
         export.bundle(out.with_name(export.NAME), survey, runs, args.runs, outcomes, history_bytes, human=human, vintage=vintage,
-                      baseline=baseline, model_files=model_export.files(sims[-1], model_runs) if sims else ())
+                      baseline=baseline, model_files=model_export.files(sims[-1], answers, R.answers_path(args.runs or config.RUNS, sims[-1][0])) if sims else ())
     if args.json:
         Path(args.json).write_text(json.dumps(blob, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"{out}: {len(runs)} run(s), {len(blob['questions'])} questions"

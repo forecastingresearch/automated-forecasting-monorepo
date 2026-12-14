@@ -1,6 +1,6 @@
-"""A run file -> simulated worlds -> summaries the page draws (results/model/sims/<run_id>.json).
+"""A run's answers -> simulated worlds -> summaries the page draws (simulation.json in the run's folder).
 
-    python3 -m eeai model simulate RUN_FILE [--worlds N] [--out DIR] [--seed S]
+    python3 -m eeai model simulate RUN_ID [--runs DIR] [--worlds N] [--seed S]
 
 Needs numpy (pip install -e 'dashboards/eeai[composed]'). For each model in the
 run and each scenario: fit every quantile set (metalog.Fit), draw `worlds`
@@ -20,9 +20,8 @@ assumed until the panel is asked for it; the page says so.
 import json
 import math
 import sys
-from pathlib import Path
 
-from ... import config
+from ... import config, runs as R
 from . import clean
 from . import spec as M
 
@@ -37,7 +36,7 @@ PER_OCCUPATION = ("occupation_employment", "occupation_unemployment", "occupatio
 
 def load_run(path):
     """-> (rows, {model label: rows}), the models in panel order (rows land in the order calls finish)."""
-    rows = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").split("\n") if line.strip()]
+    rows = R.read(path)
     by = {}
     for r in rows:
         by.setdefault(r["label"], []).append(r)
@@ -151,7 +150,7 @@ def run(path, worlds=10000, seed=20261118, record=None):
         from . import synthetic
         record = synthetic.placeholder_record(spec)
     official = {k.removeprefix("official."): v["value"] for k, v in record.items() if k.startswith("official.")}
-    blob = {"run_id": Path(path).stem, "run_date": rows[0]["run_date"], "instrument": rows[0]["instrument"],
+    blob = {"run_id": rows[0]["run_id"], "run_date": rows[0]["run_date"], "instrument": rows[0]["instrument"],
             "synthetic": any(r.get("synthetic") for r in rows),
             "off_panel": any((r.get("panel") or {}).get("off_panel") for r in rows), "seed": seed, "worlds": worlds,
             "years": [spec["base_year"]] + spec["years"], "percentiles": list(PCTS),
@@ -209,14 +208,12 @@ def main(args):
         import numpy
     except ImportError:
         sys.exit("simulate needs numpy: pip install -e 'dashboards/eeai[composed]'")
-    # Made-up answers never reach results/ (as model run --synthetic): their summary needs --out.
-    rows, _ = load_run(args.run_file)
-    if not args.out and any(r.get("synthetic") for r in rows):
-        sys.exit("simulate: this run file is synthetic; give --out (its summary never goes to results/)")
-    blob = run(args.run_file, worlds=args.worlds, seed=args.seed)
-    out = Path(args.out or config.COMPOSED_SIMS)
-    out.mkdir(parents=True, exist_ok=True)
-    path = out / f"{blob['run_id']}.json"
+    root = args.runs or config.RUNS
+    path = R.simulation_path(root, args.run_id)
+    answers = path.with_name(R.ANSWERS)
+    if not answers.is_file():
+        sys.exit(f"simulate: no {answers}")
+    blob = run(answers, worlds=args.worlds, seed=args.seed)
     path.write_text(json.dumps(blob, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
     print(f"{path}: {len(blob['systems'])} model(s), {blob['worlds']} worlds per scenario"
           + (f"; skipped {', '.join(blob['skipped'])}" if blob["skipped"] else "")

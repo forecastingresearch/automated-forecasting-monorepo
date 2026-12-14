@@ -11,9 +11,8 @@
 Written by `python3 -m eeai build`; the page's "Download data" button serves it.
 """
 import json
-from pathlib import Path
 
-from . import config
+from . import config, runs as R
 from .instruments.direct import questions as S
 from dashboard import download
 from .instruments.human.human import encode as encode_human_summary
@@ -120,6 +119,6 @@ def bundle(out, survey, runs, runs_dir=None, outcomes=None, history_bytes=None, 
         *([("baseline.json", json.dumps(baseline, indent=2) + "\n")] if baseline else []),
         *([("resolutions.json", json.dumps([dict(question=q, horizon=h, **value)
             for (q, h, _), value in sorted(outcomes.items())], indent=2))] if outcomes else []),
-        *((f"runs/{run_id}.jsonl", Path(runs_dir or config.RUNS) / f"{run_id}.jsonl") for run_id, _ in runs),
+        *((f"runs/{run_id}.jsonl", R.answers_path(runs_dir or config.RUNS, run_id)) for run_id, _ in runs),
         *((f"model/{name}", content) for name, content in model_files),
     ])

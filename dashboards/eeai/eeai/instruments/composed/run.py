@@ -12,8 +12,7 @@ reads the task from files, writes its forecasts to files, and checks them with
 validate.py in a networkless Python sandbox. A call whose files still fail
 validate.py is asked again to fix them.
 
-Rows go to eeai/results/model/runs/<stamp>.jsonl (config.COMPOSED_RUNS) as each
-model finishes. A model's first row carries `call`: the scenario
+Rows go to the run's folder (eeai/runs.py) as each model finishes. A model's first row carries `call`: the scenario
 probabilities, the rationales, the prompts, the research evidence, the cost.
 A call the harness stops because it cannot go on (a full context, reply after
 reply failing) says so: `fatal` in its usage. The call gets the model's own
@@ -21,13 +20,12 @@ turn limit (config.COMPOSED_MAX_TURNS) and no time limit; everything else is the
 Baseline condition, as in the survey.
 """
 import concurrent.futures as cf
-import json
 import os
 import sys
 import threading
 from datetime import date, datetime, timezone
 
-from ... import config
+from ... import config, runs as R
 from ..direct.run import select_members
 from . import clean
 from . import spec as M
@@ -112,16 +110,12 @@ def main(args):
             sys.exit("--synthetic rows are made up: give them a directory with --out (never results/)")
         from . import synthetic
         harness_run = synthetic.harness_run(spec, record, today)
-    runs = args.out or config.COMPOSED_RUNS
-    os.makedirs(runs, exist_ok=True)
-    run_id = f"{today.isoformat()}T0000Z" if args.synthetic else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%MZ")
-    path = os.path.join(runs, f"{run_id}.jsonl")
-    if args.resume:
-        run_id, path = args.resume, os.path.join(runs, f"{args.resume}.jsonl")
-        if not os.path.exists(path):
-            sys.exit(f"--resume {args.resume}: no {path}")
-        with open(path, encoding="utf-8") as f:
-            have = [json.loads(line) for line in f if line.strip()]
+    runs = args.out or config.RUNS
+    if not args.resume:
+        run_id, path = R.start(runs, "composed", today, args.synthetic)
+    else:
+        run_id = args.resume
+        path, have = R.reopen(runs, run_id)
         today = date.fromisoformat(have[0]["run_date"])
         # The models still to answer search where the first ones did.
         search = next(r["call"] for r in have if r.get("call")).get("search", "tavily")
@@ -146,9 +140,8 @@ def main(args):
         rows = ask(member, spec, record, today, run_id, panel=provenance, retries=args.retries,
                    harness_run=harness_run, env={SEARCH_ENV: search}, synthetic=args.synthetic,
                    workspace_dir=workspaces[member["key"]])
-        with lock, open(path, "a", encoding="utf-8") as f:
-            for r in rows:
-                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        with lock:
+            R.append(path, rows)
         return rows
 
     with cf.ThreadPoolExecutor(max_workers=args.workers) as pool:

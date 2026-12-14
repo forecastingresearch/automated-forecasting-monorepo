@@ -3,7 +3,7 @@
 A detailed forecast is one the page builds up from parts instead of asking
 for it directly: real GDP growth is computed from each industry's forecast
 output and prices (identities.compute). This module takes the simulation's
-summary of one run (simulate.py writes results/model/sims/<run_id>.json) and
+summary of one run (simulate.py writes simulation.json in the run's folder) and
 returns what the GDP growth question's dialog draws -- the `detailed` field
 build.py puts on that question:
 
@@ -18,20 +18,32 @@ build.py puts on that question:
                          unconditional forecast
     human                the forecast restated as the human survey asked it
 
-Pure: reads the summary and the run file beside it, calls nothing, needs no numpy.
+Pure: takes the summary and the run's rows, calls nothing, needs no numpy.
 """
 import json
-from pathlib import Path
 
-from ... import config
+from ... import config, runs as R
 from . import spec as M
 
 SCENARIOS = (M.UNCONDITIONAL, "slow", "moderate", "rapid")
 
 
-def load_sims(sims_dir=None):
-    """[(run_id, summary)] oldest first."""
-    return [(p.stem, json.loads(p.read_text(encoding="utf-8"))) for p in sorted(Path(sims_dir or config.COMPOSED_SIMS).glob("*.json"))]
+def labels():
+    """The instrument versions whose runs this module reads."""
+    return [M.load()["instrument"]]
+
+
+def load_sims(root, runs):
+    """[(run_id, summary)] of the composed `runs` ([(run_id, rows)] under `root`) that have been simulated,
+    oldest first. Names the ones that have not."""
+    out = []
+    for run_id, _ in runs:
+        path = R.simulation_path(root or config.RUNS, run_id)
+        if path.is_file():
+            out.append((run_id, json.loads(path.read_text(encoding="utf-8"))))
+        else:
+            print(f"run {run_id} is left out: it has not been simulated (python3 -m eeai model simulate {run_id})")
+    return out
 
 
 def check_publishable(sims):
@@ -83,16 +95,11 @@ class _Reader:
         return out
 
 
-def _rationales(path, industries):
+def _rationales(rows, industries):
     """{model: {scenario: {industry: text}}}: each model's rationale for an industry's output (real value
     added, its price and labor productivity, asked together), from the first row of its call."""
     out = {}
-    if not path.exists():
-        return out
-    for line in path.read_text(encoding="utf-8").split("\n"):
-        if not line.strip():
-            continue
-        row = json.loads(line)
+    for row in rows:
         for key, text in ((row.get("call") or {}).get("rationales") or {}).items():
             parts = key.split(".")                      # why.<scenario>.<block>[.<industry>], or why.base
             if len(parts) == 4 and parts[2] == "output" and parts[3] in industries:
@@ -100,8 +107,8 @@ def _rationales(path, industries):
     return out
 
 
-def gdp(sim, runs_dir=None, history=(), horizons=None):
-    """One simulation summary (run_id, summary) -> GDP growth's `detailed` field (module docstring).
+def gdp(sim, rows=(), history=(), horizons=None):
+    """One simulation summary (run_id, summary) and its run's rows -> GDP growth's `detailed` field (module docstring).
     history: the question's annual record [(date, value)]; its 2025 point restates the forecast for
     the survey's 2030 window. horizons: the question's dates, which must be the model's."""
     run_id, s = sim
@@ -138,7 +145,7 @@ def gdp(sim, runs_dir=None, history=(), horizons=None):
         "diagram": {sc: {"gdp_index": [_num(r.at(c, 50)) for c in by["gdp_index"]],
                          "nominal_gdp": [_num(r.at(c, 50), 2) for c in by["nominal_gdp"]]}
                     for sc, by in ens.items()},
-        "rationales": _rationales(Path(runs_dir or config.COMPOSED_RUNS) / f"{run_id}.jsonl", set(industries)),
+        "rationales": _rationales(rows, set(industries)),
         "probabilities": s.get("probabilities") or {},
         "human": human_windows(r, ens, dict(history).get("2025-01-01")),
     }

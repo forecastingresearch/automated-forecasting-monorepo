@@ -245,6 +245,16 @@ def test_doctor_through_dashboardctl(installed, mode, proxy, fred, delivery, rc)
     assert not installed.calls.exists()
 
 
+def test_doctor_finds_runs_kept_in_folders(installed):
+    installed.enable()
+    results = installed.root / 'state/results'
+    (results / 'finished').mkdir()
+    (results / 'finished.jsonl').rename(results / 'finished/answers.jsonl')
+    assert json.loads(installed.cli('doctor').stdout)['completed_runs']['result'] == 'run_files_present'
+    (results / 'finished/answers.jsonl').unlink()
+    assert json.loads(installed.cli('doctor').stdout)['completed_runs']['result'] == 'missing_run_files'
+
+
 def test_status_distinguishes_legacy_publication_unverified_receipt_and_disabled_job(installed):
     runs = installed.root / 'runs'
     runs.mkdir()

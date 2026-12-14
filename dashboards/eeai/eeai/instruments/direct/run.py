@@ -5,8 +5,7 @@
     python3 -m eeai run --resume RUN_ID # the models that run does not have yet
     python3 -m eeai run --synthetic --out DIR   # no calls: made-up answers, for the page and tests
 
-Rows go to eeai/results/runs/<stamp>.jsonl (config.RUNS) as each call lands, so
-one failed model does not lose the others; the run exits 1 if any call failed.
+Rows go to the run's folder (eeai/runs.py) as each call lands, so one failed model does not lose the others; the run exits 1 if any call failed.
 A call's first row carries what belongs to the whole call under `call`: the
 Part 1 answers, the sources, the research evidence, what it cost, the prompt.
 
@@ -26,7 +25,7 @@ from datetime import date, datetime, timezone
 
 from dashboard import resolutions
 
-from ... import config
+from ... import config, runs as R
 from ...outcomes import past_values
 from . import instrument, questions as S
 
@@ -145,18 +144,13 @@ def main(args):
         if empty:
             sys.exit(f"no history for {', '.join(empty)}: run `python3 -m eeai refresh` first, so the prompt has the record")
     runs = args.out or config.RUNS
-    os.makedirs(runs, exist_ok=True)
-    now = datetime.now(timezone.utc)
-    run_id = (f"{today.isoformat()}T0000Z" if args.synthetic else now.strftime("%Y-%m-%dT%H%MZ"))
-    path = os.path.join(runs, f"{run_id}.jsonl")
-    if args.resume:
+    if not args.resume:
+        run_id, path = R.start(runs, "direct", today, args.synthetic)
+    else:
         # Finish an earlier run: same run id, same run date (so the same
         # prompt), and only the models it does not have yet.
-        run_id, path = args.resume, os.path.join(runs, f"{args.resume}.jsonl")
-        if not os.path.exists(path):
-            sys.exit(f"--resume {args.resume}: no {path}")
-        with open(path, encoding="utf-8") as f:
-            have = [json.loads(line) for line in f if line.strip()]
+        run_id = args.resume
+        path, have = R.reopen(runs, run_id)
         today = date.fromisoformat(have[0]["run_date"])
         original_call = next(r["call"] for r in have if r.get("call"))
         search = original_call.get("search", "tavily")
@@ -188,11 +182,10 @@ def main(args):
                    harness_run=harness_run, env={SEARCH_ENV: search}, synthetic=args.synthetic)
         if not rows:
             return rows
-        with lock, open(path, "a", encoding="utf-8") as f:
-            for r in rows:
-                if input_snapshot is not None:
-                    r["input_snapshot"] = input_snapshot
-                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        if input_snapshot is not None:
+            rows = [dict(r, input_snapshot=input_snapshot) for r in rows]
+        with lock:
+            R.append(path, rows)
         return rows
 
     with cf.ThreadPoolExecutor(max_workers=args.workers) as pool:
