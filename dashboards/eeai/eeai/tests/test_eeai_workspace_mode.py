@@ -594,6 +594,90 @@ class TestEEAIWorkspaceRunnerEndToEnd:
         assert "SENTINEL_CALL_M-A" in text_a and "SENTINEL_CALL_M-B" not in text_a
         assert "SENTINEL_CALL_M-B" in text_b and "SENTINEL_CALL_M-A" not in text_b
 
+    def test_resume_workspace_with_max_history_rounds(self, tmp_path, monkeypatch):
+        """Resuming a workspace run started with `--history-scope ensemble --max-history-rounds 2`
+        reproduces the exact prior history and passes SHA-256 verification."""
+        survey, history = S.load(), S.history()
+        prior_dir = tmp_path / "prior-runs"
+        prior_dir.mkdir()
+        prior_dates = [date(2026, 12, 1), date(2026, 12, 5), date(2026, 12, 10)]
+        prior_ids = [f"{d.isoformat()}T0000Z" for d in prior_dates]
+        prov = {"members": [{"label": m["label"], "model": m["model"]} for m in MEMBERS[:2]], "k": 2}
+        for d, pid in zip(prior_dates, prior_ids):
+            hrun = synthetic.harness_run(survey, history, d)
+            round_rows = []
+            for m in MEMBERS[:2]:
+                round_rows.extend(
+                    run.ask(m, survey, history, d, pid, panel=prov, harness_run=hrun, synthetic=True)
+                )
+            (prior_dir / f"{pid}.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in round_rows) + "\n", encoding="utf-8",
+            )
+
+        out_dir = tmp_path / "new-run"
+        out_dir.mkdir()
+        ws_dir_root = tmp_path / "ws-resume-max-rounds"
+        monkeypatch.delenv("DASHBOARD_SCHEDULED_FORECAST", raising=False)
+        monkeypatch.setattr(
+            run,
+            "select_members",
+            lambda args: (MEMBERS[:1] if args.smoke else MEMBERS[:2], prov),
+        )
+        monkeypatch.setattr("fri_forecaster.keys.load_keys", lambda: ["EXA_API_KEY"])
+        ws_fake = synthetic.workspace_harness_run(survey, history, TODAY)
+        monkeypatch.setattr(harness, "run", ws_fake)
+
+        # 1) Initial partial run (--smoke -> m-a only) capped to latest 2 of 3 prior rounds.
+        rc1 = eeai_cli.main([
+            "run", "--workspace", "--smoke",
+            "--history-scope", "ensemble", "--max-history-rounds", "2",
+            "--prior-runs", str(prior_dir), "--workspace-dir", str(ws_dir_root),
+            "--today", TODAY.isoformat(), "--out", str(out_dir), "--workers", "1", "--retries", "0",
+        ])
+        assert rc1 == 0
+        run_file, = out_dir.iterdir()
+        run_id = run_file.stem
+        rows1 = [json.loads(line) for line in run_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert {r["key"] for r in rows1} == {"m-a"}
+        call1 = next(r["call"] for r in rows1 if r.get("call"))
+        assert call1["execution_mode"] == "workspace"
+        assert call1["history_scope"] == "ensemble"
+        assert call1["prior_history"]["source_runs"] == prior_ids[-2:]
+        initial_ph_sha = call1["prior_history"]["sha256"]
+        initial_prompt_sha = rows1[0]["prompt_sha256"]
+
+        # Passing --max-history-rounds alongside --resume is rejected (exit 2).
+        with pytest.raises(SystemExit) as exc:
+            eeai_cli.main([
+                "run", "--resume", run_id, "--max-history-rounds", "2",
+                "--prior-runs", str(prior_dir), "--out", str(out_dir),
+            ])
+        assert exc.value.code == 2
+
+        # 2) Resume without --workspace / --history-scope / --max-history-rounds finishes m-b
+        #    and verifies the exact prior-history SHA-256 and round list.
+        rc2 = eeai_cli.main([
+            "run", "--resume", run_id,
+            "--prior-runs", str(prior_dir), "--workspace-dir", str(ws_dir_root),
+            "--out", str(out_dir), "--workers", "1", "--retries", "0",
+        ])
+        assert rc2 == 0
+        rows2 = [json.loads(line) for line in run_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert {r["key"] for r in rows2} == {"m-a", "m-b"}
+        calls2 = [r["call"] for r in rows2 if r.get("call")]
+        assert len(calls2) == 2
+        for c in calls2:
+            assert c["execution_mode"] == "workspace"
+            assert c["history_scope"] == "ensemble"
+            assert c["prior_history"]["source_runs"] == prior_ids[-2:]
+            assert c["prior_history"]["sha256"] == initial_ph_sha
+        assert {r["prompt_sha256"] for r in rows2} == {initial_prompt_sha}
+
+        # Both workspaces received only the capped 2 prior rounds (not the oldest 1st round).
+        for key in ("m-a", "m-b"):
+            idx = json.loads((ws_dir_root / key / "prior_history" / "index.json").read_text(encoding="utf-8"))
+            assert [r["run_id"] for r in idx["rounds"]] == prior_ids[-2:]
+
     def test_prompt_cli_workspace_mode(self, capsys):
         rc = eeai_cli.main(["prompt", "--workspace", "--today", TODAY.isoformat()])
         assert rc == 0
