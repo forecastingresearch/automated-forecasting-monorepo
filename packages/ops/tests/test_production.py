@@ -810,6 +810,8 @@ def test_no_open_targets_skips_without_publishing(tmp_path, monkeypatch, runtime
 
     def empty(argv, **kwargs):
         assert kwargs["env"]["DASHBOARD_SCHEDULED_FORECAST"] == "1"
+        assert "--workspace" in argv
+        assert argv[argv.index("-m") + 1:argv.index("-m") + 4] == ["eeai", "run", "--workspace"]
         raise p.subprocess.CalledProcessError(p.resolutions.NO_OPEN_TARGETS, argv)
     monkeypatch.setattr(p, "run", empty)
     assert runtime.execute_job("all-settled", {"id": "eeai", "kind": "forecast"})

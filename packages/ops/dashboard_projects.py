@@ -32,7 +32,7 @@ DASHBOARDS = {
                       rebuilt=AIRO_REBUILT, questions=AIRO_QUESTIONS),
     'eeai': Dashboard('dashboards/eeai', 'eeai/web',
                       ('-m', 'eeai', 'build', '--publication', '--runs', '{results}', '--site', '{site}'),
-                      ('-m', 'eeai', 'run', '--out', '{results}'),
+                      ('-m', 'eeai', 'run', '--workspace', '--out', '{results}'),
                       ('eeai-data.zip',), ('eeai-data.zip',),
                       (('eeai/web/img', 'web/img'), ('eeai/web/fonts', 'web/fonts')), block='EEAI',
                       refresh=('-m', 'eeai', 'refresh')),
