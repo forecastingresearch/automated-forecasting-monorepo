@@ -1306,7 +1306,7 @@ def coverage_line(rows):
     return "coverage " + " ".join(f"{k}:{n}" for k, n in cov.items()) if cov else "coverage none"
 
 
-def resolve_execution_mode(args, conditions):
+def resolve_execution_mode(args, conditions, *, side_only=False):
     """Determine whether this run uses blind workspace mode or legacy inline mode.
 
     - `--workspace` explicitly enables blind workspace mode (refusing unsupported conditions).
@@ -1321,12 +1321,12 @@ def resolve_execution_mode(args, conditions):
         raise ValueError("--workspace and --inline are mutually exclusive")
     if ws_flag:
         for c in conditions:
-            workspace_mode.check_condition_supported(c)
+            workspace_mode.check_condition_supported(c, side_only=side_only)
         return "workspace"
     if inline_flag:
         return "inline"
     if os.environ.get("DASHBOARD_SCHEDULED_FORECAST", "").strip():
-        if all(workspace_mode.is_condition_supported(c) for c in conditions):
+        if all(workspace_mode.is_condition_supported(c, side_only=side_only) for c in conditions):
             return "workspace"
     return "inline"
 
@@ -1936,7 +1936,7 @@ def run(args, exp, conditions, path, publish):
         return parts.get(c["asks"], (by_group, scenarios, policies))
 
     try:
-        execution_mode = resolve_execution_mode(args, conditions)
+        execution_mode = resolve_execution_mode(args, conditions, side_only=side_only)
     except ValueError as e:
         sys.exit(str(e))
     prompt, n, cells = build_prompt_joint(groups, by_group, horizons, spec, scenarios,

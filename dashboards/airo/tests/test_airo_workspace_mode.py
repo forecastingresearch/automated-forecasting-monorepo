@@ -18,10 +18,10 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import hashlib
 import importlib.util
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -268,7 +268,7 @@ class TestAIROWorkspaceSetupAndValidation:
         )
         assert workspace_mode.validate_workspace_forecast(valid, survey_spec) == []
 
-        if shutil.which("bwrap"):
+        if ws_mod.detect_sandbox_backend("bwrap") == "bwrap":
             problems = ws_mod.validate_workspace_script(
                 {"rationale": "ok"},
                 workspace_dir=str(ws_dir),
@@ -321,7 +321,7 @@ class TestAIROWorkspaceSetupAndValidation:
         assert any("rationale" in p for p in workspace_mode.validate_workspace_forecast(bad_rat, survey_spec))
 
         # Sandbox validation fails when forecast.json is broken
-        if shutil.which("bwrap"):
+        if ws_mod.detect_sandbox_backend("bwrap") == "bwrap":
             ws_mod.tool_write(
                 {"path": "forecast.json", "content": json.dumps(bad_eci)},
                 workspace_dir=str(ws_dir),
@@ -350,7 +350,7 @@ class TestAIROWorkspaceSetupAndValidation:
                     readonly=workspace_mode.BASE_READONLY,
                 )
 
-        if shutil.which("bwrap"):
+        if ws_mod.detect_sandbox_backend("bwrap") == "bwrap":
             res = ws_mod.run_sandboxed_python(
                 str(ws_dir),
                 code="open('survey.md', 'w').write('hacked')",
@@ -617,6 +617,13 @@ class TestAIROWorkspaceDispatchAndEndToEnd:
         shadow_conds = [experiments.load("prior-baseline-shadow")["conditions"]["prior-baseline-shadow"]]
         assert ru.resolve_execution_mode(types.SimpleNamespace(workspace=False, inline=False), shadow_conds) == "inline"
 
+        # side_only=True is forwarded cleanly (e.g. non-minimal condition permitted when side_only=True)
+        axes_conds = [experiments.load("axes")["conditions"]["none"]]
+        assert ru.resolve_execution_mode(types.SimpleNamespace(workspace=False, inline=False), axes_conds) == "inline"
+        assert ru.resolve_execution_mode(
+            types.SimpleNamespace(workspace=True, inline=False), axes_conds, side_only=True,
+        ) == "workspace"
+
         # Mutual exclusion
         with pytest.raises(ValueError, match="mutually exclusive"):
             ru.resolve_execution_mode(types.SimpleNamespace(workspace=True, inline=True), conds)
@@ -703,10 +710,12 @@ class TestAIROWorkspaceDispatchAndEndToEnd:
         assert g1["instrumentInfo"]["runDate"] == FULL_DAY.isoformat()
         assert g2["instrumentInfo"]["runDate"] == FULL_DAY.isoformat()
         assert len(bank["rows"]) == len(EVERY)
-        # method.py renders full survey_md (including CONDITIONS) on workspace full-survey runs
+        # method.py renders full survey_md (including CONDITIONS) on workspace full-survey runs,
+        # and promptSha256 matches the SHA-256 of the rendered prompt text.
         assert meth["today"] == FULL_DAY.isoformat()
         assert meth["promptRecorded"] is True
         assert "===== CONDITIONS =====" in meth["prompt"]
+        assert meth["promptSha256"] == hashlib.sha256(meth["prompt"].encode()).hexdigest()
         # rationales.py picks up variant promptInstruction verbatim from workspace pointer prompt
         variant_instructions = {
             c["condition"]: c["promptInstruction"]

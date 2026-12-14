@@ -202,9 +202,6 @@ WITHHELD=0
 while read -r exp dest conds; do
     args=()
     for c in $conds; do args+=(--condition "$c"); done
-    if [ "$exp" = airo ] && [ "$dest" = publish ]; then
-        args+=(--workspace)
-    fi
     echo "=== $exp ($dest): $conds ==="
     # Ordinary groups return an empty path without polling or calling Jev.
     # A news shadow must get a fresh complete poll/reduction, never the old
@@ -216,6 +213,9 @@ while read -r exp dest conds; do
         notify "news fetch failed" "$exp: skipped $conds; no stale cache used. log: $LOG"
         [ "$dest" != publish ] || WITHHELD=1
         continue
+    fi
+    if [ "$exp" = airo ] && [ "$dest" = publish ]; then
+        args+=(--workspace)
     fi
     seen="$(wc -l < "$LOG")"
     if DASHBOARD_SCHEDULED_FORECAST=1 "$PY" code/run_unified.py --experiment "$exp" "${args[@]}" --workers 10 </dev/null; then
