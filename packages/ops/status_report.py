@@ -78,6 +78,14 @@ ALLOWED_SUB_STATES = frozenset({
     'cleaning', 'unknown',
 })
 MAX_SERVICE_COUNT = 1_000_000
+QUEUE_COUNT_FIELDS = (
+    'queued',
+    'running',
+    'pending_approval',
+    'stalled_queued',
+    'stalled_running',
+    'dead_worker_running',
+)
 SLACK_MAX_ALERT_LINES = 15
 SLACK_MAX_SERVICE_LINES = 6
 ALLOWED_HEALTH_REASONS = frozenset({
@@ -283,6 +291,20 @@ def _non_neg_int(value, default=0, maximum=MAX_SERVICE_COUNT):
     return default
 
 
+def _bounded_queue_count(value, *, marked_capped=False, maximum=MAX_SERVICE_COUNT):
+    """Sanitize a queue count into `(bounded_int, is_capped)`.
+
+    Oversized counts (`> maximum`) saturate at `maximum` with `is_capped=True`
+    so they render as `<maximum>+` rather than silently collapsing to 0.
+    Invalid, boolean, or negative values still default to `(0, False)`.
+    """
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        if value > maximum:
+            return maximum, True
+        return value, bool(marked_capped and value == maximum)
+    return 0, False
+
+
 def extract_service_health(statuses):
     """Split optional `forecast_service` payload from dashboard statuses.
 
@@ -374,36 +396,47 @@ def sanitize_service_health(raw):
             'present': False, 'ok': False, 'integrity_ok': False, 'reason': 'unknown',
             'queued': 0, 'running': 0, 'pending_approval': 0,
             'stalled_queued': 0, 'stalled_running': 0, 'dead_worker_running': 0,
+            'capped_counts': [],
         }
     else:
         integrity_ok = raw_queue.get('integrity_ok') is True
         q_reason = raw_queue.get('reason')
         q_reason = q_reason if isinstance(q_reason, str) and q_reason in ALLOWED_QUEUE_REASONS else 'unknown'
-        queued = _non_neg_int(raw_queue.get('queued'))
-        running = _non_neg_int(raw_queue.get('running'))
-        pending_approval = _non_neg_int(raw_queue.get('pending_approval'))
-        stalled_queued = _non_neg_int(raw_queue.get('stalled_queued'))
-        stalled_running = _non_neg_int(raw_queue.get('stalled_running'))
-        dead_worker_running = _non_neg_int(raw_queue.get('dead_worker_running'))
+        raw_capped = raw_queue.get('capped_counts')
+        declared_capped = {
+            f for f in (raw_capped if isinstance(raw_capped, list) else ())
+            if isinstance(f, str) and f in QUEUE_COUNT_FIELDS
+        }
+        q_counts = {}
+        q_capped = []
+        for field in QUEUE_COUNT_FIELDS:
+            val, is_capped = _bounded_queue_count(
+                raw_queue.get(field),
+                marked_capped=(field in declared_capped),
+            )
+            q_counts[field] = val
+            if is_capped:
+                q_capped.append(field)
         queue_ok = (
             raw_queue.get('ok') is True
             and integrity_ok
             and q_reason == 'ok'
-            and dead_worker_running == 0
-            and stalled_queued == 0
-            and stalled_running == 0
+            and q_counts['dead_worker_running'] == 0
+            and q_counts['stalled_queued'] == 0
+            and q_counts['stalled_running'] == 0
         )
         queue = {
             'present': True,
             'ok': queue_ok,
             'integrity_ok': integrity_ok,
             'reason': q_reason,
-            'queued': queued,
-            'running': running,
-            'pending_approval': pending_approval,
-            'stalled_queued': stalled_queued,
-            'stalled_running': stalled_running,
-            'dead_worker_running': dead_worker_running,
+            'queued': q_counts['queued'],
+            'running': q_counts['running'],
+            'pending_approval': q_counts['pending_approval'],
+            'stalled_queued': q_counts['stalled_queued'],
+            'stalled_running': q_counts['stalled_running'],
+            'dead_worker_running': q_counts['dead_worker_running'],
+            'capped_counts': q_capped,
         }
 
     overall_ok = (
@@ -468,13 +501,19 @@ def service_health_section(service_health):
         lines.append(f'| local /v1/health | **unhealthy** | {detail} |')
 
     queue = service_health['queue']
+    capped = set(queue.get('capped_counts') or ())
+
+    def _fmt_q(field):
+        val = queue[field]
+        return f'{val}+' if field in capped else str(val)
+
     if not queue['present']:
         lines.append('| queue | **unhealthy** | queue status missing |')
         alerts.append('forecast-service: alert [page] queue status missing')
     elif queue['ok']:
         detail = (
-            f"integrity ok; queued={queue['queued']}, running={queue['running']}, "
-            f"pending_approval={queue['pending_approval']}"
+            f"integrity ok; queued={_fmt_q('queued')}, running={_fmt_q('running')}, "
+            f"pending_approval={_fmt_q('pending_approval')}"
         )
         lines.append(f'| queue | ok | {detail} |')
     else:
@@ -482,12 +521,15 @@ def service_health_section(service_health):
         if not queue['integrity_ok'] and queue['reason'] == 'ok':
             faults = ['integrity_failed']
         if queue['dead_worker_running']:
-            faults.append(f"dead_worker={queue['dead_worker_running']}")
+            faults.append(f"dead_worker={_fmt_q('dead_worker_running')}")
         if queue['stalled_queued']:
-            faults.append(f"stalled_queued={queue['stalled_queued']}")
+            faults.append(f"stalled_queued={_fmt_q('stalled_queued')}")
         if queue['stalled_running']:
-            faults.append(f"stalled_running={queue['stalled_running']}")
-        faults.append(f"queued={queue['queued']}, running={queue['running']}")
+            faults.append(f"stalled_running={_fmt_q('stalled_running')}")
+        counts_parts = [f"queued={_fmt_q('queued')}", f"running={_fmt_q('running')}"]
+        if 'pending_approval' in capped:
+            counts_parts.append(f"pending_approval={_fmt_q('pending_approval')}")
+        faults.append(', '.join(counts_parts))
         detail = '; '.join(faults)
         lines.append(f'| queue | **unhealthy** | {detail} |')
         alerts.append(f'forecast-service: alert [page] queue unhealthy ({detail})')

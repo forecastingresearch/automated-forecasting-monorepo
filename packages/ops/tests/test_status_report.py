@@ -617,3 +617,116 @@ def test_slack_payload_preserves_forecast_service_alerts_when_many_dashboard_fai
     # --verify-only exit behavior stays unchanged even with 16 dashboard failures + service failure.
     vcode, _ = run(airo_status, '--dashboard', 'airo', '--verify-only', '--expect-commit', 'a' * 40)
     assert vcode == 0
+
+
+def test_queue_counts_at_boundary_and_above_never_collapse_to_zero_in_markdown_and_slack(tmp_path):
+    """Defect 3 (renderer): 1,000,000 renders exact; >1,000,000 renders 1000000+ in Markdown and Slack."""
+    # 1. Exactly at boundary (1,000,000), healthy queue -> exact count, no '+' suffix.
+    at_boundary = healthy_service(queue={
+        'ok': True, 'integrity_ok': True, 'reason': 'ok',
+        'queued': 1_000_000, 'running': 1_000_000, 'pending_approval': 1_000_000,
+        'stalled_queued': 0, 'stalled_running': 0, 'dead_worker_running': 0,
+    })
+    code, text = run({'airo': healthy(forecast_service=at_boundary)})
+    assert code == 0
+    assert '| queue | ok | integrity ok; queued=1000000, running=1000000, pending_approval=1000000 |' in text
+
+    # 2. Above boundary (1,000,001), healthy queue -> both collector-capped and raw oversized inputs
+    #    render 1000000+ (never 0, never leaking raw oversized value).
+    for over_queue in (
+        {
+            'ok': True, 'integrity_ok': True, 'reason': 'ok',
+            'queued': 0, 'running': 0, 'pending_approval': 1_000_000,
+            'stalled_queued': 0, 'stalled_running': 0, 'dead_worker_running': 0,
+            'capped_counts': ['pending_approval'],
+        },
+        {
+            'ok': True, 'integrity_ok': True, 'reason': 'ok',
+            'queued': 0, 'running': 0, 'pending_approval': 1_000_001,
+            'stalled_queued': 0, 'stalled_running': 0, 'dead_worker_running': 0,
+        },
+    ):
+        code, text = run({'airo': healthy(forecast_service=healthy_service(queue=over_queue))})
+        assert code == 0
+        assert '| queue | ok | integrity ok; queued=0, running=0, pending_approval=1000000+ |' in text
+        assert 'pending_approval=0' not in text
+        assert '1000001' not in text
+
+    # 3. Unhealthy queue at boundary (1,000,000) -> exact counts in Markdown and Slack.
+    alert_at = tmp_path / 'alert_at.json'
+    unhealthy_at = healthy_service(
+        ok=False,
+        queue={
+            'ok': False, 'integrity_ok': True, 'reason': 'stalled_queued',
+            'queued': 1_000_000, 'running': 0, 'pending_approval': 1_000_000,
+            'stalled_queued': 1_000_000, 'stalled_running': 0, 'dead_worker_running': 0,
+        },
+    )
+    code, text = run({'airo': healthy(forecast_service=unhealthy_at)}, '--alert', str(alert_at))
+    assert code == 1
+    slack_at = json.loads(alert_at.read_text())['text']
+    expected_at = 'stalled_queued; stalled_queued=1000000; queued=1000000, running=0'
+    assert f'| queue | **unhealthy** | {expected_at} |' in text
+    assert f'queue unhealthy ({expected_at})' in slack_at
+
+    # 4. Unhealthy queue above boundary (1,000,001 / 10**12) -> 1000000+ in BOTH Markdown and Slack.
+    for idx, over_bad_queue in enumerate((
+        {
+            'ok': False, 'integrity_ok': True, 'reason': 'dead_worker_running',
+            'queued': 1_000_000, 'running': 1_000_000, 'pending_approval': 1_000_000,
+            'stalled_queued': 1_000_000, 'stalled_running': 1_000_000, 'dead_worker_running': 1_000_000,
+            'capped_counts': [
+                'queued', 'running', 'pending_approval',
+                'stalled_queued', 'stalled_running', 'dead_worker_running',
+            ],
+        },
+        {
+            'ok': False, 'integrity_ok': True, 'reason': 'dead_worker_running',
+            'queued': 1_000_001, 'running': 10 ** 12, 'pending_approval': 1_000_001,
+            'stalled_queued': 1_000_001, 'stalled_running': 1_000_001, 'dead_worker_running': 1_000_001,
+        },
+    )):
+        alert_over = tmp_path / f'alert_over_{idx}.json'
+        code, text = run(
+            {'airo': healthy(forecast_service=healthy_service(ok=False, queue=over_bad_queue))},
+            '--alert', str(alert_over),
+        )
+        assert code == 1
+        slack_over = json.loads(alert_over.read_text())['text']
+        expected_over = (
+            'dead_worker_running; dead_worker=1000000+; stalled_queued=1000000+; '
+            'stalled_running=1000000+; queued=1000000+, running=1000000+, pending_approval=1000000+'
+        )
+        assert f'| queue | **unhealthy** | {expected_over} |' in text
+        assert f'queue unhealthy ({expected_over})' in slack_over
+        combined = text + '\n' + slack_over
+        assert '1000001' not in combined
+        assert str(10 ** 12) not in combined
+
+    # 5. Oversized fault count with lying ok=True still triggers unhealthy alert (never collapsed to 0).
+    alert_lie = tmp_path / 'alert_lie.json'
+    lying = healthy_service(
+        ok=True,
+        queue={
+            'ok': True, 'integrity_ok': True, 'reason': 'ok',
+            'queued': 0, 'running': 1_000_001, 'pending_approval': 0,
+            'stalled_queued': 0, 'stalled_running': 0, 'dead_worker_running': 1_000_001,
+        },
+    )
+    code, text = run({'airo': healthy(forecast_service=lying)}, '--alert', str(alert_lie))
+    assert code == 1
+    slack_lie = json.loads(alert_lie.read_text())['text']
+    assert 'dead_worker=1000000+' in text and 'dead_worker=1000000+' in slack_lie
+    assert 'running=1000000+' in text and 'running=1000000+' in slack_lie
+
+    # 6. Hostile spoofed capped_counts with value 0 or untrusted strings is ignored cleanly.
+    spoof = healthy_service(queue={
+        'ok': True, 'integrity_ok': True, 'reason': 'ok',
+        'queued': 0, 'running': 0, 'pending_approval': 0,
+        'stalled_queued': 0, 'stalled_running': 0, 'dead_worker_running': 0,
+        'capped_counts': ['pending_approval', '/etc/secret'],
+    })
+    code, text = run({'airo': healthy(forecast_service=spoof)})
+    assert code == 0
+    assert '| queue | ok | integrity ok; queued=0, running=0, pending_approval=0 |' in text
+    assert '/etc/secret' not in text
