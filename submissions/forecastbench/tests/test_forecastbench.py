@@ -349,6 +349,21 @@ class ForecastBenchTest(unittest.TestCase):
             ])
             self.assertEqual(rc2, 0)
 
+            # Duplicate --member specs must be deduplicated so member_weights still sum to 1.0
+            rc3 = fb.main([
+                "build", "--root", root, "--aggregate", "eci-weighted", "--eci-snapshot", snap,
+                "--member", "anthropic/claude-fable-5-1", "--member", "anthropic/claude-fable-5-1",
+                "--member", "openai/gpt-6-astra",
+                "--name", "ensemble-dedup", "--model-org", "FRI", "--org", "Example Team", "--set-number", "3",
+            ])
+            self.assertEqual(rc3, 0)
+            prov3 = json.load(open(os.path.join(root, "2026-10-11.example-team.3.json.provenance.json")))
+            self.assertEqual(len(prov3["members"]), 2)
+            self.assertAlmostEqual(sum(prov3["member_weights"].values()), 1.0, places=5)
+            fs3 = json.load(open(os.path.join(root, "2026-10-11.example-team.3.json")))
+            for row in fs3["forecasts"]:
+                self.assertAlmostEqual(row["forecast"], expected_p, places=6)
+
 EXAMPLE_REGISTRY = os.path.join(os.path.dirname(__file__), "..", "examples", "names.example.json")
 
 

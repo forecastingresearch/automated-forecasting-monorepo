@@ -66,21 +66,8 @@ def _rationale_key(source: str, qid: Any) -> str:
     return f"{source}::{qid}"
 
 
-def _build_global_mask_regex(questions: list[dict[str, Any]]) -> re.Pattern[str] | None:
-    terms: set[str] = set()
-    for q in questions:
-        src = str(q.get("source") or "").strip()
-        qid = str(q.get("id") or "").strip()
-        if len(src) >= 3:
-            terms.add(src)
-        if len(qid) >= 3:
-            terms.add(qid)
-        if src and qid:
-            terms.add(f"{src}::{qid}")
-    if not terms:
-        return None
-    ordered = sorted(terms, key=len, reverse=True)
-    return re.compile(r"\b(?:" + "|".join(re.escape(t) for t in ordered) + r")\b", re.IGNORECASE)
+def _mask_term(masked: str, term: str, token: str) -> str:
+    return re.sub(r"(?<!\w)" + re.escape(term) + r"(?!\w)", f" {token} ", masked, flags=re.IGNORECASE)
 
 
 def _skeleton_tokens(
@@ -88,7 +75,7 @@ def _skeleton_tokens(
     *,
     question_text: str,
     question_id: str = "",
-    global_rx: re.Pattern[str] | None,
+    source: str = "",
 ) -> list[str]:
     masked = text
     q_clean = question_text.strip()
@@ -96,11 +83,14 @@ def _skeleton_tokens(
         masked = re.sub(re.escape(q_clean), " <QTEXT> ", masked, flags=re.IGNORECASE)
     masked = _URL_RE.sub(" <URL> ", masked)
     masked = _ISO_DATE_RE.sub(" <DATE> ", masked)
+    src_clean = source.strip()
     qid_clean = question_id.strip()
+    if src_clean and qid_clean:
+        masked = _mask_term(masked, f"{src_clean}::{qid_clean}", "<ID>")
     if len(qid_clean) >= 2:
-        masked = re.sub(r"\b" + re.escape(qid_clean) + r"\b", " <ID> ", masked, flags=re.IGNORECASE)
-    if global_rx is not None:
-        masked = global_rx.sub(" <ID> ", masked)
+        masked = _mask_term(masked, qid_clean, "<ID>")
+    if len(src_clean) >= 3:
+        masked = _mask_term(masked, src_clean, "<SRC>")
     masked = _NUM_RE.sub(" <NUM> ", masked)
     return _TOKEN_RE.findall(masked.lower())
 
@@ -123,8 +113,6 @@ def _check_rationales_anti_boilerplate(
     questions_by_key: dict[str, dict[str, Any]],
 ) -> list[str]:
     problems: list[str] = []
-    questions = list(questions_by_key.values())
-    global_rx = _build_global_mask_regex(questions)
 
     seen_exact: dict[str, str] = {}
     skeleton_groups: dict[str, list[str]] = {}
@@ -153,7 +141,7 @@ def _check_rationales_anti_boilerplate(
             text,
             question_text=str(q_obj.get("question") or ""),
             question_id=str(q_obj.get("id") or ""),
-            global_rx=global_rx,
+            source=str(q_obj.get("source") or key.split("::", 1)[0]),
         )
         token_count_by_key[key] = len(toks)
         skel = " ".join(toks)

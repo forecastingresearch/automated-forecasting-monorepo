@@ -534,20 +534,22 @@ def extract_tarball_workspace(
     dest_dir: str | Path,
     *,
     model_key: str | None = None,
-) -> tuple[Path, Path | None]:
-    """Safely extract one model's workspace directory (and optional events.jsonl) from `workspace.tar.gz`."""
+) -> tuple[Path, Path | None, Path | None]:
+    """Safely extract one model's workspace directory (and optional events.jsonl / evidence.json) from `workspace.tar.gz`."""
     dest = Path(dest_dir)
     dest.mkdir(parents=True, exist_ok=True)
     ws_out = dest / "workspace"
     ws_out.mkdir(parents=True, exist_ok=True)
     events_out: Path | None = None
+    evidence_out: Path | None = None
 
     with tarfile.open(tar_path, "r:gz") as tf:
         members = tf.getmembers()
         ws_keys = sorted({
-            m.name.split("/", 2)[1]
+            norm.split("/", 2)[1]
             for m in members
-            if m.name.startswith("workspaces/") and len(m.name.split("/")) >= 3 and m.name.split("/")[1]
+            for norm in (m.name.lstrip("./"),)
+            if norm.startswith("workspaces/") and len(norm.split("/")) >= 3 and norm.split("/")[1]
         })
         chosen_key = model_key if (model_key and model_key in ws_keys) else (ws_keys[0] if ws_keys else None)
         prefix = f"workspaces/{chosen_key}/" if chosen_key else None
@@ -562,6 +564,12 @@ def extract_tarball_workspace(
                     events_out = dest / "events.jsonl"
                     events_out.write_bytes(src_f.read())
                 continue
+            if name == "evidence.json":
+                src_f = tf.extractfile(m)
+                if src_f is not None:
+                    evidence_out = dest / "evidence.json"
+                    evidence_out.write_bytes(src_f.read())
+                continue
             if prefix and name.startswith(prefix):
                 rel = name[len(prefix) :]
                 if not rel or rel.startswith("/") or ".." in Path(rel).parts:
@@ -574,7 +582,7 @@ def extract_tarball_workspace(
                 if src_f is not None:
                     target.write_bytes(src_f.read())
 
-    return ws_out, events_out
+    return ws_out, events_out, evidence_out
 
 
 def extract_trace_telemetry(trace_path: str | Path | None) -> dict[str, Any]:
@@ -964,12 +972,35 @@ def run_chunk_service(
     model_key = model_rec.get("model_key")
     ws_dir = cdir / "workspace"
     events_path: Path | None = None
+    evidence_path: Path | None = None
 
     artifacts = final_info.get("artifacts") or result_doc.get("artifacts") or []
     if "workspace.tar.gz" in artifacts:
         tar_path = cdir / "workspace.tar.gz"
         client.download_artifact_to(job_id, "workspace.tar.gz", tar_path)
-        ws_dir, events_path = extract_tarball_workspace(tar_path, cdir, model_key=model_key)
+        ws_dir, events_path, evidence_path = extract_tarball_workspace(tar_path, cdir, model_key=model_key)
+
+    evidence = model_rec.get("evidence")
+    if evidence is None:
+        if evidence_path is None and "evidence.json" in artifacts and hasattr(client, "artifact"):
+            try:
+                raw_ev = client.artifact(job_id, "evidence.json")
+                evidence_path = cdir / "evidence.json"
+                evidence_path.write_bytes(raw_ev)
+            except Exception:
+                evidence_path = None
+        if evidence_path is not None and evidence_path.is_file():
+            try:
+                ev_doc = json.loads(evidence_path.read_text(encoding="utf-8"))
+                raw_list = ev_doc.get("evidence") if isinstance(ev_doc, dict) else ev_doc
+                if isinstance(raw_list, list):
+                    evidence = [
+                        e
+                        for e in raw_list
+                        if isinstance(e, Mapping) and (not model_key or e.get("model_key") in (None, model_key))
+                    ]
+            except ValueError:
+                pass
 
     # Ensure questions.json is present for local re-validation even if tarball omitted seeded files.
     if not (ws_dir / "questions.json").is_file():
@@ -995,7 +1026,7 @@ def run_chunk_service(
         completed_at=completed_at,
         wall_clock_sec=wall_clock_sec,
         usage=usage,
-        evidence=model_rec.get("evidence"),
+        evidence=evidence,
         trace_path=events_path,
         validation_report=val_report,
         job_id=job_id,
@@ -1324,7 +1355,7 @@ def run_workspace_round(
         if chunk_complete and tel_path.is_file():
             try:
                 prev_tel = json.loads(tel_path.read_text(encoding="utf-8"))
-                if prev_tel.get("validation_ok"):
+                if prev_tel.get("validation_ok") and prev_tel.get("rc") == 0:
                     chunk_telemetries[chunk.chunk_id] = prev_tel
                     continue
             except ValueError:
@@ -1368,19 +1399,20 @@ def run_workspace_round(
         else:
             raise ValueError(f"unknown backend {backend!r}; expected 'local' or 'service'")
 
-        attempt_rel = os.path.relpath(ws_dir, mdir)
-        records = export_chunk_results(
-            chunk,
-            workspace_dir=ws_dir,
-            member_dir=mdir,
-            chunk_telemetry=tel,
-            attempt_rel=attempt_rel,
-        )
         (cdir / "telemetry.json").write_text(json.dumps(tel, indent=2) + "\n", encoding="utf-8")
-        with lock:
-            with log_path.open("a", encoding="utf-8") as f:
-                for rec in records:
-                    f.write(json.dumps(rec) + "\n")
+        if tel.get("validation_ok") and tel.get("rc") == 0:
+            attempt_rel = os.path.relpath(ws_dir, mdir)
+            records = export_chunk_results(
+                chunk,
+                workspace_dir=ws_dir,
+                member_dir=mdir,
+                chunk_telemetry=tel,
+                attempt_rel=attempt_rel,
+            )
+            with lock:
+                with log_path.open("a", encoding="utf-8") as f:
+                    for rec in records:
+                        f.write(json.dumps(rec) + "\n")
         return tel
 
     if todo_chunks:
@@ -1407,6 +1439,10 @@ def run_workspace_round(
     )
     (mdir / "workspace_telemetry.json").write_text(json.dumps(agg_tel, indent=2) + "\n", encoding="utf-8")
 
+    all_chunks_valid = (
+        len(ordered_tels) == len(chunks)
+        and all(bool(t.get("validation_ok")) and t.get("rc") == 0 for t in ordered_tels)
+    )
     final_results = fb.read_results(str(log_path))
     cov = fb.coverage(sampled_qset, final_results)
     complete_q = sum(1 for q in qs if fb.complete(final_results.get((str(q["source"]), str(q["id"])))))
@@ -1417,7 +1453,7 @@ def run_workspace_round(
         "n_questions": len(qs),
         "complete_questions": complete_q,
         "coverage": cov,
-        "ready": bool(qs) and complete_q >= 0.95 * len(qs) and not fb.short_kinds(cov),
+        "ready": bool(qs) and all_chunks_valid and complete_q >= 0.95 * len(qs) and not fb.short_kinds(cov),
         "telemetry": agg_tel,
     }
 

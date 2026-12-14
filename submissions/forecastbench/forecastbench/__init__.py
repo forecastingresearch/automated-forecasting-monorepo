@@ -328,7 +328,7 @@ def resolve_member_eci_weights(
                     f"but no ECI snapshot was found ({exc}). Pass --eci-snapshot or --eci-dir."
                 )
         idx = eci.load(snap_path)
-        table = panel.models(snapshot_dir=eci_dir)
+        table = panel.models(snapshot_dir=eci_dir or os.path.dirname(os.path.abspath(snap_path)))
         by_model = {}
         for row in table:
             if row.get("model") and row.get("epoch_name"):
@@ -562,12 +562,16 @@ def cmd_build(args):
         sys.exit("build requires at least one --member or --member-dir")
     members = {}
     manifests = []
+    seen_dirs = set()
     for spec in member_specs:
-        mdir = member_dir_for_spec(root, spec, args.mode, args.thinking)
+        mdir = os.path.abspath(member_dir_for_spec(root, spec, args.mode, args.thinking))
         mpath = os.path.join(mdir, "manifest.json")
         if not os.path.exists(mpath):
             sys.exit(f"no member run at {mdir}")
         mkey = os.path.basename(mdir)
+        if mkey in members:
+            continue
+        seen_dirs.add(mdir)
         members[mkey] = read_results(os.path.join(mdir, "results.jsonl"))
         manifests.append((mkey, json.load(open(mpath))))
     for raw_dir in member_dirs:
@@ -575,6 +579,9 @@ def cmd_build(args):
         mpath = os.path.join(mdir, "manifest.json")
         if not os.path.exists(mpath):
             sys.exit(f"no member run at {mdir}")
+        if mdir in seen_dirs:
+            continue
+        seen_dirs.add(mdir)
         mkey = os.path.basename(mdir)
         if mkey in members:
             mkey = f"{mkey}__{len(members)}"
