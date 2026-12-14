@@ -728,3 +728,87 @@ class TestRSIWorkspaceRunnerEndToEnd:
         loaded = results.load_run(run_dir, survey, sections)
         assert "Q1.1" not in loaded["answers"]
         assert "Q1.2" in loaded["answers"]
+
+    def test_scheduled_forecast_defaults_to_workspace_and_inline_override(self, tmp_path, monkeypatch):
+        """Scheduled RSI runs enter workspace mode even when invoked without --workspace (e.g. from an older worker)."""
+        survey = run.SOURCE.read_text(encoding="utf-8")
+        sections = parse(survey)
+        day = datetime.now(timezone.utc).date().isoformat()
+        members, provenance = self._make_panel(day)
+
+        state_results = tmp_path / "state-results"
+        _seed_legacy_rsi_run(
+            state_results / "20261211T020003.351510Z",
+            day="2026-12-11",
+            survey=survey,
+            sections=sections,
+            members=members,
+            overrides={"m1": {"rationales": {"3": "SENTINEL_DEC11_PRIOR"}}},
+        )
+        monkeypatch.setenv("RSI_RESULTS", str(state_results))
+        monkeypatch.setenv("DASHBOARD_SCHEDULED_FORECAST", "1")
+        monkeypatch.setattr(run.panel, "panel", lambda **kw: (members, provenance))
+        monkeypatch.setattr(run.keys, "load_keys", lambda: ["EXA_API_KEY"])
+
+        # 1) Exact legacy worker argv without --workspace still runs workspace mode with ensemble history.
+        ws_out = tmp_path / "scheduled-ws"
+        ws_out.mkdir()
+        ws_calls = []
+
+        def ws_harness(**kw):
+            ws_calls.append(kw)
+            tools_by_name = {t["name"]: t for t in kw["extra_tools"]}
+            ws_dir = Path(tools_by_name["read"]["handler"]["kwargs"]["workspace_dir"])
+            ro = tools_by_name["write"]["handler"]["kwargs"]["readonly"]
+            _assert_prompt_is_pointer_only(kw["prompt"], expect_prior_dir=True)
+            assert "SENTINEL_DEC11_PRIOR" in _all_text(ws_dir / "prior_history")
+            ws_mod.tool_write(
+                {"path": "forecast.json", "content": json.dumps(synthetic(sections))},
+                workspace_dir=str(ws_dir),
+                readonly=ro,
+            )
+            return {"cells": {}, "answer": {"rationale": "ok"}, "usage": {}, "evidence": [], "rc": 0}
+
+        monkeypatch.setattr(harness, "run", ws_harness)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["rsi_dashboard.run", "--condition", "sees-last-forecast", "--out", str(ws_out), "--no-summary"],
+        )
+        run.main()
+        assert len(ws_calls) == 2
+        run_dir, = ws_out.iterdir()
+        plan = json.loads((run_dir / "plan.json").read_text(encoding="utf-8"))
+        assert plan["execution_mode"] == "workspace"
+        assert plan["history_scope"] == "ensemble"
+        assert plan["prior_history"]["rounds"] == 1
+        assert plan["prior_history"]["scope"] == "ensemble"
+        assert "prior_snapshot" not in plan
+
+        # 2) Explicit --inline opts out back to legacy inline mode even when DASHBOARD_SCHEDULED_FORECAST=1.
+        inline_out = tmp_path / "scheduled-inline"
+        inline_out.mkdir()
+
+        def inline_harness(**kw):
+            assert "extra_tools" not in kw or not kw["extra_tools"]
+            assert prior.PRIOR_SENTENCE in kw["prompt"]
+            return {"answer": synthetic(sections), "usage": {}, "evidence": []}
+
+        monkeypatch.setattr(harness, "run", inline_harness)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["rsi_dashboard.run", "--condition", "sees-last-forecast", "--inline", "--out", str(inline_out), "--no-summary"],
+        )
+        run.main()
+        inline_dir, = inline_out.iterdir()
+        inline_plan = json.loads((inline_dir / "plan.json").read_text(encoding="utf-8"))
+        assert inline_plan.get("execution_mode", "inline") == "inline"
+        assert "prior_snapshot" in inline_plan
+        assert "prior_history" not in inline_plan
+
+        # 3) --workspace and --inline together are rejected.
+        monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--workspace", "--inline"])
+        with pytest.raises(SystemExit) as exc:
+            run.main()
+        assert exc.value.code == 2

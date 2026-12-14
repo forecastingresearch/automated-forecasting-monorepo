@@ -856,6 +856,7 @@ def test_survey_forecast_switches_site_and_keeps_results(tmp_path, monkeypatch, 
     monkeypatch.setattr(p, "run", scripted)
     assert runtime.execute_job("rsi-example", {"id": "rsi", "kind": "forecast"})
     assert "--condition" in seen["argv"] and seen["argv"][seen["argv"].index("--condition") + 1] == "sees-last-forecast"
+    assert "--workspace" in seen["argv"]
     assert "fri-blocked" not in seen["argv"] and "both" not in seen["argv"]
     assert seen["rsi_results"] == str(runtime.state / "results")
     assert (active / "site").resolve() == runtime.root / "sites/job-rsi-example"
