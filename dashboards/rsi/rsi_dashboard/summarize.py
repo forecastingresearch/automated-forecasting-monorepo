@@ -14,7 +14,7 @@ from pathlib import Path
 
 from fri_forecaster import harness, keys, panel
 
-from . import prior
+from . import prior, workspace_mode
 from .instrument import fields, parse, selected_sections
 
 SUMMARY_FILE = "weekly_summary.json"
@@ -264,6 +264,18 @@ def summarize_run(run_dir, *, model_override=None, harness_run=None, force=False
     if prior_meta is not None:
         prior_path = prior.verify_frozen(out, prior_meta)
         prior_payload = json.loads(prior_path.read_text(encoding="utf-8"))
+    elif plan.get("prior_history") is not None:
+        _, cfg = workspace_mode.verify_frozen_history(out, plan["prior_history"])
+        rounds = cfg.get("rounds") or []
+        if rounds and isinstance((rounds[-1].get("ensemble") or {}).get("answers"), dict):
+            latest_rnd = rounds[-1]
+            prior_payload = {
+                "forecast_date": latest_rnd["date"],
+                "questions": [
+                    {"id": qid, "forecast": ans}
+                    for qid, ans in latest_rnd["ensemble"]["answers"].items()
+                ],
+            }
 
     prompt = build_summary_prompt(
         plan["date"], sections, ensemble["answers"], member_records, prior_payload=prior_payload,
