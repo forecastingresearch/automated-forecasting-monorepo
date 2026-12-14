@@ -238,12 +238,17 @@ def main():
     parser.add_argument("--resume", type=Path, help="complete a previously started run from its frozen plan")
     parser.add_argument("--condition", choices=[*DOMAINS, "both"], help=f"default {DEFAULT_CONDITION}; both pairs historical full-web and fri-blocked")
     parser.add_argument("--workspace", action="store_true", help="run in Forecast-in-Environment workspace mode (read-only survey + forecast.json + validate.py + optional prior_history/)")
+    parser.add_argument("--inline", action="store_true", help="explicitly run in legacy inline prompt mode (overrides scheduled workspace default)")
     parser.add_argument("--history-scope", choices=["ensemble", "self", "none"], default=None, help="prior history scope in --workspace mode (default: ensemble for sees-last-forecast, none otherwise)")
     parser.add_argument("--max-history-rounds", type=int, default=None, help="optional max prior rounds exposed in --workspace mode (default: all rounds within 6 MiB seed budget)")
     args = parser.parse_args()
-    if args.resume and (args.condition or args.workspace or args.history_scope is not None or args.max_history_rounds is not None):
+    if args.workspace and args.inline:
+        parser.error("--workspace and --inline are mutually exclusive")
+    if args.resume and (args.condition or args.workspace or args.inline or args.history_scope is not None or args.max_history_rounds is not None):
         parser.error("a resumed run uses its frozen conditions and execution mode")
-    if not args.workspace and (args.history_scope is not None or args.max_history_rounds is not None):
+    scheduled_forecast = bool(os.environ.get("DASHBOARD_SCHEDULED_FORECAST", "").strip())
+    use_workspace = args.workspace or (not args.inline and scheduled_forecast)
+    if not use_workspace and (args.history_scope is not None or args.max_history_rounds is not None):
         parser.error("--history-scope and --max-history-rounds require --workspace")
     if args.max_history_rounds is not None and args.max_history_rounds < 1:
         parser.error("--max-history-rounds must be >= 1")
@@ -265,7 +270,7 @@ def main():
         if not selected_sections(sections, excluded):
             return resolutions.no_open_targets()
         selected_conditions = list(HISTORICAL_PAIRED) if args.condition == "both" else [args.condition or DEFAULT_CONDITION]
-        if args.workspace:
+        if use_workspace:
             requested_history_scope = (
                 args.history_scope
                 if args.history_scope is not None
@@ -302,7 +307,7 @@ def main():
             today = now.date().isoformat()
             prior_snapshot = None
             prior_history_meta = None
-            if args.workspace:
+            if use_workspace:
                 effective_scope = requested_history_scope
                 if effective_scope != "none":
                     base_ws_files = workspace_mode.build_workspace_files(
