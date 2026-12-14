@@ -142,3 +142,36 @@ fri-forecast status <job_id>
 fri-forecast artifact <job_id> bundle.zip --out bundle.zip
 fri-forecast cancel <job_id>
 ```
+
+---
+
+## 4. 4-Hourly Status Check & Slack Alerting
+
+The scheduled `dashboard-status.yml` workflow (every 4 hours, alerting
+`DASHBOARD_OPS_SLACK_WEBHOOK` in the `production-status` GitHub environment)
+also checks the `forecast-prod` service layer whenever
+`/etc/fri-forecaster/service.json` is present on the host:
+
+- **Systemd units** (`packages/ops/service_health.py`): verifies
+  `fri-forecastd.service`, `fri-forecast-worker.service`, and
+  `cloudflared-forecastd.service` (falling back to `cloudflared.service` if
+  only the generic unit is installed) are `loaded` and `active`.
+- **Local loopback `/v1/health` probe:** sends a proxy-free `GET` to
+  `http://127.0.0.1:<port>/v1/health` and verifies `fri-forecastd` answers
+  (HTTP `401` with `missing_token` / `missing_jwt` in production behind
+  Cloudflare Access, or HTTP `200` with `status: "ok"`).
+- **Read-only queue check (`queue.db`):** opens `queue.db` strictly read-only
+  (`?mode=ro`), runs `PRAGMA quick_check(1)`, and checks for dead-worker
+  `running` jobs, stalled `queued` jobs while idle (0 running for ≥ 30 min),
+  and stalled `running` jobs (≥ 12 h).
+
+Only allow-listed, public-safe fields (unit states, HTTP status/reason code,
+integrity boolean, and integer queue counts) are emitted to GitHub Actions
+summaries, logs, and Slack alerts — never secrets, emails, job IDs, prompts,
+file paths, or raw stderr.
+
+After merging changes to `service_health.py` or `production.py`, deploy `airo`
+(`gh workflow run dashboard-deploy.yml -f dashboard=airo -f mode=keep-publication`
+or `mode=standard`) so the live `airo` release on `forecast-prod` picks up the
+updated `status` collector; no changes to `deploy_gate.py`, `dashboard-status.yml`,
+or `DASHBOARD_OPS_SLACK_WEBHOOK` are required.

@@ -313,6 +313,24 @@ def test_probe_spends_money_so_it_waits_for_production_approval_and_prints_only_
 @pytest.mark.parametrize('status, expected', [
     ('', 'all: status unavailable'),
     ('{"airo":{"storage":{"healthy":false}}}', 'airo: storage unhealthy'),
+    (
+        json.dumps({
+            'airo': {
+                'storage': {'healthy': True},
+                'forecast_service': {
+                    'ok': False,
+                    'units': {
+                        'fri-forecastd': {'unit': 'fri-forecastd.service', 'load_state': 'loaded', 'active_state': 'inactive', 'sub_state': 'dead', 'ok': False},
+                        'fri-forecast-worker': {'unit': 'fri-forecast-worker.service', 'load_state': 'loaded', 'active_state': 'active', 'sub_state': 'running', 'ok': True},
+                        'cloudflared': {'unit': 'cloudflared-forecastd.service', 'load_state': 'loaded', 'active_state': 'active', 'sub_state': 'running', 'ok': True},
+                    },
+                    'health_endpoint': {'ok': False, 'http_status': None, 'reason': 'connection_failed'},
+                    'queue': {'ok': True, 'integrity_ok': True, 'reason': 'ok', 'queued': 0, 'running': 0, 'pending_approval': 0, 'stalled_queued': 0, 'stalled_running': 0, 'dead_worker_running': 0},
+                },
+            },
+        }),
+        'forecast-service: alert [page] fri-forecastd.service inactive',
+    ),
     ('{"airo":{"storage":{"healthy":true}}}', None),
 ])
 def test_dashboard_status_exposes_failures_to_poller_without_push(tmp_path, status, expected):
