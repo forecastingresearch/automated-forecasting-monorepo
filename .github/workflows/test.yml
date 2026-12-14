@@ -50,7 +50,7 @@ jobs:
       - run: npm ci
         working-directory: packages/forecaster
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
-      - run: pip install -e './packages/forecaster[dev]' -e ./packages/dashboard -e './dashboards/airo[test]' -e ./dashboards/eeai -e ./dashboards/rsi -e ./submissions/forecastbench -e ./submissions/leap
+      - run: pip install -e './packages/forecaster[dev]' -e ./packages/dashboard -e './dashboards/airo[test]' -e './dashboards/eeai[composed]' -e ./dashboards/rsi -e ./submissions/forecastbench -e ./submissions/leap
       - name: Synthetic operator checks
         if: matrix.python-version == '3.12'
         run: |

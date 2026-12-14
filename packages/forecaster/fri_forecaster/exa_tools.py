@@ -32,8 +32,8 @@ from fri_forecaster.tools import (BLOCK_TITLES, PAGE_CHARS, blocked_domains, blo
 
 # Where the requests go. EXA_BASE_URL sends them elsewhere instead, e.g. to a proxy
 # that adds the real key on the way out, so the machine running the tools never
-# holds it (exe.dev's integrations: https://exa.int.exe.xyz). EXA_API_KEY must
-# still be set, to anything: the proxy replaces it.
+# holds it (for example https://proxy.example.com). EXA_API_KEY must still be
+# set, to anything: the proxy replaces it.
 EXA_BASE_URL = "https://api.exa.ai"
 BASE_ENV = "EXA_BASE_URL"
 SNIPPET_CHARS = 1500       # one result's `content`, as tools.py caps Tavily's

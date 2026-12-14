@@ -28,10 +28,10 @@ def test_the_model_lists_can_go_through_a_proxy(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     assert autoreg.models_url(providers["anthropic"]) == "https://api.anthropic.com/v1/models?limit=1000"
     assert autoreg.models_url(providers["openai"]) == "https://api.openai.com/v1/models"
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://fri-llm.int.exe.xyz/")
-    monkeypatch.setenv("OPENAI_BASE_URL", "https://fri-llm.int.exe.xyz/v1")
-    assert autoreg.models_url(providers["anthropic"]) == "https://fri-llm.int.exe.xyz/v1/models?limit=1000"
-    assert autoreg.models_url(providers["openai"]) == "https://fri-llm.int.exe.xyz/v1/models"
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://proxy.example.com/")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://proxy.example.com/v1")
+    assert autoreg.models_url(providers["anthropic"]) == "https://proxy.example.com/v1/models?limit=1000"
+    assert autoreg.models_url(providers["openai"]) == "https://proxy.example.com/v1/models"
     assert autoreg.models_url(providers["google"]).startswith("https://generativelanguage.googleapis.com/")
 
 

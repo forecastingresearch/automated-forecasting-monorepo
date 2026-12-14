@@ -1,7 +1,38 @@
 # EEAI: the Economic Effects of AI dashboard
 
-EEAI asks the standing model panel FRI's "Economic Effects of AI" expert survey
-and draws the answers. v0, 2026-11-11.
+EEAI forecasts the economic effects of AI. It asks a standing panel of AI
+models, sets their forecasts beside those of human experts, and draws both on
+one page. v0.2, December 2026.
+
+## How it fits together
+
+An **instrument** is a set of questions and the answers to it. There are three:
+
+| Instrument | Who answers | What it asks |
+|---|---|---|
+| `direct` | the AI panel | the outcomes themselves, such as GDP growth in 2030 |
+| `composed` | the AI panel | the parts of the economy, from which the outcomes are computed |
+| `human` | experts and superforecasters | FRI's survey, "Economic Effects of AI" |
+
+Each instrument has its own questions, its own AI scenarios and its own code.
+They share two things:
+
+- **Runs** (`eeai/runs.py`). A run is one instrument asked of the panel once.
+  Each run has a folder, `eeai/results/runs/<time>-<instrument>/`, with the
+  answers in `answers.jsonl`. A composed run also gets `simulation.json`.
+  Runs from before December 2026 are single files, `<time>.jsonl`, and are
+  still read.
+- **The page** (`eeai/slots.py`, `eeai/build.py`). The page has a fixed place
+  for each forecast. `slots.py` says which instrument fills each place. When
+  that forecast does not exist, the card says "No model forecast yet" and
+  still draws the past values.
+
+Today the composed instrument fills the GDP growth card. The direct instrument
+fills the other 14.
+
+**To add a human survey,** add a folder under `instruments/human/surveys/` with its
+`questions.json` and `answers.csv`. `human.load(survey=...)` reads it. The page
+draws one survey, `human.SURVEY`.
 
 ## What is in this directory
 
@@ -11,26 +42,32 @@ search) and AIRO's Epoch snapshots (`dashboards/airo/data/`).
 
 ```
 eeai/
-  README.md            this file
-  make_questions.py    the survey documents -> data/questions.json, data/history.csv
-  survey.py            what the question set asks for
-  instrument.py        the prompt, the answer tools, the cleaning
-  run.py               ask the panel -> results/runs/<stamp>.jsonl
-  build.py             the run files -> the page
+  __main__.py          the commands
+  runs.py              where runs are stored, how they are read, when one is complete
+  slots.py             which instrument fills each place on the page
+  build.py             the runs -> the page
   export.py            the download (eeai-data.zip)
-  synthetic.py         made-up answers, for the page and the tests
-  model/               the economy model (v0): definition, instrument, run, simulation, the detailed forecasts
-  data/                questions.json, history.csv (tracked); source/ (FRI's documents, not tracked);
-                       model/ (components.json; baselines.csv and model/source/ not tracked)
+  make_questions.py    the survey documents -> the two questions.json files and history.csv
+  instruments/
+    direct/            questions.json; the prompt, the answer tools, the run, the panel's ensemble
+    composed/          components.json; the workspace, the run, the simulation, the detailed forecast;
+                       data/ (the 2025 values, not tracked)
+    human/             surveys/2025-10/ (questions.json, answers.csv); warehouse/ (the queries)
+  outcomes/
+    history.csv        the past values the survey charted
+    past_values.py     past values from FRED, for the charts and the prompts
+    resolve.py         what happened, from FRED
+    manual_resolutions.py   what happened, entered by a person
+  data/source/         FRI's survey documents (not tracked)
   web/                 the page's source: chunks, manifest, img/; fonts/ (licensed, not tracked)
   tests/               pytest eeai/tests
-  results/             the run files (not tracked)
+  results/             the runs and outcomes (not tracked)
   site/                the built site (not tracked)
 ```
 
 Run every command from this directory (`dashboards/eeai`).
 
-## What is asked
+## The direct instrument
 
 The survey's questions, in one call per model (`python3 -m eeai prompt` prints
 it), each also asked at nearer dates that FRI added (instrument
@@ -57,20 +94,20 @@ it), each also asked at nearer dates that FRI added (instrument
   (2025–2030 and 2045–2050) only to spare the experts' time. The panel is
   asked for growth in each year from 2026 to 2030, then the average annual
   growth over 2031–35, 2036–40, 2041–45 and 2046–50, with the 10th and 90th
-  percentiles under every condition (`gdp_growth`). These are the economy
-  model's own years and definition, so the forecast built from industries
-  (below) and the direct one compare exactly. It resolves on the year's BEA
+  percentiles under every condition (`gdp_growth`). The composed instrument
+  uses the same years and definition, so its forecast and the direct one
+  compare exactly. It resolves on the year's BEA
   growth rate (`annual_growth`); its record is the annual series, which
   `python3 -m eeai refresh` reads whole from FRED, and a real run refuses to
   start without it.
 
 Wording, definitions and resolution sources are the survey's, verbatim
-(`eeai/make_questions.py` -> `eeai/data/questions.json`). Where a human
-respondent saw a chart, the model gets the series (`eeai/data/history.csv`).
-`questions.json` keeps the survey's own questions too (`survey_questions`: its
-wording and its two dates, 156 numbers), because the human forecasts on the
-page answer those. Each panel question names its survey question
-(`survey_question`) and says whether it is that question as worded
+(`eeai/make_questions.py` writes them to `instruments/direct/questions.json`).
+Where a human respondent saw a chart, the model gets the series
+(`outcomes/history.csv`). The survey's own questions are in the human
+instrument's `questions.json`: its wording and its two dates, 156 numbers. The
+human forecasts on the page answer those. Each panel question names its survey
+question (`survey_question`) and says whether it is that question as worded
 (`as_surveyed`). Only then are the human forecasts drawn beside the panel's.
 
 Not asked, by decision: Part 2 (short-term forecasts) and Part 4 (policies),
@@ -98,9 +135,9 @@ The Baseline condition on the shared panel, both from `packages/forecaster`:
 ```bash
 python3 -m eeai prompt                        # the prompt, the tools, the panel; calls nothing
 python3 -m eeai run --smoke                   # PAID: the top model only
-python3 -m eeai run                           # PAID: the panel -> eeai/results/runs/<stamp>.jsonl
+python3 -m eeai run                           # PAID: the panel -> eeai/results/runs/<time>-direct/
 python3 -m eeai run --resume RUN_ID           # PAID: the models that run does not have yet
-python3 -m eeai build                         # the run files -> eeai/site/
+python3 -m eeai build                         # the runs -> eeai/site/
 python3 -m eeai run --synthetic --out DIR     # made-up answers, to look at the page
 python3 -m eeai build --runs DIR --site DIR
 ```
@@ -137,8 +174,8 @@ interval where available. Open any forecast card for all forecast tables, the qu
 
 **Detailed forecasts.** Real GDP growth is the first forecast the page builds
 up from parts instead of asking for it directly: each model forecasts every
-industry's real output and prices, and the economy model (below) computes GDP
-growth from them. Its card carries a "Detailed forecast" tag and draws the
+industry's real output and prices, and the composed instrument (below) computes
+GDP growth from them. Its card carries a "Detailed forecast" tag and draws the
 built-up forecast. Its dialog has five views:
 
 - **How it's built:** each industry's growth or contribution to GDP growth as
@@ -151,9 +188,10 @@ built-up forecast. Its dialog has five views:
   five-year question, beside the experts' answers.
 - **Scenarios:** the three AI scenarios in full, and each model's probabilities.
 
-The data are `eeai/model/detailed.py`'s, from the latest simulation summary.
-Until a real model run is published, the card shows the direct forecast and
-the dialog says so. Every other card is unchanged.
+The data come from `instruments/composed/forecasts.py`, from the latest composed
+run that has been simulated. Until there is one, the card says "No model
+forecast yet" and draws the past values. The direct forecast is still in the
+dialog.
 
 Motion is small and optional: the modal fades in and out, the control just
 used presses in, and the forecasts (not the record or the axes) fade in when a
@@ -165,12 +203,14 @@ unconditional line). `eeai-data.zip` (`eeai/export.py`) holds the forecasts, rat
 the questions, the history and the run files. The page's "Download data"
 buttons serve it.
 
-## The economy model (v0)
+## The composed instrument
 
-A second instrument, beside the survey, that will eventually replace it. The
-design is FRI's note "Initial economy model for the dashboard" (13 and 18
-November 2026). The panel forecasts the components of an accounting model of
-the US economy, and every top-line outcome is computed from them:
+The direct instrument asks for an outcome. This one asks for the parts of the
+economy and computes the outcome from them. Its stored label is
+`eeai-model-v0`, from when it was called the economy model. The design is FRI's
+note "Initial economy model for the dashboard" (13 and 18 November 2026). The
+panel forecasts the components of an accounting model of the US economy, and
+every top-line outcome is computed from them:
 
 - **Components.** 22 industries and 22 occupation groups. By industry: real
   value added, its price, labor productivity, hours per worker, capital input,
@@ -181,10 +221,12 @@ the US economy, and every top-line outcome is computed from them:
   for 3 scenarios and 9 years (2026 to 2030, 2035, 2040, 2045, 2050) as five
   quantiles each, plus 711 baselines for 2025: 21,231 quantile sets per model,
   and the scenario probabilities.
-- **Definition.** `eeai/data/model/components.json` is written by hand and
-  compact (one template per kind of component); `eeai/model/spec.py` expands
-  it. The scenarios are copied from the survey, verbatim.
-- **One call per model, in a workspace.** `eeai/model/workspace_adapter.py`
+- **Definition.** `components.json` is written by hand and compact (one template
+  per kind of component); `spec.py` expands it. The scenarios are in it too. They
+  are the survey's today, and can change without touching another instrument. A
+  new scenario there reaches the prompt, the checks and the simulation. The page
+  itself still draws three, with fixed colours.
+- **One call per model, in a workspace.** `workspace.py`
   runs each model through `fri_forecaster.workspace.run`. The model works in a
   folder of files:
   - `README.md`: the task, the scenarios, the conventions and the file formats.
@@ -200,36 +242,36 @@ the US economy, and every top-line outcome is computed from them:
   `run_python` runs in a sandbox with no network and no API keys (`bwrap`; it
   refuses to run without one). `submit_forecast` is refused until the output
   passes `validate.py`. A call whose output still fails is asked once more to
-  fix it. The call gets 200 turns (`config.MODEL_MAX_TURNS`) and no time
+  fix it. The call gets 200 turns (`config.COMPOSED_MAX_TURNS`) and no time
   limit; each `run_python` stops after 180 seconds. Everything else is the
-  Baseline condition. `validate.py` is a copy of
-  `eeai/model/validate_workspace.py`, which imports nothing from `eeai`. The
+  Baseline condition. `validate.py` is copied into the folder as it is, so it
+  imports nothing from `eeai`. The
   identities and the simulation are never in the folder, so their
   cross-checks stay an independent check of the model's answers.
   `--workspace-dir DIR` keeps each model's folder in `DIR/<model key>`.
-- **Simulation.** `eeai/model/simulate.py`: each quantile set is fitted with a
+- **Simulation.** `simulate.py`: each quantile set is fitted with a
   five-term metalog (Keelin 2016) on a log or log-odds scale, falling back to
   straight lines in normal scores where the metalog is not increasing; 10,000
   independent worlds per scenario and model; the identities
-  (`eeai/model/identities.py`); the unconditional forecast mixes a model's
+  (`identities.py`); the unconditional forecast mixes a model's
   scenarios by its probabilities; the ensemble mixes the models with equal
   weight. Growth is the annual rate: year on year to 2030, then the average
   annual rate since the previous date shown.
-- **On the page.** For now, only GDP growth shows the model's results, as the
+- **On the page.** For now, only GDP growth shows these results, as the
   detailed forecast on its card (see "The page"). The simulation summarizes
   each outcome as its 5th, 10th, 25th, 50th, 75th, 90th and 95th percentiles,
-  so the card's 80% ranges mean what the survey's do. The model's files are
-  under `model/` in `eeai-data.zip`. A publication refuses a synthetic or
-  incomplete summary.
+  so the card's 80% ranges mean what the survey's do. The run's files are
+  under `composed/` in `eeai-data.zip`. A publication refuses a run that is
+  synthetic, incomplete or from outside the panel.
 
 ```bash
-python3 -m eeai model prompt                           # the workspace's files and sizes (--show: the prompt and README.md)
-python3 -m eeai model baselines --template             # data/model/source/published_2025.csv, to fill in
-python3 -m eeai model baselines                        # CPS extract + published figures -> data/model/baselines.csv
-python3 -m eeai model run --synthetic --out DIR        # made-up answers
-python3 -m eeai model run --smoke                      # PAID: the top model only
-python3 -m eeai model run --model PROVIDER/ID --workspace-dir DIR   # PAID: a test of one model; keeps its files
-python3 -m eeai model simulate RUN_FILE                # -> eeai/results/model/sims/ (needs: pip install -e '.[model]')
+python3 -m eeai prompt --instrument composed           # the prompt, the workspace's files and its README.md
+python3 -m eeai composed-baselines --template          # data/source/published_2025.csv, to fill in
+python3 -m eeai composed-baselines                     # CPS extract + published figures -> data/baselines.csv
+python3 -m eeai run --instrument composed --synthetic --out DIR    # made-up answers
+python3 -m eeai run --instrument composed --smoke      # PAID: the top model only
+python3 -m eeai run --instrument composed --model PROVIDER/ID --workspace-dir DIR   # PAID: a test of one model; keeps its files
+python3 -m eeai simulate RUN_ID                        # -> the run's simulation.json (needs: pip install -e '.[composed]')
 python3 -m eeai build                                  # the page, with GDP growth's detailed forecast
 ```
 
@@ -237,9 +279,9 @@ python3 -m eeai build                                  # the page, with GDP grow
 of the eleven 2025 basic monthly samples (there is no October 2025 survey;
 the federal government shutdown stopped its collection), as CSV, with YEAR, MONTH, WTFINL,
 AGE, EMPSTAT, CLASSWKR, IND, OCC and AHRSWORKT, to
-`eeai/data/model/source/cps_2025.csv` (not tracked). Fill in
-`source/published_2025.csv` from BEA and BLS, then run `model baselines`. A
-real run refuses to start without `data/model/baselines.csv`; synthetic runs
+`instruments/composed/data/source/cps_2025.csv` (not tracked). Fill in
+`published_2025.csv` beside it from BEA and BLS, then run `composed-baselines`. A
+real run refuses to start without `data/baselines.csv`; synthetic runs
 use a made-up placeholder economy.
 
 > **Handle `baselines.csv` with care.** 552 of its values are totals
@@ -251,10 +293,12 @@ use a made-up placeholder economy.
 > quote its values, and the download includes them in each run file. Any
 > publication must cite IPUMS CPS (https://cps.ipums.org/cps/citation.shtml).
 
-**Still open for the model.**
+**Still open.**
 
-- No real run yet. The checks of the 2025 identities against official totals
-  pass on the placeholder economy only.
+- The whole panel has not answered it yet. Single models have, in tests
+  (December 2026). A publication refuses those runs.
+- The checks of the 2025 identities against official totals pass on the
+  placeholder economy only.
 - The CPS extract gives more employment than BLS publishes: 164.4 million
   against 163.5 million on average in 2025, and 0.5 to 1.3 million more in
   every month. Participation comes out at 62.8% against 62.4%. The cause is
@@ -263,11 +307,9 @@ use a made-up placeholder economy.
   industry ranges match the NAICS codes of the 2022 industry list, and the
   occupation ranges match the SOC major groups of the 2018 occupation list.
   "Not specified manufacturing" (3990) goes to durable goods.
-- The submit_cells runs (December 2026) filled the context before the answer
-  was complete. In workspace mode, one test run with Sonnet 5.5 cost $12.29
-  and took 126 turns and 50 minutes. It needed no compaction, and all
-  21,231 quantile sets passed. The other panel models have not run in
-  workspace mode yet.
+- One test run with Sonnet 5.5 cost $12.29 and took 126 turns and 50 minutes.
+  All 21,231 quantile sets passed. Most of the panel's models have not been
+  tried yet.
 - No scoring yet.
 
 ## Economic data and resolution
@@ -372,12 +414,12 @@ its own labeled position. Forecast details include counts and elicited ranges.
 The AI progress probability table uses the same two panels and their respective
 weighted and equal-weight means.
 
-The build reads `eeai/data/human_forecasts.csv`. The page and the download
+The build reads `instruments/human/surveys/2025-10/answers.csv`. The page and the download
 use the same rounded values and respondent counts. Git retains the history
 of this summary. Building a release needs no warehouse access or runtime
 survey import.
 
-To refresh the summary, run the two queries under `eeai/warehouse/` against
+To refresh the summary, run the two queries under `instruments/human/warehouse/` against
 the EEAI warehouse. Save their results as `economic.csv` and `probabilities.csv`
 in a private directory. The queries return weights grouped by response value
 and a distinct respondent count per cell. With bq, set the project, use

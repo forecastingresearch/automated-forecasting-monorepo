@@ -120,8 +120,9 @@ is created under `state/results`. For EEAI, use `"dashboard": "eeai"` and its
 own paths. To move the existing EEAI site without changing any forecast,
 copy its published folder to private storage, set `bootstrap_publication`
 to that folder and do the first deploy with `--keep-publication`. Seed
-`state/results/` with the complete real run JSONL files before the first
-data rebuild. For licensed EEAI fonts, seed `state/fonts/` from the licensed
+`state/results/` with the complete real runs before the first data rebuild.
+A run is a folder holding `answers.jsonl`, or a single JSONL file for runs
+from before December 2026. For licensed EEAI fonts, seed `state/fonts/` from the licensed
 installation. Keep the existing hostname and password gate in place during
 cutover. Compare the prior and staged download hashes before switching ingress.
 

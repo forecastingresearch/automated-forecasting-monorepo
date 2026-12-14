@@ -46,10 +46,10 @@ class BaseUrl(unittest.TestCase):
         self.assertEqual(req.full_url, "https://api.exa.ai/search")
 
     def test_a_proxy_instead(self):
-        env = {"EXA_API_KEY": "implicit", exa_tools.BASE_ENV: "https://exa.int.exe.xyz/"}
-        self.assertEqual(self._sent(env, lambda: exa_tools.web_search("q")).full_url, "https://exa.int.exe.xyz/search")
+        env = {"EXA_API_KEY": "implicit", exa_tools.BASE_ENV: "https://proxy.example.com/"}
+        self.assertEqual(self._sent(env, lambda: exa_tools.web_search("q")).full_url, "https://proxy.example.com/search")
         req = self._sent(env, lambda: exa_tools.read_page("https://a.org/1"))
-        self.assertEqual(req.full_url, "https://exa.int.exe.xyz/contents")
+        self.assertEqual(req.full_url, "https://proxy.example.com/contents")
         self.assertEqual(req.get_header("X-api-key"), "implicit")      # sent as ever; the proxy replaces it
 
 
