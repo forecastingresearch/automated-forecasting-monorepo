@@ -378,3 +378,179 @@ def test_missing_ensemble_api_keys_alert_and_sanitize(tmp_path):
     # Deploy --verify-only lists missing keys without blocking release commit verification.
     code_verify, _ = run(rsi, '--dashboard', 'rsi', '--verify-only', '--expect-commit', 'a' * 40)
     assert code_verify == 0
+
+
+def healthy_service(**overrides):
+    base = {
+        'ok': True,
+        'units': {
+            'fri-forecastd': {
+                'unit': 'fri-forecastd.service', 'load_state': 'loaded',
+                'active_state': 'active', 'sub_state': 'running', 'restarts': 0, 'ok': True,
+            },
+            'fri-forecast-worker': {
+                'unit': 'fri-forecast-worker.service', 'load_state': 'loaded',
+                'active_state': 'active', 'sub_state': 'running', 'restarts': 0, 'ok': True,
+            },
+            'cloudflared': {
+                'unit': 'cloudflared-forecastd.service', 'load_state': 'loaded',
+                'active_state': 'active', 'sub_state': 'running', 'restarts': 0, 'ok': True,
+            },
+        },
+        'health_endpoint': {'ok': True, 'http_status': 401, 'reason': 'auth_required'},
+        'queue': {
+            'ok': True, 'integrity_ok': True, 'reason': 'ok',
+            'queued': 0, 'running': 0, 'pending_approval': 0,
+            'stalled_queued': 0, 'stalled_running': 0, 'dead_worker_running': 0,
+        },
+    }
+    base.update(overrides)
+    return base
+
+
+def test_healthy_forecast_service_passes_nested_and_top_level(tmp_path):
+    alert = tmp_path / 'alert.json'
+    code, text = run(
+        {'airo': healthy(forecast_service=healthy_service()), 'eeai': healthy(), 'rsi': healthy()},
+        '--alert', str(alert),
+    )
+    assert code == 0
+    assert '#### Forecast service health' in text
+    assert '| fri-forecastd.service | ok | active (running) |' in text
+    assert '| fri-forecast-worker.service | ok | active (running) |' in text
+    assert '| cloudflared-forecastd.service | ok | active (running) |' in text
+    assert '| local /v1/health | ok | HTTP 401 (auth_required) |' in text
+    assert '| queue | ok | integrity ok; queued=0, running=0, pending_approval=0 |' in text
+    assert 'Forecast service healthy.' in text
+    assert not alert.exists()
+
+    # Top-level forecast_service key is also accepted and never rendered as a dashboard row.
+    code_top, text_top = run({'airo': healthy(), 'forecast_service': healthy_service()})
+    assert code_top == 0
+    assert '| forecast_service |' not in text_top
+    assert '#### Forecast service health' in text_top
+
+
+def test_unhealthy_service_units_health_endpoint_and_queue_alert_to_slack(tmp_path):
+    alert = tmp_path / 'alert.json'
+    bad_service = healthy_service(
+        ok=False,
+        units={
+            'fri-forecastd': {
+                'unit': 'fri-forecastd.service', 'load_state': 'loaded',
+                'active_state': 'failed', 'sub_state': 'failed', 'restarts': 4, 'ok': False,
+            },
+            'fri-forecast-worker': {
+                'unit': 'fri-forecast-worker.service', 'load_state': 'loaded',
+                'active_state': 'inactive', 'sub_state': 'dead', 'restarts': 0, 'ok': False,
+            },
+            'cloudflared': {
+                'unit': 'cloudflared-forecastd.service', 'load_state': 'loaded',
+                'active_state': 'inactive', 'sub_state': 'dead', 'restarts': 0, 'ok': False,
+            },
+        },
+        health_endpoint={'ok': False, 'http_status': None, 'reason': 'connection_failed'},
+        queue={
+            'ok': False, 'integrity_ok': True, 'reason': 'dead_worker_running',
+            'queued': 2, 'running': 1, 'pending_approval': 0,
+            'stalled_queued': 0, 'stalled_running': 0, 'dead_worker_running': 1,
+        },
+    )
+    code, text = run(
+        {'airo': healthy(forecast_service=bad_service), 'eeai': healthy()},
+        '--alert', str(alert), '--link', 'https://example.invalid/run/77',
+    )
+    assert code == 1 and '**Needs attention.**' in text
+    assert '- forecast-service: alert [page] fri-forecastd.service failed (load=loaded, sub=failed)' in text
+    assert '- forecast-service: alert [page] fri-forecast-worker.service inactive (load=loaded, sub=dead)' in text
+    assert '- forecast-service: alert [page] cloudflared-forecastd.service inactive (load=loaded, sub=dead)' in text
+    assert '- forecast-service: alert [page] local /v1/health unreachable (connection_failed)' in text
+    assert '- forecast-service: alert [page] queue unhealthy (dead_worker_running; dead_worker=1; queued=2, running=1)' in text
+
+    payload = json.loads(alert.read_text())['text']
+    assert ':rotating_light: Forecast-prod status check' in payload
+    assert 'fri-forecastd.service failed' in payload
+    assert 'fri-forecast-worker.service inactive' in payload
+    assert 'cloudflared-forecastd.service inactive' in payload
+    assert 'local /v1/health unreachable (connection_failed)' in payload
+    assert 'queue unhealthy' in payload
+    assert 'https://example.invalid/run/77' in payload
+
+    # --verify-only still lists service problems without blocking dashboard deploy/rollback commit checks.
+    vcode, vtext = run(
+        healthy(forecast_service=bad_service),
+        '--dashboard', 'airo', '--verify-only', '--expect-commit', 'a' * 40,
+    )
+    assert vcode == 0 and 'fri-forecastd.service failed' in vtext
+
+
+def test_health_endpoint_http_error_and_corrupt_queue_alert():
+    bad = healthy_service(
+        ok=False,
+        health_endpoint={'ok': False, 'http_status': 500, 'reason': 'unexpected_status'},
+        queue={
+            'ok': False, 'integrity_ok': False, 'reason': 'db_corrupt',
+            'queued': 0, 'running': 0, 'pending_approval': 0,
+            'stalled_queued': 0, 'stalled_running': 0, 'dead_worker_running': 0,
+        },
+    )
+    code, text = run({'airo': healthy(forecast_service=bad)})
+    assert code == 1
+    assert '- forecast-service: alert [page] local /v1/health unhealthy (HTTP 500, unexpected_status)' in text
+    assert '- forecast-service: alert [page] queue unhealthy (db_corrupt; queued=0, running=0)' in text
+
+
+def test_forecast_service_sanitizes_untrusted_and_leaky_fields(tmp_path):
+    alert = tmp_path / 'alert.json'
+    hostile = {
+        'ok': True,  # lied about ok while states/reasons are invalid/unhealthy
+        'extra_secret': 'sk-ant-supersecret-key',
+        'units': {
+            'fri-forecastd': {
+                'unit': '/etc/shadow | injected',
+                'load_state': 'alice@example.invalid',
+                'active_state': 'failed',
+                'sub_state': 'bad\nsecret|pipe',
+                'restarts': 'not-an-int',
+                'ok': True,
+                'stderr': 'ssh: root@10.0.0.5 permission denied',
+            },
+            # fri-forecast-worker and cloudflared omitted -> must flag missing
+        },
+        'health_endpoint': {
+            'ok': True,
+            'http_status': 9999,
+            'reason': 'Traceback /srv/private/server.py prompt="secret"',
+            'body': 'user@example.com',
+        },
+        'queue': {
+            'ok': True,
+            'integrity_ok': False,
+            'reason': 'sqlite3 /srv/forecasts/jobs/queue.db malformed',
+            'queued': True,
+            'running': -5,
+            'job_ids': ['job-secret-99'],
+        },
+    }
+    code, text = run({'airo': healthy(forecast_service=hostile)}, '--alert', str(alert))
+    assert code == 1
+    payload = json.loads(alert.read_text())['text']
+    combined = text + '\n' + payload
+    for secret in (
+        'sk-ant-supersecret', '/etc/shadow', 'alice@', 'root@10.0.0.5',
+        '/srv/private', 'Traceback', 'user@example.com', '/srv/forecasts',
+        'job-secret-99', 'injected', 'prompt=',
+    ):
+        assert secret not in combined
+    assert 'fri-forecastd.service failed (load=unknown, sub=unknown)' in combined
+    assert 'fri-forecast-worker.service status missing' in combined
+    assert 'cloudflared-forecastd.service status missing' in combined
+    assert 'local /v1/health unreachable (unknown)' in combined
+    assert 'queue unhealthy (unknown; queued=0, running=0)' in combined
+
+
+def test_forecast_service_config_error_alerts_public_safely():
+    code, text = run({'airo': healthy(forecast_service={'ok': False, 'config_error': '/etc/fri-forecaster/secret'})})
+    assert code == 1
+    assert '/etc/fri-forecaster' not in text
+    assert '- forecast-service: alert [page] service health config error (invalid_config)' in text

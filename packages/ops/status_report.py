@@ -49,6 +49,40 @@ ENV_VAR = re.compile(r'[A-Z][A-Z0-9_]{1,63}')
 # Error texts this report may repeat; anything else is server output.
 KNOWN_ERROR = re.compile(r'status exited \d{1,3}|status output was not a JSON object')
 
+SERVICE_UNIT_KEYS = ('fri-forecastd', 'fri-forecast-worker', 'cloudflared')
+SERVICE_UNIT_DEFAULTS = {
+    'fri-forecastd': 'fri-forecastd.service',
+    'fri-forecast-worker': 'fri-forecast-worker.service',
+    'cloudflared': 'cloudflared-forecastd.service',
+}
+ALLOWED_SERVICE_UNITS = frozenset({
+    'fri-forecastd.service',
+    'fri-forecast-worker.service',
+    'cloudflared-forecastd.service',
+    'cloudflared.service',
+})
+ALLOWED_ACTIVE_STATES = frozenset({
+    'active', 'inactive', 'failed', 'activating', 'deactivating',
+    'reloading', 'maintenance', 'unknown',
+})
+ALLOWED_LOAD_STATES = frozenset({
+    'loaded', 'not-found', 'bad-setting', 'error', 'masked', 'stub', 'unknown',
+})
+SERVICE_SUB_STATE = re.compile(r'[a-z][a-z0-9-]{0,31}')
+ALLOWED_HEALTH_REASONS = frozenset({
+    'ok', 'auth_required', 'degraded', 'access_not_configured',
+    'unexpected_status', 'unexpected_response', 'timeout',
+    'connection_failed', 'unknown',
+})
+ALLOWED_QUEUE_REASONS = frozenset({
+    'ok', 'missing_db', 'db_corrupt', 'db_locked', 'schema_error',
+    'db_error', 'dead_worker_running', 'stalled_queued', 'stalled_running',
+    'unknown',
+})
+ALLOWED_CONFIG_ERRORS = frozenset({
+    'missing_config', 'unreadable_config', 'invalid_config', 'check_failed',
+})
+
 
 def moment(text):
     try:
@@ -232,6 +266,227 @@ def missing_ensemble_keys(status):
     return found
 
 
+def _non_neg_int(value, default=0):
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return default
+
+
+def extract_service_health(statuses):
+    """Split optional `forecast_service` payload from dashboard statuses.
+
+    Accepts either a top-level `statuses['forecast_service']` key or a nested
+    `forecast_service` field inside a dashboard status (preferring `airo`).
+    """
+    dashboards = {k: v for k, v in statuses.items() if k != 'forecast_service'}
+    if 'forecast_service' in statuses and statuses['forecast_service'] is not None:
+        return statuses['forecast_service'], dashboards
+    order = (['airo'] if 'airo' in dashboards else []) + [k for k in sorted(dashboards) if k != 'airo']
+    for name in order:
+        entry = dashboards.get(name)
+        if isinstance(entry, dict) and 'forecast_service' in entry and entry['forecast_service'] is not None:
+            return entry['forecast_service'], dashboards
+    return None, dashboards
+
+
+def sanitize_service_health(raw):
+    """Reduce `forecast_service` status to strictly allow-listed public-safe fields."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        return {'ok': False, 'config_error': 'invalid_config'}
+    if raw.get('config_error'):
+        err = raw['config_error']
+        safe_err = err if isinstance(err, str) and err in ALLOWED_CONFIG_ERRORS else 'invalid_config'
+        return {'ok': False, 'config_error': safe_err}
+
+    raw_units = raw.get('units') if isinstance(raw.get('units'), dict) else {}
+    units = {}
+    for key in SERVICE_UNIT_KEYS:
+        item = raw_units.get(key)
+        default_unit = SERVICE_UNIT_DEFAULTS[key]
+        if not isinstance(item, dict):
+            units[key] = {
+                'present': False,
+                'unit': default_unit,
+                'load_state': 'unknown',
+                'active_state': 'unknown',
+                'sub_state': 'unknown',
+                'restarts': None,
+                'ok': False,
+            }
+            continue
+        unit = item.get('unit')
+        unit = unit if isinstance(unit, str) and unit in ALLOWED_SERVICE_UNITS else default_unit
+        load_state = item.get('load_state')
+        load_state = load_state if isinstance(load_state, str) and load_state in ALLOWED_LOAD_STATES else 'unknown'
+        active_state = item.get('active_state')
+        active_state = active_state if isinstance(active_state, str) and active_state in ALLOWED_ACTIVE_STATES else 'unknown'
+        sub_state = item.get('sub_state')
+        sub_state = sub_state if isinstance(sub_state, str) and SERVICE_SUB_STATE.fullmatch(sub_state) else 'unknown'
+        restarts = _non_neg_int(item.get('restarts'), default=None)
+        unit_ok = (
+            item.get('ok') is True
+            and load_state == 'loaded'
+            and active_state == 'active'
+            and sub_state not in ('dead', 'failed', 'stop', 'stop-sigterm', 'stop-sigkill',
+                                  'final-sigterm', 'final-sigkill')
+        )
+        units[key] = {
+            'present': True,
+            'unit': unit,
+            'load_state': load_state,
+            'active_state': active_state,
+            'sub_state': sub_state,
+            'restarts': restarts,
+            'ok': unit_ok,
+        }
+
+    raw_health = raw.get('health_endpoint')
+    if not isinstance(raw_health, dict):
+        health_endpoint = {'present': False, 'ok': False, 'http_status': None, 'reason': 'unknown'}
+    else:
+        code = raw_health.get('http_status')
+        http_status = code if isinstance(code, int) and not isinstance(code, bool) and 100 <= code <= 599 else None
+        reason = raw_health.get('reason')
+        reason = reason if isinstance(reason, str) and reason in ALLOWED_HEALTH_REASONS else 'unknown'
+        health_ok = raw_health.get('ok') is True and reason in ('ok', 'auth_required')
+        health_endpoint = {
+            'present': True,
+            'ok': health_ok,
+            'http_status': http_status,
+            'reason': reason,
+        }
+
+    raw_queue = raw.get('queue')
+    if not isinstance(raw_queue, dict):
+        queue = {
+            'present': False, 'ok': False, 'integrity_ok': False, 'reason': 'unknown',
+            'queued': 0, 'running': 0, 'pending_approval': 0,
+            'stalled_queued': 0, 'stalled_running': 0, 'dead_worker_running': 0,
+        }
+    else:
+        integrity_ok = raw_queue.get('integrity_ok') is True
+        q_reason = raw_queue.get('reason')
+        q_reason = q_reason if isinstance(q_reason, str) and q_reason in ALLOWED_QUEUE_REASONS else 'unknown'
+        queued = _non_neg_int(raw_queue.get('queued'))
+        running = _non_neg_int(raw_queue.get('running'))
+        pending_approval = _non_neg_int(raw_queue.get('pending_approval'))
+        stalled_queued = _non_neg_int(raw_queue.get('stalled_queued'))
+        stalled_running = _non_neg_int(raw_queue.get('stalled_running'))
+        dead_worker_running = _non_neg_int(raw_queue.get('dead_worker_running'))
+        queue_ok = (
+            raw_queue.get('ok') is True
+            and integrity_ok
+            and q_reason == 'ok'
+            and dead_worker_running == 0
+            and stalled_queued == 0
+            and stalled_running == 0
+        )
+        queue = {
+            'present': True,
+            'ok': queue_ok,
+            'integrity_ok': integrity_ok,
+            'reason': q_reason,
+            'queued': queued,
+            'running': running,
+            'pending_approval': pending_approval,
+            'stalled_queued': stalled_queued,
+            'stalled_running': stalled_running,
+            'dead_worker_running': dead_worker_running,
+        }
+
+    overall_ok = (
+        raw.get('ok') is True
+        and all(u['ok'] for u in units.values())
+        and health_endpoint['ok']
+        and queue['ok']
+    )
+    return {
+        'ok': overall_ok,
+        'units': units,
+        'health_endpoint': health_endpoint,
+        'queue': queue,
+    }
+
+
+def service_health_section(service_health):
+    """Render public-safe Markdown section and alert lines for `forecast_service`."""
+    if service_health is None:
+        return [], []
+    lines = [
+        '',
+        '#### Forecast service health',
+        '',
+        '| Component | Status | Detail |',
+        '|---|---|---|',
+    ]
+    alerts = []
+    if 'config_error' in service_health:
+        err = service_health['config_error']
+        lines.append(f'| config | **unhealthy** | {err} |')
+        alerts.append(f'forecast-service: alert [page] service health config error ({err})')
+        return lines, alerts
+
+    for key in SERVICE_UNIT_KEYS:
+        unit = service_health['units'][key]
+        if not unit['present']:
+            lines.append(f"| {unit['unit']} | **unhealthy** | unit status missing |")
+            alerts.append(f"forecast-service: alert [page] {unit['unit']} status missing")
+        elif unit['ok']:
+            restarts = f", restarts={unit['restarts']}" if unit['restarts'] else ''
+            lines.append(f"| {unit['unit']} | ok | {unit['active_state']} ({unit['sub_state']}{restarts}) |")
+        else:
+            detail = f"{unit['active_state']} (load={unit['load_state']}, sub={unit['sub_state']})"
+            lines.append(f"| {unit['unit']} | **unhealthy** | {detail} |")
+            alerts.append(f"forecast-service: alert [page] {unit['unit']} {detail}")
+
+    health = service_health['health_endpoint']
+    if not health['present']:
+        lines.append('| local /v1/health | **unhealthy** | endpoint status missing |')
+        alerts.append('forecast-service: alert [page] local /v1/health status missing')
+    elif health['ok']:
+        detail = f"HTTP {health['http_status']} ({health['reason']})" if health['http_status'] is not None else health['reason']
+        lines.append(f'| local /v1/health | ok | {detail} |')
+    else:
+        if health['http_status'] is not None:
+            detail = f"HTTP {health['http_status']} ({health['reason']})"
+            alerts.append(f"forecast-service: alert [page] local /v1/health unhealthy (HTTP {health['http_status']}, {health['reason']})")
+        else:
+            detail = health['reason']
+            alerts.append(f"forecast-service: alert [page] local /v1/health unreachable ({health['reason']})")
+        lines.append(f'| local /v1/health | **unhealthy** | {detail} |')
+
+    queue = service_health['queue']
+    if not queue['present']:
+        lines.append('| queue | **unhealthy** | queue status missing |')
+        alerts.append('forecast-service: alert [page] queue status missing')
+    elif queue['ok']:
+        detail = (
+            f"integrity ok; queued={queue['queued']}, running={queue['running']}, "
+            f"pending_approval={queue['pending_approval']}"
+        )
+        lines.append(f'| queue | ok | {detail} |')
+    else:
+        faults = [queue['reason']]
+        if not queue['integrity_ok'] and queue['reason'] == 'ok':
+            faults = ['integrity_failed']
+        if queue['dead_worker_running']:
+            faults.append(f"dead_worker={queue['dead_worker_running']}")
+        if queue['stalled_queued']:
+            faults.append(f"stalled_queued={queue['stalled_queued']}")
+        if queue['stalled_running']:
+            faults.append(f"stalled_running={queue['stalled_running']}")
+        faults.append(f"queued={queue['queued']}, running={queue['running']}")
+        detail = '; '.join(faults)
+        lines.append(f'| queue | **unhealthy** | {detail} |')
+        alerts.append(f'forecast-service: alert [page] queue unhealthy ({detail})')
+
+    if not service_health['ok'] and not alerts:
+        alerts.append('forecast-service: alert [page] forecast service unhealthy')
+    return lines, alerts
+
+
 def report(statuses, now, since_hours, expect_commit=None):
     """Return (markdown, alert lines, blocking). Alert lines are empty when all is well.
 
@@ -240,11 +495,13 @@ def report(statuses, now, since_hours, expect_commit=None):
     """
     blocking = False
     since = now - timedelta(hours=since_hours)
+    raw_service, dashboard_statuses = extract_service_health(statuses)
+    service_health = sanitize_service_health(raw_service)
     lines = ['| Dashboard | Release | Code commit | Frontend commit | Jobs enabled | Disk free | Recent problems |',
              '|---|---|---|---|---|---|---|']
     alerts = []
-    for name in sorted(statuses):
-        status = statuses[name]
+    for name in sorted(dashboard_statuses):
+        status = dashboard_statuses[name]
         if not isinstance(status, dict) or 'error' in status:
             reason = str(status.get('error')) if isinstance(status, dict) else ''
             reason = reason if KNOWN_ERROR.fullmatch(reason) else 'unreadable status'
@@ -286,8 +543,16 @@ def report(statuses, now, since_hours, expect_commit=None):
         shown = [f'`{value[:12]}`' if value else '?' for value in (code, frontend)]
         lines.append(f"| {name} | {f'`{release}`' if release else '?'} | {shown[0]} | {shown[1]} | "
                      f"{'yes' if status.get('jobs_enabled') else 'no'} | {disk} | {cell} |")
+    service_lines, service_alerts = service_health_section(service_health)
+    lines.extend(service_lines)
+    alerts.extend(service_alerts)
     heading = f'### Dashboard status ({now:%Y-%m-%d %H:%M} UTC, last {since_hours:g} h)'
-    verdict = '**Needs attention.**' if alerts else 'All dashboards readable; no failed, missed, interrupted or expired runs.'
+    if alerts:
+        verdict = '**Needs attention.**'
+    elif service_health is not None:
+        verdict = 'All dashboards readable; no failed, missed, interrupted or expired runs. Forecast service healthy.'
+    else:
+        verdict = 'All dashboards readable; no failed, missed, interrupted or expired runs.'
     return '\n'.join([heading, '', *lines, '', verdict]) + '\n', alerts, blocking
 
 
@@ -318,7 +583,9 @@ def main(argv=None, stdin=None, now=None):
     for line in alerts:
         print('- ' + line)
     if alerts and args.alert:
-        body = ':rotating_light: Dashboard status check\n' + '\n'.join('• ' + line for line in alerts[:15])
+        has_service_alert = any(line.startswith('forecast-service:') for line in alerts)
+        title = 'Forecast-prod status check' if has_service_alert else 'Dashboard status check'
+        body = f':rotating_light: {title}\n' + '\n'.join('• ' + line for line in alerts[:15])
         if len(alerts) > 15:
             body += f'\n• … and {len(alerts) - 15} more'
         if args.link:

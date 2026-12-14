@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dashboard_projects import AIRO_FILES, DASHBOARDS  # noqa: E402
 import eeai_operator  # noqa: E402
 from job_queue import Queue, TERMINAL_STATES, lane_for  # noqa: E402
+import service_health  # noqa: E402
 
 # Where things are in a release: the repository's layout.
 AIRO = 'dashboards/airo'                    # its index.html, web/, data/, results/ and code/
@@ -2048,6 +2049,29 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
             ],
         }
 
+    def forecast_service_status(self, *, now=None):
+        """Read-only, public-safe health check for forecast-prod's shared job service.
+
+        Runs on AIRO (or any dashboard whose runtime config sets
+        `forecast_service_config`) when the service config file exists. Returns
+        None when the service is not installed on this host.
+        """
+        configured = self.config.get('forecast_service_config')
+        if configured is False:
+            return None
+        if isinstance(configured, str) and configured.strip():
+            cfg_path = Path(configured)
+        elif self.name == 'airo':
+            cfg_path = Path(os.environ.get('FRI_FORECAST_SERVICE_CONFIG', str(service_health.DEFAULT_SERVICE_CONFIG)))
+        else:
+            return None
+        if not configured and not cfg_path.exists():
+            return None
+        try:
+            return service_health.collect_service_health(config_path=cfg_path, now=now)
+        except Exception:  # noqa: BLE001 - never break dashboard status; surface public-safe failure
+            return {'ok': False, 'config_error': 'check_failed'}
+
     def status(self):
         active = self.current.resolve() if self.current.exists() else None
         site = (active / 'site').resolve() if active else None
@@ -2078,6 +2102,9 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         ensemble_keys = self.ensemble_key_status()
         if ensemble_keys is not None:
             status['ensemble_keys'] = ensemble_keys
+        forecast_service = self.forecast_service_status(now=now)
+        if forecast_service is not None:
+            status['forecast_service'] = forecast_service
         if self.name == 'eeai':
             status.update(self.economic_status(release, site, jobs, enabled, receipts, now))
         print(json.dumps(status, indent=2))
