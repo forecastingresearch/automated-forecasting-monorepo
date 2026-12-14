@@ -16,6 +16,7 @@ if str(REPO) not in sys.path:
 
 from eeai import build, config, runs as runs_  # noqa: E402
 from eeai.instruments.direct import instrument, questions as S, run, synthetic  # noqa: E402
+from eeai.instruments.human import human  # noqa: E402
 from eeai.outcomes import past_values  # noqa: E402
 from fri_forecaster import baseline, panel  # noqa: E402
 
@@ -35,7 +36,7 @@ class TestQuestionSet(unittest.TestCase):
         self.assertEqual(len(s["questions"]), 15)
         self.assertEqual(S.n_values(s), 464)
         # The survey's own questions, as the experts were asked them: its 156 values.
-        self.assertEqual(sum(len(S.asked(s, q)) for q in s["survey_questions"]), 156)
+        self.assertEqual(sum(len(S.asked(s, q)) for q in human.questions()), 156)
         self.assertEqual(S.scenario_ids(s), ["unconditional", "slow", "moderate", "rapid"])
         lfpr = self.by_id["lfpr"]
         self.assertEqual(S.percentiles(lfpr, "rapid"), ("p10", "p50", "p90"))
@@ -63,7 +64,7 @@ class TestQuestionSet(unittest.TestCase):
         self.assertTrue(all(S.percentiles(gdp, c) == ("p10", "p50", "p90") for c in S.scenario_ids(s)))
         self.assertEqual((gdp["survey_question"], gdp["as_surveyed"]), ("gdp", False))
         # The survey's own question stays, as the experts answered it: its two dates, its wording.
-        surveyed = {q["id"]: q for q in s["survey_questions"]}
+        surveyed = {q["id"]: q for q in human.questions()}
         self.assertEqual([h["id"] for h in surveyed["gdp"]["horizons"]], ["2030", "2050"])
         self.assertEqual(surveyed["gdp"]["resolution"]["method"], "five_year_growth")
         # Every other question is its survey question as worded.
@@ -402,7 +403,7 @@ class TestRunAndBuild(unittest.TestCase):
             self.assertEqual(build.build(self.survey, self.history, [])["download"], None)
             names = export.bundle(Path(tmp) / export.NAME, self.survey, runs, tmp)
             self.assertEqual(names, ["README.md", "forecasts.csv", "rationales.csv", "ai_progress.csv",
-                                     "questions.json", "history.csv", "runs/r1.jsonl"])
+                                     "questions.json", "human_questions.json", "history.csv", "runs/r1.jsonl"])
             with zipfile.ZipFile(Path(tmp) / export.NAME) as z:
                 lines = list(csv.DictReader(io.StringIO(z.read("forecasts.csv").decode())))
                 self.assertEqual(len(lines), len(MEMBERS) * S.n_values(self.survey))

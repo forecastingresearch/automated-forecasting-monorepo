@@ -1,5 +1,15 @@
-"""Compute the EEAI dashboard's public cohort summary from private weighted distributions."""
+"""The human instrument: what human experts forecast. No LLM is asked anything here.
+
+Each survey has a folder, surveys/<when it started>/:
+
+    questions.json   the questions as the experts answered them
+    answers.csv      the public summary: each cohort's forecast per question, date and scenario
+
+`summarize` computes answers.csv from private weighted distributions (warehouse/
+holds the queries). A later survey, with its own questions, is another folder.
+"""
 import csv
+import json
 import os
 from collections import defaultdict
 from datetime import date
@@ -9,9 +19,8 @@ from tempfile import NamedTemporaryFile
 
 from dashboard.download import csv_text
 from ... import config
-from ..direct import questions as direct
 
-SUMMARY = config.HUMAN_SURVEYS / "2025-10" / "answers.csv"
+SURVEY = "2025-10"          # the survey the page shows
 COHORTS = ("superforecaster", "full_panel")
 CELL = ("question", "horizon", "condition", "elicited_statistic", "option", "cohort")
 FIELDS = (*CELL, "value", "respondents", "extracted_on")
@@ -19,18 +28,36 @@ ALIASES = {"whitecollar": "jobs_business_analytical", "bluecollar": "jobs_skille
            "pinkcollar": "jobs_care_service"}
 
 
-def display_cells():
-    """The original survey cells and the precision shown in the forecast charts and details.
-    The cells are the survey's own questions (survey_questions), as the experts answered them."""
+def surveys():
+    """Every survey's id, oldest first."""
+    return sorted(p.parent.name for p in config.HUMAN_SURVEYS.glob("*/questions.json"))
+
+
+def document(survey=SURVEY):
+    return json.loads((config.HUMAN_SURVEYS / survey / "questions.json").read_text(encoding="utf-8"))
+
+
+def questions(survey=SURVEY):
+    return document(survey)["questions"]
+
+
+def summary_path(survey=SURVEY):
+    return config.HUMAN_SURVEYS / survey / "answers.csv"
+
+
+def display_cells(survey=SURVEY):
+    """The survey's cells and the precision shown in the forecast charts and details."""
+    doc = document(survey)
+    scenarios = doc["scenarios"]
     cells = {}
-    for q in direct.load()["survey_questions"]:
+    for q in doc["questions"]:
         for horizon in q["horizons"]:
-            for condition in ("unconditional", "slow", "moderate", "rapid"):
+            for condition in ("unconditional", *scenarios):
                 stats = ("p10", "p50", "p90") if q["uncertainty"] and condition in ("unconditional", "rapid") else ("p50",)
                 for stat in stats:
                     for cohort in COHORTS:
                         cells[q["id"], horizon["id"], condition, stat, "", cohort] = q["decimals"]
-    for option in ("slow", "moderate", "rapid"):
+    for option in scenarios:
         for cohort in COHORTS:
             cells["scenario_probabilities", "2030", "unconditional", "probability", option, cohort] = 1
     return cells
@@ -56,15 +83,16 @@ def encode(rows):
     return csv_text(FIELDS, ([row[key] for key in FIELDS] for row in rows)).encode()
 
 
-def load(path=SUMMARY):
-    with Path(path).open(newline="") as stream:
+def load(path=None, survey=SURVEY):
+    """A survey's public summary -> (its extract date, rows). path: another file of the same survey's answers."""
+    with Path(path or summary_path(survey)).open(newline="") as stream:
         reader = csv.DictReader(stream)
         if reader.fieldnames != list(FIELDS):
             raise ValueError("Unexpected public cohort summary columns")
         rows = list(reader)
     if not rows:
         return None, []
-    cells = display_cells()
+    cells = display_cells(survey)
     keys = {tuple(r[k] for k in CELL) for r in rows}
     if len(rows) != len(keys) or not keys <= cells.keys():
         raise ValueError("Public cohort summary has unknown or duplicate cells")
@@ -80,9 +108,9 @@ def load(path=SUMMARY):
     return dates.pop(), rows
 
 
-def summarize(directory, extracted_on, out=SUMMARY):
+def summarize(directory, extracted_on, out=None, survey=SURVEY):
     vintage = date.fromisoformat(extracted_on).isoformat()
-    cells = display_cells()
+    cells = display_cells(survey)
     distributions = defaultdict(list)
     counts = {}
     for kind in ("economic", "probabilities"):
@@ -137,11 +165,11 @@ def summarize(directory, extracted_on, out=SUMMARY):
                          respondents=str(counts[key]), extracted_on=vintage))
     if any(abs(sum(values) - 100) > Decimal("0.000001") for values in scenario_values.values() if len(values) == 3):
         raise ValueError("Scenario probabilities do not sum to 100")
-    out = Path(out)
+    out = Path(out or summary_path(survey))
     with NamedTemporaryFile(dir=out.parent, delete=False) as tmp:
         tmp.write(encode(rows))
     try:
-        load(tmp.name)
+        load(tmp.name, survey)
         os.replace(tmp.name, out)
     finally:
         Path(tmp.name).unlink(missing_ok=True)

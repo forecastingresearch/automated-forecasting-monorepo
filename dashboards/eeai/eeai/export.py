@@ -5,6 +5,7 @@
     rationales.csv   each model's written rationale per question
     ai_progress.csv  the Part 1 answers: scenario probabilities, indicator weights, the two milestones
     questions.json   the questions and scenarios as asked
+    human_questions.json  the human survey's questions
     history.csv      the record drawn behind each forecast
     runs/*.jsonl     the run files: every row, with each call's prompt, searches and page reads
 
@@ -15,7 +16,7 @@ import json
 from . import config, runs as R
 from .instruments.direct import questions as S
 from dashboard import download
-from .instruments.human.human import encode as encode_human_summary
+from .instruments.human import human as human_survey
 
 NAME = "eeai-data.zip"
 FORECAST_COLUMNS = ["run_id", "run_date", "model", "model_id", "question_id", "question", "unit",
@@ -40,6 +41,7 @@ Instrument: {instrument}. Runs: {runs}.
 - ai_progress.csv: the answers about AI itself: the probability of each
   scenario, the weight on each capability indicator, and two milestones.
 - questions.json: the current definitions. The run files retain the original prompts.
+- human_questions.json: the questions as the human experts were asked them.
 - history.csv: the baseline drawn on the page (series, date, value).
 {baseline_description}
 - resolutions.json: first outcomes with rule versions and source evidence. When a target has revisions,
@@ -54,7 +56,7 @@ def _retired(survey):
     """The survey questions an earlier instrument asked the panel and the current one does not
     (gdp, before v4): their rows stay in the download as the runs gave them."""
     current = {q["id"] for q in survey["questions"]}
-    return {q["id"]: q for q in survey.get("survey_questions", []) if q["id"] not in current}
+    return {q["id"]: q for q in human_survey.questions() if q["id"] not in current}
 
 
 def forecast_lines(survey, runs):
@@ -110,11 +112,12 @@ def bundle(out, survey, runs, runs_dir=None, outcomes=None, history_bytes=None, 
                    "model/README.md says what is in it.\n")
     return download.bundle(out, [
         ("README.md", readme),
-        *([("human_forecasts.csv", encode_human_summary(human))] if human else []),
+        *([("human_forecasts.csv", human_survey.encode(human))] if human else []),
         ("forecasts.csv", download.csv_text(FORECAST_COLUMNS, forecast_lines(survey, runs))),
         ("rationales.csv", download.csv_text(RATIONALE_COLUMNS, rationale_lines(survey, runs))),
         ("ai_progress.csv", download.csv_text(PROGRESS_COLUMNS, progress_lines(runs))),
         ("questions.json", json.dumps(survey, ensure_ascii=False, indent=1) + "\n"),
+        ("human_questions.json", json.dumps(human_survey.document(), ensure_ascii=False, indent=1) + "\n"),
         ("history.csv", config.HISTORY if history_bytes is None else history_bytes),
         *([("baseline.json", json.dumps(baseline, indent=2) + "\n")] if baseline else []),
         *([("resolutions.json", json.dumps([dict(question=q, horizon=h, **value)

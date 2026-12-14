@@ -8,6 +8,7 @@ import hashlib
 import random
 import statistics
 
+from ..human import human
 from . import questions as S
 
 NOTE = "Synthetic placeholder, not a model's forecast."
@@ -21,7 +22,7 @@ def _clamp(v, lo, hi):
 def answer(survey, history, today, model):
     rng = random.Random(int(hashlib.sha256(f"{model}|{today}".encode()).hexdigest()[:12], 16))
     cells = {}
-    surveyed = {s["id"]: s for s in survey.get("survey_questions", [])}
+    surveyed = {s["id"]: s for s in human.questions()}
     for q in survey["questions"]:
         # A series FRI added has no points until `eeai refresh` reads it; the
         # survey question's own series is a close enough level for made-up answers.

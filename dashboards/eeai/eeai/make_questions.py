@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """The EEAI question set: FRI's "Economic Effects of AI" expert survey, as data.
 
-    python3 eeai/make_questions.py            # write eeai/data/questions.json and history.csv
-    python3 eeai/make_questions.py --check    # exit 1 if either would change
+    python3 eeai/make_questions.py            # write the three files below
+    python3 eeai/make_questions.py --check    # exit 1 if any would change
 
-Reads the survey as its authors wrote it and writes what the panel is asked
-(eeai/instrument.py renders it; nothing else reads the documents):
+  instruments/direct/questions.json                  what the AI panel is asked directly
+  instruments/human/surveys/2025-10/questions.json   what the human experts were asked
+  outcomes/history.csv                               the past values the survey charted
+
+Reads the survey as its authors wrote it (nothing else reads the documents):
 
   eeai/data/source/survey.md          the survey (the AI scenarios, the question stems)
   eeai/data/source/supplementary.md   the supplementary materials (each question's
@@ -14,7 +17,7 @@ Reads the survey as its authors wrote it and writes what the panel is asked
   eeai/data/source/history.csv        the historical base-rate data the survey charts
 
 The sources are FRI's internal documents and are not in the repository
-(eeai/data/source/ is gitignored, like data/leap/); the two outputs are tracked,
+(eeai/data/source/ is gitignored, like data/leap/); the three outputs are tracked,
 and this script exits with a message when the sources are absent. Wording is
 taken verbatim -- only the markdown is cleaned (escapes, images, links written
 out, a lost superscript restored). What is NOT taken, by decision (2026-11-11):
@@ -30,10 +33,10 @@ What is ADDED (2026-11-11): each question is also asked at the beginning of
 2027, 2028 and 2029, in the survey's 2030 wording with its years moved back
 (`added` on the horizon), so forecasts start resolving before 2030.
 
-The output keeps two lists. `survey_questions` are the survey's questions as
-the human experts answered them: the survey's wording and its dates (2030 and
-2050) only; the human forecasts on the page are answers to these.
-`questions` are what the AI panel is asked. Most are a survey question with
+The questions go to two files. The human survey's file holds the questions as
+the experts answered them: the survey's wording and its dates (2030 and 2050)
+only; the human forecasts on the page are answers to these. The direct
+instrument's file holds what the AI panel is asked. Most are a survey question with
 the added dates, and each names its survey question (`survey_question`).
 `as_surveyed` says whether its forecasts can be set beside the human ones as
 they are.
@@ -41,8 +44,8 @@ they are.
 What is REPLACED (2026-11-30): the survey asks GDP growth annualized over five
 years only to spare the experts' time. The panel is asked the question FRI
 wants answered instead -- growth in each year to 2030, then five-year
-averages (WRITTEN, below) -- which is also the economy model's definition
-(eeai/data/model/components.json), so the two compare exactly. Its human
+averages (WRITTEN, below) -- which is also the composed instrument's definition
+(instruments/composed/components.json), so the two compare exactly. Its human
 comparison goes through the survey's question (`as_surveyed` false).
 
 Everything specific to this reading of the survey -- ids, units, which CSV
@@ -57,6 +60,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "eeai" / "data" / "source"
 OUT = ROOT / "eeai" / "instruments" / "direct" / "questions.json"
+HUMAN = "2025-10"
+HUMAN_OUT = ROOT / "eeai" / "instruments" / "human" / "surveys" / HUMAN / "questions.json"
 HISTORY_OUT = ROOT / "eeai" / "outcomes" / "history.csv"
 
 # v2 (2026-11-11): the survey's questions, each also asked at the beginning of
@@ -292,7 +297,7 @@ def build():
     missing = [name for name in ("survey.md", "supplementary.md", "history.csv") if not (SOURCE / name).exists()]
     if missing:
         raise SystemExit(f"{', '.join(missing)} not at {SOURCE.relative_to(ROOT)}/ (the survey documents are internal "
-                         "to FRI, not in the repository); the tracked eeai/data/questions.json stands")
+                         "to FRI, not in the repository); the tracked question files stand")
     survey = (SOURCE / "survey.md").read_text(encoding="utf-8")
     supp = (SOURCE / "supplementary.md").read_text(encoding="utf-8")
     part1, part3 = section(survey, "Part 1: AI Progress", 2), section(survey, "Part 3: Economic Outcomes Conditional on AI Progress", 2)
@@ -365,25 +370,27 @@ def build():
                          "rationale": re.sub(r"^Rationale question in each forecasting question:\s*", "", rationale.strip())},
         "part1": part1_questions,
         "questions": panel_questions,
-        "survey_questions": survey_questions,
     }
+    human = {"survey": HUMAN, "title": doc["source"].partition(", Part 1")[0], "scenarios": [s for s, _ in SCENARIOS],
+             "questions": survey_questions}
     hist_rows = sorted(((q["history"], d, v) for q in questions for d, v in history[q["history"]]),
                        key=lambda r: ([x["history"] for x in questions].index(r[0]), r[1]))
     hist = "series,date,value\n" + "".join(f"{s},{d},{v}\n" for s, d, v in hist_rows)
-    return json.dumps(doc, indent=1, ensure_ascii=False) + "\n", hist
+    return *(json.dumps(x, indent=1, ensure_ascii=False) + "\n" for x in (doc, human)), hist
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    text, hist = build()
+    text, human, hist = build()
     if "--check" in argv:
-        stale = [p.name for p, want in ((OUT, text), (HISTORY_OUT, hist))
+        stale = [str(p.relative_to(ROOT)) for p, want in ((OUT, text), (HUMAN_OUT, human), (HISTORY_OUT, hist))
                  if not p.exists() or p.read_text(encoding="utf-8") != want]
         if stale:
             print(f"stale: {', '.join(stale)} (run eeai/make_questions.py)", file=sys.stderr)
             return 1
         return 0
     OUT.write_text(text, encoding="utf-8")
+    HUMAN_OUT.write_text(human, encoding="utf-8")
     HISTORY_OUT.write_text(hist, encoding="utf-8")
     doc = json.loads(text)
     print(f"{OUT.relative_to(ROOT)}: {len(doc['questions'])} questions, {len(doc['part1'])} Part 1 items, "

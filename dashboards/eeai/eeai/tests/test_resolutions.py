@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 
 from eeai import build, config, export
 from eeai.instruments.direct import questions as survey
+from eeai.instruments.human import human
 from eeai.outcomes import manual_resolutions, past_values, resolve
 from eeai.__main__ import main
 from dashboard import resolutions
@@ -105,7 +106,7 @@ class ResolutionTest(unittest.TestCase):
             ("unemployment", "2024", "2024-02-02", [3.7], 3.7),
             ("gdp_growth", "2024", "2025-01-30", [2.8], 2.8),
         ]
-        survey_gdp = next(q for q in self.doc["survey_questions"] if q["id"] == "gdp")
+        survey_gdp = next(q for q in human.questions() if q["id"] == "gdp")
         five = resolve.dates(survey_gdp["resolution"]["method"], 2025)
         self.assertEqual(round(resolve.calculate(survey_gdp["resolution"], {survey_gdp["resolution"]["series"]: dict(
             zip(five, [-2.2, 6.1, 2.5, 2.9, 2.8]))}, five), 2), dict(past_values.history(config.HISTORY)["gdp"])["2025-01-01"])

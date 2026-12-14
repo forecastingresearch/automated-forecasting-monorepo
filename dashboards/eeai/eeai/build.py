@@ -25,6 +25,7 @@ from pathlib import Path
 from . import config, export, runs as R
 from fri_forecaster import panel as forecaster_panel
 from .instruments.direct import questions as S
+from .instruments.human import human as human_survey
 from .outcomes import past_values
 
 # The questions the page builds up from parts: id -> how (eeai/model/detailed.py).
@@ -125,7 +126,7 @@ def build(survey=None, history=None, runs=None, outcomes=None, detailed=None):
             # The human survey's own questions that a panel question is not identical to (as_surveyed false):
             # the detailed dialog quotes one beside the human forecasts it compares with.
             "survey_questions": [{k: sq.get(k) for k in ("id", "title", "stem", "horizons", "details", "unit", "decimals")}
-                                 for sq in survey.get("survey_questions", [])
+                                 for sq in human_survey.questions()
                                  if any(q.get("survey_question") == sq["id"] and not q.get("as_surveyed", True)
                                         for q in survey["questions"])],
             "synthetic": any(r.get("synthetic") for _, rows in runs for r in rows),
@@ -256,8 +257,7 @@ def main(args):
                     sims[-1], answers, history.get(q["history"], []), [h["id"] for h in q["horizons"]])
     blob = build(survey, history=history, runs=runs, outcomes=outcomes, detailed=detailed)
     blob["outcome_snapshot_id"] = snapshot_id
-    from .instruments.human.human import load as load_human_summary
-    vintage, human = load_human_summary()
+    vintage, human = human_survey.load()
     blob["human"] = human
     blob["human_extracted_on"] = vintage
     if human:

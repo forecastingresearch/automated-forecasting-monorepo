@@ -61,11 +61,12 @@ def main(argv=None):
     human = sub.add_parser("summarize-human", aliases=["import-human"], help="compute the public summary from private weighted survey CSVs")
     human.add_argument("directory")
     human.add_argument("--extracted-on", required=True)
-    human.add_argument("--out", help="write the public CSV here (default: the tracked dashboard summary)")
+    human.add_argument("--survey", default="2025-10", help="which survey: a folder of instruments/human/surveys (default 2025-10)")
+    human.add_argument("--out", help="write the public CSV here (default: the survey's tracked answers.csv)")
     args = ap.parse_args(argv)
     if args.cmd in ("summarize-human", "import-human"):
-        from .instruments.human.human import SUMMARY, summarize
-        print(summarize(args.directory, args.extracted_on, args.out or SUMMARY))
+        from .instruments.human.human import summarize
+        print(summarize(args.directory, args.extracted_on, args.out, args.survey))
         return 0
     if args.cmd == "replay":
         import json
