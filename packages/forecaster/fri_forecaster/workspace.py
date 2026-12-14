@@ -1035,6 +1035,8 @@ def run(
     readonly: Sequence[str] = (),
     ensure_dirs: Sequence[str] = (),
     preserve_existing: bool = False,
+    prior_history: Mapping[str, Any] | None = None,
+    history_model: str | Mapping[str, Any] | None = None,
     submit_forecast: dict[str, Any] | None = None,
     submit_validator: dict[str, Any] | None = None,
     allow_python: bool = True,
@@ -1052,6 +1054,10 @@ def run(
     """Run one Forecast-in-Environment call through `fri_forecaster.baseline`.
 
     - Seeds `workspace_dir` (default: `<workdir>/workspace`, persistent across retries).
+    - Optional `prior_history` config (`{scope: 'none'|'ensemble'|'self', rounds: [...], ...}`)
+      materializes scoped prior forecasts and full rationales into a read-only workspace
+      subdirectory (never editable by tools or sandboxed Python) and appends a concise
+      in-environment pointer to the prompt when `append_prompt` is enabled.
     - Exposes `web_search`, `read_page`, workspace-jailed `read`/`write`/`edit`/`ls`/`grep`,
       sandboxed `run_python`, and `submit_forecast` (NO `submit_cells`, NO `flat_context`).
     - Leaves the transcript strictly append-only so native `pi 1.7.x` auto-compaction works
@@ -1059,18 +1065,34 @@ def run(
     - Optional `submit_validator` (`{file|module, function, kwargs}`) gates `submit_forecast`
       before `max_turns` forcing so validation errors are returned to the model to fix.
     """
-    from . import baseline
+    from . import baseline, prior_history as prior_history_mod
+
+    merged_files: dict[str, str | bytes | Path] = dict(files or {})
+    merged_readonly: list[str] = list(readonly)
+    effective_prompt = prompt
+    history_bundle = None
+
+    if prior_history is not None:
+        target = history_model if history_model is not None else model
+        history_bundle = prior_history_mod.materialize_config(prior_history, target_model=target)
+        if history_bundle.history_dir is not None:
+            prior_history_mod.check_no_path_collisions(merged_files, history_bundle.history_dir)
+            merged_files.update(history_bundle.files)
+            for ro_item in history_bundle.readonly:
+                if ro_item not in merged_readonly:
+                    merged_readonly.append(ro_item)
+            effective_prompt = prior_history_mod.apply_prompt_instruction(prompt, history_bundle)
 
     ws_path = prepare_workspace(
         workspace_dir or os.path.join(os.fspath(workdir), "workspace"),
-        files=files,
-        readonly=readonly,
+        files=merged_files,
+        readonly=merged_readonly,
         ensure_dirs=ensure_dirs,
         preserve_existing=preserve_existing,
     )
     ws_tools = workspace_tools(
         ws_path,
-        readonly=readonly,
+        readonly=merged_readonly,
         allow_python=allow_python,
         python_executable=python_executable,
         python_timeout=python_timeout,
@@ -1100,7 +1122,7 @@ def run(
 
     res = baseline.run(
         model,
-        prompt,
+        effective_prompt,
         workdir=os.fspath(workdir),
         cell_schema={"type": "object"},
         key_fields=["id"],
@@ -1118,6 +1140,8 @@ def run(
         submit_validator=submit_validator,
     )
     res["workspace_dir"] = ws_path
+    if history_bundle is not None:
+        res["prior_history"] = history_bundle.metadata
     return res
 
 
