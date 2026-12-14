@@ -32,7 +32,6 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 import json
 import math
-import os
 from pathlib import Path
 import random
 import statistics
@@ -74,20 +73,48 @@ class ResolutionRecord:
 
 # ── Helpers: parsing timestamps, kinds, ranks, correlations ──────────────────
 
-def _is_market_source(source: str, resolution_date: str | None = None) -> bool:
+def _is_market_source(source: str, resolution_date: Any = None) -> bool:
     if source in MARKET_SOURCES:
         return True
     if source in DATASET_SOURCES:
         return False
+    if isinstance(resolution_date, (list, tuple)):
+        return len(resolution_date) == 0 or all(d in (None, "", "N/A", "final") for d in resolution_date)
     return resolution_date in (None, "", "N/A", "final")
 
 
 def _norm_rdate(source: str, rdate: Any) -> str:
-    if _is_market_source(source, str(rdate) if rdate is not None else None):
+    if _is_market_source(source, rdate):
         return "final"
     if rdate in (None, "", "N/A", "final"):
         return "final"
     return str(rdate)
+
+
+def _is_resolved_question(q: Mapping[str, Any]) -> bool:
+    """Match `fri_forecaster.eligibility.is_resolved`."""
+    return q.get("resolved") is True or q.get("status") == "resolved"
+
+
+def _expected_dates_for_qset_question(q: Mapping[str, Any]) -> list[str]:
+    src = str(q["source"])
+    raw_rd = q.get("resolution_dates")
+    if _is_market_source(src, raw_rd):
+        return ["final"]
+    if isinstance(raw_rd, list):
+        return [str(d) for d in raw_rd if d not in (None, "", "N/A")]
+    if raw_rd not in (None, "", "N/A"):
+        return [str(raw_rd)]
+    return []
+
+
+def _valid_prob_count(probs: Any) -> int:
+    if not isinstance(probs, Mapping):
+        return 0
+    return sum(
+        1 for v in probs.values()
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    )
 
 
 def _parse_iso_dt(raw: Any) -> datetime | None:
@@ -232,8 +259,14 @@ def _read_events_metrics(events_path: Path) -> dict[str, Any]:
     return out
 
 
-def _read_results_jsonl(path: Path) -> list[dict[str, Any]]:
-    """Read results.jsonl deduplicating to most-complete attempt per (source, id), keeping all rows for cost."""
+def _read_results_jsonl(path: Path) -> tuple[list[dict[str, Any]], dict[tuple[str, str], dict[str, Any]]]:
+    """Read results.jsonl returning `(all_rows, latest_by_key)`.
+
+    `all_rows` preserves every attempt (including retries/failures) for effort,
+    cost, and error accounting; `latest_by_key` keeps the most-complete attempt
+    per `(source, id)` for forecasts and coverage.
+    """
+    all_rows: list[dict[str, Any]] = []
     latest: dict[tuple[str, str], dict[str, Any]] = {}
     with path.open("r", encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -246,11 +279,11 @@ def _read_results_jsonl(path: Path) -> list[dict[str, Any]]:
                 continue
             if not isinstance(r, dict) or "source" not in r or "id" not in r:
                 continue
+            all_rows.append(r)
             k = (str(r["source"]), str(r["id"]))
-            probs = r.get("probabilities") or {}
-            if k not in latest or len(probs) >= len(latest[k].get("probabilities") or {}):
+            if k not in latest or _valid_prob_count(r.get("probabilities")) >= _valid_prob_count(latest[k].get("probabilities")):
                 latest[k] = r
-    return list(latest.values())
+    return all_rows, latest
 
 
 def _load_question_set_meta(qset_path: Path | None) -> dict[str, Any] | None:
@@ -262,6 +295,17 @@ def _load_question_set_meta(qset_path: Path | None) -> dict[str, Any] | None:
         return None
 
 
+def _question_is_complete_for_qset(qinfo: Mapping[str, Any], q: Mapping[str, Any]) -> bool:
+    src = str(q["source"])
+    exp_dates = {_norm_rdate(src, d) for d in _expected_dates_for_qset_question(q)}
+    if not exp_dates:
+        return False
+    ans_dates = qinfo.get("answered_dates")
+    if ans_dates is not None:
+        return exp_dates <= set(ans_dates)
+    return bool(qinfo.get("complete"))
+
+
 def _compute_coverage(
     questions: Mapping[tuple[str, str], dict[str, Any]],
     qset: Mapping[str, Any] | None,
@@ -269,30 +313,39 @@ def _compute_coverage(
     if qset and isinstance(qset.get("questions"), list):
         open_qs = [
             q for q in qset["questions"]
-            if not isinstance(q.get("id"), list) and not q.get("resolved")
+            if isinstance(q, Mapping) and not isinstance(q.get("id"), list) and not _is_resolved_question(q)
         ]
-        mkt_expected = [q for q in open_qs if _is_market_source(str(q["source"]), str(q.get("resolution_dates")))]
-        ds_expected = [q for q in open_qs if not _is_market_source(str(q["source"]), str(q.get("resolution_dates")))]
+        mkt_expected = [q for q in open_qs if _is_market_source(str(q["source"]), q.get("resolution_dates"))]
+        ds_expected = [q for q in open_qs if not _is_market_source(str(q["source"]), q.get("resolution_dates"))]
         mkt_complete = sum(
             1 for q in mkt_expected
-            if (questions.get((str(q["source"]), str(q["id"]))) or {}).get("complete")
+            if (qinfo := questions.get((str(q["source"]), str(q["id"])))) is not None
+            and _question_is_complete_for_qset(qinfo, q)
         )
         ds_complete = sum(
             1 for q in ds_expected
-            if (questions.get((str(q["source"]), str(q["id"]))) or {}).get("complete")
+            if (qinfo := questions.get((str(q["source"]), str(q["id"])))) is not None
+            and _question_is_complete_for_qset(qinfo, q)
         )
-        cells_expected = sum(
-            1 if _is_market_source(str(q["source"]), str(q.get("resolution_dates"))) else len(q.get("resolution_dates") or [])
-            for q in open_qs
-        )
+        cells_expected = sum(len(_expected_dates_for_qset_question(q)) for q in open_qs)
+        cells_answered = 0
+        for q in open_qs:
+            qinfo = questions.get((str(q["source"]), str(q["id"])))
+            if qinfo is None:
+                continue
+            exp_dates = {_norm_rdate(str(q["source"]), d) for d in _expected_dates_for_qset_question(q)}
+            ans_dates = qinfo.get("answered_dates")
+            if ans_dates is not None:
+                cells_answered += len(exp_dates & set(ans_dates))
+            else:
+                cells_answered += min(len(exp_dates), int(qinfo.get("n_answered") or 0))
     else:
         mkt_expected = [q for q in questions.values() if q["kind"] == "market"]
         ds_expected = [q for q in questions.values() if q["kind"] == "dataset"]
         mkt_complete = sum(1 for q in mkt_expected if q.get("complete"))
         ds_complete = sum(1 for q in ds_expected if q.get("complete"))
         cells_expected = sum(len(q.get("wanted") or ()) for q in questions.values())
-
-    cells_answered = sum(int(q.get("n_answered") or 0) for q in questions.values())
+        cells_answered = sum(int(q.get("n_answered") or 0) for q in questions.values())
     mkt_tot = len(mkt_expected)
     ds_tot = len(ds_expected)
     mkt_rate = (mkt_complete / mkt_tot) if mkt_tot else None
@@ -372,6 +425,12 @@ def load_arm(
 
     forecasts: dict[tuple[str, str, str], float] = {}
     questions: dict[tuple[str, str], dict[str, Any]] = {}
+    qset_expected: dict[tuple[str, str], list[str]] = {}
+    if qset and isinstance(qset.get("questions"), list):
+        for q in qset["questions"]:
+            if not isinstance(q, Mapping) or isinstance(q.get("id"), list) or _is_resolved_question(q):
+                continue
+            qset_expected[(str(q["source"]), str(q["id"]))] = _expected_dates_for_qset_question(q)
 
     if submission_path is not None:
         sub = json.loads(submission_path.read_text(encoding="utf-8"))
@@ -387,14 +446,24 @@ def load_arm(
                 forecasts[(src, qid, rdate)] = float(val)
                 by_q.setdefault((src, qid), {})[rdate] = float(val)
         for (src, qid), pmap in by_q.items():
-            kind = "market" if _is_market_source(src, next(iter(pmap), None)) else "dataset"
+            expected_dates = qset_expected.get((src, qid))
+            if expected_dates is not None:
+                wanted = expected_dates
+                wanted_norm = {_norm_rdate(src, d) for d in wanted}
+                is_complete = bool(wanted_norm) and wanted_norm <= set(pmap.keys())
+                kind = "market" if _is_market_source(src, wanted) else "dataset"
+            else:
+                wanted = sorted(pmap)
+                is_complete = bool(pmap)
+                kind = "market" if _is_market_source(src, next(iter(pmap), None)) else "dataset"
             questions[(src, qid)] = {
                 "source": src,
                 "id": qid,
                 "kind": kind,
-                "wanted": sorted(pmap),
+                "wanted": wanted,
+                "answered_dates": sorted(pmap),
                 "n_answered": len(pmap),
-                "complete": bool(pmap),
+                "complete": is_complete,
             }
         cov = _compute_coverage(questions, qset)
         return ArmData(
@@ -411,26 +480,31 @@ def load_arm(
         )
 
     assert results_path is not None
-    records = _read_results_jsonl(results_path)
-    for r in records:
+    all_rows, latest_by_key = _read_results_jsonl(results_path)
+    for r in latest_by_key.values():
         src = str(r["source"])
         qid = str(r["id"])
         wanted = [str(d) for d in (r.get("wanted") or ())]
+        if not wanted and (src, qid) in qset_expected:
+            wanted = list(qset_expected[(src, qid)])
         probs = r.get("probabilities") or {}
-        kind = "market" if _is_market_source(src, wanted[0] if wanted else None) else "dataset"
-        answered = 0
-        for d, v in probs.items():
-            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
-                rd = _norm_rdate(src, d)
-                forecasts[(src, qid, rd)] = float(v)
-                answered += 1
-        is_complete = bool(wanted) and set(wanted) <= set(probs.keys())
+        kind = "market" if _is_market_source(src, wanted if wanted else None) else "dataset"
+        valid_dates: set[str] = set()
+        if isinstance(probs, Mapping):
+            for d, v in probs.items():
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+                    rd = _norm_rdate(src, d)
+                    forecasts[(src, qid, rd)] = float(v)
+                    valid_dates.add(rd)
+        wanted_norm = {_norm_rdate(src, d) for d in wanted}
+        is_complete = bool(wanted_norm) and wanted_norm <= valid_dates
         questions[(src, qid)] = {
             "source": src,
             "id": qid,
             "kind": kind,
             "wanted": wanted,
-            "n_answered": answered,
+            "answered_dates": sorted(valid_dates),
+            "n_answered": len(valid_dates),
             "complete": is_complete,
         }
 
@@ -546,44 +620,67 @@ def load_arm(
             "validate_first_try_rate": round(ft_ok / ft_known, 4) if ft_known > 0 else None,
         }
     else:
-        # Per-question Arm A (or workspace results.jsonl without workspace_telemetry.json)
-        in_tok = 0
-        cached_tok = 0
-        out_tok = 0
-        reasoning_tok = 0
+        # Per-question Arm A (or workspace results.jsonl without workspace_telemetry.json).
+        # Accumulate across ALL rows (including retried/failed attempts) using float sums
+        # rounded once at the end so fractional per-question allocations do not truncate to 0.
+        in_tok_f = 0.0
+        cached_tok_f = 0.0
+        out_tok_f = 0.0
+        reasoning_tok_f = 0.0
         reasoning_seen = False
-        turns = 0
+        turns_f = 0.0
         llm_cost = 0.0
         res_cost = 0.0
-        exa_calls = 0
-        web_calls = 0
-        read_calls = 0
-        res_ok = 0
-        res_fail = 0
-        run_py = 0
-        file_tools = 0
-        compactions = 0
-        compaction_failures = 0
-        refusals = 0
-        api_errors = 0
-        zero_search_q = 0
+        exa_calls_f = 0.0
+        web_calls_f = 0.0
+        read_calls_f = 0.0
+        res_ok_f = 0.0
+        res_fail_f = 0.0
+        run_py_f = 0.0
+        file_tools_f = 0.0
+        compactions_non_chunk = 0
+        compaction_failures_non_chunk = 0
+        refusals_non_chunk = 0
+        api_errors_non_chunk = 0
+        chunk_compactions: dict[tuple[str, str], int] = {}
+        chunk_compaction_failures: dict[tuple[str, str], int] = {}
+        chunk_refusals: dict[tuple[str, str], int] = {}
+        chunk_api_errors: set[tuple[str, str]] = set()
+        seen_chunk_ids: set[str] = set()
+        seen_events_paths: set[Path] = set()
+        q_exa_by_key: dict[tuple[str, str], float] = {}
         sum_secs = 0.0
         start_dts: list[datetime] = []
         end_dts: list[datetime] = []
 
-        for r in records:
+        for r in all_rows:
             u = r.get("usage") or {}
-            in_tok += int(round(float(u.get("input_tokens") or 0)))
-            cached_tok += int(round(float(u.get("cached_tokens") or 0)))
-            out_tok += int(round(float(u.get("output_tokens") or 0)))
-            turns += int(round(float(u.get("turns") or 0)))
+            in_tok_f += float(u.get("input_tokens") or 0.0)
+            cached_tok_f += float(u.get("cached_tokens") or 0.0)
+            out_tok_f += float(u.get("output_tokens") or 0.0)
+            turns_f += float(u.get("turns") or 0.0)
             llm_cost += float(u.get("cost_usd") or 0.0)
             res_cost += float(u.get("research_cost_usd") or 0.0)
-            compactions += int(u.get("compactions") or 0)
-            compaction_failures += int(u.get("compaction_failures") or 0)
-            refusals += int(u.get("refusals") or 0)
-            if u.get("api_error") or u.get("fatal") or r.get("rc") not in (0, None):
-                api_errors += 1
+
+            attempt_rel = r.get("attempt") if isinstance(r.get("attempt"), str) else ""
+            raw_cid = r.get("chunk_id") or u.get("chunk_id")
+            cid = str(raw_cid) if isinstance(raw_cid, str) and raw_cid.strip() else None
+            if cid is not None:
+                seen_chunk_ids.add(cid)
+                ckey = (cid, attempt_rel)
+                chunk_compactions[ckey] = max(chunk_compactions.get(ckey, 0), int(u.get("compactions") or 0))
+                chunk_compaction_failures[ckey] = max(
+                    chunk_compaction_failures.get(ckey, 0), int(u.get("compaction_failures") or 0)
+                )
+                chunk_refusals[ckey] = max(chunk_refusals.get(ckey, 0), int(u.get("refusals") or 0))
+                if u.get("api_error") or u.get("fatal") or r.get("rc") not in (0, None):
+                    chunk_api_errors.add(ckey)
+            else:
+                compactions_non_chunk += int(u.get("compactions") or 0)
+                compaction_failures_non_chunk += int(u.get("compaction_failures") or 0)
+                refusals_non_chunk += int(u.get("refusals") or 0)
+                if u.get("api_error") or u.get("fatal") or r.get("rc") not in (0, None):
+                    api_errors_non_chunk += 1
 
             q_secs = float(u.get("seconds") or 0.0)
             sum_secs += q_secs
@@ -596,54 +693,87 @@ def load_arm(
             if sdt is not None:
                 start_dts.append(sdt)
 
-            q_reason = None
+            q_reason: float | None = None
             for rkey in ("reasoning_tokens", "thinking_tokens", "reasoning"):
                 if isinstance(u.get(rkey), (int, float)) and not isinstance(u.get(rkey), bool):
-                    q_reason = int(round(float(u[rkey])))
+                    q_reason = float(u[rkey])
                     break
 
             ev_metrics = None
-            attempt_rel = r.get("attempt")
-            if member_dir is not None and isinstance(attempt_rel, str) and attempt_rel:
+            ev_already_counted = False
+            if member_dir is not None and attempt_rel:
                 ev_path = member_dir / attempt_rel / "events.jsonl"
                 if ev_path.is_file():
-                    ev_metrics = _read_events_metrics(ev_path)
+                    if ev_path in seen_events_paths:
+                        ev_already_counted = True
+                    else:
+                        seen_events_paths.add(ev_path)
+                        ev_metrics = _read_events_metrics(ev_path)
 
+            q_exa_f = 0.0
             if ev_metrics is not None:
-                q_web = ev_metrics["web_search_calls"]
-                q_read = ev_metrics["read_page_calls"]
-                q_exa = q_web + q_read
-                web_calls += q_web
-                read_calls += q_read
-                run_py += ev_metrics["run_python_calls"]
-                file_tools += ev_metrics["file_tool_calls"]
+                q_web = float(ev_metrics["web_search_calls"])
+                q_read = float(ev_metrics["read_page_calls"])
+                q_exa_f = q_web + q_read
+                web_calls_f += q_web
+                read_calls_f += q_read
+                run_py_f += float(ev_metrics["run_python_calls"])
+                file_tools_f += float(ev_metrics["file_tool_calls"])
                 if not u.get("research_cost_usd"):
                     res_cost += ev_metrics["research_cost_usd"]
                 if q_reason is None and ev_metrics["reasoning_tokens_reported"]:
-                    q_reason = ev_metrics["reasoning_tokens"]
-            else:
-                q_exa = int(round(float(r.get("n_evidence") or 0)))
-                if q_exa == 0 and (u.get("research_ok") or u.get("research_failed")):
-                    q_exa = int(round(float(u.get("research_ok") or 0) + float(u.get("research_failed") or 0)))
-                web_calls += int(round(float((r.get("telemetry") or {}).get("allocated_web_search_calls") or 0)))
-                read_calls += int(round(float((r.get("telemetry") or {}).get("allocated_read_page_calls") or 0)))
+                    q_reason = float(ev_metrics["reasoning_tokens"])
+            elif not ev_already_counted:
+                q_exa_f = float(r.get("n_evidence") or 0.0)
+                if q_exa_f == 0.0 and (u.get("research_ok") or u.get("research_failed")):
+                    q_exa_f = float(u.get("research_ok") or 0.0) + float(u.get("research_failed") or 0.0)
+                tel = r.get("telemetry") or {}
+                if isinstance(tel, Mapping):
+                    alloc_web = float(tel.get("allocated_web_search_calls") or 0.0)
+                    alloc_read = float(tel.get("allocated_read_page_calls") or 0.0)
+                    web_calls_f += alloc_web
+                    read_calls_f += alloc_read
+                    if q_exa_f == 0.0:
+                        if tel.get("allocated_exa_calls"):
+                            q_exa_f = float(tel.get("allocated_exa_calls") or 0.0)
+                        elif alloc_web > 0.0 or alloc_read > 0.0:
+                            q_exa_f = alloc_web + alloc_read
 
             if q_reason is not None:
-                reasoning_tok += q_reason
+                reasoning_tok_f += q_reason
                 reasoning_seen = True
 
-            exa_calls += q_exa
-            if q_exa == 0:
-                zero_search_q += 1
-            res_ok += int(round(float(u.get("research_ok") or 0)))
-            res_fail += int(round(float(u.get("research_failed") or 0)))
+            exa_calls_f += q_exa_f
+            qkey = (str(r["source"]), str(r["id"]))
+            q_exa_by_key[qkey] = q_exa_by_key.get(qkey, 0.0) + q_exa_f
+            res_ok_f += float(u.get("research_ok") or 0.0)
+            res_fail_f += float(u.get("research_failed") or 0.0)
+
+        in_tok = int(round(in_tok_f))
+        cached_tok = int(round(cached_tok_f))
+        out_tok = int(round(out_tok_f))
+        reasoning_tok = int(round(reasoning_tok_f))
+        turns = int(round(turns_f))
+        exa_calls = int(round(exa_calls_f))
+        web_calls = int(round(web_calls_f))
+        read_calls = int(round(read_calls_f))
+        res_ok = int(round(res_ok_f))
+        res_fail = int(round(res_fail_f))
+        run_py = int(round(run_py_f))
+        file_tools = int(round(file_tools_f))
+        compactions = compactions_non_chunk + sum(chunk_compactions.values())
+        compaction_failures = compaction_failures_non_chunk + sum(chunk_compaction_failures.values())
+        refusals = refusals_non_chunk + sum(chunk_refusals.values())
+        api_errors = api_errors_non_chunk + len(chunk_api_errors)
+        zero_search_q = sum(1 for k in questions if q_exa_by_key.get(k, 0.0) <= 0.0)
 
         wall_clock = (max(end_dts) - min(start_dts)).total_seconds() if start_dts and end_dts else sum_secs
         tot_cost = round(llm_cost + res_cost, 6)
+        n_chunks_out = len(seen_chunk_ids) if seen_chunk_ids else None
         effort = {
-            "harness_mode": manifest.get("harness_mode") or "one-at-a-time",
+            "harness_mode": manifest.get("harness_mode") or ("workspace" if seen_chunk_ids else "one-at-a-time"),
             "n_questions": len(questions),
-            "n_chunks": None,
+            "n_chunks": n_chunks_out,
             "exa_calls": exa_calls,
             "exa_calls_per_q": round(exa_calls / n_q, 4),
             "web_search_calls": web_calls,
@@ -652,7 +782,7 @@ def load_arm(
             "read_page_per_q": round(read_calls / n_q, 4),
             "research_ok": res_ok,
             "research_failed": res_fail,
-            "share_zero_search": round(zero_search_q / n_q, 4) if records else None,
+            "share_zero_search": None if seen_chunk_ids else (round(zero_search_q / n_q, 4) if all_rows else None),
             "input_tokens": in_tok,
             "input_tokens_per_q": round(in_tok / n_q, 2),
             "cached_tokens": cached_tok,
@@ -676,7 +806,7 @@ def load_arm(
             "cost_per_question_usd": round(tot_cost / n_q, 6),
         }
         ops = {
-            "n_chunks": None,
+            "n_chunks": n_chunks_out,
             "compactions": compactions,
             "compaction_failures": compaction_failures,
             "refusals": refusals,
@@ -863,7 +993,7 @@ def load_resolutions(paths: Sequence[str | Path]) -> tuple[dict[tuple[str, str, 
             src = str(r["source"])
             qid = str(qid_raw)
             raw_rdate = r.get("resolution_date")
-            market = _is_market_source(src, str(raw_rdate) if raw_rdate is not None else None)
+            market = _is_market_source(src, raw_rdate)
             rkey_date = "final" if market else str(raw_rdate)
             if not market and rkey_date in ("", "None", "N/A"):
                 continue
@@ -878,6 +1008,12 @@ def load_resolutions(paths: Sequence[str | Path]) -> tuple[dict[tuple[str, str, 
             else:
                 res_day = _extract_iso_date(raw_rdate)
 
+            key = (src, qid, rkey_date)
+            existing = records.get(key)
+            if existing is not None and existing.resolved_date is not None:
+                if res_day is None or existing.resolved_date < res_day:
+                    res_day = existing.resolved_date
+
             rec = ResolutionRecord(
                 source=src,
                 question_id=qid,
@@ -886,9 +1022,15 @@ def load_resolutions(paths: Sequence[str | Path]) -> tuple[dict[tuple[str, str, 
                 kind="market" if market else "dataset",
                 resolved_date=res_day,
             )
-            records[(src, qid, rkey_date)] = rec
+            records[key] = rec
 
     return records, inferred_due
+
+
+def _validate_n_boot(n_boot: int) -> int:
+    if isinstance(n_boot, bool) or not isinstance(n_boot, int) or n_boot < 1:
+        raise ValueError(f"n_boot must be an integer >= 1, got {n_boot!r}")
+    return n_boot
 
 
 def _bootstrap_stratum_stats(
@@ -902,11 +1044,13 @@ def _bootstrap_stratum_stats(
     n_cl = len(cluster_ba)
     if n_cl == 0:
         return {"n_clusters": 0, "n_cells": 0}
+    sorted_d = sorted(boot_deltas)
+    n_b = len(sorted_d)
+    if n_b < 1:
+        raise ValueError("boot_deltas must contain at least 1 draw when cluster_ba is non-empty")
     mean_a = sum(cluster_ba) / n_cl
     mean_b = sum(cluster_bb) / n_cl
     delta = mean_b - mean_a
-    sorted_d = sorted(boot_deltas)
-    n_b = len(sorted_d)
     b_mean = sum(sorted_d) / n_b
     se = math.sqrt(sum((x - b_mean) ** 2 for x in sorted_d) / max(1, n_b - 1))
     ci_lo = _percentile(sorted_d, 2.5)
@@ -932,6 +1076,7 @@ def _bootstrap_stratum_stats(
 
 
 def _resample_means(diffs: Sequence[float], n_boot: int, rng: random.Random) -> list[float]:
+    n_boot = _validate_n_boot(n_boot)
     n = len(diffs)
     if n == 0:
         return []
@@ -962,6 +1107,7 @@ def score_paired_bootstrap(
     Each dataset question's resolved horizons are averaged into one question-level
     Brier score before averaging/bootstrapping across questions.
     """
+    n_boot = _validate_n_boot(n_boot)
     paired_keys = sorted(set(arm_a.forecasts) & set(arm_b.forecasts) & set(resolutions))
     clusters: dict[tuple[str, str], dict[str, Any]] = {}
     for k in paired_keys:
@@ -1076,6 +1222,7 @@ def score_rolling_windows(
     ni_margin: float = DEFAULT_NI_MARGIN,
 ) -> dict[str, Any]:
     """Compute rolling Day+7 / Day+30 / Day+90 and All-Resolved paired bootstrap Brier tables."""
+    n_boot = _validate_n_boot(n_boot)
     out: dict[str, Any] = {
         "forecast_due_date": forecast_due_date,
         "windows": {},
@@ -1119,6 +1266,7 @@ def compare_arms(
     top_tail: int = DEFAULT_TOP_TAIL,
 ) -> dict[str, Any]:
     """Run full Day-0, effort/cost/ops, and rolling Brier comparison for one (Arm A, Arm B) pair."""
+    n_boot = _validate_n_boot(n_boot)
     due = forecast_due_date or arm_a.forecast_due_date or arm_b.forecast_due_date
     report: dict[str, Any] = {
         "arm_a": arm_a.label,
@@ -1158,6 +1306,19 @@ def _fmt(val: Any, fmt_str: str = ".4f") -> str:
     if isinstance(val, float):
         return format(val, fmt_str)
     return str(val)
+
+
+def _append_brier_rows(lines: list[str], entries: Sequence[tuple[str, Mapping[str, Any]]]) -> None:
+    for mlabel, mdata in entries:
+        for st in ("overall", "market", "dataset"):
+            s = mdata.get(st) or {}
+            if "delta" not in s:
+                continue
+            lines.append(
+                f"| `{mlabel}` | {st} | {s['n_clusters']} ({s['n_cells']}) | {s['brier_a']:.5f} | "
+                f"{s['brier_b']:.5f} | {s['delta']:+.5f} | [{s['ci95_lo']:+.5f}, {s['ci95_hi']:+.5f}] | "
+                f"{s['one_sided_95_upper']:+.5f} | {_fmt(s['non_inferior'])} (≤+{s['ni_margin']:.3f}) | {s['boot_p']:.4f} |"
+            )
 
 
 def render_markdown_report(comparison: Mapping[str, Any]) -> str:
@@ -1235,27 +1396,31 @@ def render_markdown_report(comparison: Mapping[str, Any]) -> str:
         f"| Compactions / Refusals / Errors | {oa.get('compactions', 0)} / {oa.get('refusals', 0)} / {oa.get('api_errors', 0)} | {ob.get('compactions', 0)} / {ob.get('refusals', 0)} / {ob.get('api_errors', 0)} | val_ok={_fmt(ob.get('validate_ok_rate'), '.2%')} |",
     ]
 
+    sec_num = 3
     rb = comparison.get("rolling_brier")
     if rb:
         lines += [
             "",
-            "## 3. Rolling Stratified Paired Cluster-Bootstrap Brier Scores (ΔB = B_B - B_A; negative = Arm B better)",
+            f"## {sec_num}. Rolling Stratified Paired Cluster-Bootstrap Brier Scores (ΔB = B_B - B_A; negative = Arm B better)",
             "",
             "| Milestone | Stratum | Clusters (Cells) | Brier A | Brier B | ΔB | 95% CI | 1-Sided 95% Upper | Non-Inferior? | p-value |",
             "|---|---|---:|---:|---:|---:|---|---:|---|---:|",
         ]
         entries: list[tuple[str, Mapping[str, Any]]] = list((rb.get("windows") or {}).items())
         entries.append(("all_resolved", rb["all_resolved"]))
-        for mlabel, mdata in entries:
-            for st in ("overall", "market", "dataset"):
-                s = mdata.get(st) or {}
-                if "delta" not in s:
-                    continue
-                lines.append(
-                    f"| `{mlabel}` | {st} | {s['n_clusters']} ({s['n_cells']}) | {s['brier_a']:.5f} | "
-                    f"{s['brier_b']:.5f} | {s['delta']:+.5f} | [{s['ci95_lo']:+.5f}, {s['ci95_hi']:+.5f}] | "
-                    f"{s['one_sided_95_upper']:+.5f} | {_fmt(s['non_inferior'])} (≤+{s['ni_margin']:.3f}) | {s['boot_p']:.4f} |"
-                )
+        _append_brier_rows(lines, entries)
+        sec_num += 1
+
+    sb = comparison.get("snapshot_brier")
+    if sb:
+        lines += [
+            "",
+            f"## {sec_num}. Snapshot Stratified Paired Cluster-Bootstrap Brier Scores (ΔB = B_B - B_A; negative = Arm B better)",
+            "",
+            "| Snapshot | Stratum | Clusters (Cells) | Brier A | Brier B | ΔB | 95% CI | 1-Sided 95% Upper | Non-Inferior? | p-value |",
+            "|---|---|---:|---:|---:|---:|---|---:|---|---:|",
+        ]
+        _append_brier_rows(lines, list(sb.items()))
 
     return "\n".join(lines) + "\n"
 
@@ -1292,6 +1457,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out-json", default=None, help="Optional path to write full structured JSON report")
     ap.add_argument("--out-md", default=None, help="Optional path to write Markdown report")
     args = ap.parse_args(argv)
+    if args.n_boot < 1:
+        ap.error("--n-boot must be >= 1")
 
     qset = _load_question_set_meta(Path(args.question_set)) if args.question_set else None
     a_lbl, a_path = _parse_labeled_path(args.arm_a)

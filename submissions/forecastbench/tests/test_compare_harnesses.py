@@ -353,7 +353,12 @@ def test_cli_multi_arm_report_markdown_and_json(tmp_path, capsys):
     assert "Arm-B2-Monolithic" in stdout
     assert "Day-0 Forecast Agreement" in stdout
     assert "Rolling Stratified Paired Cluster-Bootstrap Brier Scores" in stdout
+    assert "Snapshot Stratified Paired Cluster-Bootstrap Brier Scores" in stdout
+    assert "| `final` | overall |" in stdout
     assert out_json.is_file() and out_md.is_file()
+    md_text = out_md.read_text(encoding="utf-8")
+    assert "Snapshot Stratified Paired Cluster-Bootstrap Brier Scores" in md_text
+    assert "| `final` | overall |" in md_text
 
     data = json.loads(out_json.read_text(encoding="utf-8"))
     assert len(data["comparisons"]) == 2
@@ -393,3 +398,354 @@ def test_load_arm_from_submission_json(tmp_path):
     assert d0["overall"]["n_cells"] == 2
     assert d0["overall"]["mean_abs_diff"] == pytest.approx(0.05, abs=1e-6)
     assert d0["overall"]["signed_bias"] == pytest.approx(0.0, abs=1e-6)
+
+
+# ── Regression tests for PR #179 review findings ─────────────────────────────
+
+def test_retried_failed_attempts_preserved_in_cost_effort_and_errors(tmp_path):
+    """Bug 1a: retried/failed attempts in results.jsonl must be counted in cost, effort, and api_errors."""
+    member_dir = tmp_path / "arm-a"
+    member_dir.mkdir()
+
+    # Attempt 1 fails with an API error after spending $0.50 LLM + 1 Exa search ($0.015)
+    att1 = "calls/kalshi__m01/attempt-1"
+    (member_dir / att1).mkdir(parents=True)
+    (member_dir / att1 / "events.jsonl").write_text(
+        "\n".join([
+            json.dumps({"type": "tool_execution_start", "toolName": "web_search"}),
+            json.dumps({"type": "tool_execution_end", "toolName": "web_search", "result": {"details": {"cost_usd": 0.015}}}),
+            json.dumps({"type": "message_end", "message": {"role": "assistant", "usage": {"reasoning": 400}}}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    # Attempt 2 succeeds after spending $0.20 LLM + 2 Exa calls ($0.020)
+    att2 = "calls/kalshi__m01/attempt-2"
+    (member_dir / att2).mkdir(parents=True)
+    (member_dir / att2 / "events.jsonl").write_text(
+        "\n".join([
+            json.dumps({"type": "tool_execution_start", "toolName": "web_search"}),
+            json.dumps({"type": "tool_execution_end", "toolName": "web_search", "result": {"details": {"cost_usd": 0.015}}}),
+            json.dumps({"type": "tool_execution_start", "toolName": "read_page"}),
+            json.dumps({"type": "tool_execution_end", "toolName": "read_page", "result": {"details": {"cost_usd": 0.005}}}),
+            json.dumps({"type": "message_end", "message": {"role": "assistant", "usage": {"reasoning": 600}}}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    rows = [
+        {
+            "id": "m01", "source": "kalshi", "wanted": ["final"], "probabilities": {},
+            "rc": 1, "attempt": att1,
+            "started_at": "2026-12-20T00:00:00+00:00",
+            "completed_at": "2026-12-20T00:00:25+00:00",
+            "usage": {
+                "turns": 3, "input_tokens": 5000, "cached_tokens": 1000, "output_tokens": 500,
+                "cost_usd": 0.50, "api_error": "timeout", "seconds": 25.0,
+            },
+        },
+        {
+            "id": "m01", "source": "kalshi", "wanted": ["final"], "probabilities": {"final": 0.65},
+            "rc": 0, "attempt": att2,
+            "started_at": "2026-12-20T00:00:30+00:00",
+            "completed_at": "2026-12-20T00:00:50+00:00",
+            "usage": {
+                "turns": 2, "input_tokens": 3000, "cached_tokens": 500, "output_tokens": 400,
+                "cost_usd": 0.20, "seconds": 20.0,
+            },
+        },
+        # Second question with 0 searches on attempt 1 (failed) and 2 searches on attempt 2 (succeeded)
+        {
+            "id": "d01", "source": "fred", "wanted": ["2026-12-27"], "probabilities": {},
+            "rc": 1, "n_evidence": 0, "attempt": "",
+            "usage": {
+                "turns": 1, "input_tokens": 1000, "cached_tokens": 0, "output_tokens": 100,
+                "cost_usd": 0.10, "research_cost_usd": 0.0, "seconds": 5.0,
+            },
+        },
+        {
+            "id": "d01", "source": "fred", "wanted": ["2026-12-27"], "probabilities": {"2026-12-27": 0.42},
+            "rc": 0, "n_evidence": 2, "attempt": "",
+            "usage": {
+                "turns": 4, "input_tokens": 4000, "cached_tokens": 1000, "output_tokens": 600,
+                "cost_usd": 0.15, "research_cost_usd": 0.02, "research_ok": 2, "seconds": 15.0,
+            },
+        },
+    ]
+    (member_dir / "results.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    arm = CH.load_arm(member_dir, label="arm-a-retried")
+    # Latest complete attempt used for forecasts and coverage
+    assert arm.forecasts[("kalshi", "m01", "final")] == pytest.approx(0.65)
+    assert arm.forecasts[("fred", "d01", "2026-12-27")] == pytest.approx(0.42)
+    assert arm.coverage["market_complete"] == 1
+    assert arm.coverage["dataset_complete"] == 1
+
+    # Costs, tokens, turns, Exa calls, and errors accumulate across ALL attempts
+    assert arm.cost["llm_cost_usd"] == pytest.approx(0.50 + 0.20 + 0.10 + 0.15, abs=1e-6)
+    assert arm.cost["research_cost_usd"] == pytest.approx(0.015 + 0.020 + 0.020, abs=1e-6)
+    assert arm.cost["total_cost_usd"] == pytest.approx(0.95 + 0.055, abs=1e-6)
+    assert arm.effort["input_tokens"] == 13000
+    assert arm.effort["output_tokens"] == 1600
+    assert arm.effort["reasoning_tokens"] == 1000
+    assert arm.effort["turns"] == 10
+    assert arm.effort["exa_calls"] == 5  # 1 + 2 (events) + 0 + 2 (n_evidence)
+    assert arm.effort["web_search_calls"] == 2
+    assert arm.effort["read_page_calls"] == 1
+    assert arm.effort["share_zero_search"] == 0.0  # both questions had searches across attempts
+    assert arm.ops["api_errors"] == 2
+
+
+def test_standalone_workspace_results_fractional_counts_and_chunk_dedup(tmp_path):
+    """Bug 1b: standalone workspace results.jsonl must not truncate <0.5 floats or multiply chunk compactions."""
+    res_file = tmp_path / "results.jsonl"
+    rows = []
+    # Chunk 1 (5q): exa=1 (0.2/q), web=0.16/q (0.8), read=0.04/q (0.2), turns=0.7/q (3.5), compactions=2, refusals=1
+    # Chunk 2 (5q): exa=2 (0.4/q), web=0.24/q (1.2), read=0.16/q (0.8), turns=0.9/q (4.5), compactions=1, refusals=0
+    # Combined totals: exa=3, web=2, read=1, turns=8, compactions=3, refusals=1
+    for i in range(5):
+        rows.append({
+            "id": f"m{i}", "source": "kalshi", "wanted": ["final"], "probabilities": {"final": 0.6},
+            "rc": 0, "chunk_id": "chunk-01-kalshi", "n_evidence": 0.2,
+            "usage": {
+                "turns": 0.7, "input_tokens": 1200.4, "cached_tokens": 600.2, "output_tokens": 300.2,
+                "reasoning_tokens": 100.4, "cost_usd": 0.04, "research_cost_usd": 0.004,
+                "research_ok": 0.2, "research_failed": 0.0, "seconds": 10.0,
+                "compactions": 2, "compaction_failures": 1, "refusals": 1,
+            },
+            "telemetry": {
+                "allocated_web_search_calls": 0.16,
+                "allocated_read_page_calls": 0.04,
+            },
+        })
+    for i in range(5):
+        rows.append({
+            "id": f"d{i}", "source": "fred", "wanted": ["2026-12-27"], "probabilities": {"2026-12-27": 0.4},
+            "rc": 0, "chunk_id": "chunk-02-fred", "n_evidence": 0.4,
+            "usage": {
+                "turns": 0.9, "input_tokens": 1000.0, "cached_tokens": 400.0, "output_tokens": 200.0,
+                "reasoning_tokens": 50.0, "cost_usd": 0.05, "research_cost_usd": 0.008,
+                "research_ok": 0.4, "research_failed": 0.0, "seconds": 12.0,
+                "compactions": 1, "compaction_failures": 0, "refusals": 0,
+            },
+            "telemetry": {
+                "allocated_web_search_calls": 0.24,
+                "allocated_read_page_calls": 0.16,
+            },
+        })
+    res_file.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    arm = CH.load_arm(res_file, label="ws-standalone")
+    assert arm.effort["harness_mode"] == "workspace"
+    assert arm.effort["n_chunks"] == 2
+    assert arm.effort["exa_calls"] == 3
+    assert arm.effort["web_search_calls"] == 2
+    assert arm.effort["read_page_calls"] == 1
+    assert arm.effort["turns"] == 8
+    assert arm.effort["input_tokens"] == 11002
+    assert arm.effort["cached_tokens"] == 5001
+    assert arm.effort["output_tokens"] == 2501
+    assert arm.effort["reasoning_tokens"] == 752
+    assert arm.effort["research_ok"] == 3
+    assert arm.effort["share_zero_search"] is None
+    # Chunk-level compactions/refusals must be deduplicated per chunk, not multiplied by 5
+    assert arm.ops["compactions"] == 3
+    assert arm.ops["compaction_failures"] == 1
+    assert arm.ops["refusals"] == 1
+    assert arm.ops["n_chunks"] == 2
+
+
+def test_cli_snapshot_only_renders_markdown_brier_table(tmp_path, capsys):
+    """Bug 2: --resolution-snapshot without --resolutions must still render a Markdown Brier table."""
+    qset_path, arm_a_dir, arm_b1_dir, _, res_path = _build_synthetic_experiment(tmp_path)
+    out_md = tmp_path / "snap_only.md"
+
+    rc = CH.main([
+        "--arm-a", f"Arm-A={arm_a_dir}",
+        "--arm-b", f"Arm-B1={arm_b1_dir}",
+        "--question-set", str(qset_path),
+        "--resolution-snapshot", f"day90_snap={res_path}",
+        "--n-boot", "200",
+        "--seed", "42",
+        "--out-md", str(out_md),
+    ])
+    assert rc == 0
+    stdout = capsys.readouterr().out
+    assert "Rolling Stratified Paired Cluster-Bootstrap Brier Scores" not in stdout
+    assert "## 3. Snapshot Stratified Paired Cluster-Bootstrap Brier Scores" in stdout
+    assert "| `day90_snap` | overall |" in stdout
+    assert "| `day90_snap` | market |" in stdout
+    assert "| `day90_snap` | dataset |" in stdout
+    assert out_md.read_text(encoding="utf-8") == stdout
+
+
+def test_coverage_submission_partial_horizons_unknown_sources_and_resolved_status(tmp_path):
+    """Bug 3A & 3B: partial dataset submission completeness, unknown market sources, status=='resolved', cell filtering."""
+    horizons = ["2026-12-27", "2027-01-19", "2027-03-20"]
+    qset = {
+        "forecast_due_date": "2026-12-20",
+        "questions": [
+            # Unknown market sources with None and [] resolution_dates
+            {"id": "u1", "source": "custom_mkt_a", "resolution_dates": None},
+            {"id": "u2", "source": "custom_mkt_b", "resolution_dates": []},
+            # Dataset question expecting 3 horizons
+            {"id": "d1", "source": "fred", "resolution_dates": horizons},
+            # Unknown dataset source expecting 2 horizons
+            {"id": "ud1", "source": "custom_ds", "resolution_dates": horizons[:2]},
+            # Resolved questions that must be excluded (matching fri_forecaster.eligibility.is_resolved)
+            {"id": "r1", "source": "kalshi", "resolution_dates": "N/A", "status": "resolved"},
+            {"id": "r2", "source": "kalshi", "resolution_dates": "N/A", "resolved": True},
+        ],
+    }
+
+    sub_path = tmp_path / "submission.json"
+    sub_path.write_text(json.dumps({
+        "organization": "Team",
+        "model": "test",
+        "model_organization": "Team",
+        "question_set": "2026-12-20-llm.json",
+        "forecasts": [
+            {"id": "u1", "source": "custom_mkt_a", "resolution_date": None, "forecast": 0.60},
+            {"id": "u2", "source": "custom_mkt_b", "resolution_date": None, "forecast": 0.40},
+            # Partial dataset answer: only 1 of 3 expected horizons!
+            {"id": "d1", "source": "fred", "resolution_date": "2026-12-27", "forecast": 0.55},
+            # Complete unknown dataset answer: both expected horizons
+            {"id": "ud1", "source": "custom_ds", "resolution_date": "2026-12-27", "forecast": 0.30},
+            {"id": "ud1", "source": "custom_ds", "resolution_date": "2027-01-19", "forecast": 0.35},
+            # Extra forecasts for resolved & out-of-qset questions (must NOT inflate cells_answered)
+            {"id": "r1", "source": "kalshi", "resolution_date": None, "forecast": 0.90},
+            {"id": "r2", "source": "kalshi", "resolution_date": None, "forecast": 0.10},
+            {"id": "extra", "source": "polymarket", "resolution_date": None, "forecast": 0.50},
+        ],
+    }), encoding="utf-8")
+
+    arm = CH.load_arm(sub_path, label="sub", question_set=qset)
+    # Partial dataset question must NOT be marked complete
+    assert arm.questions[("fred", "d1")]["complete"] is False
+    assert arm.questions[("custom_ds", "ud1")]["complete"] is True
+    assert arm.questions[("custom_mkt_a", "u1")]["kind"] == "market"
+    assert arm.questions[("custom_mkt_b", "u2")]["kind"] == "market"
+
+    cov = arm.coverage
+    assert cov["market_total"] == 2
+    assert cov["market_complete"] == 2
+    assert cov["dataset_total"] == 2
+    assert cov["dataset_complete"] == 1  # only ud1 is complete; d1 answered 1/3
+    assert cov["cells_expected"] == 2 + 3 + 2  # 7 open cells
+    assert cov["cells_answered"] == 2 + 1 + 2  # 5 open cells (r1, r2, extra excluded)
+    assert cov["meets_95_rule"] is False
+
+
+def test_multifile_load_resolutions_preserves_earliest_resolved_date(tmp_path):
+    """Bug 4A: later resolution snapshots must not overwrite an earlier market resolved_date."""
+    res_dir = tmp_path / "resolutions"
+    res_dir.mkdir()
+    early = res_dir / "2026-12-27_resolution_set.json"
+    late = res_dir / "2027-03-20_resolution_set.json"
+    missing_date = res_dir / "2027-04-01_resolution_set.json"
+
+    early.write_text(json.dumps({
+        "forecast_due_date": "2026-12-20",
+        "resolutions": [
+            {"id": "m1", "source": "kalshi", "resolution_date": "2026-12-27", "resolved": True, "resolved_to": 1.0},
+        ],
+    }), encoding="utf-8")
+    late.write_text(json.dumps({
+        "forecast_due_date": "2026-12-20",
+        "resolutions": [
+            {"id": "m1", "source": "kalshi", "resolution_date": "2027-03-20", "resolved": True, "resolved_to": 1.0},
+        ],
+    }), encoding="utf-8")
+    missing_date.write_text(json.dumps({
+        "forecast_due_date": "2026-12-20",
+        "resolutions": [
+            {"id": "m1", "source": "kalshi", "resolution_date": None, "resolved": True, "resolved_to": 1.0},
+        ],
+    }), encoding="utf-8")
+
+    # Directory order, chronological list, and reverse list must all preserve "2026-12-27"
+    for arg in ([res_dir], [early, late, missing_date], [late, missing_date, early]):
+        recs, due = CH.load_resolutions(arg)
+        assert due == "2026-12-20"
+        assert recs[("kalshi", "m1", "final")].resolved_date == "2026-12-27"
+
+    # Confirm m1 stays in Day+7 rolling window
+    arm_a = CH.ArmData("a", "a", {("kalshi", "m1", "final"): 0.8}, {}, {}, {}, {}, {}, {}, "2026-12-20")
+    arm_b = CH.ArmData("b", "b", {("kalshi", "m1", "final"): 0.9}, {}, {}, {}, {}, {}, {}, "2026-12-20")
+    recs, due = CH.load_resolutions([res_dir])
+    rb = CH.score_rolling_windows(arm_a, arm_b, recs, forecast_due_date=due, n_boot=100, seed=42)
+    assert rb["windows"]["day+7"]["market"]["n_clusters"] == 1
+
+
+def test_n_boot_validation_rejects_zero_and_negative(tmp_path):
+    """Bug 4B: n_boot <= 0 must raise a clear validation error instead of ZeroDivisionError."""
+    arm_a = CH.ArmData("a", "a", {("kalshi", "m1", "final"): 0.7}, {}, {}, {}, {}, {}, {}, "2026-12-20")
+    arm_b = CH.ArmData("b", "b", {("kalshi", "m1", "final"): 0.8}, {}, {}, {}, {}, {}, {}, "2026-12-20")
+    recs = {("kalshi", "m1", "final"): CH.ResolutionRecord("kalshi", "m1", "final", 1.0, "market", "2026-12-27")}
+
+    for bad_n in (0, -1, -100):
+        with pytest.raises(ValueError, match="n_boot"):
+            CH.score_paired_bootstrap(arm_a, arm_b, recs, n_boot=bad_n)
+        with pytest.raises(ValueError, match="n_boot"):
+            CH.score_rolling_windows(arm_a, arm_b, recs, forecast_due_date="2026-12-20", n_boot=bad_n)
+        with pytest.raises(ValueError, match="n_boot"):
+            CH.compare_arms(arm_a, arm_b, resolutions=recs, n_boot=bad_n)
+
+    with pytest.raises(ValueError, match="boot_deltas"):
+        CH._bootstrap_stratum_stats([0.1], [0.2], 1, boot_deltas=[], ni_margin=0.008)
+
+    # CLI must exit cleanly with SystemExit(2) rather than ZeroDivisionError
+    _, arm_a_dir, arm_b1_dir, _, res_path = _build_synthetic_experiment(tmp_path)
+    for bad_str in ("0", "-5"):
+        with pytest.raises(SystemExit) as excinfo:
+            CH.main([
+                "--arm-a", str(arm_a_dir),
+                "--arm-b", str(arm_b1_dir),
+                "--resolutions", str(res_path),
+                "--n-boot", bad_str,
+            ])
+        assert excinfo.value.code == 2
+
+
+def test_results_jsonl_invalid_probabilities_not_marked_complete_and_pure_stdlib(tmp_path):
+    """Item 5: non-numeric / non-finite probs must not count as complete, and compare_harnesses stays pure stdlib."""
+    import ast
+    import sys
+
+    res_file = tmp_path / "results.jsonl"
+    rows = [
+        {"id": "m_none", "source": "kalshi", "wanted": ["final"], "probabilities": {"final": None}, "rc": 0},
+        {"id": "m_bool", "source": "kalshi", "wanted": ["final"], "probabilities": {"final": True}, "rc": 0},
+        {"id": "m_str", "source": "kalshi", "wanted": ["final"], "probabilities": {"final": "0.5"}, "rc": 0},
+        {
+            "id": "d_partial", "source": "fred",
+            "wanted": ["2026-12-27", "2027-01-19"],
+            "probabilities": {"2026-12-27": 0.4, "2027-01-19": None},
+            "rc": 0,
+        },
+        {"id": "m_ok", "source": "kalshi", "wanted": ["final"], "probabilities": {"final": 0.75}, "rc": 0},
+    ]
+    res_file.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    arm = CH.load_arm(res_file, label="bad-probs")
+    assert arm.questions[("kalshi", "m_none")]["complete"] is False
+    assert arm.questions[("kalshi", "m_none")]["n_answered"] == 0
+    assert arm.questions[("kalshi", "m_bool")]["complete"] is False
+    assert arm.questions[("kalshi", "m_str")]["complete"] is False
+    assert arm.questions[("fred", "d_partial")]["complete"] is False
+    assert arm.questions[("fred", "d_partial")]["n_answered"] == 1
+    assert arm.questions[("kalshi", "m_ok")]["complete"] is True
+    assert set(arm.forecasts) == {("fred", "d_partial", "2026-12-27"), ("kalshi", "m_ok", "final")}
+
+    # Verify compare_harnesses.py uses only stdlib imports and does not import unused `os`
+    src_path = Path(CH.__file__)
+    tree = ast.parse(src_path.read_text(encoding="utf-8"))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+    assert "os" not in imported
+    assert imported <= sys.stdlib_module_names
