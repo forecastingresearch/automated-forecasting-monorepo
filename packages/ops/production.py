@@ -2052,23 +2052,34 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
     def forecast_service_status(self, *, now=None):
         """Read-only, public-safe health check for forecast-prod's shared job service.
 
-        Runs on AIRO (or any dashboard whose runtime config sets
-        `forecast_service_config`) when the service config file exists. Returns
-        None when the service is not installed on this host.
+        Runs on AIRO (where the shared forecast service is expected in production)
+        or any dashboard whose runtime config explicitly sets
+        `forecast_service_config`. Set `forecast_service_config` to `false` (or
+        `FRI_FORECAST_SERVICE_CONFIG=disabled`) to opt out on installations
+        without the forecast service.
         """
-        configured = self.config.get('forecast_service_config')
-        if configured is False:
-            return None
-        if isinstance(configured, str) and configured.strip():
-            cfg_path = Path(configured)
-        elif self.name == 'airo':
-            cfg_path = Path(os.environ.get('FRI_FORECAST_SERVICE_CONFIG', str(service_health.DEFAULT_SERVICE_CONFIG)))
-        else:
-            return None
-        if not configured and not cfg_path.exists():
-            return None
         try:
+            configured = self.config.get('forecast_service_config')
+            if configured is False:
+                return None
+            if configured is not None:
+                if not isinstance(configured, str) or not configured.strip():
+                    return {'ok': False, 'config_error': 'invalid_config'}
+                cfg_path = Path(configured.strip())
+            elif self.name == 'airo':
+                env_val = os.environ.get('FRI_FORECAST_SERVICE_CONFIG')
+                if env_val is not None:
+                    stripped = env_val.strip()
+                    if stripped.lower() in ('0', 'false', 'off', 'none', 'disabled'):
+                        return None
+                    cfg_path = Path(stripped) if stripped else service_health.DEFAULT_SERVICE_CONFIG
+                else:
+                    cfg_path = service_health.DEFAULT_SERVICE_CONFIG
+            else:
+                return None
             return service_health.collect_service_health(config_path=cfg_path, now=now)
+        except OSError:
+            return {'ok': False, 'config_error': 'unreadable_config'}
         except Exception:  # noqa: BLE001 - never break dashboard status; surface public-safe failure
             return {'ok': False, 'config_error': 'check_failed'}
 

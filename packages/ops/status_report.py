@@ -68,7 +68,18 @@ ALLOWED_ACTIVE_STATES = frozenset({
 ALLOWED_LOAD_STATES = frozenset({
     'loaded', 'not-found', 'bad-setting', 'error', 'masked', 'stub', 'unknown',
 })
-SERVICE_SUB_STATE = re.compile(r'[a-z][a-z0-9-]{0,31}')
+ALLOWED_SUB_STATES = frozenset({
+    'dead', 'condition', 'start-pre', 'start', 'start-post', 'running',
+    'exited', 'reload', 'reload-signal', 'reload-notify',
+    'stop', 'stop-watchdog', 'stop-sigterm', 'stop-sigkill', 'stop-post',
+    'final-watchdog', 'final-sigterm', 'final-sigkill', 'failed',
+    'dead-before-auto-restart', 'failed-before-auto-restart',
+    'dead-resources-pinned', 'auto-restart', 'auto-restart-queued',
+    'cleaning', 'unknown',
+})
+MAX_SERVICE_COUNT = 1_000_000
+SLACK_MAX_ALERT_LINES = 15
+SLACK_MAX_SERVICE_LINES = 6
 ALLOWED_HEALTH_REASONS = frozenset({
     'ok', 'auth_required', 'degraded', 'access_not_configured',
     'unexpected_status', 'unexpected_response', 'timeout',
@@ -266,8 +277,8 @@ def missing_ensemble_keys(status):
     return found
 
 
-def _non_neg_int(value, default=0):
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+def _non_neg_int(value, default=0, maximum=MAX_SERVICE_COUNT):
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= maximum:
         return value
     return default
 
@@ -323,14 +334,13 @@ def sanitize_service_health(raw):
         active_state = item.get('active_state')
         active_state = active_state if isinstance(active_state, str) and active_state in ALLOWED_ACTIVE_STATES else 'unknown'
         sub_state = item.get('sub_state')
-        sub_state = sub_state if isinstance(sub_state, str) and SERVICE_SUB_STATE.fullmatch(sub_state) else 'unknown'
+        sub_state = sub_state if isinstance(sub_state, str) and sub_state in ALLOWED_SUB_STATES else 'unknown'
         restarts = _non_neg_int(item.get('restarts'), default=None)
         unit_ok = (
             item.get('ok') is True
             and load_state == 'loaded'
             and active_state == 'active'
-            and sub_state not in ('dead', 'failed', 'stop', 'stop-sigterm', 'stop-sigkill',
-                                  'final-sigterm', 'final-sigkill')
+            and sub_state == 'running'
         )
         units[key] = {
             'present': True,
@@ -556,6 +566,20 @@ def report(statuses, now, since_hours, expect_commit=None):
     return '\n'.join([heading, '', *lines, '', verdict]) + '\n', alerts, blocking
 
 
+def slack_alert_lines(alerts, *, max_lines=SLACK_MAX_ALERT_LINES, max_service_lines=SLACK_MAX_SERVICE_LINES):
+    """Select bounded Slack alert bullets, always reserving leading slots for forecast-service findings."""
+    service_alerts = [line for line in alerts if line.startswith('forecast-service:')]
+    dashboard_alerts = [line for line in alerts if not line.startswith('forecast-service:')]
+    if not service_alerts:
+        shown = dashboard_alerts[:max_lines]
+        return shown, max(0, len(dashboard_alerts) - len(shown))
+    service_cap = min(max_service_lines, max_lines) if dashboard_alerts else max_lines
+    shown_service = service_alerts[:service_cap]
+    remaining = max(0, max_lines - len(shown_service))
+    shown = shown_service + dashboard_alerts[:remaining]
+    return shown, max(0, len(alerts) - len(shown))
+
+
 def main(argv=None, stdin=None, now=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--dashboard', help='stdin is this one dashboard\'s status object')
@@ -585,9 +609,10 @@ def main(argv=None, stdin=None, now=None):
     if alerts and args.alert:
         has_service_alert = any(line.startswith('forecast-service:') for line in alerts)
         title = 'Forecast-prod status check' if has_service_alert else 'Dashboard status check'
-        body = f':rotating_light: {title}\n' + '\n'.join('• ' + line for line in alerts[:15])
-        if len(alerts) > 15:
-            body += f'\n• … and {len(alerts) - 15} more'
+        shown, omitted = slack_alert_lines(alerts)
+        body = f':rotating_light: {title}\n' + '\n'.join('• ' + line for line in shown)
+        if omitted:
+            body += f'\n• … and {omitted} more'
         if args.link:
             body += f'\n<{args.link}|Workflow run> · runbook: packages/ops/HANDOFF.md'
         with open(args.alert, 'w', encoding='utf-8') as handle:

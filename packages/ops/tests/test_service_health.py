@@ -142,13 +142,23 @@ def test_check_units_detects_down_failed_and_missing_systemctl():
 
 def test_check_units_sanitizes_unexpected_systemctl_values():
     run, _ = _fake_systemctl({
-        'fri-forecastd.service': (0, 'LoadState=/srv/secret\nActiveState=alice@host\nSubState=BAD STATE\nNRestarts=nope\n'),
-        'fri-forecast-worker.service': (0, 'LoadState=loaded\nActiveState=active\nSubState=running\nNRestarts=0\n'),
-        'cloudflared-forecastd.service': (0, 'LoadState=loaded\nActiveState=active\nSubState=running\nNRestarts=0\n'),
+        'fri-forecastd.service': (
+            0,
+            'LoadState=/srv/secret\nActiveState=alice@host\nSubState=secret-token-abc123\nNRestarts=' + '9' * 5000 + '\n',
+        ),
+        'fri-forecast-worker.service': (
+            0,
+            'LoadState=loaded\nActiveState=active\nSubState=exited\nNRestarts=999999999\n',
+        ),
+        'cloudflared-forecastd.service': (
+            0,
+            'LoadState=loaded\nActiveState=active\nSubState=running\nNRestarts=٣\n',
+        ),
     })
     units = sh.check_units(run=run)
     raw = json.dumps(units)
-    assert '/srv/secret' not in raw and 'alice@host' not in raw and 'BAD STATE' not in raw
+    for leaked in ('/srv/secret', 'alice@host', 'secret-token-abc123', '999999999', '٣'):
+        assert leaked not in raw
     assert units['fri-forecastd'] == {
         'unit': 'fri-forecastd.service',
         'load_state': 'unknown',
@@ -157,6 +167,49 @@ def test_check_units_sanitizes_unexpected_systemctl_values():
         'restarts': None,
         'ok': False,
     }
+    # Long-lived service must be sub_state == 'running'; active/exited cannot report healthy.
+    assert units['fri-forecast-worker']['ok'] is False
+    assert units['fri-forecast-worker']['active_state'] == 'active'
+    assert units['fri-forecast-worker']['sub_state'] == 'exited'
+    assert units['fri-forecast-worker']['restarts'] is None
+    # Non-ASCII digit restart counter is rejected cleanly while valid running unit stays healthy.
+    assert units['cloudflared']['ok'] is True
+    assert units['cloudflared']['restarts'] is None
+
+
+def test_check_units_preserves_not_found_on_nonzero_exit_and_fails_on_transport_error():
+    active = (0, 'LoadState=loaded\nActiveState=active\nSubState=running\nNRestarts=0\n')
+    # Case 1: primary tunnel unit exits nonzero WITH LoadState=not-found -> fallback succeeds.
+    run_fb, _ = _fake_systemctl({
+        'fri-forecastd.service': active,
+        'fri-forecast-worker.service': active,
+        'cloudflared-forecastd.service': (4, 'LoadState=not-found\nActiveState=inactive\nSubState=dead\n'),
+        'cloudflared.service': active,
+    })
+    units_fb = sh.check_units(run=run_fb)
+    assert units_fb['cloudflared']['ok'] is True
+    assert units_fb['cloudflared']['unit'] == 'cloudflared.service'
+
+    # Case 2: both tunnel units exit nonzero with LoadState=not-found -> preserves not-found, unhealthy.
+    run_nf, _ = _fake_systemctl({
+        'fri-forecastd.service': active,
+        'fri-forecast-worker.service': active,
+        'cloudflared-forecastd.service': (4, 'LoadState=not-found\n'),
+        'cloudflared.service': (4, 'LoadState=not-found\n'),
+    })
+    units_nf = sh.check_units(run=run_nf)
+    assert units_nf['cloudflared']['ok'] is False
+    assert units_nf['cloudflared']['load_state'] == 'not-found'
+
+    # Case 3: real systemctl transport failure (nonzero exit without LoadState=not-found) -> unknown, unhealthy.
+    run_err, _ = _fake_systemctl({
+        'fri-forecastd.service': (1, ''),
+        'fri-forecast-worker.service': (1, 'LoadState=loaded\nActiveState=active\nSubState=running\n'),
+        'cloudflared-forecastd.service': active,
+    })
+    units_err = sh.check_units(run=run_err)
+    assert units_err['fri-forecastd']['ok'] is False and units_err['fri-forecastd']['load_state'] == 'unknown'
+    assert units_err['fri-forecast-worker']['ok'] is False and units_err['fri-forecast-worker']['load_state'] == 'unknown'
 
 
 def test_check_health_endpoint_responses_and_failures():
@@ -209,7 +262,7 @@ def test_check_health_endpoint_responses_and_failures():
     assert res == {'ok': False, 'http_status': None, 'reason': 'connection_failed'}
     assert 'internal-host' not in json.dumps(res)
 
-    # Non-loopback host is coerced to 127.0.0.1
+    # Non-loopback and hostname values coerce to literal 127.0.0.1; literal ::1 is preserved.
     seen = []
 
     def capture(h, p, path, t):
@@ -217,7 +270,45 @@ def test_check_health_endpoint_responses_and_failures():
         return 401, b'{"error": "missing_token"}'
 
     sh.check_health_endpoint(host='evil.example.com', port=9999, http_probe=capture)
-    assert seen == [('127.0.0.1', 9999, '/v1/health')]
+    sh.check_health_endpoint(host='localhost', port=9999, http_probe=capture)
+    sh.check_health_endpoint(host='::1', port=9999, http_probe=capture)
+    assert seen == [
+        ('127.0.0.1', 9999, '/v1/health'),
+        ('127.0.0.1', 9999, '/v1/health'),
+        ('::1', 9999, '/v1/health'),
+    ]
+
+
+def test_check_health_endpoint_rejects_redirects_without_second_request():
+    seen_paths = []
+
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen_paths.append(self.path)
+            if self.path == '/v1/health':
+                self.send_response(302)
+                self.send_header('Location', '/ok')
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(b'{"service": "fri-forecastd", "status": "ok"}')
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(('127.0.0.1', 0), RedirectHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        res = sh.check_health_endpoint(host='127.0.0.1', port=port)
+        assert res == {'ok': False, 'http_status': 302, 'reason': 'unexpected_status'}
+        assert seen_paths == ['/v1/health']
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_check_health_endpoint_live_loopback_http():
@@ -395,6 +486,96 @@ def test_check_queue_detects_dead_worker_and_stalled_jobs(tmp_path):
     assert res3['ok'] is False and res3['reason'] == 'stalled_running' and res3['stalled_running'] == 1
 
 
+def test_check_queue_does_not_create_wal_sidecars_in_writable_dir(tmp_path):
+    db_dir = tmp_path / 'live_queue'
+    db_dir.mkdir()
+    db = db_dir / 'queue.db'
+    _create_queue_db(
+        db,
+        jobs=[{
+            'job_id': 'j1',
+            'status': 'queued',
+            'created_at': (NOW - timedelta(minutes=5)).isoformat(),
+        }],
+    )
+    # Writer is closed; confirm only queue.db exists in writable dir.
+    assert sorted(p.name for p in db_dir.iterdir()) == ['queue.db']
+
+    res = sh.check_queue(db, now=NOW)
+    assert res['ok'] is True and res['integrity_ok'] is True and res['queued'] == 1
+    # Strict no-write guarantee: neither -wal nor -shm was created.
+    assert sorted(p.name for p in db_dir.iterdir()) == ['queue.db']
+
+
+def test_check_queue_detects_locked_wal_database(tmp_path):
+    db = tmp_path / 'locked.db'
+    _create_queue_db(db)
+    writer = sqlite3.connect(db, isolation_level=None)
+    try:
+        writer.execute('PRAGMA locking_mode=EXCLUSIVE')
+        writer.execute('BEGIN EXCLUSIVE')
+        writer.execute(
+            """
+            INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at)
+            VALUES ('j-lock', 'alice@example.invalid', 't', '{}', 'queued', ?)
+            """,
+            (NOW.isoformat(),),
+        )
+        res = sh.check_queue(db, now=NOW, sqlite_timeout=0.05)
+        assert res['ok'] is False and res['integrity_ok'] is False and res['reason'] == 'db_locked'
+    finally:
+        try:
+            writer.execute('ROLLBACK')
+        except Exception:
+            pass
+        writer.close()
+
+
+def test_check_queue_pins_counts_and_stall_checks_in_single_wal_snapshot(tmp_path):
+    db = tmp_path / 'snapshot.db'
+    _create_queue_db(
+        db,
+        jobs=[{
+            'job_id': 'j-snap',
+            'status': 'queued',
+            'created_at': (NOW - timedelta(minutes=45)).isoformat(),
+        }],
+    )
+    writer = sqlite3.connect(db)
+    # Keep a live WAL writer open so sidecars exist and live mode=ro path is exercised.
+    writer.execute("UPDATE jobs SET title = 'updated' WHERE job_id = 'j-snap'")
+    writer.commit()
+
+    transitioned = []
+
+    def commit_transition_mid_check():
+        writer.execute(
+            "UPDATE jobs SET status = 'running', started_at = ?, worker_pid = 4242 WHERE job_id = 'j-snap'",
+            (NOW.isoformat(),),
+        )
+        writer.commit()
+        transitioned.append(True)
+
+    try:
+        # Must see the consistent pre-transition snapshot across BOTH counts and stall queries.
+        res1 = sh.check_queue(
+            db,
+            now=NOW,
+            pid_alive=lambda pid: pid == 4242,
+            _after_counts_hook=commit_transition_mid_check,
+        )
+        assert transitioned == [True]
+        assert res1['queued'] == 1 and res1['running'] == 0
+        assert res1['stalled_queued'] == 1 and res1['ok'] is False and res1['reason'] == 'stalled_queued'
+
+        # Next check after transaction closes sees the newly committed live state.
+        res2 = sh.check_queue(db, now=NOW, pid_alive=lambda pid: pid == 4242)
+        assert res2['queued'] == 0 and res2['running'] == 1
+        assert res2['stalled_queued'] == 0 and res2['ok'] is True and res2['reason'] == 'ok'
+    finally:
+        writer.close()
+
+
 def test_collect_service_health_end_to_end_and_config_errors(tmp_path):
     assert sh.collect_service_health(config_path=tmp_path / 'nope.json') == {
         'ok': False, 'config_error': 'missing_config',
@@ -472,3 +653,60 @@ def test_production_runtime_status_attaches_forecast_service(tmp_path, capsys, m
     out2 = json.loads(capsys.readouterr().out)
     assert out2['forecast_service'] == {'ok': False, 'config_error': 'check_failed'}
     assert '/srv/private/secret' not in json.dumps(out2)
+
+
+def test_production_runtime_status_missing_default_config_permission_error_and_opt_out(tmp_path, capsys, monkeypatch):
+    prod_spec = importlib.util.spec_from_file_location('production', OPS_DIR / 'production.py')
+    prod = importlib.util.module_from_spec(prod_spec)
+    prod_spec.loader.exec_module(prod)
+
+    root = tmp_path / 'airo'
+    (root / 'runs').mkdir(parents=True)
+    monkeypatch.delenv('FRI_FORECAST_SERVICE_CONFIG', raising=False)
+
+    # 1. Missing default config on AIRO must NOT silently disappear -> returns sanitized missing_config.
+    missing_default = tmp_path / 'does-not-exist' / 'service.json'
+    monkeypatch.setattr(prod.service_health, 'DEFAULT_SERVICE_CONFIG', missing_default)
+    rt_default = prod.Runtime({
+        'dashboard': 'airo',
+        'root': str(root),
+        'path': '/usr/bin',
+        'socket': str(tmp_path / 'a.sock'),
+    }, read_only=True)
+    rt_default.status()
+    out_missing = json.loads(capsys.readouterr().out)
+    assert out_missing['forecast_service'] == {'ok': False, 'config_error': 'missing_config'}
+    assert str(tmp_path) not in json.dumps(out_missing)
+
+    # 2. PermissionError during config existence check is caught and never fails AIRO status.
+    real_is_file = Path.is_file
+
+    def deny_default(self):
+        if self == missing_default:
+            raise PermissionError('/etc/fri-forecaster/service.json permission denied')
+        return real_is_file(self)
+
+    monkeypatch.setattr(Path, 'is_file', deny_default)
+    rt_default.status()
+    out_perm = json.loads(capsys.readouterr().out)
+    assert out_perm['forecast_service'] == {'ok': False, 'config_error': 'unreadable_config'}
+    assert '/etc/fri-forecaster' not in json.dumps(out_perm)
+    monkeypatch.setattr(Path, 'is_file', real_is_file)
+
+    # 3. Explicit opt-out via runtime config (`forecast_service_config: false`) omits forecast_service.
+    rt_opt_out = prod.Runtime({
+        'dashboard': 'airo',
+        'root': str(root),
+        'path': '/usr/bin',
+        'socket': str(tmp_path / 'a.sock'),
+        'forecast_service_config': False,
+    }, read_only=True)
+    rt_opt_out.status()
+    out_opt = json.loads(capsys.readouterr().out)
+    assert 'forecast_service' not in out_opt
+
+    # 4. Explicit opt-out via env var (`FRI_FORECAST_SERVICE_CONFIG=disabled`) omits forecast_service.
+    monkeypatch.setenv('FRI_FORECAST_SERVICE_CONFIG', 'disabled')
+    rt_default.status()
+    out_env_opt = json.loads(capsys.readouterr().out)
+    assert 'forecast_service' not in out_env_opt

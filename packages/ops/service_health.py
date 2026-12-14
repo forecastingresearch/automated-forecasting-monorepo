@@ -5,14 +5,16 @@ Checks:
 1. Systemd unit state for `fri-forecastd.service`, `fri-forecast-worker.service`,
    and the Cloudflare tunnel unit (`cloudflared-forecastd.service`, falling back
    to `cloudflared.service` if the former is not installed).
-2. Local loopback HTTP probe against `http://127.0.0.1:<port>/v1/health`
-   (accepts either HTTP 200 with `service == "fri-forecastd"` and `status == "ok"`,
-   or HTTP 401 with `error` in `("missing_token", "missing_jwt")`, which is
+2. Local loopback HTTP probe against `http://127.0.0.1:<port>/v1/health` using
+   a literal loopback address, no proxies, and no redirect following (accepts
+   either HTTP 200 with `service == "fri-forecastd"` and `status == "ok"`, or
+   HTTP 401 with `error` in `("missing_token", "missing_jwt")`, which is
    `fri-forecastd`'s expected production loopback response without a Cloudflare
    Access JWT).
-3. Read-only SQLite WAL check on `queue.db`: `PRAGMA quick_check(1)`, queue
-   counts, dead-worker `running` jobs, stalled `queued` jobs while idle, and
-   excessively long `running` jobs.
+3. Strictly non-mutating, single-snapshot SQLite check on `queue.db`:
+   `PRAGMA quick_check(1)`, queue counts, dead-worker `running` jobs, stalled
+   `queued` jobs while idle, and excessively long `running` jobs. Never creates
+   `-wal` or `-shm` sidecar files in the live queue directory.
 
 Standard library only. All output fields are strictly allow-listed, bounded,
 and public-safe: no secrets, emails, job IDs, prompts, file paths, or raw
@@ -21,20 +23,21 @@ stderr/exception strings are ever emitted.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import http.client
 import json
 import math
 import os
 from pathlib import Path
-import re
+import shutil
 import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
-import urllib.request
 
 DEFAULT_SERVICE_CONFIG = Path('/etc/fri-forecaster/service.json')
 DEFAULT_HOST = '127.0.0.1'
@@ -45,6 +48,10 @@ HTTP_TIMEOUT_SECONDS = 5.0
 SYSTEMCTL_TIMEOUT_SECONDS = 10.0
 SQLITE_TIMEOUT_SECONDS = 5.0
 MAX_HTTP_BODY_BYTES = 65536
+MAX_RESTARTS = 1_000_000
+MAX_SNAPSHOT_DB_BYTES = 256 * 1024 * 1024
+
+SQLITE_HEADER_MAGIC = b'SQLite format 3\x00'
 
 # Grace & stall thresholds (seconds).
 DEAD_WORKER_GRACE_SECONDS = 60
@@ -70,12 +77,17 @@ ALLOWED_ACTIVE_STATES = frozenset({
 ALLOWED_LOAD_STATES = frozenset({
     'loaded', 'not-found', 'bad-setting', 'error', 'masked', 'stub', 'unknown',
 })
-UNHEALTHY_SUB_STATES = frozenset({
-    'dead', 'failed', 'stop', 'stop-sigterm', 'stop-sigkill',
-    'final-sigterm', 'final-sigkill',
+# Fixed set of systemd `.service` SubState values (from systemd ServiceState).
+ALLOWED_SUB_STATES = frozenset({
+    'dead', 'condition', 'start-pre', 'start', 'start-post', 'running',
+    'exited', 'reload', 'reload-signal', 'reload-notify',
+    'stop', 'stop-watchdog', 'stop-sigterm', 'stop-sigkill', 'stop-post',
+    'final-watchdog', 'final-sigterm', 'final-sigkill', 'failed',
+    'dead-before-auto-restart', 'failed-before-auto-restart',
+    'dead-resources-pinned', 'auto-restart', 'auto-restart-queued',
+    'cleaning', 'unknown',
 })
-SUB_STATE_RE = re.compile(r'[a-z][a-z0-9-]{0,31}')
-LOOPBACK_HOSTS = frozenset({'127.0.0.1', 'localhost', '::1'})
+LITERAL_LOOPBACK_HOSTS = frozenset({'127.0.0.1', '::1'})
 
 HEALTH_REASONS = frozenset({
     'ok', 'auth_required', 'degraded', 'access_not_configured',
@@ -128,9 +140,19 @@ def _pid_is_alive(pid: object) -> bool:
 
 
 def _sanitize_sub_state(value: object) -> str:
-    if isinstance(value, str) and SUB_STATE_RE.fullmatch(value):
+    if isinstance(value, str) and value in ALLOWED_SUB_STATES:
         return value
     return 'unknown'
+
+
+def _parse_restarts(raw: object) -> int | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text or len(text) > 9 or not text.isascii() or not text.isdigit():
+        return None
+    val = int(text)
+    return val if 0 <= val <= MAX_RESTARTS else None
 
 
 def _query_unit_raw(unit: str, run=subprocess.run) -> dict[str, str] | None:
@@ -154,13 +176,20 @@ def _query_unit_raw(unit: str, run=subprocess.run) -> dict[str, str] | None:
         )
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
-    if proc.returncode != 0:
-        return None
     fields: dict[str, str] = {}
     for line in (proc.stdout or '').splitlines():
         if '=' in line:
             k, v = line.split('=', 1)
             fields[k.strip()] = v.strip()
+    if proc.returncode != 0:
+        if fields.get('LoadState') == 'not-found':
+            return {
+                'LoadState': 'not-found',
+                'ActiveState': fields.get('ActiveState', 'inactive'),
+                'SubState': fields.get('SubState', 'dead'),
+                'NRestarts': fields.get('NRestarts', '0'),
+            }
+        return None
     return fields
 
 
@@ -181,12 +210,12 @@ def _unit_result(unit: str, fields: dict[str, str] | None) -> dict:
     if active_state not in ALLOWED_ACTIVE_STATES:
         active_state = 'unknown'
     sub_state = _sanitize_sub_state(fields.get('SubState', 'unknown'))
-    raw_restarts = fields.get('NRestarts', '')
-    restarts = int(raw_restarts) if raw_restarts.isdigit() else None
+    restarts = _parse_restarts(fields.get('NRestarts', ''))
+    # Long-lived service daemons must be loaded, active, and running.
     ok = (
         load_state == 'loaded'
         and active_state == 'active'
-        and sub_state not in UNHEALTHY_SUB_STATES
+        and sub_state == 'running'
     )
     return {
         'unit': unit,
@@ -222,29 +251,23 @@ def check_units(*, run=subprocess.run) -> dict[str, dict]:
 
 
 def _default_http_probe(host: str, port: int, path: str, timeout: float) -> tuple[int, bytes]:
-    """Loopback-only HTTP GET with proxies disabled. Returns (status_code, body_bytes)."""
-    url_host = f'[{host}]' if ':' in host else host
-    url = f'http://{url_host}:{port}{path}'
-    req = urllib.request.Request(
-        url,
-        headers={'Accept': 'application/json', 'User-Agent': 'fri-service-health/1.0'},
-        method='GET',
-    )
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    """Direct literal-loopback HTTP GET with no proxies and no redirect following."""
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
-        with opener.open(req, timeout=timeout) as resp:
-            return int(resp.status), resp.read(MAX_HTTP_BODY_BYTES)
-    except urllib.error.HTTPError as exc:
+        conn.request(
+            'GET',
+            path,
+            headers={'Accept': 'application/json', 'User-Agent': 'fri-service-health/1.0'},
+        )
+        resp = conn.getresponse()
+        status = int(resp.status)
+        body = resp.read(MAX_HTTP_BODY_BYTES)
+        return status, body
+    finally:
         try:
-            body = exc.read(MAX_HTTP_BODY_BYTES)
-        except OSError:
-            body = b''
-        finally:
-            try:
-                exc.close()
-            except Exception:
-                pass
-        return int(exc.code), body
+            conn.close()
+        except Exception:
+            pass
 
 
 def check_health_endpoint(
@@ -255,7 +278,8 @@ def check_health_endpoint(
     http_probe=None,
 ) -> dict:
     """Probe local loopback `/v1/health` and return a strictly public-safe verdict."""
-    safe_host = host if host in LOOPBACK_HOSTS else DEFAULT_HOST
+    # Always connect to a literal loopback address (never a hostname, never non-loopback).
+    safe_host = host if host in LITERAL_LOOPBACK_HOSTS else DEFAULT_HOST
     try:
         safe_port = int(port)
         if isinstance(port, bool) or not (1 <= safe_port <= 65535):
@@ -319,6 +343,101 @@ def _empty_queue_result(*, ok: bool, integrity_ok: bool, reason: str) -> dict:
     }
 
 
+def _is_wal_database(path: Path) -> bool:
+    """Return True if `path` has a valid SQLite 3 header configured for WAL mode."""
+    with path.open('rb') as handle:
+        header = handle.read(20)
+    return (
+        len(header) >= 20
+        and header[:16] == SQLITE_HEADER_MAGIC
+        and header[18] == 2
+        and header[19] == 2
+    )
+
+
+def _stat_sig(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+@contextmanager
+def _open_readonly_queue(resolved: Path, *, timeout: float):
+    """Yield a read-only SQLite connection without ever creating files in the live dir.
+
+    When a WAL-mode database already has `-wal` or `-shm` sidecars (the normal
+    live state while `fri-forecastd`/`fri-forecast-worker` are running or while
+    a writer holds an exclusive lock), `?mode=ro` opens it directly without
+    calling Python `open()`/`close()` on the DB inode (preserving POSIX fcntl
+    lock safety), observes live committed WAL state, and surfaces exclusive locks
+    as `db_locked`.
+
+    When neither `-wal` nor `-shm` exists for a WAL-mode database (e.g. cleanly
+    closed with no active writers), opening it directly with `?mode=ro` in a
+    writable directory would cause SQLite to create `-wal` and `-shm`. Instead
+    we copy the unchanged DB into a private temporary directory, verify the live
+    file did not change and no sidecars appeared during the copy, and open the
+    isolated copy. If a writer starts mid-copy and creates sidecars, we fall
+    back to opening the live DB via `?mode=ro`.
+    """
+    wal = Path(f'{resolved}-wal')
+    shm = Path(f'{resolved}-shm')
+    use_snapshot = (not wal.exists() and not shm.exists()) and _is_wal_database(resolved)
+
+    if use_snapshot:
+        for _ in range(2):
+            sig_before = _stat_sig(resolved)
+            if sig_before is None:
+                raise FileNotFoundError('queue db vanished')
+            if sig_before[1] > MAX_SNAPSHOT_DB_BYTES:
+                raise OSError('queue db exceeds snapshot copy limit')
+            tmp_dir = tempfile.TemporaryDirectory(prefix='fri-service-health-')
+            try:
+                tmp_db = Path(tmp_dir.name) / 'queue.db'
+                shutil.copyfile(resolved, tmp_db)
+                if (
+                    _stat_sig(resolved) == sig_before
+                    and not wal.exists()
+                    and not shm.exists()
+                ):
+                    uri = f'file:{urllib.parse.quote(str(tmp_db), safe="/")}?mode=ro'
+                    conn = sqlite3.connect(uri, uri=True, timeout=timeout, isolation_level=None)
+                    try:
+                        yield conn
+                    finally:
+                        try:
+                            if conn.in_transaction:
+                                conn.execute('ROLLBACK')
+                        except Exception:
+                            pass
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+                    return
+            finally:
+                tmp_dir.cleanup()
+            if wal.exists() or shm.exists():
+                break
+
+    uri = f'file:{urllib.parse.quote(str(resolved), safe="/")}?mode=ro'
+    conn = sqlite3.connect(uri, uri=True, timeout=timeout, isolation_level=None)
+    try:
+        yield conn
+    finally:
+        try:
+            if conn.in_transaction:
+                conn.execute('ROLLBACK')
+        except Exception:
+            pass
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
 def check_queue(
     db_path: Path,
     *,
@@ -327,106 +446,120 @@ def check_queue(
     dead_worker_grace_seconds: float = DEAD_WORKER_GRACE_SECONDS,
     stalled_queued_seconds: float = STALLED_QUEUED_SECONDS,
     stalled_running_seconds: float = STALLED_RUNNING_SECONDS,
+    sqlite_timeout: float = SQLITE_TIMEOUT_SECONDS,
+    _after_counts_hook=None,
 ) -> dict:
-    """Read-only SQLite integrity, counts, and stall check for `queue.db`.
+    """Read-only, single-snapshot SQLite integrity, counts, and stall check for `queue.db`.
 
-    Opens SQLite strictly with `?mode=ro` (never creates or modifies files and
-    never invokes `os.open`/`os.close` on the database inode).
+    Never creates or modifies files in the live queue directory and pins all
+    queries inside one read transaction (`BEGIN DEFERRED` with `query_only=ON`).
     """
     now = now or datetime.now(timezone.utc)
     is_alive = pid_alive or _pid_is_alive
-    path = Path(db_path).expanduser()
-    if not path.is_file():
+    try:
+        path = Path(db_path).expanduser()
+        is_file = path.is_file()
+    except OSError:
+        return _empty_queue_result(ok=False, integrity_ok=False, reason='db_error')
+    if not is_file:
         return _empty_queue_result(ok=False, integrity_ok=False, reason='missing_db')
     try:
         resolved = path.resolve()
     except OSError:
         return _empty_queue_result(ok=False, integrity_ok=False, reason='db_error')
 
-    uri = f'file:{urllib.parse.quote(str(resolved), safe="/")}?mode=ro'
-    conn = None
     try:
-        conn = sqlite3.connect(uri, uri=True, timeout=SQLITE_TIMEOUT_SECONDS)
-        conn.row_factory = sqlite3.Row
-        qc = conn.execute('PRAGMA quick_check(1)').fetchall()
-        if not qc or str(qc[0][0]).lower() != 'ok':
-            return _empty_queue_result(ok=False, integrity_ok=False, reason='db_corrupt')
+        with _open_readonly_queue(resolved, timeout=sqlite_timeout) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute('PRAGMA query_only = ON')
+            conn.execute('BEGIN DEFERRED')
 
-        counts = {'queued': 0, 'running': 0, 'pending_approval': 0}
-        for row in conn.execute('SELECT status, COUNT(*) AS cnt FROM jobs GROUP BY status').fetchall():
-            st = row['status']
-            if st in counts:
-                counts[st] = max(0, int(row['cnt']))
+            qc = conn.execute('PRAGMA quick_check(1)').fetchall()
+            if not qc or str(qc[0][0]).lower() != 'ok':
+                return _empty_queue_result(ok=False, integrity_ok=False, reason='db_corrupt')
 
-        dead_worker_running = 0
-        stalled_running = 0
-        running_rows = conn.execute(
-            "SELECT created_at, started_at, worker_pid FROM jobs WHERE status = 'running'"
-        ).fetchall()
-        for row in running_rows:
-            ref_at = _parse_iso_utc(row['started_at']) or _parse_iso_utc(row['created_at'])
-            worker_pid = row['worker_pid']
-            if ref_at is None:
-                if not is_alive(worker_pid):
+            counts = {'queued': 0, 'running': 0, 'pending_approval': 0}
+            for row in conn.execute('SELECT status, COUNT(*) AS cnt FROM jobs GROUP BY status').fetchall():
+                st = row['status']
+                if st in counts:
+                    counts[st] = max(0, int(row['cnt']))
+
+            if _after_counts_hook is not None:
+                _after_counts_hook()
+
+            dead_worker_running = 0
+            stalled_running = 0
+            running_rows = conn.execute(
+                "SELECT created_at, started_at, worker_pid FROM jobs WHERE status = 'running'"
+            ).fetchall()
+            for row in running_rows:
+                ref_at = _parse_iso_utc(row['started_at']) or _parse_iso_utc(row['created_at'])
+                worker_pid = row['worker_pid']
+                if ref_at is None:
+                    if not is_alive(worker_pid):
+                        dead_worker_running += 1
+                    continue
+                age = (now - ref_at).total_seconds()
+                if age >= dead_worker_grace_seconds and not is_alive(worker_pid):
                     dead_worker_running += 1
-                continue
-            age = (now - ref_at).total_seconds()
-            if age >= dead_worker_grace_seconds and not is_alive(worker_pid):
-                dead_worker_running += 1
-            if age >= stalled_running_seconds:
-                stalled_running += 1
+                if age >= stalled_running_seconds:
+                    stalled_running += 1
 
-        stalled_queued = 0
-        if counts['running'] == 0 and counts['queued'] > 0:
-            has_approvals = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='job_approvals'"
-            ).fetchone() is not None
-            if has_approvals:
-                queued_rows = conn.execute(
-                    """
-                    SELECT j.created_at AS created_at, a.decided_at AS decided_at
-                    FROM jobs j
-                    LEFT JOIN job_approvals a ON a.job_id = j.job_id
-                    WHERE j.status = 'queued'
-                    """
-                ).fetchall()
+            stalled_queued = 0
+            if counts['running'] == 0 and counts['queued'] > 0:
+                has_approvals = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='job_approvals'"
+                ).fetchone() is not None
+                if has_approvals:
+                    queued_rows = conn.execute(
+                        """
+                        SELECT j.created_at AS created_at, a.decided_at AS decided_at
+                        FROM jobs j
+                        LEFT JOIN job_approvals a ON a.job_id = j.job_id
+                        WHERE j.status = 'queued'
+                        """
+                    ).fetchall()
+                else:
+                    queued_rows = conn.execute(
+                        "SELECT created_at, NULL AS decided_at FROM jobs WHERE status = 'queued'"
+                    ).fetchall()
+                for row in queued_rows:
+                    queued_at = _parse_iso_utc(row['created_at'])
+                    decided_raw = row['decided_at']
+                    if (
+                        isinstance(decided_raw, (int, float))
+                        and not isinstance(decided_raw, bool)
+                        and math.isfinite(decided_raw)
+                    ):
+                        try:
+                            decided_dt = datetime.fromtimestamp(float(decided_raw), timezone.utc)
+                        except (OverflowError, OSError, ValueError):
+                            decided_dt = None
+                        if decided_dt is not None and (queued_at is None or decided_dt > queued_at):
+                            queued_at = decided_dt
+                    if queued_at is not None and (now - queued_at).total_seconds() >= stalled_queued_seconds:
+                        stalled_queued += 1
+
+            if dead_worker_running > 0:
+                ok, reason = False, 'dead_worker_running'
+            elif stalled_queued > 0:
+                ok, reason = False, 'stalled_queued'
+            elif stalled_running > 0:
+                ok, reason = False, 'stalled_running'
             else:
-                queued_rows = conn.execute(
-                    "SELECT created_at, NULL AS decided_at FROM jobs WHERE status = 'queued'"
-                ).fetchall()
-            for row in queued_rows:
-                queued_at = _parse_iso_utc(row['created_at'])
-                decided_raw = row['decided_at']
-                if isinstance(decided_raw, (int, float)) and not isinstance(decided_raw, bool) and math.isfinite(decided_raw):
-                    try:
-                        decided_dt = datetime.fromtimestamp(float(decided_raw), timezone.utc)
-                    except (OverflowError, OSError, ValueError):
-                        decided_dt = None
-                    if decided_dt is not None and (queued_at is None or decided_dt > queued_at):
-                        queued_at = decided_dt
-                if queued_at is not None and (now - queued_at).total_seconds() >= stalled_queued_seconds:
-                    stalled_queued += 1
+                ok, reason = True, 'ok'
 
-        if dead_worker_running > 0:
-            ok, reason = False, 'dead_worker_running'
-        elif stalled_queued > 0:
-            ok, reason = False, 'stalled_queued'
-        elif stalled_running > 0:
-            ok, reason = False, 'stalled_running'
-        else:
-            ok, reason = True, 'ok'
-
-        return {
-            'ok': ok,
-            'integrity_ok': True,
-            'reason': reason,
-            'queued': counts['queued'],
-            'running': counts['running'],
-            'pending_approval': counts['pending_approval'],
-            'stalled_queued': stalled_queued,
-            'stalled_running': stalled_running,
-            'dead_worker_running': dead_worker_running,
-        }
+            return {
+                'ok': ok,
+                'integrity_ok': True,
+                'reason': reason,
+                'queued': counts['queued'],
+                'running': counts['running'],
+                'pending_approval': counts['pending_approval'],
+                'stalled_queued': stalled_queued,
+                'stalled_running': stalled_running,
+                'dead_worker_running': dead_worker_running,
+            }
     except sqlite3.DatabaseError as exc:
         msg = str(exc).lower()
         if any(tok in msg for tok in ('malformed', 'corrupt', 'not a database', 'file is encrypted')):
@@ -438,12 +571,6 @@ def check_queue(
         return _empty_queue_result(ok=False, integrity_ok=False, reason='db_error')
     except OSError:
         return _empty_queue_result(ok=False, integrity_ok=False, reason='db_error')
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
 
 
 def collect_service_health(
@@ -455,8 +582,12 @@ def collect_service_health(
     pid_alive=None,
 ) -> dict:
     """Collect a public-safe health summary for the forecast-prod service layer."""
-    cfg_path = Path(config_path)
-    if not cfg_path.is_file():
+    try:
+        cfg_path = Path(config_path)
+        is_file = cfg_path.is_file()
+    except OSError:
+        return {'ok': False, 'config_error': 'unreadable_config'}
+    if not is_file:
         return {'ok': False, 'config_error': 'missing_config'}
     try:
         raw_cfg = json.loads(cfg_path.read_text(encoding='utf-8'))

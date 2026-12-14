@@ -554,3 +554,66 @@ def test_forecast_service_config_error_alerts_public_safely():
     assert code == 1
     assert '/etc/fri-forecaster' not in text
     assert '- forecast-service: alert [page] service health config error (invalid_config)' in text
+
+
+def test_forecast_service_rejects_secret_shaped_substate_non_running_and_huge_restarts(tmp_path):
+    alert = tmp_path / 'alert.json'
+    bad = healthy_service(
+        ok=True,
+        units={
+            'fri-forecastd': {
+                'unit': 'fri-forecastd.service', 'load_state': 'loaded',
+                'active_state': 'active', 'sub_state': 'secret-token-abc123',
+                'restarts': 10 ** 12, 'ok': True,
+            },
+            'fri-forecast-worker': {
+                'unit': 'fri-forecast-worker.service', 'load_state': 'loaded',
+                'active_state': 'active', 'sub_state': 'exited',
+                'restarts': -4, 'ok': True,
+            },
+            'cloudflared': {
+                'unit': 'cloudflared-forecastd.service', 'load_state': 'loaded',
+                'active_state': 'active', 'sub_state': 'running',
+                'restarts': 10 ** 12, 'ok': True,
+            },
+        },
+    )
+    code, text = run({'airo': healthy(forecast_service=bad)}, '--alert', str(alert))
+    assert code == 1
+    payload = json.loads(alert.read_text())['text']
+    combined = text + '\n' + payload
+    assert 'secret-token-abc123' not in combined
+    assert str(10 ** 12) not in combined
+    assert 'fri-forecastd.service active (load=loaded, sub=unknown)' in combined
+    assert 'fri-forecast-worker.service active (load=loaded, sub=exited)' in combined
+    assert '| cloudflared-forecastd.service | ok | active (running) |' in text
+
+
+def test_slack_payload_preserves_forecast_service_alerts_when_many_dashboard_failures_exist(tmp_path):
+    alert = tmp_path / 'alert.json'
+    many_runs = [
+        {
+            'key': f'job-{i}', 'job': f'job-{i}', 'status': 'failed',
+            'stage': 'run FAILED', 'started': f'2026-12-01T12:{i:02d}:00+00:00',
+            'finished': f'2026-12-01T13:{i:02d}:00+00:00',
+        }
+        for i in range(16)
+    ]
+    airo_status = healthy(
+        recent_runs=many_runs,
+        forecast_service={'ok': False, 'config_error': 'missing_config'},
+    )
+    code, _ = run({'airo': airo_status}, '--alert', str(alert), '--link', 'https://example.invalid/run/99')
+    assert code == 1
+    payload = json.loads(alert.read_text())['text']
+    lines = payload.splitlines()
+    assert lines[0] == ':rotating_light: Forecast-prod status check'
+    # Service failure must appear at the top (never truncated away by the 16 dashboard failures).
+    assert lines[1] == '• forecast-service: alert [page] service health config error (missing_config)'
+    bullets = [ln for ln in lines if ln.startswith('• ') and not ln.startswith('• …')]
+    assert len(bullets) == 15
+    assert '• … and 2 more' in payload
+
+    # --verify-only exit behavior stays unchanged even with 16 dashboard failures + service failure.
+    vcode, _ = run(airo_status, '--dashboard', 'airo', '--verify-only', '--expect-commit', 'a' * 40)
+    assert vcode == 0
