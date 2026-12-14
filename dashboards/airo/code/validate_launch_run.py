@@ -40,7 +40,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from redlines import eci, experiments, registry
+from redlines import eci, experiments, registry, workspace_mode
 from redlines.conditional import PROTOCOL_LINEAGE, SELF_LOOKUP_GUARD_SINCE
 from redlines.instrument import CURRENT_INSTRUMENT, counting_windows
 from redlines.logs import iter_rows, log_files
@@ -149,8 +149,9 @@ def historical_inputs(rows, policies, conditions, run_day, exp=None, scopes=None
         # history; the whole-survey calls' prompts name the vintage.
         whole = [r for r in rows if not r.get('scope')]
         for row in whole:
-            if row.get('prompt'):
-                found = re.findall(r'All scores here are on the scale as published by Epoch on (\d{4}-\d{2}-\d{2})\.', row['prompt'])
+            text = row.get('survey_md') if row.get('execution_mode') == 'workspace' else row.get('prompt')
+            if text:
+                found = re.findall(r'All scores here are on the scale as published by Epoch on (\d{4}-\d{2}-\d{2})\.', text)
                 if len(found) != 1:
                     raise ValueError('Missing or ambiguous Epoch date in retained prompt')
                 prompt_days.add(found[0])
@@ -333,14 +334,16 @@ def main():
         # questions with no scenario and nothing beside the grid
         # (run_unified.py run(): `parts`).
         all_qs = qs
-        whole = {'qs': qs, 'scenario_ids': {None} | {c['id'] for c in scenarios}, 'policies': policies,
+        whole = {'qs': qs, 'by_group': by_group, 'scenarios': scenarios,
+                 'scenario_ids': {None} | {c['id'] for c in scenarios}, 'policies': policies,
                  'prompt': prompt, 'cells': cells}
         asked = {experiments.FULL: whole}
         for scope in {c['asks'] for c in conds.values()} - {experiments.FULL}:
             batch = ru.scope_batch(by_group, experiments.scope_questions(exp, scope, list(all_qs)))
             its_set = ru.scope_set(policies)
             scope_prompt, _, scope_cells = ru.build_prompt_joint(groups, batch, horizons, spec, [], its_set, args.date)
-            asked[scope] = {'qs': {q['id']: q for g in groups for q in batch[g['key']]}, 'scenario_ids': {None},
+            asked[scope] = {'qs': {q['id']: q for g in groups for q in batch[g['key']]},
+                            'by_group': batch, 'scenarios': [], 'scenario_ids': {None},
                             'policies': its_set, 'prompt': scope_prompt, 'cells': scope_cells}
             check(bool(asked[scope]['qs']), 'scope_has_questions', {'experiment': name, 'scope': scope})
         part = {cid: asked[c['asks']] for cid, c in conds.items()}
@@ -363,6 +366,38 @@ def main():
         minimal = {cid: c['instrument'] == 'minimal' for cid, c in conds.items()}
         prompts = {cid: ru.condition_prompt(part[cid]['prompt'], c) for cid, c in conds.items()}
         shas = {cid: hashlib.sha256(p.encode()).hexdigest() for cid, p in prompts.items()}
+        ws_expected = {}
+        if any(r.get('execution_mode') == 'workspace' for r in rows + side_rows):
+            for cid, c in conds.items():
+                if not workspace_mode.is_condition_supported(c, side_only=side_only):
+                    continue
+                pinfo = part[cid]
+                c_elicits = ru.set_elicits(pinfo['policies'])
+                ws_files, _ = workspace_mode.build_workspace_files(
+                    today=args.date,
+                    inline_prompt=prompts[cid],
+                    groups=groups,
+                    by_group=pinfo['by_group'],
+                    horizons=horizons,
+                    spec=spec,
+                    scenarios=[] if side_only else pinfo['scenarios'],
+                    policies=pinfo['policies'],
+                    condition=c,
+                    elicits=c_elicits,
+                    side_only=side_only,
+                )
+                ws_prompt = workspace_mode.build_workspace_prompt(
+                    args.date,
+                    variant=c['variant'],
+                    elicit_keys=[e['key'] for e in c_elicits],
+                    side_only=side_only,
+                )
+                ws_expected[cid] = {
+                    'prompt': ws_prompt,
+                    'prompt_sha256': hashlib.sha256(ws_prompt.encode()).hexdigest(),
+                    'survey_md': ws_files[workspace_mode.SURVEY_MD_FILE],
+                    'files_sha256': workspace_mode.readonly_files_sha256(ws_files),
+                }
         scenario_ids = whole['scenario_ids']
         expected = {(label, v, q, c) for label in labels for v in pooled
                     for q in part[v]['qs'] for c in part[v]['scenario_ids']}
@@ -385,8 +420,25 @@ def main():
             if c is None:
                 continue
             check(r.get('protocol') == policies['protocol'], 'protocol', ident)
-            check(r.get('prompt') == prompts[v] and r.get('prompt_sha256') == shas[v]
-                  and r.get('system_prompt') == ru.MINIMAL_SYSTEM, 'exact_prompt_replay', ident)
+            mode = r.get('execution_mode', 'inline')
+            check(mode in ('inline', 'workspace'), 'execution_mode', ident)
+            if mode == 'workspace':
+                exp_ws = ws_expected.get(v)
+                check(exp_ws is not None, 'workspace_supported', ident)
+                if exp_ws is not None:
+                    check(r.get('prompt') == exp_ws['prompt']
+                          and r.get('prompt_sha256') == exp_ws['prompt_sha256']
+                          and r.get('system_prompt') == ru.MINIMAL_SYSTEM, 'exact_prompt_replay', ident)
+                    check(r.get('survey_md') == exp_ws['survey_md']
+                          and r.get('survey_sha256') == exp_ws['files_sha256'][workspace_mode.SURVEY_MD_FILE],
+                          'exact_survey_replay', ident)
+                    check(r.get('workspace_files_sha256') == exp_ws['files_sha256'], 'workspace_files_hash', ident)
+                check(r.get('prior_history') is None and r.get('prior_baseline_snapshot') is None
+                      and not any('prior_history' in k for k in (r.get('workspace_files_sha256') or {})),
+                      'workspace_blind', ident)
+            else:
+                check(r.get('prompt') == prompts[v] and r.get('prompt_sha256') == shas[v]
+                      and r.get('system_prompt') == ru.MINIMAL_SYSTEM, 'exact_prompt_replay', ident)
             check(r.get('condition_sha256') == c['sha256'] and r.get('experiment') in (None, name),
                   'condition_stamp', ident)
             check(r.get('pooled', True) == c['pooled']
@@ -431,7 +483,19 @@ def main():
             check_call(len(fs) == len(hs) and {f['horizon'] for f in fs} == hs,
                        'complete_horizons', ident, r, name)
             check(r.get('protocol') == policies['protocol'], 'protocol', ident)
-            check(r.get('prompt_sha256') == shas.get(v), 'prompt_hash', ident)
+            mode = r.get('execution_mode', 'inline')
+            check(mode in ('inline', 'workspace'), 'execution_mode', ident)
+            if mode == 'workspace':
+                exp_ws = ws_expected.get(v)
+                check(exp_ws is not None, 'workspace_supported', ident)
+                if exp_ws is not None:
+                    check(r.get('prompt_sha256') == exp_ws['prompt_sha256'], 'prompt_hash', ident)
+                    check(r.get('survey_sha256') == exp_ws['files_sha256'][workspace_mode.SURVEY_MD_FILE],
+                          'survey_hash', ident)
+                check(r.get('prior_history') is None and r.get('prior_baseline_snapshot') is None,
+                      'workspace_blind', ident)
+            else:
+                check(r.get('prompt_sha256') == shas.get(v), 'prompt_hash', ident)
             # Every row says what it ran under: the condition's settings (a
             # row from before the stamps existed carries none), whether it is
             # pooled, and its URL guard.
@@ -458,9 +522,25 @@ def main():
                 first = retained[0]
                 cid = first.get('condition') or 'none'
                 small = minimal.get(cid, False)
-                check(first['prompt'] == prompts.get(cid)
-                      and first.get('system_prompt') == (ru.MINIMAL_SYSTEM if small else ru.SYSTEM),
-                      'exact_prompt_replay', call_id)
+                modes = {r.get('execution_mode', 'inline') for r in rs}
+                check(len(modes) == 1, 'consistent_execution_mode', call_id)
+                if first.get('execution_mode') == 'workspace':
+                    exp_ws = ws_expected.get(cid)
+                    check(exp_ws is not None, 'workspace_supported', call_id)
+                    if exp_ws is not None:
+                        check(first['prompt'] == exp_ws['prompt']
+                              and first.get('system_prompt') == ru.MINIMAL_SYSTEM,
+                              'exact_prompt_replay', call_id)
+                        check(first.get('survey_md') == exp_ws['survey_md'],
+                              'exact_survey_replay', call_id)
+                        check(first.get('workspace_files_sha256') == exp_ws['files_sha256'],
+                              'workspace_files_hash', call_id)
+                    check(not any('prior_history' in k for k in (first.get('workspace_files_sha256') or {})),
+                          'workspace_blind', call_id)
+                else:
+                    check(first['prompt'] == prompts.get(cid)
+                          and first.get('system_prompt') == (ru.MINIMAL_SYSTEM if small else ru.SYSTEM),
+                          'exact_prompt_replay', call_id)
                 evidence = [e for r in rs for e in r.get('evidence') or []]
                 if not small:   # the minimal instrument has no research floor
                     check(len(evidence) >= ru.MIN_RESEARCH and all(r.get('grounded') for r in rs),

@@ -202,6 +202,9 @@ WITHHELD=0
 while read -r exp dest conds; do
     args=()
     for c in $conds; do args+=(--condition "$c"); done
+    if [ "$exp" = airo ] && [ "$dest" = publish ]; then
+        args+=(--workspace)
+    fi
     echo "=== $exp ($dest): $conds ==="
     # Ordinary groups return an empty path without polling or calling Jev.
     # A news shadow must get a fresh complete poll/reduction, never the old

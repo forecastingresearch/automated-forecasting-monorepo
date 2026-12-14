@@ -114,3 +114,61 @@ def call_tools(model, prompt, tools, final_tool, *, max_iters=6, system=None,
                            f"{res['rc']}){why}; recorded usage={usage}; trace={res.get('trace')}")
     evidence = [{k: e.get(k) for k in ("tool", "args", "result")} for e in res["evidence"]]
     return res["answer"], evidence
+
+
+def call_workspace(model, prompt, *, files, readonly, submit_forecast, submit_validator=None,
+                   max_iters=150, usage=None, env=None, timeout=None, run=None,
+                   workdir=None, workspace_dir=None, sandbox_backend="bwrap",
+                   allow_python=True):
+    """Run one strictly-blind Forecast-in-Environment workspace call through
+    `fri_forecaster.workspace.run` (backed by `fri_forecaster.baseline` + `pi`).
+
+    Never mounts or accepts `prior_history`. Preserves per-call `env` (including
+    `FORECASTER_BLOCK_URL_PATTERNS` and `FORECASTER_SEARCH`) and `PI_CODING_AGENT_DIR`.
+    -> (submit_answer, evidence, workspace_dir); fills `usage` in place.
+    """
+    from fri_forecaster import workspace as ws_mod
+
+    base = os.environ.get("REDLINES_PI_DIR") or os.path.join(tempfile.gettempdir(), "redlines-pi")
+    call_workdir = workdir or os.path.join(base, f"ws-{model.replace('/', '_')}-{time.time_ns()}")
+    ws_dir = workspace_dir or os.path.join(call_workdir, "workspace")
+    if submit_validator is None:
+        from . import workspace_mode
+        submit_validator = workspace_mode.build_submit_validator(
+            ws_dir, readonly=readonly, sandbox_backend=sandbox_backend,
+        )
+    thinking = reasoning_for(model) or "off"
+    res = ws_mod.run(
+        model,
+        prompt,
+        workdir=call_workdir,
+        workspace_dir=ws_dir,
+        files=files,
+        readonly=readonly,
+        prior_history=None,
+        submit_forecast=submit_forecast,
+        submit_validator=submit_validator,
+        allow_python=allow_python,
+        sandbox_backend=sandbox_backend,
+        max_turns=max_iters,
+        timeout=int(timeout or os.environ.get("REDLINES_PI_TIMEOUT", DEFAULT_TIMEOUT)),
+        env={"PI_CODING_AGENT_DIR": os.environ.get("PI_CODING_AGENT_DIR") or os.path.join(base, "agent"),
+             **(env or {})},
+        harness_run=run,
+    )
+    if usage is not None:
+        u = res.get("usage") or {}
+        for k in ("turns", "input_tokens", "output_tokens", "cached_tokens"):
+            usage[k] = usage.get(k, 0) + (u.get(k) or 0)
+        usage["cost_usd"] = round(usage.get("cost_usd", 0.0) + (u.get("cost_usd") or 0.0), 6)
+        usage.update(reasoning_effort=thinking, reasoning_requested=thinking,
+                     harness={"name": "pi", "execution_mode": "workspace", "pi_model": pi_model(model),
+                              "forced": res.get("forced"), "rc": res.get("rc"),
+                              "seconds": round(res.get("seconds") or 0)})
+    if not res.get("answer"):
+        limit = f"within {max_iters + 2} turns" if max_iters else "before the run ended (no forced-turn cap)"
+        why = f"; the harness stopped the call: {res['fatal']}" if res.get("fatal") else ""
+        raise RuntimeError(f"submit_forecast not called {limit} (pi exit "
+                           f"{res.get('rc')}){why}; recorded usage={usage}; trace={res.get('trace')}")
+    evidence = [{k: e.get(k) for k in ("tool", "args", "result")} for e in (res.get("evidence") or [])]
+    return res["answer"], evidence, res["workspace_dir"]

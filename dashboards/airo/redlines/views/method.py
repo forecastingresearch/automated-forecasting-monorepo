@@ -80,7 +80,7 @@ def build(today=None):
     minimal = base["instrument"] == "minimal"
     prompt = ru.condition_prompt(prompt, base)
     if recorded:
-        prompt = recorded["prompt"]
+        prompt = recorded.get("survey_md") or recorded["prompt"]
     prov = panel_provenance()
     return {
         "today": today.isoformat(),
