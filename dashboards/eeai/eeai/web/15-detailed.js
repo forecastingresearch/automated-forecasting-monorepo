@@ -1,9 +1,9 @@
 // Detailed forecasts: a question the page builds up from parts instead of
 // asking for it directly. Real GDP growth (gdp_growth) is the first: each model
-// forecasts every industry's real output and prices, and the economy model
-// (eeai/model) computes GDP growth from them. The question's `detailed` field
-// (eeai/model/detailed.py) holds the result; it is null until a model run is
-// published, and the card then shows the panel's direct forecast.
+// forecasts every industry's real output and prices, and the composed instrument
+// (eeai/instruments/composed) computes GDP growth from them. The question's
+// `detailed` field (its forecasts.py) holds the result. It is null until a
+// composed run is published; the card then says it has no forecast yet.
 //
 // The card's chart and number show the detailed forecast (shown). Its dialog
 // (detailedDialog) has five views: how the forecast is built (each industry's
@@ -11,10 +11,12 @@
 // forecasts, the direct forecast beside it, the human survey beside it, and
 // the AI progress scenarios in full.
 
-// The question as the card draws it: the detailed forecast in the direct one's place, once there is one.
+// The question as the card draws it. A card for a detailed forecast shows that forecast or none:
+// the direct forecast is in the dialog.
 function shown(q) {
   const d = q.detailed;
-  if (!d) return q;
+  if (q.basis !== "detailed") return q;
+  if (!d) return { ...q, ensemble: {}, series: [], models: [] };
   return { ...q, ensemble: d.ensemble,
     series: [{ run_id: d.run_id, date: d.date, at: d.date + "T00:00:00Z", ensemble: d.ensemble, models: d.by_model }] };
 }
@@ -28,7 +30,7 @@ function detailedTag(q) {
 const CONDITIONS = [UNCOND, ...SCEN];
 const conditionOf = id => CONDITIONS.find(c => c.id === id);
 const cellText = (q, c) => c?.p50 == null ? "–" : withRange(q, c.p50, c.p10, c.p90);
-const noModelRun = () => h("p", { class: "empty" }, "No economy model run has been published yet. Until one is, the card shows the panel's direct forecast.");
+const noModelRun = () => h("p", { class: "empty" }, "No detailed forecast yet.");
 
 function detailedDialog(q, opener) {
   const d = q.detailed;
@@ -253,7 +255,7 @@ function forecastTables(q, d, body) {
     h("tr", { class: "source-group" }, h("th", { colspan: 5, scope: "rowgroup" }, title)),
     d.years.map(y => h("tr", {}, h("td", {}, bold ? h("b", {}, periodName(y)) : periodName(y)),
       CONDITIONS.map(c => h("td", { class: "mono" }, cellText(q, by[y]?.[c.id]))))));
-  body.append(h("p", { class: "note" }, `Real GDP growth, % per year: the median and, in brackets, the 80% range. Economy model run of ${formatRunDate(d.date)}.`),
+  body.append(h("p", { class: "note" }, `Real GDP growth, % per year: the median and, in brackets, the 80% range. Run of ${formatRunDate(d.date)}.`),
     h("div", { class: "scroll" }, h("table", { class: "tv" }, head, group("Model panel", d.ensemble, true),
       d.models.map(label => group(label, d.by_model[label] || {})))));
 }
@@ -335,7 +337,7 @@ function humanView(q, d, body) {
     h("p", { class: "note" }, "The survey's question resolves on the annual growth rates of the five years before its date: 2025 to 2029 for 2030, so growth from 2024 to 2029. "
       + (d?.human.growth_2025 != null ? `For 2030 the detailed forecast is exact: 2025's published growth (${fmt(q, d.human.growth_2025)}) and the forecast growth from 2025 to 2029. `
         : "For 2030 the restatement needs 2025's published growth, which the page's record does not have yet. ")
-      + "For 2050 it is approximate: the economy model's nearest window, 2046 to 2050, is one year later than the survey's."),
+      + "For 2050 it is approximate: the detailed forecast's nearest window, 2046 to 2050, is one year later than the survey's."),
     !d && noModelRun()].filter(Boolean));
 }
 
@@ -349,7 +351,7 @@ function scenarioText(d, body) {
   const probs = d?.probabilities || {};
   const rows = [["Model panel", probs.ensemble], ...d?.models.map(label => [label, probs[label]]) || []].filter(([, p]) => p);
   if (rows.length) body.append(h("h3", {}, "How likely each model finds them"),
-    h("p", { class: "note" }, "From the economy model run. The unconditional detailed forecast mixes each model's scenarios by these probabilities."),
+    h("p", { class: "note" }, "From the detailed forecast's run. The unconditional detailed forecast mixes each model's scenarios by these probabilities."),
     h("div", { class: "scroll" }, h("table", { class: "tv" },
       h("thead", {}, h("tr", {}, h("th", {}, "Probability"), SCEN.map(sc => h("th", {}, sc.label)))),
       h("tbody", {}, rows.map(([label, p]) => h("tr", {}, h("td", {}, label), SCEN.map(sc => h("td", { class: "mono" }, p[sc.id] == null ? "–" : Math.round(p[sc.id]) + "%"))))))));

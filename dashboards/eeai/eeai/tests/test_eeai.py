@@ -15,7 +15,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from eeai import build, config, runs as runs_  # noqa: E402
-from eeai.instruments.direct import instrument, questions as S, run, synthetic  # noqa: E402
+from eeai.instruments.direct import forecasts as direct_forecasts, instrument, questions as S, run, synthetic  # noqa: E402
 from eeai.instruments.human import human  # noqa: E402
 from eeai.outcomes import past_values  # noqa: E402
 from fri_forecaster import baseline, panel  # noqa: E402
@@ -512,7 +512,7 @@ class TestRunAndBuild(unittest.TestCase):
             ("Model A", {"part1": {"scenario_probabilities": {"slow": None, "moderate": 60, "rapid": 40}}}),
             ("Model B", {"part1": {"scenario_probabilities": {"slow": None, "moderate": 30, "rapid": 70}}}),
         ]
-        out = build._part1(self.survey, calls, panel_meta=prov)
+        out = direct_forecasts.part1(self.survey, calls, panel_meta=prov)
         sp = out["scenario_probabilities"]["ensemble"]
         self.assertIsNone(sp["slow"])
         self.assertAlmostEqual(sp["moderate"], 50.0, places=2)

@@ -25,7 +25,10 @@ import json
 from ... import config, runs as R
 from . import spec as M
 
-SCENARIOS = (M.UNCONDITIONAL, "slow", "moderate", "rapid")
+
+def scenarios():
+    """The instrument's own AI scenarios, in full."""
+    return M.load()["scenarios"]
 
 
 def labels():
@@ -60,6 +63,11 @@ def check_publishable(sims):
                              f"(skipped: {', '.join(s.get('skipped') or {}) or 'every model'})")
 
 
+def conditions(summary):
+    """The forecasts a simulation has: the unconditional one, then one per scenario, in the instrument's order."""
+    return [M.UNCONDITIONAL] + [sc for sc in M.scenario_ids(M.load()) if sc in summary["summaries"].get("ensemble", {})]
+
+
 def _num(v, places=3):
     return None if v is None else round(v, places)
 
@@ -74,6 +82,7 @@ class _Reader:
         self.pcts = summary["percentiles"]
         self.years = [str(y) for y in summary["years"]]
         self.base = self.years[0]
+        self.scenarios = conditions(summary)
 
     def at(self, cell, p):
         return cell[self.pcts.index(p)]
@@ -87,7 +96,7 @@ class _Reader:
     def by_date(self, per_scenario, outcome):
         """{scenario: {outcome: [cell per year]}} -> {date: {scenario: survey cell}}, 2025 left out."""
         out = {}
-        for sc in SCENARIOS:
+        for sc in self.scenarios:
             for year, cell in zip(self.years, (per_scenario.get(sc) or {}).get(outcome) or []):
                 c = self.survey_cell(cell)
                 if year != self.base and c:
@@ -124,7 +133,7 @@ def gdp(sim, rows=(), history=(), horizons=None):
     def sector(per_scenario, full):
         """{scenario: {"growth"|"contribution": [per industry: [per year: a cell, or the median]]}}."""
         out = {}
-        for sc in SCENARIOS:
+        for sc in r.scenarios:
             got = per_scenario.get(sc)
             if not got:
                 continue
@@ -151,6 +160,14 @@ def gdp(sim, rows=(), history=(), horizons=None):
     }
 
 
+# The outcomes the page can show: question id -> how its `detailed` field is made.
+OUTCOMES = {"gdp_growth": gdp}
+
+
+def forecast(question, sim, rows=(), history=(), horizons=None):
+    return OUTCOMES[question](sim, rows, history, horizons)
+
+
 def human_windows(r, ens, growth_2025):
     """The ensemble's forecast restated for the human survey's GDP question, for each scenario.
 
@@ -165,7 +182,7 @@ def human_windows(r, ens, growth_2025):
     """
     out = {"2030": {}, "2050": {}, "growth_2025": growth_2025}
     i2029, i2050 = r.years.index("2029"), r.years.index("2050")
-    for sc in SCENARIOS:
+    for sc in r.scenarios:
         by = ens.get(sc)
         if not by:
             continue

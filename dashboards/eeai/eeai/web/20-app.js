@@ -209,6 +209,10 @@ function forecastTitle(text) {
   return h("button", { type: "button", class: "forecast-trigger" }, text);
 }
 
+// No run has answered the question the card shows.
+const missing = q => !Object.keys(shown(q).ensemble).length;
+const noForecast = () => h("p", { class: "no-forecast" }, "No model forecast yet");
+
 const headlineMeasures = {
   gdp_growth: ["Real GDP growth", "Growth in each year to 2030; after that, the average over five years"],
   lfpr: ["Labor force participation", "Share of U.S. civilian noninstitutional residents aged 16+ in the labor force"],
@@ -222,7 +226,7 @@ function headlines(questions) {
       const [title, measure] = headlineMeasures[q.id], hz = horizonOf(q);
       return forecastCard(q, h("article", { class: "tile headline forecast-card" }, h("h3", {}, forecastTitle(title)),
         q.basis === "detailed" && detailedTag(q), h("p", { class: "sub" }, measure),
-        hz && !state.split && h("div", { class: "headline-values" },
+        missing(q) ? noForecast() : hz && !state.split && h("div", { class: "headline-values" },
           h("small", {}, "Model panel median"), h("b", { class: "mono" }, fmt(q, val(shown(q), hz, "unconditional")))),
         hz && h("small", {}, horizonLabel(q, hz)),
         chartBox(q, "headline")));
@@ -233,7 +237,7 @@ function tile(q) {
   const hz = horizonOf(q), d = shown(q), v = val(d, hz, "unconditional"), p10 = val(d, hz, "unconditional", "p10"), p90 = val(d, hz, "unconditional", "p90");
   return forecastCard(q, h("article", { class: "tile forecast-card" },
     h("div", { class: "cat" }, q.category, q.basis === "detailed" && detailedTag(q)), h("h3", {}, forecastTitle(q.short)),
-    hz && (state.split
+    missing(q) ? noForecast() : hz && (state.split
       ? h("div", { class: "num chips mono" }, SCEN.map(sc => h("span", { title: sc.label }, h("i", { class: "sw dot", style: `color: ${sc.color}` }), h("b", {}, fmt(q, val(d, hz, sc.id))))), h("span", {}, `${unitWord(q)} in ${hz}`))
       : h("div", { class: "num mono" }, h("b", {}, fmt(q, v)), ` ${unitWord(q)} in ${hz}`, p10 != null && ` · 80%: ${fmt(q, p10, true)} to ${fmt(q, p90, true)}`)),
     chartBox(q, "mini")));
@@ -331,7 +335,7 @@ function render(previous) {
       h("p", { class: "lede" }, "A panel of frontier AI models takes FRI's Economic Effects of AI survey: where the US economy is heading by 2030 and 2050, and how that depends on how fast AI improves."),
       L && h("p", { class: "meta" }, `Latest run ${L.date} · ${L.models.join(", ")} · each model searches the web before answering`),
       D.synthetic && h("div", { class: "banner", role: "status" }, h("b", {}, "Placeholder data. "), "These numbers are made up to show the layout. No model has been asked yet.")),
-    !L && h("section", { class: "card" }, h("h2", {}, "No model forecasts yet"), h("p", { class: "empty" }, "The panel has not been asked. The questions are ready; the first run will fill this page.")),
+    D.questions.every(missing) && h("section", { class: "card" }, h("h2", {}, "No model forecasts yet"), h("p", { class: "empty" }, "The panel has not been asked. The questions are ready; the first run will fill this page.")),
     hasForecasts && top.length > 0 && headlines(top),
     hasForecasts && h("section", { class: "card" }, h("h2", {}, "The other indicators"),
       h("p", { class: "sub" }, `Each indicator has its own scale. ` + (historyOf.has("grid")

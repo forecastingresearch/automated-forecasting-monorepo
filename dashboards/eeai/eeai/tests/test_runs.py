@@ -108,3 +108,39 @@ def test_a_composed_run_without_its_simulation_is_left_out(tmp_path, capsys):
 def test_a_publication_needs_a_run(tmp_path):
     with pytest.raises(ValueError, match="requires a completed run"):
         publish(tmp_path)
+
+
+def page_data(tmp_path, *run_ids):
+    """The page's data from the runs named, under tmp_path/runs. A composed run gets a small real simulation."""
+    for run_id in run_ids:
+        composed = run_id.endswith("composed")
+        path = R.answers_path(tmp_path / "runs", run_id)
+        R.append(path, (composed_rows if composed else direct_rows)(run_id))
+        if composed:
+            pytest.importorskip("numpy")
+            from eeai.instruments.composed import simulate
+            R.simulation_path(tmp_path / "runs", run_id).write_text(json.dumps(simulate.run(path, worlds=50)))
+    blob = publish(tmp_path)
+    return blob, {q["id"]: q for q in blob["questions"]}
+
+
+def test_a_card_with_no_forecast_stays_empty(tmp_path):
+    # The panel answered GDP growth directly; the card is the composed instrument's, so it does not show that.
+    blob, qs = page_data(tmp_path, "2026-11-11T0000Z-direct")
+    assert (qs["gdp_growth"]["basis"], qs["gdp_growth"]["detailed"]) == ("detailed", None)
+    assert qs["gdp_growth"]["ensemble"]["2030"]              # the dialog's direct forecast
+    assert qs["tfp"]["basis"] is None and qs["tfp"]["ensemble"]
+
+
+def test_each_instrument_fills_its_own_places(tmp_path):
+    blob, qs = page_data(tmp_path, "2026-11-11T0000Z-direct", "2026-11-11T0000Z-composed")
+    assert qs["gdp_growth"]["detailed"]["run_id"] == "2026-11-11T0000Z-composed"
+    assert [q["id"] for q in blob["questions"] if q["detailed"]] == ["gdp_growth"]
+    assert (qs["gdp_growth"]["survey_question"], qs["gdp_growth"]["human_question"]) == ("gdp", None)
+    assert (qs["tfp"]["survey_question"], qs["tfp"]["human_question"]) == ("tfp", "tfp")
+
+
+def test_a_page_can_be_published_with_composed_forecasts_only(tmp_path):
+    blob, qs = page_data(tmp_path, "2026-11-11T0000Z-composed")
+    assert blob["latest"] is None and qs["gdp_growth"]["detailed"] and not qs["gdp_growth"]["ensemble"]
+    assert all(not q["ensemble"] for q in blob["questions"])

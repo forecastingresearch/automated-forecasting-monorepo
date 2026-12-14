@@ -19,17 +19,14 @@ The page is assembled from eeai/web/ by the dashboard kit (packages/dashboard).
 """
 import io
 import json
-import statistics
 from pathlib import Path
 
 from . import config, export, runs as R
-from fri_forecaster import panel as forecaster_panel
-from .instruments.direct import questions as S
+from .instruments.composed import export as composed_export, forecasts as composed_forecasts
+from .instruments.direct import forecasts as direct_forecasts, questions as S
 from .instruments.human import human as human_survey
 from .outcomes import past_values
-
-# The questions the page builds up from parts: id -> how (eeai/model/detailed.py).
-DETAILED = {"gdp_growth": "gdp"}
+from .slots import slots
 
 
 def _asked_at(run_id, run_date):
@@ -41,88 +38,19 @@ def _asked_at(run_id, run_date):
         return f"{run_date}T00:00:00Z"
 
 
-def _median(values):
-    values = [v for v in values if v is not None]
-    return round(statistics.median(values), 4) if values else None
-
-
-def _weights_by_label(panel_meta, labels):
-    ordered = list(dict.fromkeys(labels))
-    weights = forecaster_panel.member_weights([{"label": lbl} for lbl in ordered], panel_meta)
-    return dict(zip(ordered, weights))
-
-
-def ensemble(survey, question, rows, panel_meta=None):
-    """{horizon: {scenario: {percentile: ensemble value}}} for one run's rows of one question.
-
-    Rule B runs aggregate via H=5 ECI-gap weighted mean; legacy pre-Rule-B runs
-    retain their historical unweighted median.
-    """
-    if panel_meta is None and rows:
-        panel_meta = next((r.get("panel") for r in rows if r.get("panel")), None)
-    weighted = R.is_eci_weighted(panel_meta)
-    wmap = _weights_by_label(panel_meta, [r["label"] for r in rows]) if weighted and rows else None
-    out = {}
-    for h, s, p in S.asked(survey, question):
-        vals = [((r["forecasts"].get(h) or {}).get(s) or {}).get(p) for r in rows]
-        if weighted and wmap is not None:
-            raw = forecaster_panel.weighted_mean(vals, weights=[wmap[r["label"]] for r in rows])
-            v = round(raw, 4) if raw is not None else None
-        else:
-            v = _median(vals)
-        if v is not None:
-            out.setdefault(h, {}).setdefault(s, {})[p] = v
-    return out
-
-
-def _part1(survey, calls, panel_meta=None):
-    weighted = R.is_eci_weighted(panel_meta)
-    wmap = _weights_by_label(panel_meta, [label for label, _ in calls]) if weighted and calls else None
-    out = {}
-    for p in survey["part1"]:
-        answers = {label: c["part1"][p["id"]] for label, c in calls if p["id"] in c["part1"]}
-        if p["kind"] in ("probabilities", "allocation"):
-            if answers:
-                if weighted and wmap is not None:
-                    ws = [wmap[lbl] for lbl in answers]
-                    ens = {}
-                    for f in p["fields"]:
-                        raw = forecaster_panel.weighted_mean([a.get(f) for a in answers.values()], weights=ws)
-                        ens[f] = round(raw, 4) if raw is not None else None
-                else:
-                    ens = {f: _median([a.get(f) for a in answers.values()]) for f in p["fields"]}
-            else:
-                ens = None
-            # Rescale shares so rounding preserves the exact target sum (100).
-            if ens:
-                total = sum(v for v in ens.values() if v is not None)
-                if total:
-                    ens = {f: (round(v * p["sum"] / total, 2) if v is not None else None) for f, v in ens.items()}
-        else:
-            if weighted and wmap is not None and answers:
-                raw = forecaster_panel.weighted_mean(list(answers.values()),
-                                                     weights=[wmap[lbl] for lbl in answers])
-                ens = round(raw, 4) if raw is not None else None
-            else:
-                ens = _median(list(answers.values()))
-        out[p["id"]] = {"title": p["title"], "kind": p["kind"], "ensemble": ens, "models": answers}
-    return out
-
-
 def build(survey=None, history=None, runs=None, outcomes=None, detailed=None):
-    """-> the page's data. detailed: {question id: its detailed forecast (eeai/model/detailed.py)}, for
-    the questions the page builds up from parts; such a question opens the detailed dialog even
-    without one (it says no model run has been published yet)."""
+    """-> the page's data. runs: the direct instrument's. detailed: {composed question id: its forecast
+    (instruments/composed/forecasts.py)}. A card whose slot (slots.py) has no forecast says so."""
     outcomes = outcomes or {}
     detailed = detailed or {}
     survey = survey or S.load()
     history = history if history is not None else past_values.history()
-    runs = runs if runs is not None else R.load(labels=S.instruments(survey))
+    runs = runs if runs is not None else R.load(labels=direct_forecasts.labels(survey))
     scenarios = [{"id": S.UNCONDITIONAL, "label": "Unconditional", "summary": None}] + [
         {"id": s["id"], "label": s["label"], "summary": s["indicators"][0]["text"]} for s in survey["scenarios"]["items"]]
     blob = {"instrument": survey["instrument"], "source": survey["source"], "scenarios": scenarios,
-            # The scenarios in full, as the panel reads them: the detailed dialog's Scenarios view.
-            "scenario_text": {k: survey["scenarios"].get(k) for k in ("preamble", "items", "footnote")},
+            # The composed instrument's scenarios in full: the detailed dialog's Scenarios view.
+            "scenario_text": {k: composed_forecasts.scenarios().get(k) for k in ("preamble", "items", "footnote")},
             # The human survey's own questions that a panel question is not identical to (as_surveyed false):
             # the detailed dialog quotes one beside the human forecasts it compares with.
             "survey_questions": [{k: sq.get(k) for k in ("id", "title", "stem", "horizons", "details", "unit", "decimals")}
@@ -156,47 +84,45 @@ def build(survey=None, history=None, runs=None, outcomes=None, detailed=None):
         blob["latest"] = {"run_id": run_id, "date": run_date, "models": labels,
                           "panel_snapshot": panel.get("snapshot"),
                           "grounded": all(c.get("grounded") for _, c in calls) if calls else None}
-        blob["part1"] = _part1(survey, calls, panel_meta=panel)
+        blob["part1"] = direct_forecasts.part1(survey, calls, panel_meta=panel)
+    direct = direct_forecasts.forecasts(survey, runs)
     for q in survey["questions"]:
         item = {k: q[k] for k in ("id", "title", "short", "category", "unit", "decimals", "uncertainty", "stem", "details")}
         item["preamble"] = q.get("preamble")
         item["period"] = q.get("period")
-        # The human forecasts drawn beside this question's are the survey question's, when it is this one as worded.
-        item["survey_question"] = q.get("survey_question", q["id"])
-        item["human_question"] = item["survey_question"] if q.get("as_surveyed", True) else None
-        # "detailed": built up from parts by the economy model (its dialog shows how); null until a model run is published.
-        item["basis"] = "detailed" if q["id"] in DETAILED else None
-        item["detailed"] = detailed.get(q["id"])
+        places = slots(q)
+        item["survey_question"] = places.human.question
+        item["human_question"] = places.human.question if places.human_on_chart else None
+        # "detailed": the card shows the composed instrument's forecast; `detailed` is null until there is one.
+        composed = places.card.instrument == "composed"
+        item["basis"] = "detailed" if composed else None
+        item["detailed"] = detailed.get(places.card.question) if composed else None
         item["resolution_text"] = S.resolution_text(q["resolution"])
         series = history.get(q["history"], [])
         item["history"] = [[d, v] for d, v in series]
         item["ensemble"], item["models"], item["series"] = {}, [], []
         asked_on = {}
         forecast_rules = {}
-        for run_id, run_date, by_q, _ in per_run:
-            ens = ensemble(survey, q, by_q.get(q["id"], []))
-            if ens:
-                # `models`: each model's own answers in that run, for the tooltips' breakdown.
-                item["series"].append({"run_id": run_id, "date": run_date, "at": _asked_at(run_id, run_date),
-                                       "ensemble": ens,
-                                       "models": {r["label"]: r["forecasts"] for r in by_q.get(q["id"], [])}})
-                # Each date keeps the forecast of the latest run that asked about it.
-                item["ensemble"].update(ens)
-                for horizon in ens:
-                    versions = [r.get("resolution_rule") for r in by_q[q["id"]]
-                                if horizon in r["forecasts"]]
-                    default_rule = q.get("resolution")
-                    if None in versions and default_rule and default_rule["version"] != 1:
-                        default_rule = q.get("previous_rules", {}).get("1")
-                        if default_rule is None:
-                            raise ValueError(f"Missing original resolution rule for {q['id']}")
-                    rules = [r or default_rule for r in versions]
-                    if any(r != rules[0] for r in rules):
-                        raise ValueError(f"Mixed resolution rules for {q['id']} in {run_id}")
-                    forecast_rules[horizon] = rules[0]
-                item["series"][-1]["rule_versions"] = {h: forecast_rules[h]["version"] for h in ens
-                                                       if forecast_rules[h]}
-                asked_on.update({h: run_date for h in ens})
+        for entry in direct[places.direct.question]:
+            run_id, run_date, ens = entry["run_id"], entry["date"], entry["ensemble"]
+            # `models`: each model's own answers in that run, for the tooltips' breakdown.
+            item["series"].append({"run_id": run_id, "date": run_date, "at": _asked_at(run_id, run_date),
+                                   "ensemble": ens, "models": entry["models"]})
+            # Each date keeps the forecast of the latest run that asked about it.
+            item["ensemble"].update(ens)
+            for horizon in ens:
+                versions = [r.get("resolution_rule") for r in entry["rows"] if horizon in r["forecasts"]]
+                default_rule = q.get("resolution")
+                if None in versions and default_rule and default_rule["version"] != 1:
+                    default_rule = q.get("previous_rules", {}).get("1")
+                    if default_rule is None:
+                        raise ValueError(f"Missing original resolution rule for {q['id']}")
+                rules = [r or default_rule for r in versions]
+                if any(r != rules[0] for r in rules):
+                    raise ValueError(f"Mixed resolution rules for {q['id']} in {run_id}")
+                forecast_rules[horizon] = rules[0]
+            item["series"][-1]["rule_versions"] = {h: forecast_rules[h]["version"] for h in ens if forecast_rules[h]}
+            asked_on.update({h: run_date for h in ens})
         # `actual`: the record's value for the date, once there is one -- the
         # outcome its forecast (made on `asked`) is set against.
         item["horizons"] = []
@@ -230,31 +156,32 @@ def page(blob):
 
 
 def main(args):
-    from .instruments.composed import export as model_export, forecasts as model_detailed
     survey = S.load()
     every = R.load(args.runs)
     of = lambda labels: [(run_id, kept) for run_id, rows in every
                          if (kept := [r for r in rows if r.get("instrument") in labels])]
-    runs, composed = of(S.instruments(survey)), of(model_detailed.labels())
+    runs, composed = of(direct_forecasts.labels(survey)), of(composed_forecasts.labels())
     # A composed run is on the page once it has been simulated.
-    sims = model_detailed.load_sims(args.runs, composed)
+    sims = composed_forecasts.load_sims(args.runs, composed)
     if getattr(args, "publication", False):
         if not runs and not sims:
             raise ValueError("EEAI publication requires a completed run")
         for run_id, rows in runs + [run for run in composed if run[0] in dict(sims)]:
             R.check_publishable(run_id, rows)
-        model_detailed.check_publishable(sims)
+        composed_forecasts.check_publishable(sims)
     from dashboard import resolutions
     snapshot_id, histories = resolutions.history(config.RESULTS / "resolutions.sqlite")
     outcomes = resolutions.project(histories)
     baseline, history_bytes = past_values.snapshot()
     history = past_values.read_history(io.StringIO(history_bytes.decode()))
+    # The composed instrument's latest forecasts, for the cards it fills.
     detailed, answers = {}, dict(composed).get(sims[-1][0], []) if sims else []
     if sims:
         for q in survey["questions"]:
-            if q["id"] in DETAILED:
-                detailed[q["id"]] = getattr(model_detailed, DETAILED[q["id"]])(
-                    sims[-1], answers, history.get(q["history"], []), [h["id"] for h in q["horizons"]])
+            card = slots(q).card
+            if card.instrument == "composed":
+                detailed[card.question] = composed_forecasts.forecast(
+                    card.question, sims[-1], answers, history.get(q["history"], []), [h["id"] for h in q["horizons"]])
     blob = build(survey, history=history, runs=runs, outcomes=outcomes, detailed=detailed)
     blob["outcome_snapshot_id"] = snapshot_id
     vintage, human = human_survey.load()
@@ -276,7 +203,7 @@ def main(args):
                              assets={f"web/{sub}": config.PAGE_DIR / sub for sub in ("img", "fonts")}) / "index.html"
     if runs or human:
         export.bundle(out.with_name(export.NAME), survey, runs, args.runs, outcomes, history_bytes, human=human, vintage=vintage,
-                      baseline=baseline, model_files=model_export.files(sims[-1], answers, R.answers_path(args.runs or config.RUNS, sims[-1][0])) if sims else ())
+                      baseline=baseline, model_files=composed_export.files(sims[-1], answers, R.answers_path(args.runs or config.RUNS, sims[-1][0])) if sims else ())
     if args.json:
         Path(args.json).write_text(json.dumps(blob, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"{out}: {len(runs)} run(s), {len(blob['questions'])} questions"
