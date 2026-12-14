@@ -2278,5 +2278,269 @@ class TestPR140Regressions(unittest.TestCase):
             self.assertIn("Unsafe model_key", forged_done["models"][0]["error"])
 
 
+class TestSQLiteFcntlLockSafety(unittest.TestCase):
+    """Regression tests for POSIX fcntl lock-drop safety in JobStore & MCPOAuthService."""
+
+    @staticmethod
+    def _test_panel() -> dict:
+        return {
+            "rule": "rule_b_eci_weighted",
+            "set": "top_k",
+            "k": 4,
+            "half_life": 5.0,
+            "snapshot": "2026-12-13",
+            "members": [
+                {
+                    "key": "claude-fable-5-2",
+                    "label": "Fable 5.2",
+                    "epoch_name": "Claude Fable 5.2",
+                    "model": "anthropic/claude-fable-5-2",
+                    "pi_model": "anthropic/claude-fable-5-2",
+                    "lab": "Anthropic",
+                    "eci": 172.87,
+                    "weight": 0.35,
+                },
+                {
+                    "key": "gemini-4-neon",
+                    "label": "Gemini 4 Neon",
+                    "epoch_name": "Gemini 4 Neon",
+                    "model": "gemini/gemini-4-neon",
+                    "pi_model": "google/gemini-4-neon",
+                    "lab": "Google DeepMind",
+                    "eci": 171.58,
+                    "weight": 0.29,
+                },
+                {
+                    "key": "gpt-6.2-astra",
+                    "label": "GPT-6.2 Astra",
+                    "epoch_name": "GPT-6.2 Astra",
+                    "model": "openai/responses/gpt-6.2-astra",
+                    "pi_model": "openai/gpt-6.2-astra",
+                    "lab": "OpenAI",
+                    "eci": 171.38,
+                    "weight": 0.28,
+                },
+                {
+                    "key": "muse-wonder",
+                    "label": "Muse Wonder",
+                    "epoch_name": "Muse Wonder",
+                    "model": "meta/muse-wonder-1.0",
+                    "pi_model": "meta/muse-wonder-1.0",
+                    "lab": "Meta",
+                    "eci": 161.66,
+                    "weight": 0.08,
+                },
+            ],
+        }
+
+    def test_store_connect_never_opens_extra_fd_on_existing_db(self):
+        import stat
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "queue.db"
+            store = JobStore(db_path)
+            self.assertEqual(stat.S_IMODE(db_path.stat().st_mode), 0o600)
+
+            real_open = os.open
+            opened_db_paths: list[str] = []
+
+            def spy_open(path, flags, *args, **kwargs):
+                try:
+                    if Path(path).resolve() == db_path.resolve():
+                        opened_db_paths.append(str(path))
+                except (TypeError, OSError):
+                    pass
+                return real_open(path, flags, *args, **kwargs)
+
+            spec = validate_job_spec(_sample_questions_spec(idempotency_key="fd-safety-check"))
+            panel_info = self._test_panel()
+            with mock.patch("os.open", side_effect=spy_open):
+                conn = store._connect()
+                conn.close()
+                job, _ = store.create_job(
+                    caller_id="caller-1",
+                    caller_name="Caller 1",
+                    spec=spec,
+                    panel_info=panel_info,
+                    estimated_cost_usd=2.0,
+                    monthly_budget_usd=100.0,
+                )
+                store.mark_model_running(job["job_id"], "claude-fable-5-2")
+                store.add_model_spend(
+                    job["job_id"], "claude-fable-5-2", cost_usd=0.25, input_tokens=10, output_tokens=5
+                )
+                store.record_model_result(
+                    job["job_id"], "claude-fable-5-2", status="succeeded", elapsed_sec=1.0, cost_usd=0.25
+                )
+                self.assertIsNotNone(store.get_job(job["job_id"]))
+                # Re-opening JobStore on an existing DB must also never call os.open on db_path.
+                store2 = JobStore(db_path)
+                self.assertIsNotNone(store2.get_job(job["job_id"]))
+
+            self.assertEqual(opened_db_paths, [])
+
+    def test_oauth_connect_never_opens_extra_fd_on_existing_db(self):
+        import stat
+        from unittest import mock
+        from fri_forecaster.service.oauth import MCPOAuthConfig, MCPOAuthService
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "queue.db"
+            callers_path = Path(td) / "callers.json"
+            callers_path.write_text(json.dumps({"callers": {}}), encoding="utf-8")
+            base = "https://team.cloudflareaccess.com/cdn-cgi/access/sso/oidc/test"
+            cfg = MCPOAuthConfig(
+                public_url="https://forecast.example.org",
+                oidc_issuer=base,
+                oidc_auth_url=f"{base}/authorization",
+                oidc_token_url=f"{base}/token",
+                oidc_jwks_url=f"{base}/jwks",
+                oidc_client_id="cid",
+                oidc_client_secret="csec",
+                signing_secret="a" * 64,
+            )
+            oauth = MCPOAuthService(db_path=db_path, config=cfg, callers=CallerRegistry(callers_path))
+            self.assertEqual(stat.S_IMODE(db_path.stat().st_mode), 0o600)
+
+            real_open = os.open
+            opened_db_paths: list[str] = []
+
+            def spy_open(path, flags, *args, **kwargs):
+                try:
+                    if Path(path).resolve() == db_path.resolve():
+                        opened_db_paths.append(str(path))
+                except (TypeError, OSError):
+                    pass
+                return real_open(path, flags, *args, **kwargs)
+
+            with mock.patch("os.open", side_effect=spy_open):
+                conn = oauth._connect()
+                conn.close()
+                resp = oauth.handle_register({
+                    "client_name": "test-client",
+                    "redirect_uris": ["http://127.0.0.1:9999/cb"],
+                    "token_endpoint_auth_method": "none",
+                })
+                self.assertEqual(resp.status, 201)
+                oauth2 = MCPOAuthService(db_path=db_path, config=cfg, callers=CallerRegistry(callers_path))
+                conn2 = oauth2._connect()
+                conn2.close()
+
+            self.assertEqual(opened_db_paths, [])
+
+    def test_store_concurrent_multithread_and_multiprocess_write_integrity(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "queue.db"
+            store = JobStore(db_path)
+            panel_info = self._test_panel()
+            model_keys = [m["key"] for m in panel_info["members"]]
+            n_procs = 3
+            jobs_per_proc = 4
+
+            # Pre-create jobs so each subprocess + parent threads hammer job_models,
+            # usage_ledger, and jobs concurrently (mirroring forecastd + worker subprocesses).
+            proc_job_ids: list[list[str]] = []
+            for p in range(n_procs):
+                jids: list[str] = []
+                for j in range(jobs_per_proc):
+                    spec = validate_job_spec(_sample_questions_spec(idempotency_key=f"conc-{p}-{j}"))
+                    job, _ = store.create_job(
+                        caller_id=f"caller-{p}",
+                        caller_name=f"Caller {p}",
+                        spec=spec,
+                        panel_info=panel_info,
+                        estimated_cost_usd=2.0,
+                        monthly_budget_usd=500.0,
+                    )
+                    jids.append(job["job_id"])
+                proc_job_ids.append(jids)
+
+            child_script = """
+from concurrent.futures import ThreadPoolExecutor
+import json, sys
+from fri_forecaster.service.store import JobStore
+
+db_path = sys.argv[1]
+job_ids = json.loads(sys.argv[2])
+model_keys = json.loads(sys.argv[3])
+store = JobStore(db_path)
+
+def run_model(args):
+    jid, mk = args
+    store.mark_model_running(jid, mk)
+    for _ in range(3):
+        store.add_model_spend(jid, mk, cost_usd=0.05, research_cost_usd=0.01, input_tokens=10, output_tokens=5)
+        store.get_job(jid)
+    store.record_model_result(jid, mk, status="succeeded", elapsed_sec=0.5, cost_usd=0.15, research_cost_usd=0.03)
+
+with ThreadPoolExecutor(max_workers=4) as pool:
+    futs = [pool.submit(run_model, (jid, mk)) for jid in job_ids for mk in model_keys]
+    for f in futs:
+        f.result()
+"""
+            child_env = dict(os.environ)
+            forecaster_root = str(Path(__file__).resolve().parents[1])
+            existing_pp = child_env.get("PYTHONPATH", "")
+            child_env["PYTHONPATH"] = f"{forecaster_root}:{existing_pp}" if existing_pp else forecaster_root
+            procs = [
+                subprocess.Popen(
+                    [sys.executable, "-c", child_script, str(db_path), json.dumps(jids), json.dumps(model_keys)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    env=child_env,
+                )
+                for jids in proc_job_ids
+            ]
+
+            # Meanwhile, run concurrent reader/writer threads in the parent process (like fri-forecastd).
+            all_jids = [jid for group in proc_job_ids for jid in group]
+            parent_errors: list[Exception] = []
+
+            def parent_worker(idx: int) -> None:
+                try:
+                    for k in range(15):
+                        jid = all_jids[(idx + k) % len(all_jids)]
+                        self.assertIsNotNone(store.get_job(jid))
+                        store.queue_counts()
+                    spec = validate_job_spec(_sample_questions_spec(idempotency_key=f"parent-{idx}"))
+                    store.create_job(
+                        caller_id="parent-caller",
+                        caller_name="Parent",
+                        spec=spec,
+                        panel_info=panel_info,
+                        estimated_cost_usd=1.0,
+                        monthly_budget_usd=500.0,
+                    )
+                except Exception as exc:
+                    parent_errors.append(exc)
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futs = [pool.submit(parent_worker, i) for i in range(4)]
+                for f in futs:
+                    f.result()
+
+            for proc in procs:
+                out, err = proc.communicate(timeout=30)
+                self.assertEqual(proc.returncode, 0, f"child failed: stdout={out}\nstderr={err}")
+            self.assertEqual(parent_errors, [])
+
+            # Verify SQLite B-tree + index integrity, foreign keys, and exact row counts.
+            with sqlite3.connect(db_path) as conn:
+                self.assertEqual(conn.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+                self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+                total_jobs = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+                total_models = conn.execute("SELECT COUNT(*) FROM job_models").fetchone()[0]
+                succeeded_models = conn.execute(
+                    "SELECT COUNT(*) FROM job_models WHERE status = 'succeeded'"
+                ).fetchone()[0]
+            self.assertEqual(total_jobs, n_procs * jobs_per_proc + 4)
+            self.assertEqual(total_models, total_jobs * len(model_keys))
+            self.assertEqual(succeeded_models, n_procs * jobs_per_proc * len(model_keys))
+
+
 if __name__ == "__main__":
     unittest.main()
