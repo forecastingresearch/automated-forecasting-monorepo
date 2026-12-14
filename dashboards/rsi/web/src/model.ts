@@ -161,12 +161,161 @@ export function modelRange(model: Model, id: string): string {
   return values.length ? format(model, Math.min(...values), id) + "–" + format(model, Math.max(...values), id) : "—";
 }
 
+export type DeltaDirection = "up" | "down" | "flat";
+
+export interface QuestionDelta {
+  id: string;
+  label: string;
+  sectionId: string;
+  current: number;
+  prior: number;
+  delta: number;
+  direction: DeltaDirection;
+  isPercent: boolean;
+  /** Comparable move size across mixed % and ECI/score questions. */
+  magnitude: number;
+  currentText: string;
+  priorText: string;
+  deltaText: string;
+}
+
+export interface WeekMovement {
+  run: Run;
+  prior: Run;
+  byId: Map<string, QuestionDelta>;
+  maxMagnitude: number;
+  up: number;
+  down: number;
+  flat: number;
+  /** Top non-zero movers (up to 4), ranked by magnitude with at most 2 per section when diverse. */
+  movers: QuestionDelta[];
+}
+
+export function deltaDirection(delta: number): DeltaDirection {
+  const rounded = Number(delta.toFixed(2));
+  if (rounded > 0) return "up";
+  if (rounded < 0) return "down";
+  return "flat";
+}
+
+export function formatDelta(delta: number, isPercent: boolean): string {
+  const rounded = Number(delta.toFixed(2)) || 0;
+  return (rounded > 0 ? "+" : "") + rounded + (isPercent ? " pp" : "");
+}
+
+/** Prior run to compare against: matching priorDate if supplied, otherwise exactly 7 days earlier. */
+export function priorRunFor(model: Model, run: Run | undefined, priorDate?: string | null): Run | undefined {
+  if (!run) return undefined;
+  const runIndex = model.runs.indexOf(run);
+  const earlier = runIndex >= 0 ? model.runs.slice(0, runIndex) : model.runs;
+  if (priorDate) {
+    const matched = earlier.findLast((candidate) => candidate.date === priorDate);
+    if (matched) return matched;
+  }
+  if (!run.date) return undefined;
+  const target = Date.parse(run.date) - WEEK_MS;
+  return earlier.findLast((candidate) => candidate.date != null && Date.parse(candidate.date) === target);
+}
+
+export function questionDelta(
+  model: Model,
+  id: string,
+  run: Run | undefined = model.latest,
+  prior: Run | undefined = model.weekAgo,
+): QuestionDelta | undefined {
+  const current = point(run?.answers[id]);
+  const before = point(prior?.answers[id]);
+  if (current == null || before == null) return undefined;
+  const delta = current - before;
+  const isPercent = unit(model, id) === "%";
+  const magnitude = isPercent ? Math.abs(delta) / 20 : Math.abs(delta) / Math.max(Math.abs(before), 1);
+  const q = model.questions.get(id);
+  const sectionId = model.sections.find((section) => section.questions.some((item) => item.id === id))?.id ?? "";
+  return {
+    id,
+    label: q?.label ?? id,
+    sectionId,
+    current,
+    prior: before,
+    delta,
+    direction: deltaDirection(delta),
+    isPercent,
+    magnitude,
+    currentText: format(model, current, id),
+    priorText: format(model, before, id),
+    deltaText: formatDelta(delta, isPercent),
+  };
+}
+
+export function weekMovement(
+  model: Model,
+  run: Run | undefined,
+  prior: Run | undefined,
+  mentionedIds: readonly string[] = [],
+  limit = 4,
+): WeekMovement | undefined {
+  if (!run || !prior) return undefined;
+  const byId = new Map<string, QuestionDelta>();
+  const ordered: QuestionDelta[] = [];
+  let up = 0;
+  let down = 0;
+  let flat = 0;
+  let maxMagnitude = 0;
+
+  for (const section of model.sections) {
+    for (const q of section.questions) {
+      const entry = questionDelta(model, q.id, run, prior);
+      if (!entry) continue;
+      byId.set(q.id, entry);
+      ordered.push(entry);
+      if (entry.direction === "up") up++;
+      else if (entry.direction === "down") down++;
+      else flat++;
+      if (entry.magnitude > maxMagnitude) maxMagnitude = entry.magnitude;
+    }
+  }
+  if (!ordered.length) return undefined;
+
+  const mentionRank = new Map<string, number>();
+  mentionedIds.forEach((id, index) => {
+    if (!mentionRank.has(id)) mentionRank.set(id, index);
+  });
+  const orderRank = new Map(ordered.map((entry, index) => [entry.id, index] as const));
+
+  const nonZero = ordered.filter((entry) => entry.direction !== "flat").sort((a, b) => {
+    const diff = b.magnitude - a.magnitude;
+    if (Math.abs(diff) > 1e-9) return diff;
+    const aMention = mentionRank.get(a.id) ?? Number.POSITIVE_INFINITY;
+    const bMention = mentionRank.get(b.id) ?? Number.POSITIVE_INFINITY;
+    if (aMention !== bMention) return aMention - bMention;
+    return (orderRank.get(a.id) ?? 0) - (orderRank.get(b.id) ?? 0);
+  });
+
+  // Cap at 2 movers per section when multiple sections moved, then top up if needed.
+  const movers: QuestionDelta[] = [];
+  const sectionCounts = new Map<string, number>();
+  const deferred: QuestionDelta[] = [];
+  for (const entry of nonZero) {
+    if (movers.length >= limit) break;
+    const count = sectionCounts.get(entry.sectionId) ?? 0;
+    if (count < 2) {
+      movers.push(entry);
+      sectionCounts.set(entry.sectionId, count + 1);
+    } else {
+      deferred.push(entry);
+    }
+  }
+  for (const entry of deferred) {
+    if (movers.length >= limit) break;
+    movers.push(entry);
+  }
+
+  return { run, prior, byId, maxMagnitude, up, down, flat, movers };
+}
+
 export function weekChange(model: Model, id: string): string {
-  const now = point(model.latest?.answers[id]);
-  const before = point(model.weekAgo?.answers[id]);
-  if (now == null || before == null) return "—";
-  const delta = now - before;
-  return (delta > 0 ? "+" : "") + Number(delta.toFixed(2)) + (unit(model, id) ? " pp" : "");
+  const change = questionDelta(model, id);
+  return change ? change.deltaText : "—";
 }
 
 /** Each model once, in the order the arms first name it. */
