@@ -84,6 +84,19 @@ def fields(question):
     raise ValueError(f"Unknown answer format for {question['id']}")
 
 
+def bounds(question):
+    """Return `(low, high)` numeric bounds (or None if unbounded) for a survey question."""
+    names = fields(question)
+    qid = question["id"]
+    if names == ("probability",) or "in percent" in question["answer"]:
+        return 0, 100
+    if qid == "Q1.3":
+        return 1, 6
+    if qid in {"Q2.3", "Q3.3", "Q4.1", "Q4.2", "Q4.3"}:
+        return 0, None
+    return None, None
+
+
 def validate(sections, response):
     questions = [q for s in sections for q in s["questions"]]
     answers = response["answers"]
@@ -101,13 +114,9 @@ def validate(sections, response):
         numbers = [values[key] for key in names]
         if any(type(n) not in (int, float) or not math.isfinite(n) for n in numbers):
             raise ValueError(f"{qid} requires finite numbers")
-        low, high = -math.inf, math.inf
-        if names == ("probability",) or "in percent" in q["answer"]:
-            low, high = 0, 100
-        elif qid == "Q1.3":
-            low, high = 1, 6
-        elif qid in {"Q2.3", "Q3.3", "Q4.1", "Q4.2", "Q4.3"}:
-            low = 0
+        raw_low, raw_high = bounds(q)
+        low = -math.inf if raw_low is None else raw_low
+        high = math.inf if raw_high is None else raw_high
         if numbers != sorted(numbers) or numbers[0] < low or numbers[-1] > high:
             raise ValueError(f"{qid} values out of order or range")
 

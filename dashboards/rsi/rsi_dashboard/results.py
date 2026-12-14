@@ -4,9 +4,9 @@ import json
 from datetime import date
 from statistics import median
 
-from fri_forecaster import panel as forecaster_panel
+from fri_forecaster import panel as forecaster_panel, prior_history
 
-from . import prior, summarize
+from . import prior, summarize, workspace_mode
 from .conditions import DOMAINS, HISTORICAL_PAIRED
 from .instrument import fields, original_survey, parse, selected_sections, validate
 
@@ -27,27 +27,60 @@ def load_run(folder, source, sections):
             or digest != plan["prompt_sha256"]
             or digest != ensemble["prompt_sha256"] or plan["date"] != ensemble["date"]):
         raise ValueError(f"{folder}: instrument or run metadata mismatch")
+    execution_mode = plan.get("execution_mode", "inline")
+    if execution_mode not in ("inline", "workspace"):
+        raise ValueError(f"{folder}: unrecognized execution mode {execution_mode!r}")
+    if ensemble.get("execution_mode", "inline") != execution_mode:
+        raise ValueError(f"{folder}: inconsistent execution mode on ensemble")
     prior_snapshot = plan.get("prior_snapshot")
-    if "excluded_questions" in plan:
-        excluded = plan["excluded_questions"]
-        expected = prior.build_prompt(plan["date"], plan["survey"], excluded, has_prior=prior_snapshot is not None)
-        if expected != plan["prompt"]:
-            raise ValueError(f"{folder}: eligibility differs from the frozen prompt")
-        sections = selected_sections(sections, excluded)
+    prior_history_meta = plan.get("prior_history")
+    if execution_mode == "workspace":
+        if prior_snapshot is not None or ensemble.get("prior_snapshot") is not None:
+            raise ValueError(f"{folder}: workspace run must not carry legacy prior_snapshot")
+        if prior_history_meta is not None:
+            if ensemble.get("prior_history") != prior_history_meta:
+                raise ValueError(f"{folder}: inconsistent prior history metadata on ensemble")
+            workspace_mode.verify_frozen_history(folder, prior_history_meta)
+            expected_scope = prior_history_meta["scope"]
+            expected_dir = prior_history_meta["dir"]
+        else:
+            if ensemble.get("prior_history") is not None:
+                raise ValueError(f"{folder}: unexpected prior history metadata on ensemble")
+            expected_scope = plan.get("history_scope", "none")
+            expected_dir = prior_history.DEFAULT_HISTORY_DIR
+        if plan.get("history_scope", "none") != expected_scope:
+            raise ValueError(f"{folder}: plan history_scope disagrees with prior_history metadata")
+        expected_prompt = workspace_mode.build_workspace_prompt(
+            plan["date"], history_scope=expected_scope, history_dir=expected_dir,
+        )
+        if expected_prompt != plan["prompt"]:
+            raise ValueError(f"{folder}: frozen workspace prompt disagrees with run metadata")
+        if "excluded_questions" in plan:
+            sections = selected_sections(sections, plan["excluded_questions"])
+    else:
+        if prior_history_meta is not None or ensemble.get("prior_history") is not None:
+            raise ValueError(f"{folder}: unexpected workspace prior_history on inline run")
+        if "excluded_questions" in plan:
+            excluded = plan["excluded_questions"]
+            expected = prior.build_prompt(plan["date"], plan["survey"], excluded, has_prior=prior_snapshot is not None)
+            if expected != plan["prompt"]:
+                raise ValueError(f"{folder}: eligibility differs from the frozen prompt")
+            sections = selected_sections(sections, excluded)
     access = plan.get("web_access")
     domains = plan.get("blocked_domains", [])
     expected_domains = DOMAINS.get(access, [])
     if ((access is not None and access not in DOMAINS) or domains != expected_domains
             or ensemble.get("web_access") != access or ensemble.get("blocked_domains", []) != domains):
         raise ValueError(f"{folder}: inconsistent web access condition")
-    if prior_snapshot is not None:
-        if ensemble.get("prior_snapshot") != prior_snapshot:
-            raise ValueError(f"{folder}: inconsistent prior forecast snapshot metadata")
-        prior.verify_frozen(folder, prior_snapshot)
-    elif ensemble.get("prior_snapshot") is not None:
-        raise ValueError(f"{folder}: unexpected prior forecast snapshot on ensemble")
-    if (prior.PRIOR_SENTENCE in plan["prompt"]) != (prior_snapshot is not None):
-        raise ValueError(f"{folder}: frozen prompt disagrees with prior forecast snapshot")
+    if execution_mode != "workspace":
+        if prior_snapshot is not None:
+            if ensemble.get("prior_snapshot") != prior_snapshot:
+                raise ValueError(f"{folder}: inconsistent prior forecast snapshot metadata")
+            prior.verify_frozen(folder, prior_snapshot)
+        elif ensemble.get("prior_snapshot") is not None:
+            raise ValueError(f"{folder}: unexpected prior forecast snapshot on ensemble")
+        if (prior.PRIOR_SENTENCE in plan["prompt"]) != (prior_snapshot is not None):
+            raise ValueError(f"{folder}: frozen prompt disagrees with prior forecast snapshot")
     date.fromisoformat(plan["date"])
     members = plan["members"]
     ids = [m["model"] for m in members]
@@ -55,14 +88,19 @@ def load_run(folder, source, sections):
         raise ValueError(f"{folder}: inconsistent panel")
     models = []
     prior_sha = prior_snapshot["sha256"] if prior_snapshot is not None else None
+    prior_history_sha = prior_history_meta["sha256"] if prior_history_meta is not None else None
     for member in members:
         record = read(folder / (member["key"] + ".json"))
         if record["model"] != member["model"] or record["prompt_sha256"] != digest:
             raise ValueError(f"{folder}: mismatched model receipt")
         if record.get("web_access") != access or record.get("blocked_domains", []) != domains:
             raise ValueError(f"{folder}: mismatched model web access condition")
+        if record.get("execution_mode", "inline") != execution_mode:
+            raise ValueError(f"{folder}: mismatched model execution mode")
         if record.get("prior_snapshot_sha256") != prior_sha:
             raise ValueError(f"{folder}: mismatched model prior forecast snapshot")
+        if record.get("prior_history_sha256") != prior_history_sha:
+            raise ValueError(f"{folder}: mismatched model prior history snapshot")
         response = record["response"]
         validate(sections, response)
         models.append({"id": member["model"], "label": member.get("label", member["model"]),
