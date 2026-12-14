@@ -8,9 +8,10 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from dashboard.download import csv_text
-from . import config, survey
+from ... import config
+from ..direct import questions as direct
 
-SUMMARY = config.DATA / "human_forecasts.csv"
+SUMMARY = config.HUMAN_SURVEYS / "2025-10" / "answers.csv"
 COHORTS = ("superforecaster", "full_panel")
 CELL = ("question", "horizon", "condition", "elicited_statistic", "option", "cohort")
 FIELDS = (*CELL, "value", "respondents", "extracted_on")
@@ -22,7 +23,7 @@ def display_cells():
     """The original survey cells and the precision shown in the forecast charts and details.
     The cells are the survey's own questions (survey_questions), as the experts answered them."""
     cells = {}
-    for q in survey.load()["survey_questions"]:
+    for q in direct.load()["survey_questions"]:
         for horizon in q["horizons"]:
             for condition in ("unconditional", "slow", "moderate", "rapid"):
                 stats = ("p10", "p50", "p90") if q["uncertainty"] and condition in ("unconditional", "rapid") else ("p50",)

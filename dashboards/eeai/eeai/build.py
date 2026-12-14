@@ -24,7 +24,9 @@ from pathlib import Path
 
 from fri_forecaster import panel as forecaster_panel
 
-from . import config, export, survey as S
+from . import config, export
+from .instruments.direct import questions as S
+from .outcomes import past_values
 
 # The questions the page builds up from parts: id -> how (eeai/model/detailed.py).
 DETAILED = {"gdp_growth": "gdp"}
@@ -135,7 +137,7 @@ def build(survey=None, history=None, runs=None, outcomes=None, detailed=None):
     outcomes = outcomes or {}
     detailed = detailed or {}
     survey = survey or S.load()
-    history = history if history is not None else S.history()
+    history = history if history is not None else past_values.history()
     runs = runs if runs is not None else load_runs(instrument=S.instruments(survey))
     scenarios = [{"id": S.UNCONDITIONAL, "label": "Unconditional", "summary": None}] + [
         {"id": s["id"], "label": s["label"], "summary": s["indicators"][0]["text"]} for s in survey["scenarios"]["items"]]
@@ -281,12 +283,11 @@ def main(args):
     from dashboard import resolutions
     snapshot_id, histories = resolutions.history(config.RESULTS / "resolutions.sqlite")
     outcomes = resolutions.project(histories)
-    from . import baselines
-    baseline, history_bytes = baselines.snapshot()
-    history = S.read_history(io.StringIO(history_bytes.decode()))
+    baseline, history_bytes = past_values.snapshot()
+    history = past_values.read_history(io.StringIO(history_bytes.decode()))
     # The detailed forecasts: the economy model's latest simulation summary (a
     # publication refuses synthetic or incomplete ones, as it does survey runs).
-    from .model import detailed as model_detailed, export as model_export
+    from .instruments.composed import export as model_export, forecasts as model_detailed
     sims = model_detailed.load_sims(getattr(args, "model_sims", None))
     if getattr(args, "publication", False):
         model_detailed.check_publishable(sims)
@@ -299,7 +300,7 @@ def main(args):
                     sims[-1], model_runs, history.get(q["history"], []), [h["id"] for h in q["horizons"]])
     blob = build(survey, history=history, runs=runs, outcomes=outcomes, detailed=detailed)
     blob["outcome_snapshot_id"] = snapshot_id
-    from .human import load as load_human_summary
+    from .instruments.human.human import load as load_human_summary
     vintage, human = load_human_summary()
     blob["human"] = human
     blob["human_extracted_on"] = vintage

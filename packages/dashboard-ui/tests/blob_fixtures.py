@@ -223,8 +223,10 @@ def eeai_fixtures():
     from datetime import date
     from types import SimpleNamespace
     from dashboard import page
-    from eeai import build, run, survey as S, synthetic
-    survey, history = S.load(), S.history()
+    from eeai import build
+    from eeai.instruments.direct import questions as S, run, synthetic
+    from eeai.outcomes import past_values
+    survey, history = S.load(), past_values.history()
     panel = {"members": [{"label": m["label"]} for m in EEAI_MEMBERS], "k": len(EEAI_MEMBERS)}
     with tempfile.TemporaryDirectory() as tmp:
         runs, site = Path(tmp) / "runs", Path(tmp) / "site"

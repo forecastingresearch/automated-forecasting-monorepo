@@ -16,16 +16,16 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from eeai import config
-from eeai.model import detailed as mdetailed
-from eeai.model import instrument as I
-from eeai.model import run, synthetic
-from eeai.model import spec as M
+from eeai.instruments.composed import clean as I
+from eeai.instruments.composed import forecasts as mdetailed
+from eeai.instruments.composed import run, synthetic
+from eeai.instruments.composed import spec as M
 
 try:
     import numpy as np
-except ImportError:                      # the simulation needs numpy (eeai[model]); the rest does not
+except ImportError:                      # the simulation needs numpy (eeai[composed]); the rest does not
     np = None
-needs_numpy = unittest.skipIf(np is None, "numpy is not installed (pip install -e 'dashboards/eeai[model]')")
+needs_numpy = unittest.skipIf(np is None, "numpy is not installed (pip install -e 'dashboards/eeai[composed]')")
 
 TODAY = date(2026, 11, 18)
 MEMBERS = [{"key": "m-a", "label": "Model A", "model": "anthropic/m-a", "reasoning": "max"},
@@ -215,7 +215,7 @@ class TestRun(unittest.TestCase):
         seen = []
         self._rows(MEMBERS[0], self._spy(seen))
         (kw,) = seen
-        self.assertEqual((kw["max_turns"], kw["timeout"]), (config.MODEL_MAX_TURNS, None))
+        self.assertEqual((kw["max_turns"], kw["timeout"]), (config.COMPOSED_MAX_TURNS, None))
         self.assertEqual(kw["system"], " ")
         self.assertEqual(kw["min_research"], 0)
 
@@ -229,7 +229,7 @@ class TestRun(unittest.TestCase):
         names = {t["name"] for t in kw["extra_tools"]}
         self.assertTrue({"read", "write", "edit", "ls", "grep", "run_python"} <= names)
         self.assertNotIn("bash", names)
-        self.assertEqual(kw["submit_validator"]["module"], "eeai.model.workspace_adapter")
+        self.assertEqual(kw["submit_validator"]["module"], "eeai.instruments.composed.workspace")
         python = next(t for t in kw["extra_tools"] if t["name"] == "run_python")
         self.assertEqual(python["handler"]["kwargs"]["default_timeout"], 180.0)
 
@@ -309,7 +309,7 @@ class TestRun(unittest.TestCase):
 @needs_numpy
 class TestMetalog(unittest.TestCase):
     def test_the_fit_passes_through_the_quantiles_and_draws_reproduce_them(self):
-        from eeai.model import metalog
+        from eeai.instruments.composed import metalog
         q = np.array([[0.9, 0.97, 1.0, 1.03, 1.12], [0.01, 0.02, 0.03, 0.05, 0.09], [-1.0, 0.0, 0.5, 1.0, 3.0]])
         f = metalog.Fit(q, np.array([1, 2, 0]))
         self.assertTrue(f.metalog.all())
@@ -319,7 +319,7 @@ class TestMetalog(unittest.TestCase):
         self.assertTrue((d[:, 0] > 0).all() and ((d[:, 1] > 0) & (d[:, 1] < 1)).all())
 
     def test_a_metalog_that_is_not_increasing_falls_back(self):
-        from eeai.model import metalog
+        from eeai.instruments.composed import metalog
         q = np.array([[0.1, 0.2, 0.3, 0.31, 0.9]])               # nearly flat, then a long tail
         f = metalog.Fit(q, np.array([2]))
         self.assertFalse(f.metalog[0])
@@ -328,7 +328,7 @@ class TestMetalog(unittest.TestCase):
         np.testing.assert_allclose(np.quantile(d[:, 0], f.probs), q[0], atol=0.01)
 
     def test_quantiles_must_increase(self):
-        from eeai.model import metalog
+        from eeai.instruments.composed import metalog
         with self.assertRaises(ValueError):
             metalog.Fit(np.array([[1, 1, 2, 3, 4]]), np.array([0]))
 
@@ -352,7 +352,7 @@ class TestIdentities(unittest.TestCase):
         return base, fut
 
     def test_the_fisher_chain_against_a_hand_computation(self):
-        from eeai.model import identities
+        from eeai.instruments.composed import identities
         base, fut = self._world((1.10, 1.00), (0.80, 1.00))
         out, _ = identities.compute(base, fut, [1])
         # Weights 0.6/0.4 in 2025; in 2026 nominal 60*1.1*0.8 = 52.8 and 40, so 0.569/0.431.
@@ -366,7 +366,7 @@ class TestIdentities(unittest.TestCase):
         self.assertLess(abs(np.nansum(out["sector_contribution"][0, 1]) - out["gdp_growth"][0, 1]), 0.15)
 
     def test_real_pay_splits_exactly_into_its_three_factors(self):
-        from eeai.model import identities
+        from eeai.instruments.composed import identities
         base, fut = self._world((1.07, 1.02), (1.05, 0.98))
         fut["lambda"] = np.array([[[0.55, 0.62]]])
         fut["pi"] = np.array([[[1.03, 1.01]]])
@@ -377,7 +377,7 @@ class TestIdentities(unittest.TestCase):
         self.assertAlmostEqual(lhs, rhs, places=12)
 
     def test_growth_over_a_long_gap_is_the_average_annual_rate(self):
-        from eeai.model import identities
+        from eeai.instruments.composed import identities
         base, fut = self._world((1.0, 1.0))
         fut = {k: np.concatenate([v, v], axis=1) for k, v in fut.items()}
         fut["Q"][0, 1] = 1.0 * 1.02 ** 5                     # 2035: five years of 2% from 2030
@@ -385,7 +385,7 @@ class TestIdentities(unittest.TestCase):
         self.assertAlmostEqual(out["gdp_growth"][0, 2], 2.0, places=8)
 
     def test_the_2025_identities_reproduce_the_placeholder_totals(self):
-        from eeai.model import simulate
+        from eeai.instruments.composed import simulate
         spec = M.load()
         record = synthetic.placeholder_record(spec)
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ", {"EEAI_PI_DIR": tmp}):
@@ -420,7 +420,7 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         cls.tmp.cleanup()
 
     def test_the_simulation_is_reproducible_and_complete(self):
-        from eeai.model import simulate
+        from eeai.instruments.composed import simulate
         a = simulate.run(self.run_file, worlds=300, seed=7)
         b = simulate.run(self.run_file, worlds=300, seed=7)
         self.assertEqual(json.dumps(a), json.dumps(b))
@@ -436,7 +436,7 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         self.assertTrue(a["synthetic"])
 
     def test_an_incomplete_model_is_skipped_and_named(self):
-        from eeai.model import simulate
+        from eeai.instruments.composed import simulate
         rows = [json.loads(line) for line in self.run_file.read_text().splitlines()]
         for r in rows:
             if r["label"] == "Model B" and r["question_id"] == "Q.retail":
@@ -448,7 +448,7 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         self.assertIn("Model B", blob["skipped"])
 
     def summary(self, worlds=200):
-        from eeai.model import simulate
+        from eeai.instruments.composed import simulate
         if not hasattr(type(self), "_summary"):
             type(self)._summary = simulate.run(self.run_file, worlds=worlds)
         return type(self)._summary
@@ -524,11 +524,11 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
     def test_the_download_leaves_out_the_2025_record(self):
         # baselines.csv holds IPUMS CPS totals, which may need IPUMS's permission to publish.
         from unittest.mock import patch
-        from eeai.model import export as mexport
+        from eeai.instruments.composed import export as mexport
         s = self.summary()
         record = self.dir / "baselines.csv"
         record.write_text("id,value,source,vintage\n")
-        with patch.object(config, "MODEL_BASELINES", record):
+        with patch.object(config, "COMPOSED_BASELINES", record):
             names = [name for name, _ in mexport.files((s["run_id"], s), self.dir / "runs")]
         self.assertIn("quantiles.csv", names)
         self.assertNotIn("baselines.csv", names)
@@ -542,7 +542,7 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         mdetailed.check_publishable([(s["run_id"], {**s, "synthetic": False})])
 
     def test_a_run_outside_the_panel_is_never_published(self):
-        from eeai.model import simulate
+        from eeai.instruments.composed import simulate
         _, provenance = run.off_panel("anthropic/claude-sonnet-5-5")
         rows = [json.loads(line) for line in self.run_file.read_text().splitlines()]
         rows = [{**r, "panel": provenance} for r in rows if r["label"] == "Model A"]
@@ -561,7 +561,7 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
             mdetailed.gdp((s["run_id"], old))
 
     def test_a_synthetic_run_is_never_simulated_into_results(self):
-        from eeai.model import simulate
+        from eeai.instruments.composed import simulate
         with self.assertRaises(SystemExit):
             simulate.main(SimpleNamespace(run_file=str(self.run_file), out=None, worlds=10, seed=1))
 

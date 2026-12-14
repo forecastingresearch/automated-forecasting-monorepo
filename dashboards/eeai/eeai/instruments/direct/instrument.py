@@ -14,7 +14,7 @@ Every answer is in the question's unit, percentages as numbers of percent.
 """
 import math
 
-from . import survey as S
+from . import questions as S
 
 DELIVERY = """Deliver the economic forecasts with submit_cells, in as many calls as you like:
 any subset of the {n} questions per call, each with every value the question

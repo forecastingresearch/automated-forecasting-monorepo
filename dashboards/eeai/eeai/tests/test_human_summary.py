@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 
-from eeai import human
+from eeai.instruments.human import human
 
 
 def test_weighted_statistics_and_display_precision():

@@ -34,15 +34,15 @@ import tempfile
 import time
 from typing import Any
 
-from .. import config
-from . import instrument as I
+from ... import config
+from . import clean
 from . import spec as M
-from . import validate_workspace as V
+from . import validate as V
 
 WORKSPACE_READONLY = ("README.md", "spec", "data", "validate.py")
 WORKSPACE_ENSURE_DIRS = ("output",)
 WORKSPACE_PYTHON_TIMEOUT = 180.0
-VALIDATE_SCRIPT_PATH = Path(__file__).resolve().with_name("validate_workspace.py")
+VALIDATE_SCRIPT_PATH = Path(__file__).resolve().with_name("validate.py")
 
 
 def render_baselines_csv(record: dict[str, dict[str, Any]]) -> str:
@@ -67,7 +67,7 @@ def render_workspace_readme(spec: dict[str, Any], record: dict[str, dict[str, An
     n_sets = M.n_sets(spec)
     n_why = len(M.baseline_rationale()) + sum(len(M.rationale_groups(spec, s)) for s in scenarios)
     totals = [
-        f"- `{k.removeprefix('official.')}`: {I._g(v['value'])} ({v['source']})"
+        f"- `{k.removeprefix('official.')}`: {clean._g(v['value'])} ({v['source']})"
         for k, v in sorted(record.items())
         if k.startswith("official.")
     ]
@@ -316,7 +316,7 @@ def load_workspace_outputs(
     every = M.by_id(spec)
     quantiles = list(spec["quantiles"])
 
-    # 1. forecasts.csv -> nested raw dict per component -> I.clean_cell
+    # 1. forecasts.csv -> nested raw dict per component -> clean.clean_cell
     raw_by_cid: dict[str, dict[str, dict[str, dict[str, float]]]] = {}
     forecasts_path = out_dir / "forecasts.csv"
     if forecasts_path.is_file():
@@ -344,7 +344,7 @@ def load_workspace_outputs(
         if cid not in raw_by_cid:
             problems[cid] = ["not delivered"]
             continue
-        got, probs = I.clean_cell(spec, comp, {"forecasts": raw_by_cid[cid]}, pairs)
+        got, probs = clean.clean_cell(spec, comp, {"forecasts": raw_by_cid[cid]}, pairs)
         if got:
             forecasts[cid] = got
         problems[cid] = probs
@@ -374,7 +374,7 @@ def load_workspace_outputs(
             pass
     if not prob_source and isinstance(answer, dict):
         prob_source = answer
-    probabilities, prob_problems = I.clean_probabilities(spec, prob_source)
+    probabilities, prob_problems = clean.clean_probabilities(spec, prob_source)
 
     # 4. List model-authored workspace artifacts (excluding read-only seeds) for auditability.
     seeded = {"README.md", "spec/components.json", "data/baselines.csv", "validate.py"}
@@ -411,7 +411,7 @@ def ask_workspace(
     env: dict[str, str] | None = None,
     synthetic: bool = False,
     workspace_dir: str | Path | None = None,
-    max_turns: int = config.MODEL_MAX_TURNS,
+    max_turns: int = config.COMPOSED_MAX_TURNS,
     timeout: float | None = None,
     python_timeout: float = WORKSPACE_PYTHON_TIMEOUT,
     sandbox_backend: str | None = None,
@@ -466,7 +466,7 @@ def ask_workspace(
             preserve_existing=True,
             submit_forecast=submit_forecast_tool(spec),
             submit_validator={
-                "module": "eeai.model.workspace_adapter",
+                "module": "eeai.instruments.composed.workspace",
                 "function": "validate_submission",
                 "kwargs": {"workspace_dir": ws_dir},
             },
@@ -556,7 +556,7 @@ def ask_workspace(
             "run_id": run_id,
             "run_date": today.isoformat(),
             "elicited_at": stamp,
-            "experiment": config.MODEL_EXPERIMENT,
+            "experiment": config.COMPOSED_EXPERIMENT,
             "condition": config.CONDITION,
             "instrument": spec["instrument"],
             "model": member["model"],

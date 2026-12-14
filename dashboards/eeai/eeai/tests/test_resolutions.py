@@ -10,7 +10,9 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
-from eeai import baselines, build, config, decisions, export, resolve, survey
+from eeai import build, config, export
+from eeai.instruments.direct import questions as survey
+from eeai.outcomes import manual_resolutions, past_values, resolve
 from eeai.__main__ import main
 from dashboard import resolutions
 
@@ -106,7 +108,7 @@ class ResolutionTest(unittest.TestCase):
         survey_gdp = next(q for q in self.doc["survey_questions"] if q["id"] == "gdp")
         five = resolve.dates(survey_gdp["resolution"]["method"], 2025)
         self.assertEqual(round(resolve.calculate(survey_gdp["resolution"], {survey_gdp["resolution"]["series"]: dict(
-            zip(five, [-2.2, 6.1, 2.5, 2.9, 2.8]))}, five), 2), dict(survey.history(config.HISTORY)["gdp"])["2025-01-01"])
+            zip(five, [-2.2, 6.1, 2.5, 2.9, 2.8]))}, five), 2), dict(past_values.history(config.HISTORY)["gdp"])["2025-01-01"])
         db = self.root / "resolutions.sqlite"
         for qid, year, vintage, values, expected in examples:
             q = self.q[qid]
@@ -116,8 +118,8 @@ class ResolutionTest(unittest.TestCase):
             self.assertIsNone(resolve.outcome_for(q, periods, {q["resolution"]["series"]: rows}, vintage[:8] + "01"))
             outcome = resolve.outcome_for(q, periods, {q["resolution"]["series"]: rows}, vintage)
             self.assertEqual(round(outcome["value"], 2), expected)
-            if q["history"] in survey.history(config.HISTORY):          # (a series FRI added has no seed)
-                self.assertEqual(dict(survey.history(config.HISTORY)[q["history"]])[year + "-01-01"], expected)
+            if q["history"] in past_values.history(config.HISTORY):          # (a series FRI added has no seed)
+                self.assertEqual(dict(past_values.history(config.HISTORY)[q["history"]])[year + "-01-01"], expected)
             resolutions.record(db, qid, year, q["resolution"], outcome)
             q["horizons"] = [{"id": year, "text": year}]
         records = resolutions.snapshot(db)
@@ -196,7 +198,7 @@ class ResolutionTest(unittest.TestCase):
         self.assertAlmostEqual(resolve.calculate(income, inputs, ["2025-01-01"]), 87460 * 80610 / 84730)
         share = self.q["labor_share"]["resolution"]
         value = resolve.calculate(share, {share["series"]: {"2023-01-01": 96.618}}, ["2023-01-01"])
-        self.assertAlmostEqual(value, dict(survey.history(config.HISTORY)["labor_share"])["2023-01-01"])
+        self.assertAlmostEqual(value, dict(past_values.history(config.HISTORY)["labor_share"])["2023-01-01"])
 
     def test_annual_growth_is_one_year_to_2030_then_five_compounded(self):
         rule = self.q["gdp_growth"]["resolution"]
@@ -221,9 +223,9 @@ class ResolutionTest(unittest.TestCase):
             return [dict(date=f"{y}-01-01", value=str(v), realtime_start=str(day), realtime_end=str(day))
                     for y, v in ((1930, -8.5), (2024, 2.8), (2025, 2.1))]
         with patch.object(survey, "load", return_value={"questions": [q]}):
-            report = baselines.refresh(day, reader)
+            report = past_values.refresh(day, reader)
         self.assertEqual(asked, [(q["resolution"]["series"], "1930-01-01")])
-        points = survey.history(baselines.current(day))[q["history"]]
+        points = past_values.history(past_values.current(day))[q["history"]]
         self.assertEqual(points, [("1930-01-01", -8.5), ("2024-01-01", 2.8), ("2025-01-01", 2.1)])
         self.assertEqual(report[q["history"]], {"added": True, "start": "1930-01-01", "through": "2025-01-01"})
 
@@ -235,16 +237,16 @@ class ResolutionTest(unittest.TestCase):
             self.assertTrue(latest)
             return rows({"2025-01-01": 4, "2026-01-01": 4.3})
         with patch.object(survey, "load", return_value={"questions": [self.q["unemployment"]]}):
-            baselines.refresh(day, reader)
-            source = baselines.current(day)
+            past_values.refresh(day, reader)
+            source = past_values.current(day)
             before = source.read_bytes()
-            self.assertEqual(survey.history(source)["unemployment"][-1], ("2026-01-01", 4.3))
+            self.assertEqual(past_values.history(source)["unemployment"][-1], ("2026-01-01", 4.3))
             with self.assertRaises(ValueError):
-                baselines.refresh(day, lambda *args, **kwargs: [])
+                past_values.refresh(day, lambda *args, **kwargs: [])
             self.assertEqual(source.read_bytes(), before)
 
     def test_refresh_does_not_advance_forecast_baseline_on_resolution_failure(self):
-        with patch.object(resolve, "refresh", side_effect=RuntimeError("missing evidence")), patch.object(baselines, "refresh") as refresh:
+        with patch.object(resolve, "refresh", side_effect=RuntimeError("missing evidence")), patch.object(past_values, "refresh") as refresh:
             with self.assertRaisesRegex(RuntimeError, "missing evidence"):
                 main(["refresh"])
             refresh.assert_not_called()
@@ -280,7 +282,7 @@ class ResolutionTest(unittest.TestCase):
         self.assertIn('"as_of": "2025-11-21"', (site / "index.html").read_text())
         source.unlink()
         (baseline / "2025-11-22.csv").unlink()
-        self.assertEqual(baselines.snapshot(), ({"source": "survey", "as_of": None}, history))
+        self.assertEqual(past_values.snapshot(), ({"source": "survey", "as_of": None}, history))
 
     def test_adjudication_and_correction(self):
         decision = dict(question="ai_electricity", horizon="2030", version=1, value=2.0,
@@ -289,14 +291,14 @@ class ResolutionTest(unittest.TestCase):
         path = self.root / "decision.json"
         path.write_text(json.dumps(decision))
         with self.assertRaises(ValueError):
-            decisions.apply(path, date(2030, 11, 1))
+            manual_resolutions.apply(path, date(2030, 11, 1))
         today = date(2031, 6, 1)
-        decisions.apply(path, today)
+        manual_resolutions.apply(path, today)
         db = self.root / "resolutions.sqlite"
         key = ("ai_electricity", "2030", 1)
         previous = resolutions.snapshot(db)[key]
         path.write_text(json.dumps(dict(decision, previous=previous, value=2.1, correction_reason="Erratum")))
-        decisions.apply(path, today)
+        manual_resolutions.apply(path, today)
         self.assertEqual(resolutions.snapshot(db)[key]["supersedes"], previous)
         with self.assertRaises(ValueError):
-            decisions.apply(path, today)
+            manual_resolutions.apply(path, today)

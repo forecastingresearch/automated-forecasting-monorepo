@@ -15,7 +15,7 @@ A future component is asked for every scenario and year; a baseline once, for
 """
 import json
 
-from .. import config
+from ... import config
 
 UNCONDITIONAL = "unconditional"
 BASE = "base"           # the scenario key of a 2025 baseline's answer
@@ -23,7 +23,7 @@ INDEXING = ("industry", "occupation", "cell", "scalar")
 
 
 def load(path=None):
-    with open(path or config.MODEL_COMPONENTS, encoding="utf-8") as f:
+    with open(path or config.COMPONENTS, encoding="utf-8") as f:
         return json.load(f)
 
 

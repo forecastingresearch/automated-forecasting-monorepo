@@ -17,7 +17,8 @@ from urllib.error import HTTPError, URLError
 import zipfile
 
 from dashboard import page, site
-from eeai import config, survey
+from eeai import config
+from eeai.instruments.direct import questions as survey
 import pytest
 
 OPS = Path(__file__).resolve().parents[1]

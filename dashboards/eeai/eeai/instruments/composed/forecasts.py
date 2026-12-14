@@ -23,7 +23,7 @@ Pure: reads the summary and the run file beside it, calls nothing, needs no nump
 import json
 from pathlib import Path
 
-from .. import config
+from ... import config
 from . import spec as M
 
 SCENARIOS = (M.UNCONDITIONAL, "slow", "moderate", "rapid")
@@ -31,7 +31,7 @@ SCENARIOS = (M.UNCONDITIONAL, "slow", "moderate", "rapid")
 
 def load_sims(sims_dir=None):
     """[(run_id, summary)] oldest first."""
-    return [(p.stem, json.loads(p.read_text(encoding="utf-8"))) for p in sorted(Path(sims_dir or config.MODEL_SIMS).glob("*.json"))]
+    return [(p.stem, json.loads(p.read_text(encoding="utf-8"))) for p in sorted(Path(sims_dir or config.COMPOSED_SIMS).glob("*.json"))]
 
 
 def check_publishable(sims):
@@ -138,7 +138,7 @@ def gdp(sim, runs_dir=None, history=(), horizons=None):
         "diagram": {sc: {"gdp_index": [_num(r.at(c, 50)) for c in by["gdp_index"]],
                          "nominal_gdp": [_num(r.at(c, 50), 2) for c in by["nominal_gdp"]]}
                     for sc, by in ens.items()},
-        "rationales": _rationales(Path(runs_dir or config.MODEL_RUNS) / f"{run_id}.jsonl", set(industries)),
+        "rationales": _rationales(Path(runs_dir or config.COMPOSED_RUNS) / f"{run_id}.jsonl", set(industries)),
         "probabilities": s.get("probabilities") or {},
         "human": human_windows(r, ens, dict(history).get("2025-01-01")),
     }

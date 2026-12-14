@@ -2,7 +2,7 @@
 
     python3 -m eeai model simulate RUN_FILE [--worlds N] [--out DIR] [--seed S]
 
-Needs numpy (pip install -e 'dashboards/eeai[model]'). For each model in the
+Needs numpy (pip install -e 'dashboards/eeai[composed]'). For each model in the
 run and each scenario: fit every quantile set (metalog.Fit), draw `worlds`
 independent worlds, apply the identities (identities.compute). The
 unconditional forecast mixes a model's scenario worlds by its own scenario
@@ -22,8 +22,8 @@ import math
 import sys
 from pathlib import Path
 
-from .. import config
-from . import instrument as I
+from ... import config
+from . import clean
 from . import spec as M
 
 PCTS = (5, 10, 25, 50, 75, 90, 95)
@@ -146,7 +146,7 @@ def run(path, worlds=10000, seed=20261118, record=None):
     rows, by = load_run(path)
     rng = np.random.default_rng(seed)
     scen = M.scenario_ids(spec)
-    record = record if record is not None else I.load_baselines()
+    record = record if record is not None else clean.load_baselines()
     if not record and any(r.get("synthetic") for r in rows):
         from . import synthetic
         record = synthetic.placeholder_record(spec)
@@ -208,13 +208,13 @@ def main(args):
     try:
         import numpy
     except ImportError:
-        sys.exit("simulate needs numpy: pip install -e 'dashboards/eeai[model]'")
+        sys.exit("simulate needs numpy: pip install -e 'dashboards/eeai[composed]'")
     # Made-up answers never reach results/ (as model run --synthetic): their summary needs --out.
     rows, _ = load_run(args.run_file)
     if not args.out and any(r.get("synthetic") for r in rows):
         sys.exit("simulate: this run file is synthetic; give --out (its summary never goes to results/)")
     blob = run(args.run_file, worlds=args.worlds, seed=args.seed)
-    out = Path(args.out or config.MODEL_SIMS)
+    out = Path(args.out or config.COMPOSED_SIMS)
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"{blob['run_id']}.json"
     path.write_text(json.dumps(blob, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from dashboard import download
 
-from .. import config
+from ... import config
 
 QUANTILE_COLUMNS = ["run_id", "run_date", "model", "model_id", "component", "year", "scenario", "q05", "q25", "q50", "q75", "q95"]
 README = """# EEAI economy model (v0): the data
@@ -38,7 +38,7 @@ def _rows(path):
 def files(sim, runs_dir=None):
     """One simulation summary (run_id, summary) and its run file -> [(name, text or path)] for the download."""
     run_id, s = sim
-    path = Path(runs_dir or config.MODEL_RUNS) / f"{run_id}.jsonl"
+    path = Path(runs_dir or config.COMPOSED_RUNS) / f"{run_id}.jsonl"
     rows = _rows(path) if path.exists() else []
     q, probs, why = [], [], []
     for r in rows:
@@ -57,7 +57,7 @@ def files(sim, runs_dir=None):
              ("probabilities.csv", download.csv_text(["run_id", "model", "model_id", "scenario", "percent"], probs)),
              ("rationales.csv", download.csv_text(["run_id", "model", "model_id", "group", "rationale"], why)),
              ("summary.json", json.dumps(s, ensure_ascii=False, indent=1)),
-             ("components.json", config.MODEL_COMPONENTS)]
+             ("components.json", config.COMPONENTS)]
     if path.exists():
         out.append((f"runs/{run_id}.jsonl", path))
     return out

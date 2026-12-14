@@ -8,7 +8,7 @@ import hashlib
 import random
 import statistics
 
-from . import survey as S
+from . import questions as S
 
 NOTE = "Synthetic placeholder, not a model's forecast."
 STEP = {S.UNCONDITIONAL: 0.25, "slow": -0.4, "moderate": 0.15, "rapid": 1.1}

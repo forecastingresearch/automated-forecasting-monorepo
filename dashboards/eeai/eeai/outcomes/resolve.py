@@ -1,4 +1,4 @@
-"""Resolve EEAI targets against the FRED vintages with complete evidence."""
+"""What happened, from FRED: resolve each target against the first vintage with complete evidence."""
 import json
 import math
 import os
@@ -11,7 +11,8 @@ from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
-from . import config, survey
+from .. import config
+from ..instruments.direct import questions as direct
 from dashboard import resolutions
 
 
@@ -205,11 +206,11 @@ class FredResolver:
 
 
 def refresh(as_of=None, reader=fetch, path=None):
-    from .decisions import ReviewedResolver
+    from .manual_resolutions import ReviewedResolver
 
     as_of = as_of or datetime.now(timezone.utc).date()
     path = path or config.RESULTS / "resolutions.sqlite"
-    doc = survey.load()
+    doc = direct.load()
     questions = list(doc["questions"])
     if "scenarios" in doc:
         questions.append({"id": "ai_scenario", "resolver": "reviewed", "resolution": doc["scenarios"]["resolution"],

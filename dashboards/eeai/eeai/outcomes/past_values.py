@@ -1,4 +1,10 @@
-"""Refresh the survey's annual chart points in one dated, atomic snapshot."""
+"""The past values of each question's series, such as unemployment in each past year.
+
+The page draws them as the line before the forecasts, and the prompts quote them.
+history.csv holds the points the survey charted. refresh() reads newer values
+from FRED and writes them, with the survey's points, to a dated file under
+EEAI_RESULTS/baselines. The newest dated file is the one in use (current()).
+"""
 import csv
 import fcntl
 import io
@@ -6,7 +12,9 @@ import os
 from datetime import date, datetime, timezone
 from tempfile import NamedTemporaryFile
 
-from . import config, resolve, survey
+from .. import config
+from ..instruments.direct import questions as direct
+from . import resolve
 
 
 def current(as_of=None):
@@ -14,6 +22,19 @@ def current(as_of=None):
     cutoff = str(as_of or datetime.now(timezone.utc).date())
     files = sorted(p for p in root.glob("????-??-??.csv") if p.stem <= cutoff)
     return files[-1] if files else config.HISTORY
+
+
+def history(path=None):
+    """{series: [(date, value)]}, oldest first. path: default the file in use."""
+    with open(path or current(), encoding="utf-8", newline="") as f:
+        return read_history(f)
+
+
+def read_history(f):
+    out = {}
+    for r in csv.DictReader(f):
+        out.setdefault(r["series"], []).append((r["date"], float(r["value"])))
+    return out
 
 
 def snapshot():
@@ -30,10 +51,10 @@ def refresh(as_of=None, reader=resolve.fetch):
     root.mkdir(parents=True, exist_ok=True)
     with (root / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        prior = survey.history(current(day))
-        seed = survey.history(config.HISTORY)
+        prior = history(current(day))
+        seed = history(config.HISTORY)
         report = {}
-        for q in survey.load()["questions"]:
+        for q in direct.load()["questions"]:
             rule = q["resolution"]
             if q["resolver"] != "fred":
                 continue

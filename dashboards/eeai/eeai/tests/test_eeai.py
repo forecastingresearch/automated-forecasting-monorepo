@@ -14,7 +14,9 @@ REPO = Path(__file__).resolve().parent.parent.parent
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from eeai import build, config, instrument, run, survey as S, synthetic  # noqa: E402
+from eeai import build, config  # noqa: E402
+from eeai.instruments.direct import instrument, questions as S, run, synthetic  # noqa: E402
+from eeai.outcomes import past_values  # noqa: E402
 from fri_forecaster import baseline, panel  # noqa: E402
 
 TODAY = date(2026, 11, 11)
@@ -25,7 +27,7 @@ MEMBERS = [{"key": "m-a", "label": "Model A", "model": "anthropic/m-a", "reasoni
 
 class TestQuestionSet(unittest.TestCase):
     def setUp(self):
-        self.survey, self.history = S.load(), S.history()
+        self.survey, self.history = S.load(), past_values.history()
         self.by_id = {q["id"]: q for q in self.survey["questions"]}
 
     def test_what_is_asked(self):
@@ -55,8 +57,8 @@ class TestQuestionSet(unittest.TestCase):
         s, gdp = self.survey, self.survey["questions"][0]
         self.assertEqual(gdp["id"], "gdp_growth")
         self.assertEqual([h["id"] for h in gdp["horizons"]], ["2026", "2027", "2028", "2029", "2030", "2035", "2040", "2045", "2050"])
-        # The economy model's years, so the detailed and the direct forecast are of one quantity.
-        from eeai.model import spec as M
+        # The composed instrument's years, so the detailed and the direct forecast are of one quantity.
+        from eeai.instruments.composed import spec as M
         self.assertEqual([h["id"] for h in gdp["horizons"]], M.load()["years"])
         self.assertTrue(all(S.percentiles(gdp, c) == ("p10", "p50", "p90") for c in S.scenario_ids(s)))
         self.assertEqual((gdp["survey_question"], gdp["as_surveyed"]), ("gdp", False))
@@ -88,7 +90,7 @@ class TestQuestionSet(unittest.TestCase):
         self.assertEqual((sorted(out), problems), (["2029", "2030", "2050"], []))
 
     def test_first_complete_vintage_is_reproducible(self):
-        from eeai import resolve
+        from eeai.outcomes import resolve
         from dashboard import resolutions
 
         def observations(series, periods, as_of, **options):
@@ -119,7 +121,7 @@ class TestQuestionSet(unittest.TestCase):
             self.assertAlmostEqual(records[("gdp_growth", "2026", 1)]["value"], 2)
 
     def test_january_requires_a_published_january_observation(self):
-        from eeai import resolve
+        from eeai.outcomes import resolve
 
         q = next(q for q in self.survey["questions"] if q["id"] == "unemployment")
         periods = resolve.dates(q["resolution"]["method"], 2027)
@@ -139,7 +141,7 @@ class TestQuestionSet(unittest.TestCase):
                 self.assertNotIn("**", text)
 
     def test_generated_files_match_the_survey_documents(self):
-        if not all((config.DATA / "source" / name).exists() for name in ("survey.md", "supplementary.md", "history.csv")):
+        if not all((config.SURVEY_SOURCE / name).exists() for name in ("survey.md", "supplementary.md", "history.csv")):
             self.skipTest("internal survey documents not present; the tracked set stands")
         r = subprocess.run([sys.executable, str(REPO / "eeai" / "make_questions.py"), "--check"],
                            capture_output=True, text=True)
@@ -148,7 +150,7 @@ class TestQuestionSet(unittest.TestCase):
 
 class TestInstrument(unittest.TestCase):
     def setUp(self):
-        self.survey, self.history = S.load(), S.history()
+        self.survey, self.history = S.load(), past_values.history()
 
     def test_prompt_carries_the_survey_and_nothing_about_how_to_forecast(self):
         history = dict(self.history, gdp_annual=[("2024-01-01", 2.8), ("2025-01-01", 2.1)])
@@ -207,7 +209,7 @@ class TestInstrument(unittest.TestCase):
 
 class TestRunAndBuild(unittest.TestCase):
     def setUp(self):
-        self.survey, self.history = S.load(), S.history()
+        self.survey, self.history = S.load(), past_values.history()
 
     def _rows(self, day, members=MEMBERS, harness_run=None):
         fake = harness_run or synthetic.harness_run(self.survey, self.history, day)

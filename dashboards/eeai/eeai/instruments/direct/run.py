@@ -24,8 +24,11 @@ import threading
 import time
 from datetime import date, datetime, timezone
 
-from . import config, instrument, survey as S
 from dashboard import resolutions
+
+from ... import config
+from ...outcomes import past_values
+from . import instrument, questions as S
 
 # A call that delivers less than this share of the values is asked again.
 COMPLETE = 0.9
@@ -123,8 +126,7 @@ def main(args):
         eligible = S.open_survey(survey, today, resolutions.resolved_targets(config.RESULTS / "resolutions.sqlite"))
         if not eligible["questions"] and not eligible["part1"]:
             return resolutions.no_open_targets()
-    from .baselines import current
-    history = S.history(current(today))
+    history = past_values.history(past_values.current(today))
     input_snapshot = {"baseline_sha256": hashlib.sha256(json.dumps(history, sort_keys=True).encode()).hexdigest()}
     members, provenance = select_members(args)
     from fri_forecaster import keys
@@ -160,7 +162,7 @@ def main(args):
         search = original_call.get("search", "tavily")
         input_snapshot = have[0].get("input_snapshot")
         survey = original_call.get("question_set") or dict(survey, instrument=have[0]["instrument"])
-        history = original_call.get("history") or S.history(config.HISTORY)
+        history = original_call.get("history") or past_values.history(config.HISTORY)
         restored, _ = instrument.build_prompt(survey, history, today)
         if hashlib.sha256(restored.encode()).hexdigest() != have[0]["prompt_sha256"]:
             sys.exit("Cannot reproduce the original prompt for this run")

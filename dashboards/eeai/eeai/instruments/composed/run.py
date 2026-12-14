@@ -12,12 +12,12 @@ reads the task from files, writes its forecasts to files, and checks them with
 validate.py in a networkless Python sandbox. A call whose files still fail
 validate.py is asked again to fix them.
 
-Rows go to eeai/results/model/runs/<stamp>.jsonl (config.MODEL_RUNS) as each
+Rows go to eeai/results/model/runs/<stamp>.jsonl (config.COMPOSED_RUNS) as each
 model finishes. A model's first row carries `call`: the scenario
 probabilities, the rationales, the prompts, the research evidence, the cost.
 A call the harness stops because it cannot go on (a full context, reply after
 reply failing) says so: `fatal` in its usage. The call gets the model's own
-turn limit (config.MODEL_MAX_TURNS) and no time limit; everything else is the
+turn limit (config.COMPOSED_MAX_TURNS) and no time limit; everything else is the
 Baseline condition, as in the survey.
 """
 import concurrent.futures as cf
@@ -27,11 +27,11 @@ import sys
 import threading
 from datetime import date, datetime, timezone
 
-from .. import config
-from ..run import select_members
-from . import instrument as I
+from ... import config
+from ..direct.run import select_members
+from . import clean
 from . import spec as M
-from . import workspace_adapter as WA
+from . import workspace
 
 
 def _blocked(env):
@@ -46,9 +46,9 @@ def ask(member, spec, record, today, run_id, *, panel=None, retries=1, harness_r
     """The call for one model, in workspace mode. `workspace_dir`: where to
     keep the model's workspace (default: a new directory under EEAI_PI_DIR).
     -> rows, one per component, the first carrying `call`."""
-    return WA.ask_workspace(member, spec, record, today, run_id, panel=panel, retries=retries,
+    return workspace.ask_workspace(member, spec, record, today, run_id, panel=panel, retries=retries,
                             harness_run=harness_run, env=env, synthetic=synthetic, workspace_dir=workspace_dir,
-                            max_turns=config.MODEL_MAX_TURNS, timeout=None)
+                            max_turns=config.COMPOSED_MAX_TURNS, timeout=None)
 
 
 def workspace_for(root, member, resume=False):
@@ -65,7 +65,7 @@ def workspace_for(root, member, resume=False):
 
 def record_for(synthetic, spec):
     """The 2025 record: data/model/baselines.csv, or, for synthetic rows only, the placeholder economy."""
-    record = I.load_baselines()
+    record = clean.load_baselines()
     if not record and synthetic:
         from . import synthetic as syn
         record = syn.placeholder_record(spec)
@@ -96,7 +96,7 @@ def main(args):
     today = date.fromisoformat(args.today) if args.today else datetime.now(timezone.utc).date()
     record = record_for(args.synthetic, spec)
     if not record:
-        sys.exit(f"{config.MODEL_BASELINES} is missing: the prompt would offer no 2025 data. "
+        sys.exit(f"{config.COMPOSED_BASELINES} is missing: the prompt would offer no 2025 data. "
                  "Build it first (python3 -m eeai model baselines).")
     if getattr(args, "model", None):
         if args.smoke or args.models:
@@ -112,7 +112,7 @@ def main(args):
             sys.exit("--synthetic rows are made up: give them a directory with --out (never results/)")
         from . import synthetic
         harness_run = synthetic.harness_run(spec, record, today)
-    runs = args.out or config.MODEL_RUNS
+    runs = args.out or config.COMPOSED_RUNS
     os.makedirs(runs, exist_ok=True)
     run_id = f"{today.isoformat()}T0000Z" if args.synthetic else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%MZ")
     path = os.path.join(runs, f"{run_id}.jsonl")
@@ -137,7 +137,7 @@ def main(args):
                      "Set it (fri_forecaster.keys says where) or pass --allow-ungrounded.")
     root = getattr(args, "workspace_dir", None)
     workspaces = {m["key"]: workspace_for(root, m, resume=bool(args.resume)) if root else None for m in members}
-    print(f"{config.MODEL_EXPERIMENT} / {config.CONDITION} [{spec['instrument']}]: {M.n_sets(spec)} quantile sets, "
+    print(f"{config.COMPOSED_EXPERIMENT} / {config.CONDITION} [{spec['instrument']}]: {M.n_sets(spec)} quantile sets, "
           f"one workspace call per model, {len(members)} model(s): {', '.join(m['label'] for m in members)}"
           f"{' -- SYNTHETIC, no calls' if args.synthetic else ''}", flush=True)
     lock, failed, spent = threading.Lock(), [], 0.0

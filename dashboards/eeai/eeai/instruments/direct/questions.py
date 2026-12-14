@@ -1,8 +1,7 @@
-"""The question set (eeai/data/questions.json, from eeai/make_questions.py) and what it asks for."""
-import csv
+"""The direct instrument's question set (questions.json, from eeai/make_questions.py) and what it asks for."""
 import json
 
-from .config import HISTORY, QUESTIONS
+from ...config import QUESTIONS
 
 UNCONDITIONAL = "unconditional"
 PERCENTILES = ("p10", "p50", "p90")
@@ -14,22 +13,6 @@ UNCERTAINTY_SCENARIOS = (UNCONDITIONAL, "rapid")
 def load(path=QUESTIONS):
     with open(path, encoding="utf-8") as f:
         return json.load(f)
-
-
-def history(path=None):
-    """{series: [(date, value)]}, oldest first."""
-    if path is None:
-        from .baselines import current
-        path = current()
-    with open(path, encoding="utf-8", newline="") as f:
-        return read_history(f)
-
-
-def read_history(f):
-    out = {}
-    for r in csv.DictReader(f):
-        out.setdefault(r["series"], []).append((r["date"], float(r["value"])))
-    return out
 
 
 def scenario_ids(survey):

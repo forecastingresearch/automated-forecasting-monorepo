@@ -12,9 +12,10 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-# The economy model's simulation (python3 -m eeai model simulate) draws
-# millions of values per model; nothing else needs numpy.
-model = ["numpy"]
+# The composed instrument's simulation draws millions of values per model;
+# nothing else needs numpy.
+composed = ["numpy"]
 
 [tool.setuptools]
-packages = ["eeai", "eeai.model"]
+packages = ["eeai", "eeai.instruments", "eeai.instruments.direct", "eeai.instruments.composed",
+            "eeai.instruments.human", "eeai.outcomes"]

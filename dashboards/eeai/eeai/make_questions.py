@@ -56,8 +56,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "eeai" / "data" / "source"
-OUT = ROOT / "eeai" / "data" / "questions.json"
-HISTORY_OUT = ROOT / "eeai" / "data" / "history.csv"
+OUT = ROOT / "eeai" / "instruments" / "direct" / "questions.json"
+HISTORY_OUT = ROOT / "eeai" / "outcomes" / "history.csv"
 
 # v2 (2026-11-11): the survey's questions, each also asked at the beginning of
 # 2027, 2028 and 2029 (NEAR), so forecasts start resolving before 2030. The

@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from eeai.model import spec as M
-from eeai.model import synthetic as syn
-from eeai.model import validate_workspace as V
-from eeai.model import workspace_adapter as WA
+from eeai.instruments.composed import spec as M
+from eeai.instruments.composed import synthetic as syn
+from eeai.instruments.composed import validate as V
+from eeai.instruments.composed import workspace as WA
 from fri_forecaster import workspace
 
 
@@ -298,7 +298,7 @@ class TestWorkspaceAdapterEndToEnd:
         # Write canonical JSONL and run EEAI's independent simulate + identities cross-check!
         np = pytest.importorskip("numpy")
         assert np is not None
-        from eeai.model import simulate
+        from eeai.instruments.composed import simulate
 
         run_file = tmp_path / "2026-12-10T1700Z.jsonl"
         run_file.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")

@@ -34,7 +34,7 @@ import csv
 import sys
 from pathlib import Path
 
-from .. import config
+from ... import config
 from . import spec as M
 
 # Census 2022 industry code (IPUMS IND, 2025 on) -> the model's industry. Government
@@ -148,7 +148,7 @@ def template_rows(spec):
 
 def main(args):
     spec = M.load()
-    src = config.MODEL_SOURCE
+    src = config.COMPOSED_SOURCE
     published = Path(args.published or src / "published_2025.csv")
     if args.template:
         published.parent.mkdir(parents=True, exist_ok=True)
@@ -173,7 +173,7 @@ def main(args):
                     record[r["id"]] = (float(r["value"]), r.get("source") or "", r.get("vintage") or "")
     else:
         print(f"warning: no {published}; only the CPS tabulation is written (--template makes one)")
-    out = Path(args.out or config.MODEL_BASELINES)
+    out = Path(args.out or config.COMPOSED_BASELINES)
     with open(out, "w", encoding="utf-8", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
         w.writerow(["id", "value", "source", "vintage"])

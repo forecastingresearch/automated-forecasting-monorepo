@@ -3,15 +3,16 @@ import argparse
 import sys
 from datetime import date, datetime, timezone
 
-from . import config, instrument, survey as S
+from . import config
+from .instruments.direct import instrument, questions as S
+from .outcomes import past_values
 
 
 def cmd_prompt(args):
     from fri_forecaster import baseline, panel
-    from .baselines import current
     survey = S.load()
     today = date.fromisoformat(args.today) if args.today else datetime.now(timezone.utc).date()
-    prompt, qids = instrument.build_prompt(survey, S.history(current(today)), today)
+    prompt, qids = instrument.build_prompt(survey, past_values.history(past_values.current(today)), today)
     members, _ = panel.panel(snapshot_dir=config.ECI_DIR)
     print(f"##### {config.EXPERIMENT} / {config.CONDITION} [{survey['instrument']}]: {len(qids)} questions, "
           f"{S.n_values(survey, today)} values + Part 1, {len(prompt)} chars #####")
@@ -65,12 +66,12 @@ def main(argv=None):
     human.add_argument("--out", help="write the public CSV here (default: the tracked dashboard summary)")
     args = ap.parse_args(argv)
     if args.cmd in ("summarize-human", "import-human"):
-        from .human import SUMMARY, summarize
+        from .instruments.human.human import SUMMARY, summarize
         print(summarize(args.directory, args.extracted_on, args.out or SUMMARY))
         return 0
     if args.cmd == "replay":
         import json
-        from . import resolve
+        from .outcomes import resolve
         q = next((q for q in S.load()["questions"] if q["id"] == args.question), None)
         if not q or q["resolver"] != "fred":
             ap.error("replay requires an automated economic question")
@@ -82,27 +83,27 @@ def main(argv=None):
         print(json.dumps(got if got is not None else {"status": "awaiting_evidence"}, indent=2))
         return 0
     if args.cmd == "decide":
-        from .decisions import apply
+        from .outcomes.manual_resolutions import apply
         apply(args.file)
         return 0
     if args.cmd == "refresh":
         import json
-        from . import baselines, resolve
+        from .outcomes import resolve
         day = datetime.now(timezone.utc).date()
         resolved = resolve.refresh(day)
         # Forecasts read the latest completed dated baseline. Advance it only
         # once the resolution pass has finished.
-        print(json.dumps(baselines.refresh(day), indent=2))
+        print(json.dumps(past_values.refresh(day), indent=2))
         print(f"{resolved} resolved target(s)")
         return 0
     if args.cmd == "resolve":
-        from .resolve import refresh
+        from .outcomes.resolve import refresh
         print(f"{refresh()} resolved target(s)")
         return 0
     if args.cmd == "prompt":
         return cmd_prompt(args)
     if args.cmd == "run":
-        from . import run
+        from .instruments.direct import run
         return run.main(args)
     if args.cmd == "model":
         return cmd_model(args)
@@ -143,15 +144,15 @@ def _model_parser(sub):
 
 
 def cmd_model(args):
-    from .model import spec as M
+    from .instruments.composed import spec as M
     if args.model_cmd == "prompt":
         import tempfile
         from pathlib import Path
-        from .model import instrument as I, run as mrun, workspace_adapter as WA
+        from .instruments.composed import clean, run as mrun, workspace as WA
         spec = M.load()
         today = date.fromisoformat(args.today) if args.today else datetime.now(timezone.utc).date()
         record = mrun.record_for(True, spec)
-        if not I.load_baselines():
+        if not clean.load_baselines():
             print("##### data/model/baselines.csv is missing: the workspace below offers the PLACEHOLDER economy #####")
         prompt = WA.build_minimal_prompt(spec, today)
         with tempfile.TemporaryDirectory() as tmp:
@@ -163,16 +164,16 @@ def cmd_model(args):
             if args.show:
                 print(f"##### the prompt #####\n{prompt}\n##### README.md #####")
                 print((ws / "README.md").read_text(encoding="utf-8"))
-        print(f"##### per model: one workspace call, turn limit {config.MODEL_MAX_TURNS}, no time limit; "
+        print(f"##### per model: one workspace call, turn limit {config.COMPOSED_MAX_TURNS}, no time limit; "
               f"each run_python call stops after {WA.WORKSPACE_PYTHON_TIMEOUT:g} s #####")
         return 0
     if args.model_cmd == "run":
-        from .model import run as mrun
+        from .instruments.composed import run as mrun
         return mrun.main(args)
     if args.model_cmd == "simulate":
-        from .model import simulate
+        from .instruments.composed import simulate
         return simulate.main(args)
-    from .model import make_baselines
+    from .instruments.composed import make_baselines
     return make_baselines.main(args)
 
 

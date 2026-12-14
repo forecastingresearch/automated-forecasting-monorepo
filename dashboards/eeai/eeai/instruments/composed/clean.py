@@ -28,7 +28,7 @@ condition, fri_forecaster.baseline).
 import csv
 import math
 
-from .. import config
+from ... import config
 from . import spec as M
 
 SPLITS = (None, "scenario", "block")
@@ -99,7 +99,7 @@ def n_sets(spec, call, only=None):
 def load_baselines(path=None):
     """data/model/baselines.csv -> {id: {value, source, vintage}}; {} when it is not there yet.
     Ids are baseline component ids (base.N0.construction) or official totals (official.nominal_gdp)."""
-    path = path or config.MODEL_BASELINES
+    path = path or config.COMPOSED_BASELINES
     try:
         with open(path, encoding="utf-8", newline="") as f:
             return {r["id"]: {"value": float(r["value"]), "source": r.get("source") or "", "vintage": r.get("vintage") or ""}

@@ -13,9 +13,10 @@ Written by `python3 -m eeai build`; the page's "Download data" button serves it.
 import json
 from pathlib import Path
 
-from . import config, survey as S
+from . import config
+from .instruments.direct import questions as S
 from dashboard import download
-from .human import encode as encode_human_summary
+from .instruments.human.human import encode as encode_human_summary
 
 NAME = "eeai-data.zip"
 FORECAST_COLUMNS = ["run_id", "run_date", "model", "model_id", "question_id", "question", "unit",
