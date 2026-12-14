@@ -118,7 +118,48 @@ describe("with a history of runs", () => {
     const chip = within(body).getByRole("button", { name: /^Open Q3\.2/ });
     expect(chip.textContent).toContain("38.5%");
     expect(chip.textContent).toContain("+5 pp");
+    expect(chip.getAttribute("title")).toBeNull();
+
+    // Hovering or focusing a question chip shows its headline in the themed tooltip and dismisses cleanly.
+    const chipTooltip = document.getElementById("weekly-summary-tooltip")!;
+    expect(chipTooltip.getAttribute("role")).toBe("tooltip");
+    expect(chipTooltip.classList.contains("forecast-tooltip")).toBe(true);
+    expect(chipTooltip.hasAttribute("data-note")).toBe(true);
+    expect(chipTooltip.hidden).toBe(true);
+
+    fireEvent.pointerEnter(chip, { pointerType: "touch" });
+    expect(chipTooltip.hidden).toBe(true);
+
+    fireEvent.pointerEnter(chip, { pointerType: "mouse" });
+    expect(chipTooltip.hidden).toBe(false);
+    expect(chipTooltip.textContent).toBe("Fast year by 2030");
+    expect(chip.getAttribute("aria-describedby")).toBe("weekly-summary-tooltip");
+
+    fireEvent.pointerLeave(chip);
+    expect(chipTooltip.hidden).toBe(true);
+    expect(chip.getAttribute("aria-describedby")).toBeNull();
+
+    const matches = vi.spyOn(chip, "matches").mockReturnValue(false);
+    fireEvent.focus(chip);
+    expect(chipTooltip.hidden).toBe(true);
+    matches.mockReturnValue(true);
+    fireEvent.focus(chip);
+    expect(chipTooltip.hidden).toBe(false);
+    expect(chipTooltip.textContent).toBe("Fast year by 2030");
+    expect(chip.getAttribute("aria-describedby")).toBe("weekly-summary-tooltip");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(chipTooltip.hidden).toBe(true);
+    fireEvent.focus(chip);
+    expect(chipTooltip.hidden).toBe(false);
+    fireEvent.blur(chip);
+    expect(chipTooltip.hidden).toBe(true);
+    matches.mockRestore();
+
+    // Clicking the chip dismisses the tooltip and opens the question dialog.
+    fireEvent.pointerEnter(chip, { pointerType: "mouse" });
+    expect(chipTooltip.hidden).toBe(false);
     fireEvent.click(chip);
+    expect(chipTooltip.hidden).toBe(true);
     expect(dialog().open).toBe(true);
     expect(document.getElementById("question-id")!.textContent).toBe("Q3.2 · Fast years");
     fireEvent.click(screen.getByText("Close"));

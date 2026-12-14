@@ -245,6 +245,11 @@ details p {
   border-radius: var(--radius-small);
   font: 400 13.5px/1.4 var(--font-ui);
 }
+.summary-qid-tooltip {
+  z-index: 10;
+  pointer-events: none;
+  max-width: min(36ch, calc(100vw - 16px));
+}
 #history .chart-legend span[style*="#cf222e"]::before {
   width: 0;
   height: 0.85rem;

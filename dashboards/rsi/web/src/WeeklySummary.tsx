@@ -1,7 +1,17 @@
+import { useAnchoredTooltip } from "@fri/dashboard-ui";
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { DeltaBadge, ShiftTrack } from "./Delta.tsx";
 import { format, type Model, point, priorRunFor, type WeeklySummary as SummaryData, weekMovement } from "./model.ts";
 import type { OpenQuestion } from "./questions.ts";
+
+function focusVisible(node: Element): boolean {
+  try {
+    return node.matches(":focus-visible");
+  } catch {
+    return true;
+  }
+}
 
 function periodLabel(summary: SummaryData): string {
   if (summary.prior_date && summary.date) return `${summary.prior_date} → ${summary.date}`;
@@ -24,6 +34,7 @@ function movementTally(up: number, down: number, flat: number): string {
 export function WeeklySummary({ model, open }: { model: Model; open: OpenQuestion }) {
   const [expanded, setExpanded] = useState(false);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const tooltip = useAnchoredTooltip<string>("weekly-summary-tooltip");
 
   if (!model.summaries.length) return null;
 
@@ -35,6 +46,8 @@ export function WeeklySummary({ model, open }: { model: Model; open: OpenQuestio
   const mentionedIds = summary.developments.flatMap((item) => item.questions ?? []);
   const movement = weekMovement(model, activeRun, priorRun, mentionedIds);
   const tally = movement ? movementTally(movement.up, movement.down, movement.flat) : "";
+  const activeQid = tooltip.active ? tooltip.active.slice(tooltip.active.indexOf(":") + 1) : null;
+  const activeLabel = expanded && activeQid ? model.questions.get(activeQid)?.label : undefined;
 
   return (
     <section id="weekly-summary" className="weekly-summary" aria-label="Weekly summary of key developments">
@@ -43,7 +56,10 @@ export function WeeklySummary({ model, open }: { model: Model; open: OpenQuestio
         className="weekly-summary-toggle"
         aria-expanded={expanded}
         aria-controls="weekly-summary-body"
-        onClick={() => setExpanded((current) => !current)}
+        onClick={() => {
+          tooltip.close();
+          setExpanded((current) => !current);
+        }}
       >
         <span className="weekly-summary-lead">
           <span className="weekly-summary-eyebrow">
@@ -120,7 +136,10 @@ export function WeeklySummary({ model, open }: { model: Model; open: OpenQuestio
               <select
                 id="weekly-summary-select"
                 value={active.runId}
-                onChange={(event) => setSelectedRunId(event.target.value)}
+                onChange={(event) => {
+                  tooltip.close();
+                  setSelectedRunId(event.target.value);
+                }}
               >
                 {model.summaries.map((entry) => (
                   <option key={entry.runId} value={entry.runId}>
@@ -145,14 +164,42 @@ export function WeeklySummary({ model, open }: { model: Model; open: OpenQuestio
                         {validQuestions.map((qid) => {
                           const change = movement?.byId.get(qid);
                           const currentVal = change?.currentText ?? (activeRun ? format(model, point(activeRun.answers[qid]), qid) : null);
+                          const label = model.questions.get(qid)?.label;
+                          const tipTarget = label ? tooltip.target(`${index}:${qid}`) : undefined;
                           return (
                             <button
                               key={qid}
                               type="button"
                               className={`summary-qid${change ? ` summary-qid-${change.direction}` : ""}`}
                               aria-haspopup="dialog"
-                              aria-label={`Open ${qid} · ${model.questions.get(qid)?.label}${change ? ` · ${change.currentText} (${change.deltaText})` : ""}`}
-                              onClick={(event) => open(qid, event.currentTarget)}
+                              aria-label={`Open ${qid} · ${label}${change ? ` · ${change.currentText} (${change.deltaText})` : ""}`}
+                              aria-describedby={tipTarget?.["aria-describedby"]}
+                              onPointerEnter={
+                                tipTarget
+                                  ? (event) => {
+                                      if (event.pointerType !== "touch") tipTarget.onPointerEnter(event);
+                                    }
+                                  : undefined
+                              }
+                              onPointerLeave={
+                                tipTarget
+                                  ? (event) => {
+                                      if (document.activeElement !== event.currentTarget) tooltip.close();
+                                    }
+                                  : undefined
+                              }
+                              onFocus={
+                                tipTarget
+                                  ? (event) => {
+                                      if (focusVisible(event.currentTarget)) tipTarget.onFocus(event);
+                                    }
+                                  : undefined
+                              }
+                              onBlur={tipTarget?.onBlur}
+                              onClick={(event) => {
+                                tooltip.close();
+                                open(qid, event.currentTarget);
+                              }}
                             >
                               <span className="summary-qid-code">{qid}</span>
                               {currentVal && currentVal !== "—" && <span className="summary-qid-val">{currentVal}</span>}
@@ -173,6 +220,12 @@ export function WeeklySummary({ model, open }: { model: Model; open: OpenQuestio
             <small>{`Synthesized from panel rationales by ${summary.model_label}.`}</small>
           </div>
         </div>
+      )}
+      {createPortal(
+        <div className="forecast-tooltip summary-qid-tooltip" data-note="" {...tooltip.tooltip} hidden={!activeLabel}>
+          {activeLabel}
+        </div>,
+        document.body,
       )}
     </section>
   );
