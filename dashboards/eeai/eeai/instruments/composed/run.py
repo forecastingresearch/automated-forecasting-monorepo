@@ -1,13 +1,14 @@
-"""Ask the panel the economy model: one Baseline call per panel member, one row per component.
+"""Ask the panel the composed instrument: one Baseline call per panel member, one row per component.
 
-    python3 -m eeai model run                    # the panel; PAID: model and search calls
-    python3 -m eeai model run --smoke            # the panel's top model only
-    python3 -m eeai model run --model anthropic/claude-sonnet-5-5   # a test: one model outside the panel
-    python3 -m eeai model run --workspace-dir DIR   # keep each model's workspace in DIR/<model key>
-    python3 -m eeai model run --resume RUN_ID    # the models that run does not have yet
-    python3 -m eeai model run --synthetic --out DIR   # no calls: made-up answers
+    eeai="python3 -m eeai run --instrument composed"
+    $eeai                          # the panel; PAID: model and search calls
+    $eeai --smoke                  # the panel's top model only
+    $eeai --model anthropic/claude-sonnet-5-5   # a test: one model outside the panel
+    $eeai --workspace-dir DIR      # keep each model's workspace in DIR/<model key>
+    $eeai --resume RUN_ID          # the models that run does not have yet
+    $eeai --synthetic --out DIR    # no calls: made-up answers
 
-Each call runs in workspace mode (workspace_adapter.ask_workspace): the model
+Each call runs in workspace mode (workspace.ask_workspace): the model
 reads the task from files, writes its forecasts to files, and checks them with
 validate.py in a networkless Python sandbox. A call whose files still fail
 validate.py is asked again to fix them.
@@ -17,7 +18,7 @@ probabilities, the rationales, the prompts, the research evidence, the cost.
 A call the harness stops because it cannot go on (a full context, reply after
 reply failing) says so: `fatal` in its usage. The call gets the model's own
 turn limit (config.COMPOSED_MAX_TURNS) and no time limit; everything else is the
-Baseline condition, as in the survey.
+Baseline condition, as in the direct instrument.
 """
 import concurrent.futures as cf
 import os
@@ -62,7 +63,7 @@ def workspace_for(root, member, resume=False):
 
 
 def record_for(synthetic, spec):
-    """The 2025 record: data/model/baselines.csv, or, for synthetic rows only, the placeholder economy."""
+    """The 2025 record: data/baselines.csv, or, for synthetic rows only, the placeholder economy."""
     record = clean.load_baselines()
     if not record and synthetic:
         from . import synthetic as syn
@@ -74,7 +75,7 @@ def off_panel(model):
     """One model outside the panel, for a test run (--model PROVIDER/ID): no
     index, no autoreg. -> (members, provenance), as select_members gives them.
     The provenance says `off_panel`, and the simulation's summary carries it, so
-    a publication refuses the run (detailed.check_publishable)."""
+    a publication refuses the run (forecasts.check_publishable)."""
     from fri_forecaster import panel
     if "/" not in model:
         sys.exit(f"--model {model}: give it as PROVIDER/ID, e.g. anthropic/claude-sonnet-5-5")
@@ -95,7 +96,7 @@ def main(args):
     record = record_for(args.synthetic, spec)
     if not record:
         sys.exit(f"{config.COMPOSED_BASELINES} is missing: the prompt would offer no 2025 data. "
-                 "Build it first (python3 -m eeai model baselines).")
+                 "Build it first (python3 -m eeai composed-baselines).")
     if getattr(args, "model", None):
         if args.smoke or args.models:
             sys.exit("--model runs one model outside the panel: leave out --smoke and --models")
@@ -115,7 +116,7 @@ def main(args):
         run_id, path = R.start(runs, "composed", today, args.synthetic)
     else:
         run_id = args.resume
-        path, have = R.reopen(runs, run_id)
+        path, have = R.reopen(runs, run_id, [spec["instrument"]])
         today = date.fromisoformat(have[0]["run_date"])
         # The models still to answer search where the first ones did.
         search = next(r["call"] for r in have if r.get("call")).get("search", "tavily")

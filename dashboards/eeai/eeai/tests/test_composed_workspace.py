@@ -1,4 +1,4 @@
-"""Tests for EEAI economy model workspace adapter and standalone validate.py."""
+"""The composed instrument's workspace: its files, validate.py, and the run that uses it."""
 from __future__ import annotations
 
 import ast
@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from eeai.instruments.composed import spec as M
+from eeai import config
+from eeai.instruments.composed import forecasts, spec as M
 from eeai.instruments.composed import synthetic as syn
 from eeai.instruments.composed import validate as V
 from eeai.instruments.composed import workspace as WA
@@ -65,7 +66,7 @@ def _distinct_rationale(idx: int, rid: str) -> str:
     a = vocab_a[idx % len(vocab_a)]
     b = vocab_b[(idx * 7 + 3) % len(vocab_b)]
     c = vocab_c[(idx * 11 + 5) % len(vocab_c)]
-    d = vocab_a[(idx * 13 + 2) % len(vocab_a)]
+    d = vocab_a[(idx * 13 + 2 + idx // len(vocab_c)) % len(vocab_a)]         # (so the combinations do not repeat)
     e = vocab_c[(idx * 5 + 1) % len(vocab_c)]
     return (
         f"Assessment #{idx + 1} ({rid}): {a.capitalize()} interacts with {d}, informed by {b}. "
@@ -309,3 +310,39 @@ class TestWorkspaceAdapterEndToEnd:
         assert diag["problems"] == 0
         for scen in M.scenario_ids(spec):
             assert set(diag["cross_checks"][scen]) == {"gdp_growth", "unemployment_rate", "lfpr", "lp_growth", "tfp_growth"}
+
+
+def test_a_fourth_scenario_needs_only_the_definition_changed(tmp_path, monkeypatch):
+    """From the files the model gets, through validate.py and the simulation, to the page's forecast."""
+    spec = M.load()
+    spec["scenarios"]["items"].append({**spec["scenarios"]["items"][0], "id": "stalled", "label": "Stalled Progress"})
+    definition = tmp_path / "components.json"
+    definition.write_text(json.dumps(spec), encoding="utf-8")
+    monkeypatch.setattr(config, "COMPONENTS", definition)
+    monkeypatch.setenv("EEAI_PI_DIR", str(tmp_path / "pi"))
+    record, today, ws = syn.placeholder_record(spec), date(2026, 12, 10), tmp_path / "ws"
+    n_sets, n_why = 760 * 4 * 9 + 711, 1 + 4 * 70
+    assert f"{n_sets:,} quantile sets across scenarios slow, moderate, rapid, stalled, {n_why} group rationales" \
+        in WA.build_minimal_prompt(spec, today)
+
+    def answers(**kw):
+        _populate_valid_workspace(ws, spec, record, today)
+        return {"rc": 0, "evidence": [], "usage": {}, "cells": {}, "workdir": kw["workdir"], "answer": {"rationale": "r"}}
+    member = {"key": "m-a", "label": "Model A", "model": "anthropic/m-a"}
+    rows = WA.ask_workspace(member, spec, record, today, "the-run", harness_run=answers, workspace_dir=ws, synthetic=True)
+    readme = (ws / "README.md").read_text(encoding="utf-8")
+    for text in ("### `stalled` — Stalled Progress", f"all **{n_why}** rationale IDs", "and scenario (88 IDs)", "`why.<scenario>.checks` (16 IDs)",
+                 "across 9 years × 4 scenarios", '{"slow": ..., "moderate": ..., "rapid": ..., "stalled": ...}'):
+        assert text in readme
+    call = rows[0]["call"]
+    assert call["validation"]["ok"], call["validation"]["problems_sample"]
+    assert call["values"] == call["values_asked"] == n_sets
+    assert sum(call["scenario_probabilities"].values()) == pytest.approx(100)
+
+    pytest.importorskip("numpy")
+    from eeai.instruments.composed import simulate
+    run_file = tmp_path / "run.jsonl"
+    run_file.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    summary = simulate.run(run_file, worlds=100, record=record)
+    gdp = forecasts.gdp(("the-run", summary), rows)
+    assert set(gdp["ensemble"]["2030"]) == {"unconditional", "slow", "moderate", "rapid", "stalled"}

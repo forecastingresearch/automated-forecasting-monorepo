@@ -1,8 +1,8 @@
-"""The economy model's definition (data/model/components.json), expanded.
+"""The composed instrument's definition (components.json), expanded.
 
 The file is written by hand and compact: the industries, the occupation
 groups, and one template per kind of component. Expanded, every component is
-a question like the survey's, with its own id:
+a question like the direct instrument's, with its own id:
 
     Q.construction          real value added of construction (per industry)
     u.office                unemployment rate, office and administrative support (per occupation)
@@ -35,8 +35,8 @@ def _expand(spec, template):
     """One template -> its components, as (industry, occupation) pairs; None where not indexed by it.
 
     A component keeps the template's text, placeholders and all: the prompt
-    states each template once, in generic words (instrument._generic), and
-    never a component's own wording."""
+    states each template once, in generic words, and never a component's own
+    wording."""
     ind, occ = spec["industries"], spec["occupations"]
     pairs = {"industry": [(i, None) for i in ind], "occupation": [(None, o) for o in occ],
              "cell": [(i, o) for i in ind for o in occ], "scalar": [(None, None)]}[template["per"]]
@@ -93,6 +93,16 @@ def rationale_groups(spec, scenario):
 
 def baseline_rationale():
     return [("why.base", "The 2025 baselines")]
+
+
+def rationale_ids(spec):
+    """Every rationale asked for: why.base, then each scenario's groups."""
+    return [g for g, _ in baseline_rationale()] + [
+        g for s in scenario_ids(spec) for g, _ in rationale_groups(spec, s)]
+
+
+def n_rationales(spec):
+    return len(rationale_ids(spec))
 
 
 def bounds_ok(component, v):

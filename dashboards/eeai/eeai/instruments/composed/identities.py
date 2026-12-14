@@ -8,7 +8,7 @@ component, computes the outcomes from those values with the identities
 below, and repeats this thousands of times. One complete set of draws is
 called a *world*. An outcome's spread across worlds is its forecast.
 
-Each component has a short symbol, defined in data/model/components.json:
+Each component has a short symbol, defined in components.json:
 Q is an industry's real value added, u an occupation's unemployment rate,
 and so on. A 2025 starting value has the same symbol followed by 0 (N0,
 u0). The code below mostly uses these symbols as variable names.

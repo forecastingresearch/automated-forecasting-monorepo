@@ -68,12 +68,15 @@ def start(root, instrument, today, synthetic=False):
     return run_id, path
 
 
-def reopen(root, run_id):
-    """An earlier run's file of answers and its rows, for --resume."""
+def reopen(root, run_id, labels):
+    """An earlier run's file of answers and its rows, for --resume. labels: the instrument versions that can resume it."""
     path = answers_path(root, run_id)
     if not path.is_file():
         sys.exit(f"--resume {run_id}: no {path}")
-    return path, read(path)
+    rows = read(path)
+    if rows and rows[0].get("instrument") not in labels:
+        sys.exit(f"--resume {run_id}: it was asked {rows[0].get('instrument')}, not {labels[0]}. Pass the matching --instrument")
+    return path, rows
 
 
 def append(path, rows):

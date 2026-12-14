@@ -1,4 +1,8 @@
-"""python3 -m eeai {prompt,run,build}"""
+"""python3 -m eeai {prompt,run,simulate,build,...}
+
+Two instruments are asked of the panel: `direct` (the default) and `composed`.
+Choose one with --instrument on `prompt` and `run`.
+"""
 import argparse
 import sys
 from datetime import date, datetime, timezone
@@ -8,10 +12,14 @@ from .instruments.direct import instrument, questions as S
 from .outcomes import past_values
 
 
-def cmd_prompt(args):
+def _today(args):
+    return date.fromisoformat(args.today) if args.today else datetime.now(timezone.utc).date()
+
+
+def prompt_direct(args):
     from fri_forecaster import baseline, panel
     survey = S.load()
-    today = date.fromisoformat(args.today) if args.today else datetime.now(timezone.utc).date()
+    today = _today(args)
     prompt, qids = instrument.build_prompt(survey, past_values.history(past_values.current(today)), today)
     members, _ = panel.panel(snapshot_dir=config.ECI_DIR)
     print(f"##### {config.EXPERIMENT} / {config.CONDITION} [{survey['instrument']}]: {len(qids)} questions, "
@@ -27,28 +35,64 @@ def cmd_prompt(args):
     return 0
 
 
+def prompt_composed(args):
+    import tempfile
+    from pathlib import Path
+    from .instruments.composed import clean, run, spec as M, workspace
+    spec = M.load()
+    today = _today(args)
+    if not clean.load_baselines():
+        print(f"##### {config.COMPOSED_BASELINES.name} is missing: the workspace below offers the PLACEHOLDER economy #####")
+    prompt = workspace.build_minimal_prompt(spec, today)
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(workspace.seed_eeai_workspace(Path(tmp) / "workspace", spec, run.record_for(True, spec), today))
+        print(f"##### the prompt, {len(prompt):,} chars #####\n{prompt}")
+        for p in sorted(p for p in ws.rglob("*") if p.is_file()):
+            print(f"##### {p.relative_to(ws).as_posix()}: {p.stat().st_size:,} bytes #####")
+        print(f"##### README.md #####\n{(ws / 'README.md').read_text(encoding='utf-8')}")
+    print(f"##### per model: one workspace call, turn limit {config.COMPOSED_MAX_TURNS}, no time limit; "
+          f"each run_python call stops after {workspace.WORKSPACE_PYTHON_TIMEOUT:g} s #####")
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python3 -m eeai", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("prompt", help="print the prompt, the tools and the panel; calls nothing")
-    p.add_argument("--today")
+    p = sub.add_parser("prompt", help="print what the panel would be sent; calls nothing")
     r = sub.add_parser("run", help="ask the panel (PAID unless --synthetic)")
+    for x in (p, r):
+        x.add_argument("--instrument", choices=("direct", "composed"), default="direct")
+    p.add_argument("--today")
     r.add_argument("--smoke", action="store_true", help="the panel's top model only")
     r.add_argument("--models", help="panel members by key or label, comma-separated")
     r.add_argument("--resume", metavar="RUN_ID", help="add the models an earlier run file lacks, under its run id and date")
     r.add_argument("--workers", type=int, default=4)
-    r.add_argument("--retries", type=int, default=1, help="extra calls for a model that delivers too little")
+    r.add_argument("--retries", type=int, default=1, help="extra calls for a model whose answer is incomplete")
     r.add_argument("--out", help="directory for the run (default eeai/results/runs)")
     r.add_argument("--today", help="the run date, YYYY-MM-DD (default today, UTC)")
     r.add_argument("--synthetic", action="store_true", help="no calls: made-up answers (needs --out)")
     r.add_argument("--allow-ungrounded", action="store_true", help="allow a run without the selected search API key")
+    r.add_argument("--model", metavar="PROVIDER/ID",
+                   help="composed only: a test of one model outside the panel (e.g. anthropic/claude-sonnet-5-5); never published")
+    r.add_argument("--workspace-dir", metavar="DIR",
+                   help="composed only: keep each model's workspace (its scripts and output files) in DIR/<model key>")
+    s = sub.add_parser("simulate", help="a composed run's answers -> its simulation.json, which the page draws (needs numpy)")
+    s.add_argument("run_id")
+    s.add_argument("--runs", help="directory of runs (default eeai/results/runs)")
+    s.add_argument("--worlds", type=int, default=10000, help="simulated worlds per scenario and model")
+    s.add_argument("--seed", type=int, default=20261118)
+    cb = sub.add_parser("composed-baselines",
+                        help="the hand-downloaded CPS extract + published figures -> the composed instrument's 2025 values")
+    cb.add_argument("--cps", help="the IPUMS CPS extract, CSV (default instruments/composed/data/source/cps_2025.csv)")
+    cb.add_argument("--published", help="the published 2025 figures, CSV (default instruments/composed/data/source/published_2025.csv)")
+    cb.add_argument("--template", action="store_true", help="write a blank published-figures file to fill in, and stop")
+    cb.add_argument("--out", help="where to write (default instruments/composed/data/baselines.csv)")
     b = sub.add_parser("build", help="the run files -> the page")
     b.add_argument("--publication", action="store_true", help="require complete real panel runs before export")
     b.add_argument("--runs", help="directory of runs, of every instrument (default eeai/results/runs)")
     b.add_argument("--out", help="write only the page, to this file (and the download beside it)")
     b.add_argument("--json", help="also write the page's data here")
     b.add_argument("--site", help="the site folder to write (default eeai/site): index.html, the download, web/")
-    _model_parser(sub)
     sub.add_parser("resolve", help="record due source revisions and reviewed outcomes under EEAI_RESULTS")
     sub.add_parser("refresh", help="refresh economic baselines and check due outcomes")
     replay = sub.add_parser("replay", help="inspect a historical FRED target without storing it")
@@ -100,80 +144,23 @@ def main(argv=None):
         print(f"{refresh()} resolved target(s)")
         return 0
     if args.cmd == "prompt":
-        return cmd_prompt(args)
+        return prompt_composed(args) if args.instrument == "composed" else prompt_direct(args)
     if args.cmd == "run":
-        from .instruments.direct import run
+        if args.instrument == "composed":
+            from .instruments.composed import run
+        else:
+            from .instruments.direct import run
+            if args.model or args.workspace_dir:
+                ap.error("--model and --workspace-dir need --instrument composed")
         return run.main(args)
-    if args.cmd == "model":
-        return cmd_model(args)
-    from . import build
-    return build.main(args)
-
-
-def _model_parser(sub):
-    m = sub.add_parser("model", help="the economy model: prompt, run, simulate, baselines")
-    ms = m.add_subparsers(dest="model_cmd", required=True)
-    p = ms.add_parser("prompt", help="list the workspace's files and sizes (--show: the prompt and README.md); calls nothing")
-    p.add_argument("--today")
-    p.add_argument("--show", action="store_true", help="print the prompt and the workspace's README.md")
-    r = ms.add_parser("run", help="ask the panel (PAID unless --synthetic)")
-    r.add_argument("--smoke", action="store_true", help="the panel's top model only")
-    r.add_argument("--models", help="panel members by key or label, comma-separated")
-    r.add_argument("--model", metavar="PROVIDER/ID",
-                   help="a test: one model outside the panel (e.g. anthropic/claude-sonnet-5-5); never published")
-    r.add_argument("--resume", metavar="RUN_ID", help="add the models an earlier run file lacks")
-    r.add_argument("--workspace-dir", metavar="DIR",
-                   help="keep each model's workspace (its scripts and output files) in DIR/<model key>")
-    r.add_argument("--workers", type=int, default=4)
-    r.add_argument("--retries", type=int, default=1, help="extra calls when the output files still fail validate.py")
-    r.add_argument("--out", help="directory for the run (default eeai/results/runs)")
-    r.add_argument("--today", help="the run date, YYYY-MM-DD (default today, UTC)")
-    r.add_argument("--synthetic", action="store_true", help="no calls: made-up answers (needs --out)")
-    r.add_argument("--allow-ungrounded", action="store_true", help="allow a run without the selected search API key")
-    s = ms.add_parser("simulate", help="a run's answers -> the summaries the page draws (needs numpy)")
-    s.add_argument("run_id")
-    s.add_argument("--runs", help="directory of runs (default eeai/results/runs)")
-    s.add_argument("--worlds", type=int, default=10000, help="simulated worlds per scenario and model")
-    s.add_argument("--seed", type=int, default=20261118)
-    b = ms.add_parser("baselines", help="the hand-downloaded CPS extract + published figures -> data/model/baselines.csv")
-    b.add_argument("--cps", help="the IPUMS CPS extract, CSV (default data/model/source/cps_2025.csv)")
-    b.add_argument("--published", help="the published 2025 figures, CSV (default data/model/source/published_2025.csv)")
-    b.add_argument("--template", action="store_true", help="write a blank published-figures file to fill in, and stop")
-    b.add_argument("--out", help="where to write (default data/model/baselines.csv)")
-
-
-def cmd_model(args):
-    from .instruments.composed import spec as M
-    if args.model_cmd == "prompt":
-        import tempfile
-        from pathlib import Path
-        from .instruments.composed import clean, run as mrun, workspace as WA
-        spec = M.load()
-        today = date.fromisoformat(args.today) if args.today else datetime.now(timezone.utc).date()
-        record = mrun.record_for(True, spec)
-        if not clean.load_baselines():
-            print("##### data/model/baselines.csv is missing: the workspace below offers the PLACEHOLDER economy #####")
-        prompt = WA.build_minimal_prompt(spec, today)
-        with tempfile.TemporaryDirectory() as tmp:
-            ws = Path(WA.seed_eeai_workspace(Path(tmp) / "workspace", spec, record, today))
-            files = sorted(p for p in ws.rglob("*") if p.is_file())
-            print(f"##### prompt: {len(prompt):,} chars #####")
-            for p in files:
-                print(f"##### {p.relative_to(ws).as_posix()}: {p.stat().st_size:,} bytes #####")
-            if args.show:
-                print(f"##### the prompt #####\n{prompt}\n##### README.md #####")
-                print((ws / "README.md").read_text(encoding="utf-8"))
-        print(f"##### per model: one workspace call, turn limit {config.COMPOSED_MAX_TURNS}, no time limit; "
-              f"each run_python call stops after {WA.WORKSPACE_PYTHON_TIMEOUT:g} s #####")
-        return 0
-    if args.model_cmd == "run":
-        from .instruments.composed import run as mrun
-        return mrun.main(args)
-    if args.model_cmd == "simulate":
+    if args.cmd == "simulate":
         from .instruments.composed import simulate
         return simulate.main(args)
-    from .instruments.composed import make_baselines
-    return make_baselines.main(args)
+    if args.cmd == "composed-baselines":
+        from .instruments.composed import make_baselines
+        return make_baselines.main(args)
+    from . import build
+    return build.main(args)
 
 
 if __name__ == "__main__":

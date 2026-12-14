@@ -51,7 +51,7 @@ CONDITION = "baseline"
 COMPONENTS = INSTRUMENTS / "composed" / "components.json"
 COMPOSED_BASELINES = INSTRUMENTS / "composed" / "data" / "baselines.csv"
 COMPOSED_SOURCE = INSTRUMENTS / "composed" / "data" / "source"
-# (the name in the run files, from when it was called the economy model)
+# The name its run files carry. It dates from when it was called the economy model.
 COMPOSED_EXPERIMENT = "eeai-model"
 # One call per model writes all 21,231 quantile sets to files in a workspace
 # (instruments/composed/workspace.py), so it gets more turns than the Baseline

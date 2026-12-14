@@ -1,4 +1,4 @@
-"""The economy model's detailed forecasts on the survey page.
+"""The composed instrument's forecasts: the page's detailed forecasts.
 
 A detailed forecast is one the page builds up from parts instead of asking
 for it directly: real GDP growth is computed from each industry's forecast
@@ -45,7 +45,7 @@ def load_sims(root, runs):
         if path.is_file():
             out.append((run_id, json.loads(path.read_text(encoding="utf-8"))))
         else:
-            print(f"run {run_id} is left out: it has not been simulated (python3 -m eeai model simulate {run_id})")
+            print(f"run {run_id} is left out: it has not been simulated (python3 -m eeai simulate {run_id})")
     return out
 
 
@@ -54,12 +54,12 @@ def check_publishable(sims):
     `--model` test) and complete (no model skipped)."""
     for run_id, s in sims:
         if s.get("synthetic"):
-            raise ValueError(f"EEAI publication: the economy model summary {run_id} is synthetic")
+            raise ValueError(f"EEAI publication: the simulation of {run_id} is synthetic")
         if s.get("off_panel"):
-            raise ValueError(f"EEAI publication: the economy model summary {run_id} is a test of one model "
-                             "outside the panel (model run --model)")
+            raise ValueError(f"EEAI publication: the simulation of {run_id} is of a test of one model "
+                             "outside the panel (run --model)")
         if s.get("skipped") or not s.get("systems"):
-            raise ValueError(f"EEAI publication: the economy model summary {run_id} is incomplete "
+            raise ValueError(f"EEAI publication: the simulation of {run_id} is incomplete "
                              f"(skipped: {', '.join(s.get('skipped') or {}) or 'every model'})")
 
 
@@ -77,8 +77,8 @@ class _Reader:
 
     def __init__(self, summary):
         if "percentiles" not in summary:
-            raise ValueError(f"the economy model summary {summary.get('run_id')} predates the 10th and 90th "
-                             "percentiles: simulate its run file again")
+            raise ValueError(f"the simulation of {summary.get('run_id')} predates the 10th and 90th "
+                             "percentiles: simulate the run again")
         self.pcts = summary["percentiles"]
         self.years = [str(y) for y in summary["years"]]
         self.base = self.years[0]
@@ -125,7 +125,7 @@ def gdp(sim, rows=(), history=(), horizons=None):
     r = _Reader(s)
     years = r.years[1:]
     if horizons is not None and list(horizons) != years:
-        raise ValueError(f"the economy model's years {years} are not the question's {list(horizons)}")
+        raise ValueError(f"the composed instrument's years {years} are not the question's {list(horizons)}")
     summaries = s["summaries"]
     ens = summaries.get("ensemble") or {}
     industries = [i["id"] for i in spec["industries"]]

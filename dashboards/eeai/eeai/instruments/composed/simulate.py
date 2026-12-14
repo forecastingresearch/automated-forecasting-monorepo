@@ -1,6 +1,6 @@
 """A run's answers -> simulated worlds -> summaries the page draws (simulation.json in the run's folder).
 
-    python3 -m eeai model simulate RUN_ID [--runs DIR] [--worlds N] [--seed S]
+    python3 -m eeai simulate RUN_ID [--runs DIR] [--worlds N] [--seed S]
 
 Needs numpy (pip install -e 'dashboards/eeai[composed]'). For each model in the
 run and each scenario: fit every quantile set (metalog.Fit), draw `worlds`

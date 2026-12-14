@@ -1,11 +1,13 @@
 """Where runs are stored, how they are read, and which ones a publication accepts."""
 import json
+import subprocess
 from datetime import date
 from types import SimpleNamespace
 
 import pytest
 
-from eeai import build, runs as R
+from eeai import build, config, runs as R
+from eeai.__main__ import main
 from eeai.instruments.composed import run as composed_run, spec as M, synthetic as composed_synthetic
 from eeai.instruments.direct import questions as S, run as direct_run, synthetic
 from eeai.outcomes import past_values
@@ -56,8 +58,11 @@ def test_a_new_run_gets_a_folder_named_for_its_instrument(tmp_path):
     run_id, path = R.start(tmp_path, "direct", DAY, synthetic=True)
     assert (run_id, path) == ("2026-11-11T0000Z-direct", tmp_path / "2026-11-11T0000Z-direct" / "answers.jsonl")
     assert not path.parent.exists()                  # made with the first answers, so a failed run leaves nothing
-    R.append(path, [{"a": "x y"}])
-    assert R.reopen(tmp_path, run_id) == (path, [{"a": "x y"}])
+    rows = [{"a": "x\u2028y", "instrument": "v2"}]
+    R.append(path, rows)
+    assert R.reopen(tmp_path, run_id, ["v3", "v2"]) == (path, rows)
+    with pytest.raises(SystemExit, match="Pass the matching --instrument"):
+        R.reopen(tmp_path, run_id, ["another"])
     with pytest.raises(SystemExit, match="--resume"):
         R.start(tmp_path, "direct", DAY, synthetic=True)
     assert R.start(tmp_path, "composed", DAY, synthetic=True)[1] != path
@@ -68,7 +73,7 @@ def test_older_single_files_and_folders_are_read_together(tmp_path):
     R.append(tmp_path / "2026-12-01T0000Z-direct" / "answers.jsonl", [{"instrument": "new"}])
     assert [run_id for run_id, _ in R.load(tmp_path)] == ["2026-11-01T0000Z", "2026-12-01T0000Z-direct"]
     assert R.load(tmp_path, "old") == [("2026-11-01T0000Z", [{"instrument": "old"}])]
-    assert R.reopen(tmp_path, "2026-11-01T0000Z")[0] == tmp_path / "2026-11-01T0000Z.jsonl"
+    assert R.reopen(tmp_path, "2026-11-01T0000Z", ["old"])[0] == tmp_path / "2026-11-01T0000Z.jsonl"
 
 
 def test_a_publication_accepts_a_complete_run_of_an_earlier_question_set(tmp_path):
@@ -144,3 +149,21 @@ def test_a_page_can_be_published_with_composed_forecasts_only(tmp_path):
     blob, qs = page_data(tmp_path, "2026-11-11T0000Z-composed")
     assert blob["latest"] is None and qs["gdp_growth"]["detailed"] and not qs["gdp_growth"]["ensemble"]
     assert all(not q["ensemble"] for q in blob["questions"])
+
+
+def test_one_command_asks_either_instrument(tmp_path, capsys):
+    common = ["run", "--synthetic", "--smoke", "--today", DAY.isoformat(), "--out", str(tmp_path)]
+    assert main(common) == 0                                     # production's command names no instrument
+    assert main([*common, "--instrument", "composed"]) == 0
+    assert [run_id for run_id, _ in R.find(tmp_path)] == ["2026-11-11T0000Z-composed", "2026-11-11T0000Z-direct"]
+    with pytest.raises(SystemExit):
+        main([*common, "--model", "anthropic/claude-sonnet-5-5"])        # only the composed instrument has --model
+    assert "need --instrument composed" in capsys.readouterr().err
+
+
+def test_the_private_files_are_ignored_by_git():
+    for path in (config.COMPOSED_BASELINES, config.COMPOSED_SOURCE / "cps_2025.csv", config.RUNS / "a-run" / "answers.jsonl"):
+        done = subprocess.run(["git", "check-ignore", "-q", str(path)], cwd=config.HERE)
+        if done.returncode == 128:
+            pytest.skip("not a git checkout")
+        assert done.returncode == 0, path

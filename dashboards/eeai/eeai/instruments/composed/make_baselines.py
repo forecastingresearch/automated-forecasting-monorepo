@@ -1,9 +1,9 @@
-"""The 2025 record offered in the prompt: data/model/baselines.csv.
+"""The 2025 values the composed instrument offers: data/baselines.csv.
 
-    python3 -m eeai model baselines --template   # write data/model/source/published_2025.csv to fill in
-    python3 -m eeai model baselines              # CPS extract + published figures -> data/model/baselines.csv
+    python3 -m eeai composed-baselines --template   # write data/source/published_2025.csv to fill in
+    python3 -m eeai composed-baselines              # CPS extract + published figures -> data/baselines.csv
 
-Two inputs, both downloaded by hand into data/model/source/ (not tracked):
+Two inputs, both downloaded by hand into data/source/ (not tracked):
 
 1. cps_2025.csv: an IPUMS CPS extract (cps.ipums.org), the eleven basic
    monthly samples of 2025 (no October survey, because of the federal
@@ -63,7 +63,7 @@ MILITARY_OCC = (9800, 9830)
 FEDERAL, STATE_LOCAL = {25}, {27, 28}          # IPUMS CLASSWKR
 EMPLOYED, UNEMPLOYED, ARMED = {10, 12}, {20, 21, 22}, {1}
 NIU_HOURS = {999}
-SOURCE = "CPS 2025 basic monthly (IPUMS), tabulated by FRI (eeai/model/make_baselines.py)"
+SOURCE = "CPS 2025 basic monthly (IPUMS), tabulated by FRI (instruments/composed/make_baselines.py)"
 
 
 def _lookup(code, ranges):
@@ -162,7 +162,7 @@ def main(args):
         return 0
     cps = Path(args.cps or src / "cps_2025.csv")
     if not cps.exists():
-        sys.exit(f"no {cps}: download the IPUMS CPS extract (see eeai/model/make_baselines.py) into {src}/")
+        sys.exit(f"no {cps}: download the IPUMS CPS extract (see instruments/composed/make_baselines.py) into {src}/")
     with open(cps, encoding="utf-8", newline="") as f:
         values, info = tabulate(csv.DictReader(f), spec)
     record = {k: (v, SOURCE, f"{info['months']} months") for k, v in values.items()}

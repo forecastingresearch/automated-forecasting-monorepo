@@ -1,25 +1,24 @@
-"""Forecast-in-Environment (workspace + sandboxed Python) adapter for the EEAI economy model.
-
-Replaces multi-hundred-call `submit_cells` JSON streams and `flat_context` transcript
-rewriting with a clean, self-contained workspace:
+"""How the composed instrument is asked: each model works in its own folder, its *workspace*.
 
     workspace/
       README.md                          # [read-only] task, scenarios, schema, file specs
-      spec/components.json               # [read-only] canonical EEAI model specification
-      data/baselines.csv                 # [read-only] 2025 official BEA/BLS/CPS baselines
-      validate.py                        # [read-only] standalone schema/bounds/simplex/rationale check
-      output/                            # [writable] model deliverables:
-        forecasts.csv                    #   all 21,231 quantile sets
-        rationales.json                  #   all 211 substantive group rationales
-        scenario_probabilities.json      #   {slow, moderate, rapid} summing to 100
+      spec/components.json               # [read-only] the instrument's definition
+      data/baselines.csv                 # [read-only] official 2025 values from BEA, BLS and CPS
+      validate.py                        # [read-only] checks the files in output/
+      output/                            # [writable] what the model delivers:
+        forecasts.csv                    #   every quantile set
+        rationales.json                  #   one rationale per group
+        scenario_probabilities.json      #   one percentage per scenario, summing to 100
 
 IMPORTANT: `validate.py` deliberately omits `identities.py` and `simulate.py` so EEAI's
 direct macro cross-checks (`x_gdp`, `x_unemployment`, `x_lfpr`, `x_productivity`, `x_tfp`)
 stay independent of the bottom-up accounting identities.
 
-Outputs are loaded, cleaned with `instrument.clean_cell` / `instrument.clean_probabilities`,
-and returned in the exact canonical 1,471-row EEAI JSONL schema expected by
-`eeai model simulate`, `detailed`, `export`, and `build`.
+The files are read and cleaned (`clean.py`), then returned as the run's rows: one per
+component, as `simulate.py`, `forecasts.py` and `export.py` expect.
+
+The README and the prompt take every count and scenario name from the definition, so
+changing components.json is enough to change what is asked.
 """
 from __future__ import annotations
 
@@ -65,7 +64,11 @@ def render_workspace_readme(spec: dict[str, Any], record: dict[str, dict[str, An
     """Build the neutral, Baseline-faithful README.md placed in the EEAI workspace."""
     scenarios = M.scenario_ids(spec)
     n_sets = M.n_sets(spec)
-    n_why = len(M.baseline_rationale()) + sum(len(M.rationale_groups(spec, s)) for s in scenarios)
+    n_why = M.n_rationales(spec)
+    n_future, n_base = len(M.components(spec)), len(M.baselines(spec))
+    per_industry = len(spec["industries"]) * len(scenarios)
+    per_occupation = len(spec["occupations"]) * len(scenarios)
+    whole = [b["id"] for b in spec["blocks"] if b["rationale_per"] not in ("industry", "occupation")]
     totals = [
         f"- `{k.removeprefix('official.')}`: {clean._g(v['value'])} ({v['source']})"
         for k, v in sorted(record.items())
@@ -89,7 +92,7 @@ def render_workspace_readme(spec: dict[str, Any], record: dict[str, dict[str, An
         "",
         "- `README.md` *(read-only)* — this specification.",
         "- `spec/components.json` *(read-only)* — full machine-readable list of scenarios, "
-        "industries, occupations, blocks, 760 future components, and 711 2025 baselines "
+        f"industries, occupations, blocks, {n_future} future components, and {n_base} 2025 baselines "
         "(symbols, units, transforms, bounds, sources).",
         "- `data/baselines.csv` *(read-only)* — official 2025 baseline values (`id,value,source,vintage`) "
         "plus official 2025 reference totals (`official.*`). Automation baselines (`sA0`, `sM0`, `rA0`, `rM0`) "
@@ -140,11 +143,11 @@ def render_workspace_readme(spec: dict[str, Any], record: dict[str, dict[str, An
         "- Automation shares (`sA.<occupation>` and `sM.<occupation>`, plus `base.sA0` / `base.sM0`): "
         "the share done by a human alone is `1 - sA - sM`, so `sA + sM` should not exceed 1.",
         "",
-        "### Industries (22)",
+        f"### Industries ({len(spec['industries'])})",
         "",
         "; ".join(f"`{i['id']}` ({i['name']}, NAICS {i['naics']})" for i in spec["industries"]) + ".",
         "",
-        "### Occupations (22 SOC major groups, military excluded)",
+        f"### Occupations ({len(spec['occupations'])} SOC major groups, military excluded)",
         "",
         "; ".join(f"`{o['id']}` ({o['name']}, SOC {o['soc']})" for o in spec["occupations"]) + ".",
         "",
@@ -166,18 +169,19 @@ def render_workspace_readme(spec: dict[str, Any], record: dict[str, dict[str, An
         "",
         f"Must contain all **{n_sets:,}** expected `(question_id, year, scenario)` rows with no missing, "
         "duplicate, or unknown keys:",
-        f"- 711 rows for `base.*` components with `year={spec['base_year']}` and `scenario=base`.",
-        f"- {n_sets - 711:,} rows for the 760 future components across {len(spec['years'])} years × "
+        f"- {n_base} rows for `base.*` components with `year={spec['base_year']}` and `scenario=base`.",
+        f"- {n_sets - n_base:,} rows for the {n_future} future components across {len(spec['years'])} years × "
         f"{len(scenarios)} scenarios.",
         "",
         "### 2. `output/rationales.json`",
         "",
         f"JSON object mapping all **{n_why}** rationale IDs to substantive text rationales:",
         "- `why.base` — the 2025 baselines.",
-        "- `why.<scenario>.output.<industry>` — output (`Q`, `P`, `pi`) for each industry and scenario (66 IDs).",
-        "- `why.<scenario>.mix.<industry>` — occupation mix (`sigma`) for each industry and scenario (66 IDs).",
-        "- `why.<scenario>.automation.<occupation>` — automation (`sA`, `sM`, `rA`, `rM`) for each occupation and scenario (66 IDs).",
-        "- `why.<scenario>.capital`, `why.<scenario>.labor`, `why.<scenario>.wages`, `why.<scenario>.checks` (12 IDs).",
+        f"- `why.<scenario>.output.<industry>` — output (`Q`, `P`, `pi`) for each industry and scenario ({per_industry} IDs).",
+        f"- `why.<scenario>.mix.<industry>` — occupation mix (`sigma`) for each industry and scenario ({per_industry} IDs).",
+        "- `why.<scenario>.automation.<occupation>` — automation (`sA`, `sM`, `rA`, `rM`) for each occupation and "
+        f"scenario ({per_occupation} IDs).",
+        "- " + ", ".join(f"`why.<scenario>.{b}`" for b in whole) + f" ({len(whole) * len(scenarios)} IDs).",
         "",
         "Each rationale should be a genuine, specific explanation (at least a few sentences) stating what drives "
         "your forecasts for that specific group and scenario and the sources or empirical evidence behind them. "
@@ -189,7 +193,7 @@ def render_workspace_readme(spec: dict[str, Any], record: dict[str, dict[str, An
         "AI capability at the end of 2030:",
         "",
         "```json",
-        '{"slow": ..., "moderate": ..., "rapid": ...}',
+        "{" + ", ".join(f'"{s}": ...' for s in scenarios) + "}",
         "```",
         "",
         "## Validation & Submission",
@@ -209,7 +213,7 @@ def build_minimal_prompt(spec: dict[str, Any], today: date) -> str:
     return (
         f"Today is {today.isoformat()}.\n\n"
         f"Complete the US economy forecast ({n_sets:,} quantile sets across scenarios {scenarios}, "
-        "211 group rationales, and scenario probabilities) defined in this workspace.\n\n"
+        f"{M.n_rationales(spec)} group rationales, and scenario probabilities) defined in this workspace.\n\n"
         "Start by listing the workspace (`ls`) and reading `README.md`, `spec/components.json`, "
         "and `data/baselines.csv`. You have `web_search` and `read_page` for research, "
         "workspace file tools (`read`, `write`, `edit`, `ls`, `grep`), and a networkless Python "
@@ -228,7 +232,7 @@ def seed_eeai_workspace(
     *,
     preserve_existing: bool = False,
 ) -> str:
-    """Seed the EEAI economy model workspace with read-only inputs and validator."""
+    """Write the read-only files, the validator included, into a model's workspace."""
     from fri_forecaster.workspace import prepare_workspace
 
     files: dict[str, str | bytes | Path] = {
@@ -416,9 +420,9 @@ def ask_workspace(
     python_timeout: float = WORKSPACE_PYTHON_TIMEOUT,
     sandbox_backend: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Run one model on the EEAI economy model using Forecast-in-Environment workspace mode.
+    """Ask one model the composed instrument, in its workspace.
 
-    Returns the canonical 1,471-row EEAI JSONL row list (`rows[0]["call"]` carries metadata,
+    Returns the run's rows, one per component (`rows[0]["call"]` carries metadata,
     rationales, scenario probabilities, evidence, usage, and workspace audit pointers).
     """
     from fri_forecaster import baseline, workspace
@@ -546,7 +550,7 @@ def ask_workspace(
             "problem_count": len(loaded["validation"]["problems"]),
             "problems_sample": loaded["validation"]["problems"][:20],
         },
-        "record": "placeholder" if any("PLACEHOLDER" in v["source"] for v in record.values()) else "data/model/baselines.csv",
+        "record": "placeholder" if any("PLACEHOLDER" in v["source"] for v in record.values()) else "baselines.csv",
     }
 
     every = M.by_id(spec)

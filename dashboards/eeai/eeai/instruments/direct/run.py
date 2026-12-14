@@ -150,7 +150,7 @@ def main(args):
         # Finish an earlier run: same run id, same run date (so the same
         # prompt), and only the models it does not have yet.
         run_id = args.resume
-        path, have = R.reopen(runs, run_id)
+        path, have = R.reopen(runs, run_id, S.instruments(survey))
         today = date.fromisoformat(have[0]["run_date"])
         original_call = next(r["call"] for r in have if r.get("call"))
         search = original_call.get("search", "tavily")

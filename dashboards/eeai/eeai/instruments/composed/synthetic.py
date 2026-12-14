@@ -1,7 +1,7 @@
 """Made-up answers in the harness's shape, so the model's page and tests need no calls.
 
 Not forecasts. Each median follows a fixed trend per scenario from the 2025
-record (data/model/baselines.csv, or, until that exists, PLACEHOLDER: a
+record (data/baselines.csv, or, until that exists, PLACEHOLDER: a
 made-up 2025 economy of roughly the right size), with quantiles a fixed
 spread apart on the transformed scale. Rows made this way are stamped
 `synthetic`, and the page says so across the top.
@@ -96,6 +96,7 @@ def placeholder_record(spec):
 
 
 # Annual trend per scenario, by symbol: growth rates for levels and indexes; a target for shares and ratios.
+# A scenario these tables do not name takes the moderate one's numbers (_for).
 GROWTH = {"Q": {"slow": .018, "moderate": .026, "rapid": .045}, "P": {"slow": .022, "moderate": .020, "rapid": .014},
           "pi": {"slow": .012, "moderate": .020, "rapid": .040}, "K": {"slow": .025, "moderate": .035, "rapid": .060},
           "Pop": {"slow": .005, "moderate": .005, "rapid": .005}, "omega": {"slow": .035, "moderate": .038, "rapid": .045},
@@ -107,6 +108,12 @@ TARGET = {"sA": {"slow": .30, "moderate": .50, "rapid": .70}, "sM": {"slow": .05
 CHECKS = {"x_gdp": {"slow": 1.8, "moderate": 2.6, "rapid": 4.5}, "x_productivity": {"slow": 1.2, "moderate": 2.0, "rapid": 4.0},
           "x_tfp": {"slow": 0.8, "moderate": 1.4, "rapid": 3.0}, "x_unemployment": {"slow": 4.3, "moderate": 4.6, "rapid": 5.8},
           "x_lfpr": {"slow": 62.3, "moderate": 62.0, "rapid": 61.0}}
+LABOR_SHARE_FALL = {"slow": 0.0, "moderate": 0.002, "rapid": 0.008}        # lambda, per year
+UNEMPLOYMENT_RISE = {"slow": 0.02, "moderate": 0.06, "rapid": 0.35}        # u, by 2030
+
+
+def _for(table, scenario):
+    return table.get(scenario, table["moderate"])
 
 
 def _base_value(c, record):
@@ -129,17 +136,17 @@ def _median(c, record, year, scenario, rng):
     if c["id"].startswith("base."):
         return record[c["id"]]["value"]
     if sym in CHECKS:
-        return CHECKS[sym][scenario] + rng.uniform(-0.2, 0.2)
+        return _for(CHECKS[sym], scenario) + rng.uniform(-0.2, 0.2)
     b = _base_value(c, record)
     if sym in GROWTH:
         tilt = 0.02 if scenario == "rapid" and c.get("industry") in ("information", "professional") and sym == "Q" else 0
-        return b * (1 + GROWTH[sym][scenario] + tilt + rng.uniform(-0.004, 0.004)) ** yrs
+        return b * (1 + _for(GROWTH[sym], scenario) + tilt + rng.uniform(-0.004, 0.004)) ** yrs
     if sym in TARGET:
-        return b + (TARGET[sym][scenario] - b) * (1 - math.exp(-yrs / 8))
+        return b + (_for(TARGET[sym], scenario) - b) * (1 - math.exp(-yrs / 8))
     if sym == "lambda":
-        return b * (1 - {"slow": 0.0, "moderate": 0.002, "rapid": 0.008}[scenario] * yrs)
+        return b * (1 - _for(LABOR_SHARE_FALL, scenario) * yrs)
     if sym == "u":
-        return min(b * (1 + {"slow": 0.02, "moderate": 0.06, "rapid": 0.35}[scenario] * min(yrs, 5) / 5), 0.5)
+        return min(b * (1 + _for(UNEMPLOYMENT_RISE, scenario) * min(yrs, 5) / 5), 0.5)
     return b                                    # sigma, n: as in 2025
 
 
@@ -161,7 +168,7 @@ def answer(spec, record, model, keys, today):
     """Cells for `keys` (component and rationale ids) and the final answer.
     A baseline the record lacks (the real record offers no automation
     baselines) comes from the placeholder economy, so made-up answers work with
-    the real data/model/baselines.csv too."""
+    the real data/baselines.csv too."""
     rng = random.Random(int(hashlib.sha256(f"{model}|{today}".encode()).hexdigest()[:12], 16))
     record = {**placeholder_record(spec), **record}
     every = M.by_id(spec)
@@ -175,23 +182,23 @@ def answer(spec, record, model, keys, today):
         for y, s in M.asked(spec, c):
             forecasts.setdefault(y, {})[s] = dict(zip(spec["quantiles"], _quantiles(c, _median(c, record, y, s, rng), y)))
         cells[k] = {"question_id": k, "forecasts": forecasts}
-    slow, rapid = round(30 + rng.uniform(-6, 6), 1), round(20 + rng.uniform(-6, 6), 1)
-    final = {"scenario_probabilities": {"slow": slow, "moderate": round(100 - slow - rapid, 1), "rapid": rapid},
-             "rationale": NOTE, "key_sources": []}
-    return cells, final
+    return cells, {"scenario_probabilities": _probabilities(M.scenario_ids(spec), rng), "rationale": NOTE, "key_sources": []}
 
 
-def rationale_ids(spec):
-    """Every rationale id the model is asked for: why.base, then each scenario's groups."""
-    return [g for g, _ in M.baseline_rationale()] + [
-        g for s in M.scenario_ids(spec) for g, _ in M.rationale_groups(spec, s)]
+def _probabilities(scenarios, rng):
+    """A percentage per scenario, summing to 100. The second one listed takes what the others leave."""
+    centre = {"slow": 30, "rapid": 20}
+    middle = scenarios[min(1, len(scenarios) - 1)]
+    out = {s: round(centre.get(s, 60 / len(scenarios)) + rng.uniform(-6, 6), 1) for s in scenarios if s != middle}
+    left = round(100 - sum(out.values()), 1)
+    return {s: out.get(s, left) for s in scenarios}
 
 
 def write_outputs(workspace_dir, spec, record, model, today):
     """Write the three deliverables of workspace mode into `workspace_dir`/output.
     -> the final answer, as submit_forecast would carry it."""
     every = M.by_id(spec)
-    cells, final = answer(spec, record, model, list(every) + rationale_ids(spec), today)
+    cells, final = answer(spec, record, model, list(every) + M.rationale_ids(spec), today)
     out = os.path.join(workspace_dir, "output")
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "forecasts.csv"), "w", encoding="utf-8", newline="") as f:

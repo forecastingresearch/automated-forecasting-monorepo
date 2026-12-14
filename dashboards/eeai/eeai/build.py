@@ -202,13 +202,16 @@ def main(args):
         out = kit.write_site(Path(args.site) if args.site else config.SITE, page(blob),
                              assets={f"web/{sub}": config.PAGE_DIR / sub for sub in ("img", "fonts")}) / "index.html"
     if runs or human:
+        composed_files = ()
+        if sims:
+            composed_files = composed_export.files(sims[-1], answers, R.answers_path(args.runs or config.RUNS, sims[-1][0]))
         export.bundle(out.with_name(export.NAME), survey, runs, args.runs, outcomes, history_bytes, human=human, vintage=vintage,
-                      baseline=baseline, model_files=composed_export.files(sims[-1], answers, R.answers_path(args.runs or config.RUNS, sims[-1][0])) if sims else ())
+                      baseline=baseline, composed_files=composed_files)
     if args.json:
         Path(args.json).write_text(json.dumps(blob, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"{out}: {len(runs)} run(s), {len(blob['questions'])} questions"
           + (f", latest {blob['latest']['date']} ({', '.join(blob['latest']['models'])})" if blob["latest"] else ", no runs yet")
           + (" -- SYNTHETIC DATA" if blob["synthetic"] else ""))
-    print("detailed forecasts: " + (f"economy model run {sims[-1][0]} ({', '.join(sims[-1][1]['systems'])})"
-                                     + (" -- SYNTHETIC DATA" if sims[-1][1].get("synthetic") else "") if sims else "no model run yet"))
+    print("detailed forecasts: " + (f"composed run {sims[-1][0]} ({', '.join(sims[-1][1]['systems'])})"
+                                     + (" -- SYNTHETIC DATA" if sims[-1][1].get("synthetic") else "") if sims else "no composed run yet"))
     return 0

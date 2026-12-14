@@ -1,4 +1,4 @@
-"""EEAI's economy model: the definition, the instrument, a run without calls, the metalog, the identities,
+"""The composed instrument: the definition, the cleaning, a run without calls, the metalog, the identities,
 and the detailed forecast it gives the page."""
 import copy
 import json
@@ -17,8 +17,8 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from eeai import config, runs as R
-from eeai.instruments.composed import clean as I
-from eeai.instruments.composed import forecasts as mdetailed
+from eeai.instruments.composed import clean
+from eeai.instruments.composed import forecasts
 from eeai.instruments.composed import run, synthetic
 from eeai.instruments.composed import spec as M
 
@@ -46,113 +46,18 @@ class TestDefinition(unittest.TestCase):
         self.assertEqual(len({c["id"] for c in comps + bases}), 760 + 711)
         self.assertEqual(sum(1 for c in comps if c["per"] == "cell"), 484)
 
-    def test_the_scenarios_are_copied_in_and_every_transform_is_known(self):
-        survey = json.loads((config.QUESTIONS).read_text(encoding="utf-8"))
-        # The wording, verbatim; the survey's resolution rule for the scenario question is not the model's.
-        wording = {k: v for k, v in survey["scenarios"].items() if k != "resolution"}
-        self.assertEqual(self.spec["scenarios"], wording)
+    def test_the_scenarios_are_its_own_and_every_transform_is_known(self):
+        # The direct instrument has its own scenarios. The two need not agree.
+        self.assertTrue(self.spec["scenarios"]["preamble"])
+        for s in self.spec["scenarios"]["items"]:
+            self.assertTrue(s["id"] and s["label"] and all(i["name"] and i["text"] for i in s["indicators"]))
         for c in M.components(self.spec) + M.baselines(self.spec):
             self.assertIn(c["transform"], ("none", "log", "logit"))
 
 
-class TestInstrument(unittest.TestCase):
+class TestCleaning(unittest.TestCase):
     def setUp(self):
         self.spec = M.load()
-        self.record = synthetic.placeholder_record(self.spec)
-
-    def test_one_call_asks_everything_and_a_split_partitions_it(self):
-        (one,) = I.calls(self.spec)
-        everything = I.asked(self.spec, one)
-        self.assertEqual(sum(len(p) for p in everything.values()), 21231)
-        for split in ("scenario", "block"):
-            seen = {}
-            for call in I.calls(self.spec, split):
-                for cid, pairs in I.asked(self.spec, call).items():
-                    for p in pairs:
-                        self.assertNotIn((cid, p), seen, f"{split}: {cid} {p} asked twice")
-                        seen[(cid, p)] = call["id"]
-            self.assertEqual(len(seen), 21231, split)
-
-    def test_the_prompt_carries_the_definitions_and_no_advice(self):
-        prompt, keys = I.build_prompt(self.spec, I.calls(self.spec)[0], self.record, TODAY)
-        self.assertTrue(prompt.startswith("Today is 2026-11-18."))
-        for needle in ("--- Q.<industry id>: Real value added", "--- sigma.<industry id>.<occupation id>",
-                       "base.N0.construction: 1,320", "submit_forecast ONCE", "scenario_probabilities"):
-            self.assertIn(needle, prompt)
-        for advice in ("base rate", "superforecast", "think step", "reference class"):
-            self.assertNotIn(advice, prompt.lower())
-        self.assertEqual(len(keys), 760 + 711 + 1 + 3 * 70)
-        # A retry asks only for what is missing.
-        retry, rkeys = I.build_prompt(self.spec, I.calls(self.spec)[0], self.record, TODAY, only={"Q.retail", "why.base"})
-        self.assertEqual(rkeys, ["Q.retail", "why.base"])
-        self.assertIn("Still needed: Q.retail", retry)
-        self.assertNotIn("sigma.<industry id>", retry)
-
-    def test_a_delivery_is_bounded_well_under_a_replys_output_limit(self):
-        """2026-12-03: nothing told the model how much one call could hold. The retry lost a 128,000-token
-        reply whole, and the first run's calls stayed in a context that then overflowed."""
-        (one,) = I.calls(self.spec)
-        prompt, keys = I.build_prompt(self.spec, one, self.record, TODAY)
-        submit_cells, submit_forecast = I.tools(self.spec, one)
-        for tool in (submit_cells, submit_forecast):
-            self.assertEqual(tool["parameters"]["properties"]["forecasts"]["maxItems"], I.MAX_CELLS_PER_CALL)
-        self.assertIn(f"at most {I.MAX_CELLS_PER_CALL}", submit_cells["description"])
-        per_cell = max(len(p) for p in I.asked(self.spec, one).values())
-        self.assertEqual(per_cell, len(self.spec["years"]) * 3)
-        # the largest call the schema lets through, against the smallest output limit on the panel
-        # (Gemini 3.1 Pro's 65,536; the Claude and GPT models have 128,000), reasoning left room for
-        self.assertLess(I.MAX_CELLS_PER_CALL * per_cell * I.TOKENS_PER_SET, 0.6 * 65536)
-        # what the prompt asks for is a third of that again
-        self.assertLess(I.SETS_PER_CALL * I.TOKENS_PER_SET, 20000)
-        for needle in (f"at most {I.MAX_CELLS_PER_CALL} cells (components or rationales) per call",
-                       f"about {I.SETS_PER_CALL} sets of quantiles, which is {I.SETS_PER_CALL // per_cell} components "
-                       f"that have {per_cell} sets each",
-                       "is refused whole", "is cut off and nothing in it is received",
-                       "Your latest call stays whole", "older calls are cut down to their ids and rationales",
-                       "only repeats them unchanged is refused", "every call must carry whole cells",
-                       "get_cells reads saved cells back", "When nothing is missing, call submit_forecast ONCE"):
-            self.assertIn(needle, prompt)
-        for gone in ("as many calls as you like", "any cells not yet delivered"):
-            self.assertNotIn(gone, prompt + submit_cells["description"] + submit_forecast["description"])
-        # a retry for baselines only (one set each) does not speak of components with many sets
-        retry, _ = I.build_prompt(self.spec, one, self.record, TODAY, only={"base.N0.retail"})
-        self.assertIn(f"about {I.SETS_PER_CALL} sets of quantiles. A call", retry)
-
-    def test_each_section_ends_with_its_rationales(self):
-        """Asked at the end, as on the third run (2026-12-07), a rationale came after the reasoning behind
-        it had left the conversation: one arrived of 211. Each is now asked where its numbers are."""
-        (one,) = I.calls(self.spec)
-        prompt, keys = I.build_prompt(self.spec, one, self.record, TODAY)
-        self.assertNotIn("===== RATIONALES =====", prompt)
-        for needle in ("Deliver section by section in the order above, each with its rationales",
-                       "Send each rationale in the call that completes the components it covers"):
-            self.assertIn(needle, prompt)
-        why = [k for k in keys if k.startswith("why.")]
-        self.assertEqual(len(why), 211)
-        sections = prompt.split("\n===== ")
-        listed = {s: [i for ln in s.split("\n") if ln.startswith("Rationales for this section: ")
-                      for i in ln.removeprefix("Rationales for this section: ").split(", ")] for s in sections}
-        for g in why:
-            (home,) = [s for s in sections if g in listed[s]]  # listed once
-            if g == "why.base":
-                self.assertTrue(home.startswith("2025 BASELINES"))
-            else:
-                block = next(b for b in self.spec["blocks"] if b["id"] == g.split(".")[2])
-                self.assertTrue(home.startswith(block["name"].upper()))
-        # a retry for components alone asks for no rationales
-        retry, keys = I.build_prompt(self.spec, one, self.record, TODAY, only={"Q.retail"})
-        self.assertNotIn("Rationales for this section", retry)
-        self.assertEqual(keys, ["Q.retail"])
-
-    def test_the_estimate_is_the_first_runs_measure(self):
-        """Sonnet 5.5, 2026-12-03: 6,572 sets took 377,620 tokens of cells (57 a set) and 413,125 of
-        reasoning between them (63 a set); the estimate had 45 and none."""
-        self.assertTrue(55 <= I.TOKENS_PER_SET <= 65)
-        self.assertTrue(55 <= I.REASONING_PER_SET <= 70)
-        (one,) = I.calls(self.spec)
-        est = I.estimate(self.spec, one, "p" * 400)
-        self.assertEqual(est["input_tokens"], 100)
-        self.assertEqual(est["output_tokens"], 21231 * (I.TOKENS_PER_SET + I.REASONING_PER_SET) + 211 * 120)
 
     def test_clean_cell_keeps_what_was_asked_and_names_the_rest(self):
         every = M.by_id(self.spec)
@@ -161,17 +66,17 @@ class TestInstrument(unittest.TestCase):
         raw = {"forecasts": {"2026": {"slow": {"q05": .1, "q25": .2, "q50": .3, "q75": .4, "q95": .5}},
                              "2027": {"slow": {"q05": 0, "q25": .2, "q50": .3, "q75": .4, "q95": .5}},
                              "2028": {"slow": {"q05": .1, "q25": .3, "q50": .3, "q75": .4, "q95": .5}}}}
-        got, problems = I.clean_cell(self.spec, share, raw, pairs)
+        got, problems = clean.clean_cell(self.spec, share, raw, pairs)
         self.assertEqual(list(got), ["2026"])
         self.assertEqual(len(problems), 3)
         self.assertTrue(any("outside" in p for p in problems) and any("strictly" in p for p in problems)
                         and any("2029/slow: missing" in p for p in problems))
         neg = {"forecasts": {"2026": {"slow": {"q05": -1, "q25": .2, "q50": .3, "q75": .4, "q95": .5}}}}
-        self.assertEqual(I.clean_cell(self.spec, index, neg, pairs[:1])[0], {})
+        self.assertEqual(clean.clean_cell(self.spec, index, neg, pairs[:1])[0], {})
 
     def test_probabilities(self):
-        self.assertEqual(I.clean_probabilities(self.spec, {"scenario_probabilities": {"slow": 30, "moderate": 50, "rapid": 20.5}})[1], [])
-        self.assertIsNone(I.clean_probabilities(self.spec, {"scenario_probabilities": {"slow": 30, "moderate": 30, "rapid": 20}})[0])
+        self.assertEqual(clean.clean_probabilities(self.spec, {"scenario_probabilities": {"slow": 30, "moderate": 50, "rapid": 20.5}})[1], [])
+        self.assertIsNone(clean.clean_probabilities(self.spec, {"scenario_probabilities": {"slow": 30, "moderate": 30, "rapid": 20}})[0])
 
 
 class TestRun(unittest.TestCase):
@@ -456,7 +361,7 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         s = self.summary()
         horizons = [h["id"] for h in next(q for q in json.loads(config.QUESTIONS.read_text())["questions"]
                                           if q["id"] == "gdp_growth")["horizons"]]
-        d = mdetailed.gdp((s["run_id"], s), self.rows, [("2025-01-01", 2.0)], horizons)
+        d = forecasts.gdp((s["run_id"], s), self.rows, [("2025-01-01", 2.0)], horizons)
         self.assertEqual(d["years"], horizons)                                     # the question's dates are the model's
         self.assertEqual(d["models"], ["Model A", "Model B"])
         cell = d["ensemble"]["2030"]["moderate"]
@@ -472,19 +377,19 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         self.assertIsInstance(d["sectors"]["models"]["Model B"]["slow"]["contribution"][0][0], float)
         self.assertEqual(d["diagram"]["moderate"]["gdp_index"][0], 1.0)            # 2025 first, an index with 2025 = 1
         with self.assertRaisesRegex(ValueError, "not the question's"):
-            mdetailed.gdp((s["run_id"], s), self.rows, [], horizons[:-1])
+            forecasts.gdp((s["run_id"], s), self.rows, [], horizons[:-1])
 
     def test_each_models_industry_rationales_come_from_its_run(self):
         s = self.summary()
-        d = mdetailed.gdp((s["run_id"], s), self.rows)
+        d = forecasts.gdp((s["run_id"], s), self.rows)
         self.assertEqual(set(d["rationales"]), {"Model A", "Model B"})
         self.assertEqual(set(d["rationales"]["Model A"]), {"slow", "moderate", "rapid"})
         self.assertEqual(set(d["rationales"]["Model A"]["moderate"]), {i["id"] for i in M.load()["industries"]})
-        self.assertEqual(mdetailed.gdp((s["run_id"], s))["rationales"], {})
+        self.assertEqual(forecasts.gdp((s["run_id"], s))["rationales"], {})
 
     def test_the_human_windows_restate_the_forecast_as_the_survey_asked(self):
         s = self.summary()
-        d = mdetailed.gdp((s["run_id"], s), self.rows, [("2024-01-01", 2.8), ("2025-01-01", 2.0)])
+        d = forecasts.gdp((s["run_id"], s), self.rows, [("2024-01-01", 2.8), ("2025-01-01", 2.0)])
         pcts, ens = s["percentiles"], s["summaries"]["ensemble"]
         # 2030: the survey's window is growth from 2024 to 2029 -- 2025's published growth, then the model's 2025 to 2029.
         g = ens["rapid"]["gdp_index"][s["years"].index("2029")][pcts.index(50)]
@@ -494,7 +399,7 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         self.assertEqual(d["human"]["2050"]["slow"]["p50"],
                          round(ens["slow"]["gdp_growth"][s["years"].index("2050")][pcts.index(50)], 3))
         # Without 2025's figure, 2030 is left out.
-        self.assertEqual(mdetailed.gdp((s["run_id"], s), self.rows)["human"]["2030"], {})
+        self.assertEqual(forecasts.gdp((s["run_id"], s), self.rows)["human"]["2030"], {})
 
     def test_the_site_carries_the_detailed_forecast_and_the_models_files(self):
         from eeai import build
@@ -514,8 +419,8 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         self.assertTrue(all(q["basis"] is None and q["detailed"] is None for q in data["questions"] if q["id"] != "gdp_growth"))
         with zipfile.ZipFile(site / "eeai-data.zip") as z:
             names = z.namelist()
-        self.assertIn("model/quantiles.csv", names)
-        self.assertIn("model/runs/2026-11-18T0000Z-composed.jsonl", names)
+        self.assertIn("composed/quantiles.csv", names)
+        self.assertIn("composed/runs/2026-11-18T0000Z-composed.jsonl", names)
 
     def test_the_download_leaves_out_the_2025_record(self):
         # baselines.csv holds IPUMS CPS totals, which may need IPUMS's permission to publish.
@@ -532,10 +437,10 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
     def test_a_publication_refuses_synthetic_or_incomplete_model_summaries(self):
         s = self.summary()
         with self.assertRaisesRegex(ValueError, "synthetic"):
-            mdetailed.check_publishable([(s["run_id"], s)])
+            forecasts.check_publishable([(s["run_id"], s)])
         with self.assertRaisesRegex(ValueError, "incomplete"):
-            mdetailed.check_publishable([(s["run_id"], {**s, "synthetic": False, "skipped": {"Model B": "incomplete"}})])
-        mdetailed.check_publishable([(s["run_id"], {**s, "synthetic": False})])
+            forecasts.check_publishable([(s["run_id"], {**s, "synthetic": False, "skipped": {"Model B": "incomplete"}})])
+        forecasts.check_publishable([(s["run_id"], {**s, "synthetic": False})])
 
     def test_a_run_outside_the_panel_is_never_published(self):
         from eeai.instruments.composed import simulate
@@ -547,13 +452,13 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         self.assertTrue(blob["off_panel"])
         self.assertFalse(self.summary()["off_panel"])
         with self.assertRaisesRegex(ValueError, "outside the panel"):
-            mdetailed.check_publishable([(blob["run_id"], {**blob, "synthetic": False})])
+            forecasts.check_publishable([(blob["run_id"], {**blob, "synthetic": False})])
 
     def test_a_summary_from_before_the_10th_and_90th_percentiles_is_refused(self):
         s = self.summary()
         old = {k: v for k, v in s.items() if k != "percentiles"}
-        with self.assertRaisesRegex(ValueError, "simulate its run file again"):
-            mdetailed.gdp((s["run_id"], old))
+        with self.assertRaisesRegex(ValueError, "simulate the run again"):
+            forecasts.gdp((s["run_id"], old))
 
     def test_the_simulation_is_stored_in_the_runs_folder(self):
         from eeai.instruments.composed import simulate
