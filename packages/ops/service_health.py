@@ -13,8 +13,11 @@ Checks:
    Access JWT).
 3. Strictly non-mutating, single-snapshot SQLite check on `queue.db`:
    `PRAGMA quick_check(1)`, queue counts, dead-worker `running` jobs, stalled
-   `queued` jobs while idle, and excessively long `running` jobs. Never creates
-   `-wal` or `-shm` sidecar files in the live queue directory.
+   `queued` jobs while idle, and excessively long `running` jobs. Live file
+   reads and lock checks run in an isolated child process into a private
+   temporary directory so the live queue directory and live db/`-wal`/`-shm`
+   files are never created, deleted, or modified, and same-process POSIX
+   `fcntl` locks on the live database are never released.
 
 Standard library only. All output fields are strictly allow-listed, bounded,
 and public-safe: no secrets, emails, job IDs, prompts, file paths, or raw
@@ -25,17 +28,22 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None
 import http.client
 import json
 import math
 import os
 from pathlib import Path
-import shutil
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 
@@ -49,9 +57,27 @@ SYSTEMCTL_TIMEOUT_SECONDS = 10.0
 SQLITE_TIMEOUT_SECONDS = 5.0
 MAX_HTTP_BODY_BYTES = 65536
 MAX_RESTARTS = 1_000_000
+MAX_QUEUE_COUNT = 1_000_000
 MAX_SNAPSHOT_DB_BYTES = 256 * 1024 * 1024
 
-SQLITE_HEADER_MAGIC = b'SQLite format 3\x00'
+QUEUE_COUNT_FIELDS = (
+    'queued',
+    'running',
+    'pending_approval',
+    'stalled_queued',
+    'stalled_running',
+    'dead_worker_running',
+)
+
+# SQLite POSIX fcntl lock byte offsets (from SQLite os_unix.c).
+SQLITE_PENDING_BYTE = 0x40000000
+SQLITE_SHARED_FIRST = 0x40000002
+SQLITE_SHARED_SIZE = 510
+# SQLite unix-shm WAL lock bytes: 120=WRITE, 121=CKPT, 122=RECOVER, 123..127=READ(0..4).
+SQLITE_SHM_CKPT_LOCK = 121
+SQLITE_SHM_LOCK_SPAN = 2  # CKPT_LOCK (121) + RECOVER_LOCK (122)
+SNAPSHOT_COPY_CHUNK = 65536
+SNAPSHOT_RETRY_SLEEP_SECONDS = 0.015
 
 # Grace & stall thresholds (seconds).
 DEAD_WORKER_GRACE_SECONDS = 60
@@ -343,99 +369,341 @@ def _empty_queue_result(*, ok: bool, integrity_ok: bool, reason: str) -> dict:
     }
 
 
-def _is_wal_database(path: Path) -> bool:
-    """Return True if `path` has a valid SQLite 3 header configured for WAL mode."""
-    with path.open('rb') as handle:
-        header = handle.read(20)
-    return (
-        len(header) >= 20
-        and header[:16] == SQLITE_HEADER_MAGIC
-        and header[18] == 2
-        and header[19] == 2
-    )
-
-
-def _stat_sig(path: Path) -> tuple[int, int, int] | None:
+def _open_ro_if_exists(path: Path) -> int | None:
+    """Open `path` strictly read-only if it exists; return None if missing."""
+    flags = os.O_RDONLY | getattr(os, 'O_CLOEXEC', 0)
     try:
-        st = path.stat()
-    except OSError:
+        fd = os.open(str(path), flags)
+    except FileNotFoundError:
         return None
-    return (st.st_ino, st.st_size, st.st_mtime_ns)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            raise OSError('not a regular file')
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+    return fd
+
+
+def _file_sig(path: Path, fd: int | None, header_bytes: int) -> tuple | None:
+    """Return a consistency signature for `path` without opening any new fd."""
+    if fd is None:
+        try:
+            os.stat(path)
+        except FileNotFoundError:
+            return None
+        return ('appeared',)
+    fst = os.fstat(fd)
+    try:
+        pst = os.stat(path)
+    except FileNotFoundError:
+        return ('vanished',)
+    if (pst.st_dev, pst.st_ino) != (fst.st_dev, fst.st_ino):
+        return ('replaced',)
+    hdr = os.pread(fd, header_bytes, 0) if header_bytes > 0 else b''
+    return (fst.st_dev, fst.st_ino, fst.st_size, fst.st_mtime_ns, fst.st_ctime_ns, hdr)
+
+
+def _copy_fd_to_file(src_fd: int, dst_path: Path, remaining_bytes: int) -> int:
+    """Copy `src_fd` from offset 0 into a private mode-0600 file within `remaining_bytes`."""
+    dst_flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_CLOEXEC', 0)
+    dst_fd = os.open(str(dst_path), dst_flags, 0o600)
+    written = 0
+    try:
+        os.lseek(src_fd, 0, os.SEEK_SET)
+        while True:
+            chunk = os.read(src_fd, SNAPSHOT_COPY_CHUNK)
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > remaining_bytes:
+                raise OSError('queue snapshot exceeds size limit')
+            view = memoryview(chunk)
+            sent = 0
+            while sent < len(chunk):
+                sent += os.write(dst_fd, view[sent:])
+    finally:
+        os.close(dst_fd)
+    return written
+
+
+def _cleanup_snapshot_files(dst_dir: Path) -> None:
+    for name in ('queue.db', 'queue.db-wal', 'queue.db-journal', 'queue.db-shm'):
+        try:
+            (dst_dir / name).unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
+
+
+def _capture_queue_snapshot(
+    db_path: Path,
+    dst_dir: Path,
+    *,
+    timeout: float,
+    max_bytes: int = MAX_SNAPSHOT_DB_BYTES,
+    _before_sidecar_open_hook=None,
+) -> dict:
+    """Capture a consistent, read-only snapshot of `db_path` (plus `-wal`/`-journal`) into `dst_dir`.
+
+    Never writes to or creates files in `db_path.parent`, never mutates `-wal`
+    or `-shm`, and participates in SQLite's POSIX `fcntl` shared-read locking so
+    exclusive locks surface as `locked` and checkpoints/closes cannot race a copy.
+    Must be invoked from a separate child process so closing fds never releases
+    POSIX `fcntl` locks held by the caller process.
+    """
+    wal_path = Path(f'{db_path}-wal')
+    shm_path = Path(f'{db_path}-shm')
+    journal_path = Path(f'{db_path}-journal')
+
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    last_status = 'locked'
+    torn_shm_sig = None
+    torn_shm_streak = 0
+    attempt = 0
+    race_retries = 0
+
+    while attempt == 0 or time.monotonic() < deadline or race_retries > 0:
+        attempt += 1
+        if race_retries > 0:
+            race_retries -= 1
+        db_fd = wal_fd = shm_fd = journal_fd = None
+        try:
+            try:
+                db_fd = _open_ro_if_exists(db_path)
+            except OSError:
+                return {'status': 'error'}
+            if db_fd is None:
+                return {'status': 'missing'}
+
+            if fcntl is not None:
+                try:
+                    fcntl.lockf(db_fd, fcntl.LOCK_SH | fcntl.LOCK_NB, 1, SQLITE_PENDING_BYTE, os.SEEK_SET)
+                    fcntl.lockf(db_fd, fcntl.LOCK_UN, 1, SQLITE_PENDING_BYTE, os.SEEK_SET)
+                    fcntl.lockf(db_fd, fcntl.LOCK_SH | fcntl.LOCK_NB, SQLITE_SHARED_SIZE, SQLITE_SHARED_FIRST, os.SEEK_SET)
+                except BlockingIOError:
+                    last_status = 'locked'
+                    if time.monotonic() < deadline:
+                        time.sleep(SNAPSHOT_RETRY_SLEEP_SECONDS)
+                    continue
+                except OSError:
+                    return {'status': 'error'}
+
+            if _before_sidecar_open_hook is not None:
+                _before_sidecar_open_hook()
+
+            try:
+                wal_fd = _open_ro_if_exists(wal_path)
+                shm_fd = _open_ro_if_exists(shm_path)
+                journal_fd = _open_ro_if_exists(journal_path)
+            except OSError:
+                return {'status': 'error'}
+
+            if shm_fd is not None and fcntl is not None:
+                try:
+                    fcntl.lockf(shm_fd, fcntl.LOCK_SH | fcntl.LOCK_NB, SQLITE_SHM_LOCK_SPAN, SQLITE_SHM_CKPT_LOCK, os.SEEK_SET)
+                except BlockingIOError:
+                    last_status = 'locked'
+                    if time.monotonic() < deadline:
+                        time.sleep(SNAPSHOT_RETRY_SLEEP_SECONDS)
+                    continue
+                except OSError:
+                    return {'status': 'error'}
+
+            try:
+                sig_before = (
+                    _file_sig(db_path, db_fd, 100),
+                    _file_sig(wal_path, wal_fd, 32),
+                    _file_sig(shm_path, shm_fd, 136),
+                    _file_sig(journal_path, journal_fd, 28),
+                )
+            except OSError:
+                return {'status': 'error'}
+
+            if any(isinstance(s, tuple) and len(s) == 1 for s in sig_before):
+                last_status = 'locked'
+                if attempt == 1:
+                    race_retries = 1
+                if time.monotonic() < deadline:
+                    time.sleep(SNAPSHOT_RETRY_SLEEP_SECONDS)
+                continue
+
+            # If a live writer is mid-update of the wal-index header copies in `-shm`,
+            # wait briefly for the two header halves to agree. If a crashed writer left
+            # a permanently static torn `-shm`, proceed after 3 identical retries since
+            # we reconstruct the wal-index from `-wal` inside `dst_dir`.
+            shm_sig = sig_before[2]
+            if shm_sig is not None and len(shm_sig[5]) >= 96 and shm_sig[5][:48] != shm_sig[5][48:96]:
+                if shm_sig == torn_shm_sig:
+                    torn_shm_streak += 1
+                else:
+                    torn_shm_sig = shm_sig
+                    torn_shm_streak = 1
+                if torn_shm_streak < 3 and time.monotonic() < deadline:
+                    last_status = 'locked'
+                    time.sleep(SNAPSHOT_RETRY_SLEEP_SECONDS)
+                    continue
+            else:
+                torn_shm_sig = None
+                torn_shm_streak = 0
+
+            total_size = (
+                sig_before[0][2]
+                + (sig_before[1][2] if sig_before[1] is not None else 0)
+                + (sig_before[3][2] if sig_before[3] is not None else 0)
+            )
+            if total_size > max_bytes:
+                return {'status': 'error'}
+
+            _cleanup_snapshot_files(dst_dir)
+            try:
+                remaining = max_bytes
+                remaining -= _copy_fd_to_file(db_fd, dst_dir / 'queue.db', remaining)
+                if wal_fd is not None:
+                    remaining -= _copy_fd_to_file(wal_fd, dst_dir / 'queue.db-wal', remaining)
+                if journal_fd is not None:
+                    remaining -= _copy_fd_to_file(journal_fd, dst_dir / 'queue.db-journal', remaining)
+            except OSError:
+                _cleanup_snapshot_files(dst_dir)
+                return {'status': 'error'}
+
+            try:
+                sig_after = (
+                    _file_sig(db_path, db_fd, 100),
+                    _file_sig(wal_path, wal_fd, 32),
+                    _file_sig(shm_path, shm_fd, 136),
+                    _file_sig(journal_path, journal_fd, 28),
+                )
+            except OSError:
+                _cleanup_snapshot_files(dst_dir)
+                return {'status': 'error'}
+
+            if sig_before == sig_after:
+                return {'status': 'ok'}
+
+            _cleanup_snapshot_files(dst_dir)
+            last_status = 'locked'
+            if attempt == 1:
+                race_retries = 1
+            if time.monotonic() < deadline:
+                time.sleep(SNAPSHOT_RETRY_SLEEP_SECONDS)
+        finally:
+            for fd in (journal_fd, shm_fd, wal_fd, db_fd):
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+
+    _cleanup_snapshot_files(dst_dir)
+    return {'status': last_status}
+
+
+def _snapshot_queue_main(argv: list[str]) -> int:
+    try:
+        db_path = Path(argv[0])
+        dst_dir = Path(argv[1])
+        timeout = float(argv[2])
+        max_bytes = int(argv[3])
+        if not dst_dir.is_dir() or max_bytes <= 0 or not math.isfinite(timeout):
+            raise ValueError('invalid snapshot arguments')
+        result = _capture_queue_snapshot(db_path, dst_dir, timeout=timeout, max_bytes=max_bytes)
+    except Exception:
+        result = {'status': 'error'}
+    print(json.dumps(result))
+    return 0
+
+
+def _snapshot_queue_in_subprocess(resolved: Path, dst_dir: Path, *, timeout: float) -> str:
+    """Run `_capture_queue_snapshot` in an isolated child process.
+
+    Running all live-inode `open()`/`close()` and `fcntl` lock probes in a child
+    process guarantees that any POSIX `fcntl` locks held by the calling process
+    on `resolved` or its `-shm` sidecar can never be released.
+    """
+    proc = subprocess.run(
+        [
+            sys.executable,
+            '-I',
+            '-S',
+            str(Path(__file__).resolve()),
+            '--_snapshot-queue',
+            str(resolved),
+            str(dst_dir),
+            str(max(0.0, float(timeout))),
+            str(MAX_SNAPSHOT_DB_BYTES),
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        timeout=max(10.0, float(timeout) + 5.0),
+    )
+    if proc.returncode != 0:
+        return 'error'
+    payload = json.loads((proc.stdout or '').strip())
+    if not isinstance(payload, dict) or not isinstance(payload.get('status'), str):
+        return 'error'
+    return payload['status']
 
 
 @contextmanager
 def _open_readonly_queue(resolved: Path, *, timeout: float):
-    """Yield a read-only SQLite connection without ever creating files in the live dir.
+    """Yield a SQLite connection to an isolated private snapshot of `resolved`.
 
-    When a WAL-mode database already has `-wal` or `-shm` sidecars (the normal
-    live state while `fri-forecastd`/`fri-forecast-worker` are running or while
-    a writer holds an exclusive lock), `?mode=ro` opens it directly without
-    calling Python `open()`/`close()` on the DB inode (preserving POSIX fcntl
-    lock safety), observes live committed WAL state, and surfaces exclusive locks
-    as `db_locked`.
-
-    When neither `-wal` nor `-shm` exists for a WAL-mode database (e.g. cleanly
-    closed with no active writers), opening it directly with `?mode=ro` in a
-    writable directory would cause SQLite to create `-wal` and `-shm`. Instead
-    we copy the unchanged DB into a private temporary directory, verify the live
-    file did not change and no sidecars appeared during the copy, and open the
-    isolated copy. If a writer starts mid-copy and creates sidecars, we fall
-    back to opening the live DB via `?mode=ro`.
+    The live queue directory and live db/`-wal`/`-shm`/`-journal` files are never
+    written to, created, deleted, or opened by SQLite, and live file descriptors
+    are opened only inside a short-lived child process so same-process POSIX
+    `fcntl` locks on the live DB inode are never released.
     """
-    wal = Path(f'{resolved}-wal')
-    shm = Path(f'{resolved}-shm')
-    use_snapshot = (not wal.exists() and not shm.exists()) and _is_wal_database(resolved)
+    with tempfile.TemporaryDirectory(prefix='fri-service-health-') as tmp_name:
+        tmp_dir = Path(tmp_name)
+        status = _snapshot_queue_in_subprocess(resolved, tmp_dir, timeout=timeout)
+        if status == 'missing':
+            raise FileNotFoundError('queue db vanished')
+        if status == 'locked':
+            raise sqlite3.OperationalError('database is locked')
+        if status != 'ok':
+            raise OSError('queue snapshot failed')
 
-    if use_snapshot:
-        for _ in range(2):
-            sig_before = _stat_sig(resolved)
-            if sig_before is None:
-                raise FileNotFoundError('queue db vanished')
-            if sig_before[1] > MAX_SNAPSHOT_DB_BYTES:
-                raise OSError('queue db exceeds snapshot copy limit')
-            tmp_dir = tempfile.TemporaryDirectory(prefix='fri-service-health-')
+        tmp_db = tmp_dir / 'queue.db'
+        # Open the private temp copy in read-write mode so SQLite can recover an
+        # unindexed `-wal` (without `-shm`) or a hot rollback `-journal` strictly
+        # inside `tmp_dir`; `check_queue` immediately enforces `PRAGMA query_only=ON`.
+        uri = f'file:{urllib.parse.quote(str(tmp_db), safe="/")}?mode=rw'
+        conn = sqlite3.connect(uri, uri=True, timeout=timeout, isolation_level=None)
+        try:
+            yield conn
+        finally:
             try:
-                tmp_db = Path(tmp_dir.name) / 'queue.db'
-                shutil.copyfile(resolved, tmp_db)
-                if (
-                    _stat_sig(resolved) == sig_before
-                    and not wal.exists()
-                    and not shm.exists()
-                ):
-                    uri = f'file:{urllib.parse.quote(str(tmp_db), safe="/")}?mode=ro'
-                    conn = sqlite3.connect(uri, uri=True, timeout=timeout, isolation_level=None)
-                    try:
-                        yield conn
-                    finally:
-                        try:
-                            if conn.in_transaction:
-                                conn.execute('ROLLBACK')
-                        except Exception:
-                            pass
-                        try:
-                            conn.close()
-                        except Exception:
-                            pass
-                    return
-            finally:
-                tmp_dir.cleanup()
-            if wal.exists() or shm.exists():
-                break
+                if conn.in_transaction:
+                    conn.execute('ROLLBACK')
+            except Exception:
+                pass
+            try:
+                conn.close()
+            except Exception:
+                pass
 
-    uri = f'file:{urllib.parse.quote(str(resolved), safe="/")}?mode=ro'
-    conn = sqlite3.connect(uri, uri=True, timeout=timeout, isolation_level=None)
-    try:
-        yield conn
-    finally:
-        try:
-            if conn.in_transaction:
-                conn.execute('ROLLBACK')
-        except Exception:
-            pass
-        try:
-            conn.close()
-        except Exception:
-            pass
+
+def _cap_queue_counts(raw_counts: dict[str, int]) -> tuple[dict[str, int], list[str]]:
+    """Bound queue counters to `MAX_QUEUE_COUNT` and report any overflowed fields."""
+    bounded: dict[str, int] = {}
+    capped: list[str] = []
+    for field in QUEUE_COUNT_FIELDS:
+        val = max(0, int(raw_counts[field]))
+        if val > MAX_QUEUE_COUNT:
+            bounded[field] = MAX_QUEUE_COUNT
+            capped.append(field)
+        else:
+            bounded[field] = val
+    return bounded, capped
 
 
 def check_queue(
@@ -448,11 +716,13 @@ def check_queue(
     stalled_running_seconds: float = STALLED_RUNNING_SECONDS,
     sqlite_timeout: float = SQLITE_TIMEOUT_SECONDS,
     _after_counts_hook=None,
+    _before_snapshot_hook=None,
 ) -> dict:
     """Read-only, single-snapshot SQLite integrity, counts, and stall check for `queue.db`.
 
-    Never creates or modifies files in the live queue directory and pins all
-    queries inside one read transaction (`BEGIN DEFERRED` with `query_only=ON`).
+    Never creates or modifies files in the live queue directory, never opens the
+    live DB inode in the calling process, and pins all queries inside one read
+    transaction (`BEGIN DEFERRED` with `query_only=ON`) on an isolated snapshot.
     """
     now = now or datetime.now(timezone.utc)
     is_alive = pid_alive or _pid_is_alive
@@ -467,6 +737,9 @@ def check_queue(
         resolved = path.resolve()
     except OSError:
         return _empty_queue_result(ok=False, integrity_ok=False, reason='db_error')
+
+    if _before_snapshot_hook is not None:
+        _before_snapshot_hook()
 
     try:
         with _open_readonly_queue(resolved, timeout=sqlite_timeout) as conn:
@@ -540,26 +813,40 @@ def check_queue(
                     if queued_at is not None and (now - queued_at).total_seconds() >= stalled_queued_seconds:
                         stalled_queued += 1
 
-            if dead_worker_running > 0:
-                ok, reason = False, 'dead_worker_running'
-            elif stalled_queued > 0:
-                ok, reason = False, 'stalled_queued'
-            elif stalled_running > 0:
-                ok, reason = False, 'stalled_running'
-            else:
-                ok, reason = True, 'ok'
-
-            return {
-                'ok': ok,
-                'integrity_ok': True,
-                'reason': reason,
+            bounded, capped_fields = _cap_queue_counts({
                 'queued': counts['queued'],
                 'running': counts['running'],
                 'pending_approval': counts['pending_approval'],
                 'stalled_queued': stalled_queued,
                 'stalled_running': stalled_running,
                 'dead_worker_running': dead_worker_running,
+            })
+
+            if bounded['dead_worker_running'] > 0:
+                ok, reason = False, 'dead_worker_running'
+            elif bounded['stalled_queued'] > 0:
+                ok, reason = False, 'stalled_queued'
+            elif bounded['stalled_running'] > 0:
+                ok, reason = False, 'stalled_running'
+            else:
+                ok, reason = True, 'ok'
+
+            result = {
+                'ok': ok,
+                'integrity_ok': True,
+                'reason': reason,
+                'queued': bounded['queued'],
+                'running': bounded['running'],
+                'pending_approval': bounded['pending_approval'],
+                'stalled_queued': bounded['stalled_queued'],
+                'stalled_running': bounded['stalled_running'],
+                'dead_worker_running': bounded['dead_worker_running'],
             }
+            if capped_fields:
+                result['capped_counts'] = capped_fields
+            return result
+    except FileNotFoundError:
+        return _empty_queue_result(ok=False, integrity_ok=False, reason='missing_db')
     except sqlite3.DatabaseError as exc:
         msg = str(exc).lower()
         if any(tok in msg for tok in ('malformed', 'corrupt', 'not a database', 'file is encrypted')):
@@ -569,7 +856,7 @@ def check_queue(
         if any(tok in msg for tok in ('no such table', 'no such column')):
             return _empty_queue_result(ok=False, integrity_ok=True, reason='schema_error')
         return _empty_queue_result(ok=False, integrity_ok=False, reason='db_error')
-    except OSError:
+    except (OSError, subprocess.SubprocessError, ValueError):
         return _empty_queue_result(ok=False, integrity_ok=False, reason='db_error')
 
 
@@ -633,4 +920,6 @@ def main(argv=None) -> int:
 
 
 if __name__ == '__main__':
+    if len(sys.argv) == 6 and sys.argv[1] == '--_snapshot-queue':
+        sys.exit(_snapshot_queue_main(sys.argv[2:]))
     sys.exit(main())

@@ -4,10 +4,14 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import importlib.util
+import io
 import json
+import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import urllib.error
 
@@ -710,3 +714,531 @@ def test_production_runtime_status_missing_default_config_permission_error_and_o
     rt_default.status()
     out_env_opt = json.loads(capsys.readouterr().out)
     assert 'forecast_service' not in out_env_opt
+
+
+def _dir_fingerprint_via_subprocess(directory: Path) -> dict[str, dict]:
+    """Capture exact entries, sizes, mtime_ns, and sha256/bytes from a separate process.
+
+    Running file reads in a child process ensures inspecting live DB/`-shm`
+    files during tests never releases POSIX `fcntl` locks held by the test process.
+    """
+    code = """
+import base64, hashlib, json, os, sys
+d = sys.argv[1]
+out = {}
+for name in sorted(os.listdir(d)):
+    p = os.path.join(d, name)
+    st = os.stat(p)
+    with open(p, 'rb') as f:
+        data = f.read()
+    out[name] = {
+        'size': st.st_size,
+        'mtime_ns': st.st_mtime_ns,
+        'sha256': hashlib.sha256(data).hexdigest(),
+        'b64': base64.b64encode(data).decode('ascii'),
+    }
+print(json.dumps(out))
+"""
+    raw = subprocess.check_output([sys.executable, '-I', '-S', '-c', code, str(directory)], text=True)
+    return json.loads(raw)
+
+
+def _other_process_sqlite_probe(db_path: Path, mode: str) -> str:
+    """Attempt a real read or write from a separate Python process."""
+    code = """
+import sqlite3, sys, urllib.parse
+db_path, mode = sys.argv[1], sys.argv[2]
+try:
+    if mode == 'read':
+        uri = f'file:{urllib.parse.quote(db_path, safe="/")}?mode=ro'
+        conn = sqlite3.connect(uri, uri=True, timeout=0.05, isolation_level=None)
+        conn.execute('BEGIN DEFERRED')
+        conn.execute('SELECT COUNT(*) FROM jobs').fetchall()
+        conn.execute('ROLLBACK')
+        conn.close()
+    elif mode == 'write':
+        conn = sqlite3.connect(db_path, timeout=0.05, isolation_level=None)
+        conn.execute('BEGIN IMMEDIATE')
+        conn.execute('ROLLBACK')
+        conn.close()
+    else:
+        raise ValueError(mode)
+    print('unlocked')
+except sqlite3.OperationalError as exc:
+    msg = str(exc).lower()
+    print('locked' if ('locked' in msg or 'busy' in msg) else f'error:{exc}')
+"""
+    return subprocess.check_output(
+        [sys.executable, '-I', '-c', code, str(db_path), mode],
+        text=True,
+    ).strip()
+
+
+def test_check_queue_no_write_sidecar_disappearance_race(tmp_path):
+    """Defect 1(i): last writer closing between check and open must never recreate -wal/-shm."""
+    db_dir = tmp_path / 'race_dir'
+    db_dir.mkdir()
+    db = db_dir / 'queue.db'
+    _create_queue_db(
+        db,
+        jobs=[{
+            'job_id': 'j-init',
+            'status': 'queued',
+            'created_at': (NOW - timedelta(minutes=5)).isoformat(),
+        }],
+    )
+    writer = sqlite3.connect(db)
+    writer.execute(
+        """
+        INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at)
+        VALUES ('j-race', 'alice@example.invalid', 't', '{}', 'pending_approval', ?)
+        """,
+        (NOW.isoformat(),),
+    )
+    writer.commit()
+    assert sorted(p.name for p in db_dir.iterdir()) == ['queue.db', 'queue.db-shm', 'queue.db-wal']
+
+    closed_fingerprint = {}
+
+    def close_last_writer_before_snapshot():
+        writer.close()
+        assert sorted(p.name for p in db_dir.iterdir()) == ['queue.db']
+        closed_fingerprint['after_close'] = _dir_fingerprint_via_subprocess(db_dir)
+
+    res = sh.check_queue(db, now=NOW, _before_snapshot_hook=close_last_writer_before_snapshot)
+    assert res['ok'] is True and res['integrity_ok'] is True
+    assert res['queued'] == 1 and res['pending_approval'] == 1
+    assert _dir_fingerprint_via_subprocess(db_dir) == closed_fingerprint['after_close']
+
+    # Also exercise sidecar disappearance inside `_capture_queue_snapshot` between db open and sidecar open.
+    db_dir2 = tmp_path / 'race_dir_inner'
+    db_dir2.mkdir()
+    db2 = db_dir2 / 'queue.db'
+    _create_queue_db(
+        db2,
+        jobs=[{
+            'job_id': 'j-inner',
+            'status': 'queued',
+            'created_at': (NOW - timedelta(minutes=2)).isoformat(),
+        }],
+    )
+    writer2 = sqlite3.connect(db2)
+    writer2.execute("UPDATE jobs SET status = 'pending_approval' WHERE job_id = 'j-inner'")
+    writer2.commit()
+    assert (db_dir2 / 'queue.db-wal').exists() and (db_dir2 / 'queue.db-shm').exists()
+
+    snap_dst = tmp_path / 'snap_dst'
+    snap_dst.mkdir()
+    inner_after_close = {}
+
+    def close_writer_mid_snapshot():
+        if not inner_after_close:
+            writer2.close()
+            assert sorted(p.name for p in db_dir2.iterdir()) == ['queue.db']
+            inner_after_close['state'] = _dir_fingerprint_via_subprocess(db_dir2)
+
+    snap_res = sh._capture_queue_snapshot(
+        db2, snap_dst, timeout=1.0, _before_sidecar_open_hook=close_writer_mid_snapshot,
+    )
+    assert snap_res == {'status': 'ok'}
+    assert _dir_fingerprint_via_subprocess(db_dir2) == inner_after_close['state']
+
+
+def test_check_queue_no_write_hot_wal_only_writable_and_readonly_dirs(tmp_path):
+    """Defect 1(ii): hot WAL with only -wal (no -shm) never creates -shm or fails in ro dir."""
+    src_dir = tmp_path / 'src'
+    src_dir.mkdir()
+    src_db = src_dir / 'queue.db'
+    _create_queue_db(src_db, jobs=[])
+
+    # Open a writer and commit a row strictly into -wal (without checkpointing into queue.db).
+    writer = sqlite3.connect(src_db)
+    writer.execute('PRAGMA wal_autocheckpoint = 0')
+    writer.execute(
+        """
+        INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at)
+        VALUES ('j-hot-wal', 'alice@example.invalid', 't', '{}', 'queued', ?)
+        """,
+        ((NOW - timedelta(minutes=5)).isoformat(),),
+    )
+    writer.commit()
+
+    live_dir = tmp_path / 'hot_wal_only'
+    live_dir.mkdir()
+    live_db = live_dir / 'queue.db'
+    shutil.copyfile(src_db, live_db)
+    shutil.copyfile(Path(f'{src_db}-wal'), Path(f'{live_db}-wal'))
+    writer.close()
+
+    # Confirm the committed row lives only in -wal, not yet in queue.db itself.
+    assert sorted(p.name for p in live_dir.iterdir()) == ['queue.db', 'queue.db-wal']
+    assert Path(f'{live_db}-wal').stat().st_size > 0
+
+    # Writable directory: must read committed WAL row and never create -shm or mutate bytes/mtimes.
+    before_rw = _dir_fingerprint_via_subprocess(live_dir)
+    res_rw = sh.check_queue(live_db, now=NOW)
+    assert res_rw['ok'] is True and res_rw['integrity_ok'] is True and res_rw['queued'] == 1
+    assert _dir_fingerprint_via_subprocess(live_dir) == before_rw
+
+    # Read-only directory + read-only files: must succeed (no false db_error) and remain unchanged.
+    os.chmod(live_db, 0o444)
+    os.chmod(Path(f'{live_db}-wal'), 0o444)
+    os.chmod(live_dir, 0o555)
+    try:
+        before_ro = _dir_fingerprint_via_subprocess(live_dir)
+        res_ro = sh.check_queue(live_db, now=NOW)
+        assert res_ro['ok'] is True and res_ro['integrity_ok'] is True and res_ro['queued'] == 1
+        assert _dir_fingerprint_via_subprocess(live_dir) == before_ro
+    finally:
+        os.chmod(live_dir, 0o755)
+        os.chmod(live_db, 0o644)
+        os.chmod(Path(f'{live_db}-wal'), 0o644)
+
+
+def test_check_queue_no_write_hot_wal_with_wal_and_shm(tmp_path):
+    """Defect 1(iii): hot WAL with both -wal and -shm present never mutates a single byte of -shm."""
+    live_dir = tmp_path / 'hot_wal_shm'
+    live_dir.mkdir()
+    db = live_dir / 'queue.db'
+    _create_queue_db(db, jobs=[])
+
+    writer = sqlite3.connect(db)
+    try:
+        writer.execute('PRAGMA wal_autocheckpoint = 0')
+        writer.execute(
+            """
+            INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at)
+            VALUES ('j-wal-shm', 'alice@example.invalid', 't', '{}', 'pending_approval', ?)
+            """,
+            ((NOW - timedelta(minutes=3)).isoformat(),),
+        )
+        writer.commit()
+        assert sorted(p.name for p in live_dir.iterdir()) == ['queue.db', 'queue.db-shm', 'queue.db-wal']
+
+        before = _dir_fingerprint_via_subprocess(live_dir)
+        res = sh.check_queue(db, now=NOW)
+        assert res['ok'] is True and res['integrity_ok'] is True and res['pending_approval'] == 1
+        after = _dir_fingerprint_via_subprocess(live_dir)
+        assert after == before
+
+        # Also verify a read-only directory containing db + -wal + -shm succeeds with zero mutations.
+        ro_dir = tmp_path / 'hot_wal_shm_ro'
+        ro_dir.mkdir()
+        for name in ('queue.db', 'queue.db-wal', 'queue.db-shm'):
+            shutil.copyfile(live_dir / name, ro_dir / name)
+            os.chmod(ro_dir / name, 0o444)
+        os.chmod(ro_dir, 0o555)
+        try:
+            ro_before = _dir_fingerprint_via_subprocess(ro_dir)
+            ro_res = sh.check_queue(ro_dir / 'queue.db', now=NOW)
+            assert ro_res['ok'] is True and ro_res['integrity_ok'] is True and ro_res['pending_approval'] == 1
+            assert _dir_fingerprint_via_subprocess(ro_dir) == ro_before
+        finally:
+            os.chmod(ro_dir, 0o755)
+            for name in ('queue.db', 'queue.db-wal', 'queue.db-shm'):
+                os.chmod(ro_dir / name, 0o644)
+    finally:
+        writer.close()
+
+
+def test_check_queue_no_write_clean_rollback_journal_in_readonly_dir(tmp_path):
+    """Defect 1(iv): clean rollback-journal DB in a read-only dir reads cleanly without writes."""
+    ro_dir = tmp_path / 'ro_rollback'
+    ro_dir.mkdir()
+    db = ro_dir / 'queue.db'
+    conn = sqlite3.connect(db)
+    conn.execute('PRAGMA journal_mode=DELETE')
+    conn.execute(
+        """
+        CREATE TABLE jobs (
+            job_id TEXT PRIMARY KEY,
+            caller_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            spec_json TEXT NOT NULL,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT,
+            worker_pid INTEGER
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at)
+        VALUES ('j-rb', 'alice@example.invalid', 't', '{}', 'queued', ?)
+        """,
+        ((NOW - timedelta(minutes=5)).isoformat(),),
+    )
+    conn.commit()
+    conn.close()
+    assert sorted(p.name for p in ro_dir.iterdir()) == ['queue.db']
+
+    os.chmod(db, 0o444)
+    os.chmod(ro_dir, 0o555)
+    try:
+        before = _dir_fingerprint_via_subprocess(ro_dir)
+        res = sh.check_queue(db, now=NOW)
+        assert res['ok'] is True and res['integrity_ok'] is True and res['queued'] == 1
+        assert _dir_fingerprint_via_subprocess(ro_dir) == before
+    finally:
+        os.chmod(ro_dir, 0o755)
+        os.chmod(db, 0o644)
+
+
+def test_check_queue_never_releases_same_process_posix_sqlite_locks(tmp_path):
+    """Defect 2: probe must never release same-process BEGIN EXCLUSIVE locks across two processes."""
+    # (a) Rollback-journal database held under BEGIN EXCLUSIVE in this process.
+    rb_db = tmp_path / 'rollback_excl.db'
+    rb_conn = sqlite3.connect(rb_db, isolation_level=None)
+    try:
+        rb_conn.execute('PRAGMA journal_mode=DELETE')
+        rb_conn.execute(
+            """
+            CREATE TABLE jobs (
+                job_id TEXT PRIMARY KEY, caller_id TEXT NOT NULL, title TEXT NOT NULL,
+                spec_json TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL,
+                started_at TEXT, finished_at TEXT, worker_pid INTEGER
+            )
+            """
+        )
+        rb_conn.execute(
+            "INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at) "
+            "VALUES ('j1', 'a', 't', '{}', 'queued', ?)",
+            (NOW.isoformat(),),
+        )
+        rb_conn.execute('BEGIN EXCLUSIVE')
+        assert _other_process_sqlite_probe(rb_db, 'read') == 'locked'
+        assert _other_process_sqlite_probe(rb_db, 'write') == 'locked'
+
+        res_rb = sh.check_queue(rb_db, now=NOW, sqlite_timeout=0.05)
+        assert res_rb['ok'] is False and res_rb['reason'] == 'db_locked'
+
+        # Lock MUST still be held against a second process after the probe runs!
+        assert _other_process_sqlite_probe(rb_db, 'read') == 'locked'
+        assert _other_process_sqlite_probe(rb_db, 'write') == 'locked'
+    finally:
+        try:
+            rb_conn.execute('ROLLBACK')
+        except Exception:
+            pass
+        rb_conn.close()
+
+    # (b1) WAL database held under normal BEGIN EXCLUSIVE (write-locked on -shm) in this process.
+    wal_db = tmp_path / 'wal_excl.db'
+    _create_queue_db(
+        wal_db,
+        jobs=[{
+            'job_id': 'j-committed',
+            'status': 'queued',
+            'created_at': (NOW - timedelta(minutes=2)).isoformat(),
+        }],
+    )
+    wal_conn = sqlite3.connect(wal_db, isolation_level=None)
+    try:
+        wal_conn.execute('BEGIN EXCLUSIVE')
+        wal_conn.execute(
+            "INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at) "
+            "VALUES ('j-uncommitted', 'a', 't', '{}', 'pending_approval', ?)",
+            (NOW.isoformat(),),
+        )
+        assert _other_process_sqlite_probe(wal_db, 'write') == 'locked'
+
+        res_wal = sh.check_queue(wal_db, now=NOW, sqlite_timeout=0.05)
+        assert res_wal['ok'] is True and res_wal['queued'] == 1 and res_wal['pending_approval'] == 0
+
+        # WAL write lock on -shm MUST still be held against a second process!
+        assert _other_process_sqlite_probe(wal_db, 'write') == 'locked'
+    finally:
+        try:
+            wal_conn.execute('ROLLBACK')
+        except Exception:
+            pass
+        wal_conn.close()
+
+    # (b2) WAL database held under PRAGMA locking_mode=EXCLUSIVE + BEGIN EXCLUSIVE in this process.
+    wal_excl_db = tmp_path / 'wal_locking_excl.db'
+    _create_queue_db(wal_excl_db)
+    wal_excl_conn = sqlite3.connect(wal_excl_db, isolation_level=None)
+    try:
+        wal_excl_conn.execute('PRAGMA locking_mode=EXCLUSIVE')
+        wal_excl_conn.execute('BEGIN EXCLUSIVE')
+        wal_excl_conn.execute(
+            "INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at) "
+            "VALUES ('j-excl', 'a', 't', '{}', 'queued', ?)",
+            (NOW.isoformat(),),
+        )
+        assert _other_process_sqlite_probe(wal_excl_db, 'read') == 'locked'
+        assert _other_process_sqlite_probe(wal_excl_db, 'write') == 'locked'
+
+        res_wal_excl = sh.check_queue(wal_excl_db, now=NOW, sqlite_timeout=0.05)
+        assert res_wal_excl['ok'] is False and res_wal_excl['reason'] == 'db_locked'
+
+        # Exclusive lock MUST still be held against a second process!
+        assert _other_process_sqlite_probe(wal_excl_db, 'read') == 'locked'
+        assert _other_process_sqlite_probe(wal_excl_db, 'write') == 'locked'
+    finally:
+        try:
+            wal_excl_conn.execute('ROLLBACK')
+        except Exception:
+            pass
+        wal_excl_conn.close()
+
+
+def test_check_queue_caps_oversized_counts_at_boundary_and_above(tmp_path, monkeypatch):
+    """Defect 3 (collector): 1,000,000 passes exact; 1,000,001 caps cleanly with overflow metadata."""
+    db = tmp_path / 'big_queue.db'
+    conn = sqlite3.connect(db)
+    conn.execute('PRAGMA journal_mode=WAL')
+    conn.execute('PRAGMA synchronous=OFF')
+    conn.execute(
+        """
+        CREATE TABLE jobs (
+            job_id TEXT PRIMARY KEY,
+            caller_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            spec_json TEXT NOT NULL,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT,
+            worker_pid INTEGER
+        )
+        """
+    )
+    conn.execute(
+        """
+        WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 1000000)
+        INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at)
+        SELECT CAST(x AS TEXT), 'a', 't', '{}', 'pending_approval', ? FROM cnt
+        """,
+        (NOW.isoformat(),),
+    )
+    conn.commit()
+    conn.close()
+
+    # Exactly at boundary (1,000,000): exact int, no capped_counts key.
+    res_at = sh.check_queue(db, now=NOW)
+    assert res_at == {
+        'ok': True,
+        'integrity_ok': True,
+        'reason': 'ok',
+        'queued': 0,
+        'running': 0,
+        'pending_approval': 1_000_000,
+        'stalled_queued': 0,
+        'stalled_running': 0,
+        'dead_worker_running': 0,
+    }
+    assert 'capped_counts' not in res_at
+
+    # One above boundary (1,000,001): saturates at 1,000,000 with explicit capped_counts.
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at) "
+        "VALUES ('1000001', 'a', 't', '{}', 'pending_approval', ?)",
+        (NOW.isoformat(),),
+    )
+    conn.commit()
+    conn.close()
+
+    res_over = sh.check_queue(db, now=NOW)
+    assert res_over == {
+        'ok': True,
+        'integrity_ok': True,
+        'reason': 'ok',
+        'queued': 0,
+        'running': 0,
+        'pending_approval': 1_000_000,
+        'stalled_queued': 0,
+        'stalled_running': 0,
+        'dead_worker_running': 0,
+        'capped_counts': ['pending_approval'],
+    }
+
+    # End-to-end collector -> status_report Markdown & Slack rendering for 1,000,000 and 1,000,001.
+    sr_spec = importlib.util.spec_from_file_location('status_report', OPS_DIR / 'status_report.py')
+    sr = importlib.util.module_from_spec(sr_spec)
+    sr_spec.loader.exec_module(sr)
+    unit_ok = {
+        'load_state': 'loaded', 'active_state': 'active',
+        'sub_state': 'running', 'restarts': 0, 'ok': True,
+    }
+    base_status = {
+        'airo': {
+            'storage': {'free_bytes': 40 * 1024 ** 3, 'used_percent': 20.0, 'healthy': True},
+            'release': {'commit': 'a' * 40},
+            'jobs_enabled': True,
+            'jobs': [],
+            'recent_runs': [],
+            'scheduled_runs': [],
+            'forecast_service': {
+                'ok': True,
+                'units': {
+                    'fri-forecastd': {'unit': 'fri-forecastd.service', **unit_ok},
+                    'fri-forecast-worker': {'unit': 'fri-forecast-worker.service', **unit_ok},
+                    'cloudflared': {'unit': 'cloudflared-forecastd.service', **unit_ok},
+                },
+                'health_endpoint': {'ok': True, 'http_status': 401, 'reason': 'auth_required'},
+                'queue': res_at,
+            },
+        },
+    }
+    md_at, alerts_at, _ = sr.report(base_status, NOW, 6)
+    assert alerts_at == []
+    assert '| queue | ok | integrity ok; queued=0, running=0, pending_approval=1000000 |' in md_at
+
+    base_status['airo']['forecast_service']['queue'] = res_over
+    md_over, alerts_over, _ = sr.report(base_status, NOW, 6)
+    assert alerts_over == []
+    assert '| queue | ok | integrity ok; queued=0, running=0, pending_approval=1000000+ |' in md_over
+    assert 'pending_approval=0' not in md_over
+
+    # Also verify collector -> status_report Slack payload when an unhealthy queue has 1,000,001 pending approvals.
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at) "
+        "VALUES ('q-stalled', 'a', 't', '{}', 'queued', ?)",
+        ((NOW - timedelta(hours=2)).isoformat(),),
+    )
+    conn.commit()
+    conn.close()
+    res_over_unhealthy = sh.check_queue(db, now=NOW)
+    assert res_over_unhealthy['ok'] is False and res_over_unhealthy['reason'] == 'stalled_queued'
+    assert res_over_unhealthy['capped_counts'] == ['pending_approval']
+    base_status['airo']['forecast_service']['ok'] = False
+    base_status['airo']['forecast_service']['queue'] = res_over_unhealthy
+    alert_file = tmp_path / 'slack_alert.json'
+    rc = sr.main(
+        ['--alert', str(alert_file)],
+        stdin=io.StringIO(json.dumps(base_status)),
+        now=NOW,
+    )
+    assert rc == 1
+    slack_text = json.loads(alert_file.read_text(encoding='utf-8'))['text']
+    assert 'pending_approval=1000000+' in slack_text
+    assert 'pending_approval=0' not in slack_text
+    assert '1000001' not in slack_text
+
+    # Verify stall and dead-worker counts also saturate cleanly without breaking alert logic.
+    monkeypatch.setattr(sh, 'MAX_QUEUE_COUNT', 2)
+    stall_db = tmp_path / 'stall_cap.db'
+    _create_queue_db(
+        stall_db,
+        jobs=[
+            {
+                'job_id': f'r-{i}',
+                'status': 'running',
+                'created_at': (NOW - timedelta(hours=14)).isoformat(),
+                'started_at': (NOW - timedelta(hours=14)).isoformat(),
+                'worker_pid': 999999,
+            }
+            for i in range(3)
+        ],
+    )
+    res_stall = sh.check_queue(stall_db, now=NOW, pid_alive=lambda pid: False)
+    assert res_stall['ok'] is False and res_stall['reason'] == 'dead_worker_running'
+    assert res_stall['running'] == 2
+    assert res_stall['dead_worker_running'] == 2
+    assert res_stall['stalled_running'] == 2
+    assert res_stall['capped_counts'] == ['running', 'stalled_running', 'dead_worker_running']
