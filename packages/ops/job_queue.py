@@ -5,6 +5,25 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import threading
+
+_DB_CREATE_LOCK = threading.Lock()
+
+
+def _ensure_private_db_file(path: Path) -> None:
+    """Create a brand-new SQLite file with mode 0o600 without opening an existing DB.
+
+    On POSIX, closing any FD referencing an existing SQLite inode drops all
+    fcntl advisory locks held by other threads in the same process.
+    """
+    with _DB_CREATE_LOCK:
+        if path.exists():
+            return
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            return
+        os.close(fd)
 
 REFRESH_START_WINDOW = timedelta(hours=2)
 FORECAST_START_WINDOW = timedelta(minutes=1)
@@ -83,9 +102,9 @@ class Queue:
 
     @contextmanager
     def _write(self):
-        # Pre-create privately; the database and its journal hold the scheduled job payloads.
-        fd = os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600)
-        os.close(fd)
+        # Pre-create privately only on initial creation; never open/close an extra FD
+        # on an existing SQLite file (POSIX fcntl lock-drop hazard).
+        _ensure_private_db_file(self.path)
         db = sqlite3.connect(self.path, timeout=15)
         db.row_factory = sqlite3.Row
         try:

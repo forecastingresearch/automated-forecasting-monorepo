@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+from dataclasses import replace
 import fcntl
 import http.client
 import json
@@ -115,7 +116,7 @@ def _write_published_eci_snapshot(eci_dir: Path, day: str = "2026-12-07", rows: 
     return p
 
 
-def _sample_questions_spec(*, idempotency_key: str | None = "batch-1", confirm_over_budget: bool = False, extra_questions: int = 0) -> dict:
+def _sample_questions_spec(*, idempotency_key: str | None = "batch-1", extra_questions: int = 0) -> dict:
     questions = [
         {
             "id": "q_bin",
@@ -167,7 +168,6 @@ def _sample_questions_spec(*, idempotency_key: str | None = "batch-1", confirm_o
             "max_turns": 100,
             "per_call_timeout_sec": 10800,
             "max_retries": 2,
-            "confirm_over_budget": confirm_over_budget,
         },
     }
     if idempotency_key is not None:
@@ -198,6 +198,7 @@ def _sample_callers_config() -> dict:
                 "max_concurrent_jobs": 1,
                 "auto_approve_usd": 5.0,
                 "monthly_budget_usd": 12.0,
+                "approver_email": "approver@forecastingresearch.org",
             },
         }
     }
@@ -533,6 +534,7 @@ class TestForecastDaemonAndClient(unittest.TestCase):
         self.server = ForecastHTTPServer(("127.0.0.1", 0), self.app)
         self.port = self.server.server_address[1]
         self.base_url = f"http://127.0.0.1:{self.port}"
+        self.app.public_url = self.base_url
         self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self._thread.start()
 
@@ -611,37 +613,45 @@ class TestForecastDaemonAndClient(unittest.TestCase):
         self.assertEqual(code, 202)
         self.assertIn("job_id", resp_cos)
 
-    def test_idempotency_budget_402_confirm_over_budget_and_monthly_cap(self):
-        hdr = self._headers_for(common_name="low-budget-svc")  # auto_approve=$5, monthly=$12
+    def test_idempotency_pending_approval_rejects_confirm_flag_and_enforces_monthly_cap(self):
+        hdr_svc = self._headers_for(common_name="low-budget-svc")  # auto_approve=$5, monthly=$12
         # 4 questions -> est ~$7.20 (> $5 auto_approve, < $12 monthly)
-        spec_over = _sample_questions_spec(idempotency_key="idem-over-1", confirm_over_budget=False)
+        spec_over = _sample_questions_spec(idempotency_key="idem-over-1")
 
-        # Estimate shows requires_confirmation=True
-        code, est = _http_request(f"{self.base_url}/v1/jobs/estimate", method="POST", headers=hdr, body=spec_over)
+        # Estimate shows requires_confirmation & requires_browser_approval
+        code, est = _http_request(f"{self.base_url}/v1/jobs/estimate", method="POST", headers=hdr_svc, body=spec_over)
         self.assertEqual(code, 200)
         self.assertTrue(est["budget"]["requires_confirmation"])
+        self.assertTrue(est["budget"]["requires_browser_approval"])
         self.assertTrue(est["budget"]["within_monthly_budget"])
 
-        # Without confirm_over_budget -> 402
-        code, err = _http_request(f"{self.base_url}/v1/jobs", method="POST", headers=hdr, body=spec_over)
-        self.assertEqual(code, 402)
-        self.assertEqual(err["error"], "over_auto_approve_budget")
+        # confirm_over_budget flag is rejected by schema validation (400)
+        spec_with_flag = _sample_questions_spec(idempotency_key="idem-flag")
+        spec_with_flag["execution"]["confirm_over_budget"] = True
+        code, err = _http_request(f"{self.base_url}/v1/jobs", method="POST", headers=hdr_svc, body=spec_with_flag)
+        self.assertEqual(code, 400)
+        self.assertEqual(err["error"], "invalid_spec")
 
-        # With confirm_over_budget=True -> 202
-        spec_over["execution"]["confirm_over_budget"] = True
-        code, j1 = _http_request(f"{self.base_url}/v1/jobs", method="POST", headers=hdr, body=spec_over)
+        # Submitting above auto_approve_usd holds job in pending_approval and returns approve_url
+        code, j1 = _http_request(f"{self.base_url}/v1/jobs", method="POST", headers=hdr_svc, body=spec_over)
         self.assertEqual(code, 202)
         self.assertFalse(j1["deduplicated"])
+        self.assertEqual(j1["status"], "pending_approval")
+        self.assertTrue(j1["requires_approval"])
+        self.assertIn("/approve/", j1["approve_url"])
+        self.assertIsNone(j1["queue_position"])
 
-        # Retry with same idempotency_key -> deduplicated 202, same job_id!
-        code, j1_dup = _http_request(f"{self.base_url}/v1/jobs", method="POST", headers=hdr, body=spec_over)
+        # Retry with same idempotency_key -> deduplicated 202, same job_id (token not stored in plaintext!)
+        code, j1_dup = _http_request(f"{self.base_url}/v1/jobs", method="POST", headers=hdr_svc, body=spec_over)
         self.assertEqual(code, 202)
         self.assertTrue(j1_dup["deduplicated"])
         self.assertEqual(j1_dup["job_id"], j1["job_id"])
+        self.assertEqual(j1_dup["status"], "pending_approval")
+        self.assertNotIn("approve_url", j1_dup)
 
-        # Second distinct job pushes total past $12 monthly cap -> 402 monthly_budget_exceeded
-        spec_second = _sample_questions_spec(idempotency_key="idem-over-2", confirm_over_budget=True)
-        code, err2 = _http_request(f"{self.base_url}/v1/jobs", method="POST", headers=hdr, body=spec_second)
+        # A job exceeding the $12 monthly cap is rejected immediately with 402 monthly_budget_exceeded
+        spec_too_big = _sample_questions_spec(idempotency_key="idem-over-cap", extra_questions=15)
+        code, err2 = _http_request(f"{self.base_url}/v1/jobs", method="POST", headers=hdr_svc, body=spec_too_big)
         self.assertEqual(code, 402)
         self.assertEqual(err2["error"], "monthly_budget_exceeded")
 
@@ -656,6 +666,102 @@ class TestForecastDaemonAndClient(unittest.TestCase):
         self.assertEqual(code, 503)
         self.assertEqual(data["error"], "missing_api_key")
         self.assertEqual(data["missing_keys"][0]["env_var"], "XAI_API_KEY")
+
+    def test_owner_reads_survive_unreadable_model_row(self):
+        headers = self._headers_for()
+        url = f"{self.base_url}/v1/jobs"
+        code, created = _http_request(
+            url, method="POST", headers=headers, body=_sample_questions_spec(idempotency_key="model-row")
+        )
+        self.assertEqual(code, 202)
+        job_id = created["job_id"]
+        endpoint = f"{url}/{job_id}"
+        job_dir = self.jobs_dir / job_id
+        claimed = self.store.claim_next_job(
+            global_max_concurrent=2, caller_max_concurrent_fn=lambda _: 2, worker_pid=os.getpid()
+        )
+        self.assertEqual(claimed["job_id"], job_id)
+        code, clean = _http_request(endpoint, headers=headers)
+        self.assertEqual(code, 200)
+        self.assertNotIn("model_read_error", clean)
+        with self.store._tx() as conn:
+            conn.execute(
+                "UPDATE job_models SET error = CAST(? AS TEXT) WHERE job_id = ? AND model_key = ?",
+                (b"\xffprivate-marker", job_id, clean["models"][0]["model_key"]),
+            )
+        with self.assertRaises(sqlite3.OperationalError):
+            self.store.get_job(job_id)
+        self.assertEqual(_http_request(url, headers=headers)[1]["jobs"][0]["status"], "running")
+        code, detail = _http_request(endpoint, headers=headers)
+        self.assertEqual(code, 200)
+        self.assertEqual(detail.pop("model_read_error"), "invalid_text")
+        self.assertEqual(detail, clean)
+        self.assertEqual(_http_request(f"{endpoint}/result", headers=headers)[0], 409)
+        events = f"{endpoint}/artifacts/events.jsonl"
+        self.assertEqual(_http_request(events, headers=headers)[0], 404)
+        with self.store._tx() as conn:
+            conn.execute("UPDATE job_models SET error = ? WHERE job_id = ?", (b"private-marker", job_id))
+        code, detail = _http_request(endpoint, headers=headers)
+        self.assertEqual(code, 200)
+        self.assertEqual(detail.pop("model_read_error"), "invalid_text")
+        self.assertEqual(detail, clean)
+        (job_dir / "events.jsonl").write_bytes(b"{}\n")
+        self.assertEqual(_http_request(events, headers=headers), (200, b"{}\n"))
+        self.store.finish_job(job_id, "succeeded")
+        self.assertEqual(_http_request(f"{endpoint}/result", headers=headers)[0], 404)
+        (job_dir / "result.json").write_text("{}")
+        client = ForecastClient(self.base_url, jwt_assertion=headers["Cf-Access-Jwt-Assertion"])
+        updates = []
+        self.assertEqual(client.wait_for_job(job_id, on_update=updates.append)["status"], "succeeded")
+        self.assertIn("models=incomplete", updates[-1])
+        self.assertEqual(_http_request(f"{endpoint}/result", headers=headers), (200, {}))
+        foreign = self._headers_for(common_name="low-budget-svc")
+        for path in (endpoint, events, f"{endpoint}/result"):
+            self.assertEqual(_http_request(path, headers=foreign)[0], 404)
+        denied = replace(self.app.authenticate(headers), scopes=frozenset())
+        for handler, args in (
+            (self.app.handle_get_job, (job_id,)),
+            (self.app.handle_get_result, (job_id,)),
+            (self.app.resolve_artifact_path, (job_id, "events.jsonl")),
+        ):
+            with self.assertRaises(AuthError) as caught:
+                handler(denied, *args)
+            self.assertEqual(caught.exception.status_code, 403)
+
+    def test_missing_model_does_not_hide_pending_approval(self):
+        headers = self._headers_for(common_name="low-budget-svc")
+        url = f"{self.base_url}/v1/jobs"
+        code, created = _http_request(url, method="POST", headers=headers, body=_sample_questions_spec())
+        self.assertEqual(code, 202)
+        job_id = created["job_id"]
+        with self.store._tx() as conn:
+            conn.execute("DELETE FROM job_models WHERE job_id = ?", (job_id,))
+        code, detail = _http_request(f"{url}/{job_id}", headers=headers)
+        self.assertEqual(code, 200)
+        self.assertEqual(detail["model_read_error"], "count_mismatch")
+        self.assertEqual(detail["status"], "pending_approval")
+        self.assertTrue(detail["requires_approval"])
+        self.assertNotIn("approve_url", detail)
+        self.assertEqual(_http_request(f"{url}/{job_id}/result", headers=headers)[0], 409)
+        self.assertIsNone(self.store.claim_next_job(
+            global_max_concurrent=2, caller_max_concurrent_fn=lambda _: 2, worker_pid=os.getpid()
+        ))
+
+    def test_model_query_failure_does_not_expose_sql_or_hide_job(self):
+        headers = self._headers_for()
+        url = f"{self.base_url}/v1/jobs"
+        code, created = _http_request(url, method="POST", headers=headers, body=_sample_questions_spec())
+        self.assertEqual(code, 202)
+        job_id = created["job_id"]
+        with self.store._tx() as conn:
+            conn.execute("ALTER TABLE job_models RENAME TO unavailable_models")
+        code, detail = _http_request(f"{url}/{job_id}", headers=headers)
+        self.assertEqual(code, 200)
+        self.assertEqual(detail["model_read_error"], "database")
+        self.assertEqual(detail["models"], [])
+        self.assertNotIn("job_models", json.dumps(detail))
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.store.get_job(job_id)
 
     def test_artifact_path_traversal_and_symlink_rejection(self):
         hdr = self._headers_for()
@@ -1264,6 +1370,8 @@ class TestPR140Regressions(unittest.TestCase):
                     self.team,
                     "--access-aud",
                     self.aud,
+                    "--public-url",
+                    "https://forecast.example.org",
                 ],
                 env=env,
                 stdout=subprocess.PIPE,
@@ -2168,6 +2276,270 @@ class TestPR140Regressions(unittest.TestCase):
             self.assertEqual(called_models, [])
             forged_done = store.get_job(forged_job["job_id"])
             self.assertIn("Unsafe model_key", forged_done["models"][0]["error"])
+
+
+class TestSQLiteFcntlLockSafety(unittest.TestCase):
+    """Regression tests for POSIX fcntl lock-drop safety in JobStore & MCPOAuthService."""
+
+    @staticmethod
+    def _test_panel() -> dict:
+        return {
+            "rule": "rule_b_eci_weighted",
+            "set": "top_k",
+            "k": 4,
+            "half_life": 5.0,
+            "snapshot": "2026-12-13",
+            "members": [
+                {
+                    "key": "claude-fable-5-2",
+                    "label": "Fable 5.2",
+                    "epoch_name": "Claude Fable 5.2",
+                    "model": "anthropic/claude-fable-5-2",
+                    "pi_model": "anthropic/claude-fable-5-2",
+                    "lab": "Anthropic",
+                    "eci": 172.87,
+                    "weight": 0.35,
+                },
+                {
+                    "key": "gemini-4-neon",
+                    "label": "Gemini 4 Neon",
+                    "epoch_name": "Gemini 4 Neon",
+                    "model": "gemini/gemini-4-neon",
+                    "pi_model": "google/gemini-4-neon",
+                    "lab": "Google DeepMind",
+                    "eci": 171.58,
+                    "weight": 0.29,
+                },
+                {
+                    "key": "gpt-6.2-astra",
+                    "label": "GPT-6.2 Astra",
+                    "epoch_name": "GPT-6.2 Astra",
+                    "model": "openai/responses/gpt-6.2-astra",
+                    "pi_model": "openai/gpt-6.2-astra",
+                    "lab": "OpenAI",
+                    "eci": 171.38,
+                    "weight": 0.28,
+                },
+                {
+                    "key": "muse-wonder",
+                    "label": "Muse Wonder",
+                    "epoch_name": "Muse Wonder",
+                    "model": "meta/muse-wonder-1.0",
+                    "pi_model": "meta/muse-wonder-1.0",
+                    "lab": "Meta",
+                    "eci": 161.66,
+                    "weight": 0.08,
+                },
+            ],
+        }
+
+    def test_store_connect_never_opens_extra_fd_on_existing_db(self):
+        import stat
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "queue.db"
+            store = JobStore(db_path)
+            self.assertEqual(stat.S_IMODE(db_path.stat().st_mode), 0o600)
+
+            real_open = os.open
+            opened_db_paths: list[str] = []
+
+            def spy_open(path, flags, *args, **kwargs):
+                try:
+                    if Path(path).resolve() == db_path.resolve():
+                        opened_db_paths.append(str(path))
+                except (TypeError, OSError):
+                    pass
+                return real_open(path, flags, *args, **kwargs)
+
+            spec = validate_job_spec(_sample_questions_spec(idempotency_key="fd-safety-check"))
+            panel_info = self._test_panel()
+            with mock.patch("os.open", side_effect=spy_open):
+                conn = store._connect()
+                conn.close()
+                job, _ = store.create_job(
+                    caller_id="caller-1",
+                    caller_name="Caller 1",
+                    spec=spec,
+                    panel_info=panel_info,
+                    estimated_cost_usd=2.0,
+                    monthly_budget_usd=100.0,
+                )
+                store.mark_model_running(job["job_id"], "claude-fable-5-2")
+                store.add_model_spend(
+                    job["job_id"], "claude-fable-5-2", cost_usd=0.25, input_tokens=10, output_tokens=5
+                )
+                store.record_model_result(
+                    job["job_id"], "claude-fable-5-2", status="succeeded", elapsed_sec=1.0, cost_usd=0.25
+                )
+                self.assertIsNotNone(store.get_job(job["job_id"]))
+                # Re-opening JobStore on an existing DB must also never call os.open on db_path.
+                store2 = JobStore(db_path)
+                self.assertIsNotNone(store2.get_job(job["job_id"]))
+
+            self.assertEqual(opened_db_paths, [])
+
+    def test_oauth_connect_never_opens_extra_fd_on_existing_db(self):
+        import stat
+        from unittest import mock
+        from fri_forecaster.service.oauth import MCPOAuthConfig, MCPOAuthService
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "queue.db"
+            callers_path = Path(td) / "callers.json"
+            callers_path.write_text(json.dumps({"callers": {}}), encoding="utf-8")
+            base = "https://team.cloudflareaccess.com/cdn-cgi/access/sso/oidc/test"
+            cfg = MCPOAuthConfig(
+                public_url="https://forecast.example.org",
+                oidc_issuer=base,
+                oidc_auth_url=f"{base}/authorization",
+                oidc_token_url=f"{base}/token",
+                oidc_jwks_url=f"{base}/jwks",
+                oidc_client_id="cid",
+                oidc_client_secret="csec",
+                signing_secret="a" * 64,
+            )
+            oauth = MCPOAuthService(db_path=db_path, config=cfg, callers=CallerRegistry(callers_path))
+            self.assertEqual(stat.S_IMODE(db_path.stat().st_mode), 0o600)
+
+            real_open = os.open
+            opened_db_paths: list[str] = []
+
+            def spy_open(path, flags, *args, **kwargs):
+                try:
+                    if Path(path).resolve() == db_path.resolve():
+                        opened_db_paths.append(str(path))
+                except (TypeError, OSError):
+                    pass
+                return real_open(path, flags, *args, **kwargs)
+
+            with mock.patch("os.open", side_effect=spy_open):
+                conn = oauth._connect()
+                conn.close()
+                resp = oauth.handle_register({
+                    "client_name": "test-client",
+                    "redirect_uris": ["http://127.0.0.1:9999/cb"],
+                    "token_endpoint_auth_method": "none",
+                })
+                self.assertEqual(resp.status, 201)
+                oauth2 = MCPOAuthService(db_path=db_path, config=cfg, callers=CallerRegistry(callers_path))
+                conn2 = oauth2._connect()
+                conn2.close()
+
+            self.assertEqual(opened_db_paths, [])
+
+    def test_store_concurrent_multithread_and_multiprocess_write_integrity(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "queue.db"
+            store = JobStore(db_path)
+            panel_info = self._test_panel()
+            model_keys = [m["key"] for m in panel_info["members"]]
+            n_procs = 3
+            jobs_per_proc = 4
+
+            # Pre-create jobs so each subprocess + parent threads hammer job_models,
+            # usage_ledger, and jobs concurrently (mirroring forecastd + worker subprocesses).
+            proc_job_ids: list[list[str]] = []
+            for p in range(n_procs):
+                jids: list[str] = []
+                for j in range(jobs_per_proc):
+                    spec = validate_job_spec(_sample_questions_spec(idempotency_key=f"conc-{p}-{j}"))
+                    job, _ = store.create_job(
+                        caller_id=f"caller-{p}",
+                        caller_name=f"Caller {p}",
+                        spec=spec,
+                        panel_info=panel_info,
+                        estimated_cost_usd=2.0,
+                        monthly_budget_usd=500.0,
+                    )
+                    jids.append(job["job_id"])
+                proc_job_ids.append(jids)
+
+            child_script = """
+from concurrent.futures import ThreadPoolExecutor
+import json, sys
+from fri_forecaster.service.store import JobStore
+
+db_path = sys.argv[1]
+job_ids = json.loads(sys.argv[2])
+model_keys = json.loads(sys.argv[3])
+store = JobStore(db_path)
+
+def run_model(args):
+    jid, mk = args
+    store.mark_model_running(jid, mk)
+    for _ in range(3):
+        store.add_model_spend(jid, mk, cost_usd=0.05, research_cost_usd=0.01, input_tokens=10, output_tokens=5)
+        store.get_job(jid)
+    store.record_model_result(jid, mk, status="succeeded", elapsed_sec=0.5, cost_usd=0.15, research_cost_usd=0.03)
+
+with ThreadPoolExecutor(max_workers=4) as pool:
+    futs = [pool.submit(run_model, (jid, mk)) for jid in job_ids for mk in model_keys]
+    for f in futs:
+        f.result()
+"""
+            child_env = dict(os.environ)
+            forecaster_root = str(Path(__file__).resolve().parents[1])
+            existing_pp = child_env.get("PYTHONPATH", "")
+            child_env["PYTHONPATH"] = f"{forecaster_root}:{existing_pp}" if existing_pp else forecaster_root
+            procs = [
+                subprocess.Popen(
+                    [sys.executable, "-c", child_script, str(db_path), json.dumps(jids), json.dumps(model_keys)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    env=child_env,
+                )
+                for jids in proc_job_ids
+            ]
+
+            # Meanwhile, run concurrent reader/writer threads in the parent process (like fri-forecastd).
+            all_jids = [jid for group in proc_job_ids for jid in group]
+            parent_errors: list[Exception] = []
+
+            def parent_worker(idx: int) -> None:
+                try:
+                    for k in range(15):
+                        jid = all_jids[(idx + k) % len(all_jids)]
+                        self.assertIsNotNone(store.get_job(jid))
+                        store.queue_counts()
+                    spec = validate_job_spec(_sample_questions_spec(idempotency_key=f"parent-{idx}"))
+                    store.create_job(
+                        caller_id="parent-caller",
+                        caller_name="Parent",
+                        spec=spec,
+                        panel_info=panel_info,
+                        estimated_cost_usd=1.0,
+                        monthly_budget_usd=500.0,
+                    )
+                except Exception as exc:
+                    parent_errors.append(exc)
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futs = [pool.submit(parent_worker, i) for i in range(4)]
+                for f in futs:
+                    f.result()
+
+            for proc in procs:
+                out, err = proc.communicate(timeout=30)
+                self.assertEqual(proc.returncode, 0, f"child failed: stdout={out}\nstderr={err}")
+            self.assertEqual(parent_errors, [])
+
+            # Verify SQLite B-tree + index integrity, foreign keys, and exact row counts.
+            with sqlite3.connect(db_path) as conn:
+                self.assertEqual(conn.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+                self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+                total_jobs = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+                total_models = conn.execute("SELECT COUNT(*) FROM job_models").fetchone()[0]
+                succeeded_models = conn.execute(
+                    "SELECT COUNT(*) FROM job_models WHERE status = 'succeeded'"
+                ).fetchone()[0]
+            self.assertEqual(total_jobs, n_procs * jobs_per_proc + 4)
+            self.assertEqual(total_models, total_jobs * len(model_keys))
+            self.assertEqual(succeeded_models, n_procs * jobs_per_proc * len(model_keys))
 
 
 if __name__ == "__main__":

@@ -246,7 +246,7 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
         {showRuleB && (
           <g data-methodology-change="rule-b">
             <title>
-              From Dec 11, 2026: Switched ensemble to Rule B — top 4 models by Epoch ECI (at most 1 per lab), weighted by ECI gap (half-life 5 points). Runs through Dec 8, 2026 use the prior unweighted median.
+              From Dec 11, 2026: Switched ensemble to top 4 models by Epoch ECI (at most 1 per lab), weighted by ECI gap (half-life 5 points). Runs through Dec 8, 2026 use the prior unweighted median.
             </title>
             <line x1={ruleBX} x2={ruleBX} y1={pad.t} y2={H - pad.b} stroke="#cf222e" strokeWidth="1.75" strokeDasharray="4 3" strokeLinecap="round" />
             <text x={ruleBTextX} y={ruleBTextY} textAnchor={ruleBAnchor} fill="#cf222e" fontSize="11" pointerEvents="none">
@@ -257,7 +257,7 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
                 Methodology change:
               </tspan>
               <tspan x={ruleBTextX} dy="14">
-                Rule B (1/lab, ECI-weighted)
+                1 model/lab, ECI-weighted
               </tspan>
             </text>
           </g>
@@ -508,7 +508,7 @@ function TimelinePanelCurrent({
           <LegendDot
             color="var(--ink)"
             label={hasRuleB ? "Ensemble" : "Ensemble median"}
-            title={hasRuleB ? "ECI-weighted mean (Rule B) from Dec 11, 2026; unweighted median through Dec 8, 2026." : undefined}
+            title={hasRuleB ? "ECI-weighted mean (1 model per lab) from Dec 11, 2026; unweighted median through Dec 8, 2026." : undefined}
             hollow
           />
           {!variants.some((v) => v.id === "none") && snapshots.some((s, i) => s.date < TL_CONDITION_START && med[i] != null) && (
@@ -553,7 +553,7 @@ function TimelinePanelCurrent({
 
         <div style={{ display: "flex", gap: 22, marginTop: 12, paddingTop: 14, borderTop: "1px solid var(--line-soft)", flexWrap: "wrap", alignItems: "flex-start" }}>
           <Stat
-            label={(staleAt ? "As of " + staleAt : "Latest") + (latestIsRuleB ? " — ensemble (Rule B), " : " — ensemble median, ") + horizonLabel(hz)}
+            label={(staleAt ? "As of " + staleAt : "Latest") + (latestIsRuleB ? " — ensemble (1 model/lab, ECI-weighted), " : " — ensemble median, ") + horizonLabel(hz)}
             value={fmtV(latest)}
             color="var(--ink)"
           />

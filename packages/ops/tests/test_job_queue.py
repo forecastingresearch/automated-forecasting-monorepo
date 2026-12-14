@@ -169,3 +169,28 @@ def test_read_only_status_does_not_create_queue(tmp_path):
     path = tmp_path / 'jobs.db'
     assert Queue(path).list() == []
     assert not path.exists()
+
+
+def test_write_never_opens_extra_fd_on_existing_queue(tmp_path, monkeypatch):
+    import os
+
+    db = tmp_path / 'jobs.db'
+    queue = Queue(db)
+    assert enqueue(queue, NEWS)
+    assert stat.S_IMODE(db.stat().st_mode) == 0o600
+
+    real_open = os.open
+    opened_db_paths = []
+
+    def spy_open(path, flags, *args, **kwargs):
+        try:
+            if os.path.realpath(path) == os.path.realpath(db):
+                opened_db_paths.append(str(path))
+        except (TypeError, OSError):
+            pass
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'open', spy_open)
+    assert enqueue(queue, ECONOMIC)
+    assert queue.claim('refresh', MIDNIGHT) is not None
+    assert opened_db_paths == []

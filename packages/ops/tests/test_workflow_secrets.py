@@ -6,7 +6,10 @@ tests hold the workflows and the runbook to that placement; the environments'
 own rules are GitHub settings and are checked by the commands in HANDOFF.md.
 """
 import json
+import os
 import re
+import subprocess
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -32,12 +35,12 @@ PLACEMENT = {
     'production-status': ROUTE | {
         'DASHBOARD_STATUS_SSH_KEY',
         'DASHBOARD_OPS_SLACK_WEBHOOK',
-        'DASHBOARD_DEADMAN_NTFY_URL',
-        'DASHBOARD_DEADMAN_NTFY_TOKEN',
     },
 }
 # (workflow, job) -> environment. A job not listed here must not read a secret.
 JOBS = {
+    ('forecast-operator.yml', 'observer'): 'production-status',
+    ('forecast-operator.yml', 'operator'): 'production',
     ('dashboard-deploy.yml', 'deploy'): 'production',
     ('dashboard-rollback.yml', 'rollback'): 'production',
     ('dashboard-probe.yml', 'probe'): 'production',
@@ -91,6 +94,12 @@ def test_job_reads_only_secrets_its_environment_holds(name, job_id):
     job = parts(name)[1][job_id]
     used = secrets_in(job)
     held = PLACEMENT[JOBS[name, job_id]]
+    if name == 'forecast-operator.yml':
+        held = {key for key in ROUTE if key.startswith('GCP_')} | {
+            'DASHBOARD_DEPLOY_KNOWN_HOSTS',
+            'FORECAST_OBSERVER_KEY' if job_id == 'observer' else 'FORECAST_OPERATOR_KEY',
+        }
+        assert used == held
     assert None not in used, 'a computed secret name cannot be checked against the environment'
     assert used <= held, f'{sorted(used - held)} would be empty or would need a repository secret'
     # No inherited or wholesale access.
@@ -114,12 +123,25 @@ def test_environment_names_are_fixed_strings():
         assert value is None or re.fullmatch(r'[a-z-]+', value), f'{name}:{job_id}'
 
 
-def test_scheduled_status_stays_inert_until_the_environment_is_configured():
+def status_script(name):
+    try:
+        import yaml
+    except ImportError:
+        pass
+    else:
+        workflow = yaml.safe_load((WORKFLOWS / 'dashboard-status.yml').read_text())
+        return next(step['run'] for step in workflow['jobs']['status']['steps'] if step.get('name') == name)
+    job = parts('dashboard-status.yml')[1]['status']
+    step = job.split(f'\n      - name: {name}\n')[1].split('\n      - ')[0]
+    return textwrap.dedent(step.split('        run: |\n')[1])
+
+
+@pytest.mark.parametrize('event', ['schedule', 'workflow_dispatch'])
+def test_missing_status_configuration_fails_before_connecting(tmp_path, event):
     job = parts('dashboard-status.yml')[1]['status']
     head, *steps = job.split('\n      - ')
     first = steps[0]
     assert first.startswith('name: configured?\n') and 'id: configured\n' in first and 'uses:' not in first
-    # An empty or newly created environment gives empty strings: skip on schedule, fail on a manual run.
     for variable in (
         'GATE_SSH_KEY',
         'GATE_HOST',
@@ -133,7 +155,12 @@ def test_scheduled_status_stays_inert_until_the_environment_is_configured():
         'TS_OAUTH_SECRET',
     ):
         assert f'[ -n "${variable}" ]' in first
-    assert first.index('"$GITHUB_EVENT_NAME" = schedule') < first.index('ready=false') < first.index('exit 1')
+    output = tmp_path / 'outputs'
+    done = subprocess.run(['bash', '-e', '-c', status_script('configured?')], cwd=tmp_path,
+                          env={'GITHUB_EVENT_NAME': event, 'GITHUB_OUTPUT': str(output), 'SINCE_HOURS': '6'},
+                          capture_output=True, text=True)
+    assert done.returncode == 1 and '::error::' in done.stdout
+    assert not output.exists() or 'ready=true' not in output.read_text()
     assert len(steps) > 4
     for step in steps[1:]:
         condition = re.search(r'^        if: (.*)$', step, re.M)
@@ -283,82 +310,48 @@ def test_probe_spends_money_so_it_waits_for_production_approval_and_prints_only_
     assert 'case "$DASHBOARD" in airo|eeai|rsi)' in job and 'case "$DRY_RUN" in true|false)' in job
 
 
-def test_dashboard_status_workflow_yaml_and_deadman_step(tmp_path):
-    import os
-    import subprocess
-    import textwrap
+@pytest.mark.parametrize('status, expected', [
+    ('', 'all: status unavailable'),
+    ('{"airo":{"storage":{"healthy":false}}}', 'airo: storage unhealthy'),
+    ('{"airo":{"storage":{"healthy":true}}}', None),
+])
+def test_dashboard_status_exposes_failures_to_poller_without_push(tmp_path, status, expected):
+    text = (WORKFLOWS / 'dashboard-status.yml').read_text()
+    assert 'ntfy' not in code(text).lower()
+    assert 'continue-on-error' not in code(text)
+    assert "if: failure() && steps.status.outcome == 'failure'" in text
+    assert code(text).count('curl ') == 1 and '"$SLACK_WEBHOOK"' in status_script('alert')
 
-    text = (WORKFLOWS / 'dashboard-status.yml').read_text(encoding='utf-8')
-    try:
-        import yaml
-    except ImportError:
-        yaml = None
-    if yaml is not None:
-        parsed = yaml.safe_load(text)
-        assert isinstance(parsed, dict) and 'jobs' in parsed
-        steps = parsed['jobs']['status']['steps']
-        deadman = next(step for step in steps if step.get('name') == 'dead-man alert')
-        script = deadman['run']
-        assert deadman['env']['DEADMAN_NTFY_URL'] == '${{ secrets.DASHBOARD_DEADMAN_NTFY_URL }}'
-        assert deadman['env']['DEADMAN_NTFY_TOKEN'] == '${{ secrets.DASHBOARD_DEADMAN_NTFY_TOKEN }}'
-    else:
-        job = parts('dashboard-status.yml')[1]['status']
-        deadman_block = job.split('\n      - name: dead-man alert\n')[1]
-        script = textwrap.dedent(deadman_block.split('        run: |\n', 1)[1])
+    # Run the actual status step and report against a fake gate. Only a
+    # sanitized report should reach the failed-step log and Actions summary.
+    ops = tmp_path / 'packages/ops'
+    ops.mkdir(parents=True)
+    (ops / 'status_report.py').symlink_to(OPS / 'status_report.py')
+    gate = ops / 'gate_ssh.sh'
+    gate.write_text('#!/bin/sh\necho private-diagnostic >&2\nprintf %s "$STATUS"\n[ -n "$STATUS" ]\n')
+    gate.chmod(0o755)
+    curl = tmp_path / 'curl'
+    curl.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> calls\n')
+    curl.chmod(0o755)
+    summary = tmp_path / 'summary'
+    env = {'PATH': f'{tmp_path}:{os.environ["PATH"]}', 'STATUS': status,
+           'RUNNER_TEMP': str(tmp_path), 'GITHUB_STEP_SUMMARY': str(summary),
+           'SINCE_HOURS': '6', 'RUN_URL': 'https://example.invalid/42'}
 
-    # Stub curl to record calls without network access.
-    bin_dir = tmp_path / 'bin'
-    bin_dir.mkdir()
-    curl_log = tmp_path / 'curl.log'
-    curl_stub = bin_dir / 'curl'
-    curl_stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{curl_log}"\nprintf -- "---\\n" >> "{curl_log}"\n', encoding='utf-8')
-    curl_stub.chmod(0o755)
+    def run(step, **extra):
+        return subprocess.run(['bash', '-e', '-c', status_script(step)], env={**env, **extra},
+                              cwd=tmp_path, capture_output=True, text=True)
 
-    def invoke(status_md, *, url='https://ntfy.invalid/deadman', token='', outcome='failure'):
-        curl_log.unlink(missing_ok=True)
-        work = tmp_path / 'work'
-        work.mkdir(exist_ok=True)
-        md_file = work / 'status.md'
-        md_file.unlink(missing_ok=True)
-        if status_md is not None:
-            md_file.write_text(status_md, encoding='utf-8')
-        env = {
-            **os.environ,
-            'PATH': f'{bin_dir}:{os.environ["PATH"]}',
-            'DEADMAN_NTFY_URL': url,
-            'DEADMAN_NTFY_TOKEN': token,
-            'STATUS_OUTCOME': outcome,
-            'RUN_URL': 'https://example.invalid/runs/42',
-        }
-        proc = subprocess.run(['bash', '-e', '-c', script], cwd=work, env=env, capture_output=True, text=True)
-        assert proc.returncode == 0, proc.stderr + proc.stdout
-        return curl_log.read_text(encoding='utf-8') if curl_log.exists() else None
-
-    # 1. Secret unset -> silently skip.
-    assert invoke('- airo: status unavailable (status exited 255)\n', url='') is None
-
-    # 2. Normal job failure or soft alert -> never fire dead-man switch.
-    assert invoke('**Needs attention.**\n- airo: airo failed at 2026-12-01 12:15 UTC (run FAILED)\n') is None
-    assert invoke('**Needs attention.**\n- airo: alert [page] backup FAILED at 2026-12-01 12:15 UTC\n') is None
-
-    # 3. Status step succeeded (e.g. cleanup failed later) -> never fire.
-    assert invoke(None, outcome='success') is None
-
-    # 4. Status unavailable -> fire with host-unreachable title and optional Bearer token.
-    sent = invoke('**Needs attention.**\n- airo: status unavailable (status exited 255)\n', token='tk_test')
-    assert sent is not None
-    assert 'Title: dashboard-status DEAD-MAN: prod host unreachable' in sent
-    assert 'Authorization: Bearer tk_test' in sent
-    assert 'https://ntfy.invalid/deadman' in sent
-
-    # 5. Storage unhealthy -> fire with storage title (and no Authorization header when token empty).
-    sent = invoke('**Needs attention.**\n- airo: storage unhealthy (1.0 GiB free, 97.0% used)\n')
-    assert sent is not None
-    assert 'Title: dashboard-status DEAD-MAN: prod storage unhealthy' in sent
-    assert 'Authorization:' not in sent
-
-    # 6. Route failure before status ran (status step skipped, no status.md) -> fire!
-    sent = invoke(None, outcome='skipped')
-    assert sent is not None
-    assert 'Title: dashboard-status DEAD-MAN: prod host unreachable' in sent
-    assert 'status step: skipped' in sent
+    done = run('status')
+    assert done.returncode == (1 if expected else 0)
+    assert summary.read_text() in done.stdout
+    assert 'private-diagnostic' not in done.stdout + done.stderr
+    assert not (tmp_path / 'calls').exists()
+    if expected:
+        assert '**Needs attention.**' in done.stdout and f'- {expected}' in done.stdout
+        assert run('alert').returncode == 0
+        assert not (tmp_path / 'calls').exists()
+        webhook = 'https://example.invalid/slack'
+        assert run('alert', SLACK_WEBHOOK=webhook).returncode == 0
+        assert (tmp_path / 'calls').read_text().splitlines()[-2:] == ['@alert.json', webhook]
+        assert expected in json.loads((tmp_path / 'alert.json').read_text())['text']
