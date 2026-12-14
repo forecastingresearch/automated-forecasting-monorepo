@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from statistics import median
 
-from fri_forecaster import prior_forecast
+from fri_forecaster import prior_forecast, prior_history
 
 from .instrument import fields, selected_sections, survey_prompt
 
@@ -152,3 +152,135 @@ def verify_frozen(run_dir, prior_snapshot):
     if actual_sha != expected_sha:
         raise ValueError(f"Frozen prior ensemble snapshot hash mismatch: {filename}")
     return path.resolve()
+
+
+def _filter_answers(answers, open_qids):
+    if open_qids is None:
+        return dict(answers)
+    return {qid: val for qid, val in answers.items() if qid in open_qids}
+
+
+def load_workspace_history(
+    results_dir,
+    survey,
+    sections,
+    *,
+    excluded=(),
+    exclude_run_id=None,
+    max_rounds=None,
+):
+    """Convert completed RSI runs in `results_dir` into canonical `fri_forecaster.prior_history` rounds.
+
+    Preserves ensemble aggregates, per-model answers, full section/question rationales,
+    and weekly summaries without modifying the legacy `file:///forecasts/prior-ensemble.json` flow.
+    """
+    from .results import load_runs
+
+    root = Path(results_dir)
+    if not root.is_dir():
+        return []
+    runs = [r for r in load_runs(root, survey, sections) if r["id"] != exclude_run_id]
+    if not runs:
+        return []
+
+    open_sections = selected_sections(sections, excluded)
+    open_qids = {q["id"] for s in open_sections for q in s["questions"]} if excluded else None
+    question_meta = [
+        {
+            "id": q["id"],
+            "label": q["label"],
+            "question": q["prompt"],
+            "answer_format": q["answer"],
+        }
+        for s in open_sections
+        for q in s["questions"]
+    ]
+
+    counts = {}
+    for run in runs:
+        key = (run["date"], run["id"])
+        counts[key] = counts.get(key, 0) + 1
+
+    rounds = []
+    for run in runs:
+        key = (run["date"], run["id"])
+        run_id = f"{run['id']}__{run['web_access']}" if counts[key] > 1 else run["id"]
+        ens_answers = _filter_answers(run["answers"], open_qids)
+        if not ens_answers:
+            continue
+        ens_payload = {"answers": ens_answers}
+        if run.get("weekly_summary") is not None:
+            ens_payload["summary"] = run["weekly_summary"]
+
+        model_records = []
+        for m in run.get("models") or ():
+            m_answers = _filter_answers(m.get("answers") or {}, open_qids)
+            if "rationales" in m and m["rationales"]:
+                rats = dict(m["rationales"])
+            elif "question_rationales" in m and m["question_rationales"]:
+                rats = {
+                    qid: val
+                    for qid, val in m["question_rationales"].items()
+                    if open_qids is None or qid in open_qids
+                }
+            else:
+                rats = None
+            model_records.append(
+                prior_history.make_model_record(
+                    model=m["id"],
+                    label=m.get("label"),
+                    answers=m_answers,
+                    rationales=rats,
+                )
+            )
+
+        rounds.append(
+            prior_history.make_round(
+                run_id=run_id,
+                date=run["date"],
+                instrument="rsi",
+                aggregation=run.get("method"),
+                conditions=[run["web_access"]] if run.get("web_access") else None,
+                questions=question_meta,
+                ensemble=ens_payload,
+                models=model_records,
+            )
+        )
+
+    if max_rounds is not None and len(rounds) > max_rounds:
+        rounds = rounds[-max_rounds:]
+    return rounds
+
+
+def workspace_history_config(
+    results_dir,
+    survey,
+    sections,
+    *,
+    scope="ensemble",
+    excluded=(),
+    exclude_run_id=None,
+    max_rounds=None,
+    history_dir=prior_history.DEFAULT_HISTORY_DIR,
+    append_prompt=True,
+):
+    """Build a ready-to-pass `prior_history` config dict for `fri_forecaster.workspace.run`."""
+    rounds = (
+        []
+        if scope == "none"
+        else load_workspace_history(
+            results_dir,
+            survey,
+            sections,
+            excluded=excluded,
+            exclude_run_id=exclude_run_id,
+            max_rounds=max_rounds,
+        )
+    )
+    return prior_history.make_config(
+        rounds,
+        scope=scope,
+        history_dir=history_dir,
+        max_rounds=max_rounds,
+        append_prompt=append_prompt,
+    )

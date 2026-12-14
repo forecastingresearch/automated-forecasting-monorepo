@@ -32,7 +32,7 @@ import tempfile
 import threading
 import time
 
-from fri_forecaster import baseline, harness, keys, tools, workspace
+from fri_forecaster import baseline, harness, keys, prior_history, tools, workspace
 
 from .auth import AuthError, CallerRegistry
 from .panel_resolver import is_safe_model_segment
@@ -521,15 +521,31 @@ def execute_job(
 
         ws_real: str | None = None
         ws_cfg: dict | None = None
+        ws_ro_list: list[str] = []
+        history_bundle = None
         seeded_files: set[str] = set()
         if spec["mode"] == "workspace":
             ws_cfg = spec.get("workspace") or {}
-            seeded_files = set((ws_cfg.get("files") or {}).keys())
+            ws_files = decode_workspace_files(ws_cfg)
+            ws_ro_list = list(ws_cfg.get("readonly") or ())
+            if ws_cfg.get("prior_history") is not None:
+                history_bundle = prior_history.materialize_config(
+                    ws_cfg["prior_history"],
+                    target_model=member,
+                )
+                if history_bundle.history_dir is not None:
+                    prior_history.check_no_path_collisions(ws_files, history_bundle.history_dir)
+                    for rel_p, content_text in history_bundle.files.items():
+                        ws_files[rel_p] = content_text.encode("utf-8")
+                    for ro_item in history_bundle.readonly:
+                        if ro_item not in ws_ro_list:
+                            ws_ro_list.append(ro_item)
+            seeded_files = set(ws_files.keys())
             ws_dir = job_dir / "workspaces" / mk
             ws_real = workspace.prepare_workspace(
                 ws_dir,
-                files=decode_workspace_files(ws_cfg),
-                readonly=ws_cfg.get("readonly") or (),
+                files=ws_files,
+                readonly=ws_ro_list,
                 ensure_dirs=ws_cfg.get("ensure_dirs") or (),
                 preserve_existing=True,
             )
@@ -551,7 +567,7 @@ def execute_job(
                 call_workdir.mkdir(parents=True, exist_ok=True)
                 extra_kwargs: dict = {}
                 if spec["mode"] == "workspace" and ws_real is not None and ws_cfg is not None:
-                    ro_list = list(ws_cfg.get("readonly") or ())
+                    ro_list = list(ws_ro_list)
                     py_timeout = float(ws_cfg.get("python_timeout_sec") or workspace.DEFAULT_PYTHON_TIMEOUT)
                     extra_kwargs["extra_tools"] = workspace.workspace_tools(
                         ws_real,
@@ -573,6 +589,11 @@ def execute_job(
                                 "sandbox_backend": "bwrap",
                             },
                         }
+                call_prompt = (
+                    prior_history.apply_prompt_instruction(cspec["prompt"], history_bundle)
+                    if history_bundle is not None
+                    else cspec["prompt"]
+                )
                 call_llm_cost = 0.0
                 call_research_cost = 0.0
                 call_failed = False
@@ -583,7 +604,7 @@ def execute_job(
                 try:
                     res = run_fn(
                         member["model"],
-                        cspec["prompt"],
+                        call_prompt,
                         workdir=str(call_workdir),
                         cell_schema=cspec["cell_schema"],
                         key_fields=cspec["key_fields"],
@@ -678,7 +699,7 @@ def execute_job(
                         workspace_dir=ws_real,
                         script=ws_cfg["validate_script"],
                         args=list(ws_cfg.get("validate_args") or ()),
-                        readonly=list(ws_cfg.get("readonly") or ()),
+                        readonly=list(ws_ro_list),
                         timeout_seconds=float(ws_cfg.get("python_timeout_sec") or workspace.DEFAULT_PYTHON_TIMEOUT),
                         sandbox_backend="bwrap",
                     )
@@ -748,6 +769,7 @@ def execute_job(
                     "workspace_artifacts": workspace_artifacts,
                     "validation_ok": validation_ok,
                     "validation_problems": validation_problems[:50],
+                    **({"prior_history": history_bundle.metadata} if history_bundle is not None else {}),
                 }
                 if spec["mode"] == "workspace"
                 else {}

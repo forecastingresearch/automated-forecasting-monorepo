@@ -14,7 +14,7 @@ import threading
 from typing import Any
 import zipfile
 
-from fri_forecaster import workspace as ws_mod
+from fri_forecaster import prior_history as prior_history_mod, workspace as ws_mod
 
 from .panel_resolver import (
     ECI_WEIGHT_HALF_LIFE,
@@ -48,6 +48,7 @@ _WORKSPACE_ALLOWED_KEYS = frozenset({
     "python_timeout_sec",
     "validate_script",
     "validate_args",
+    "prior_history",
 })
 _ATTEMPT_ARCHIVE_ALLOWLIST = frozenset({
     "events.jsonl",
@@ -552,10 +553,33 @@ def validate_job_spec(raw: Any) -> dict:
                 else:
                     validate_args.append(arg)
 
+        prior_history_raw = ws_raw.get("prior_history")
+        norm_prior_history: dict[str, Any] | None = None
+        if prior_history_raw is not None:
+            try:
+                norm_prior_history = prior_history_mod.validate_config(prior_history_raw)
+            except (ValueError, PermissionError) as exc:
+                errors.append(f"workspace.{exc}")
+            else:
+                if norm_prior_history["scope"] != "none":
+                    try:
+                        prior_history_mod.check_no_path_collisions(norm_files, norm_prior_history["dir"])
+                    except (ValueError, PermissionError) as exc:
+                        errors.append(f"workspace.{exc}")
+                    else:
+                        ph_bytes = len(json.dumps(norm_prior_history, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+                        if total_seed_bytes + ph_bytes > MAX_WORKSPACE_SEED_BYTES:
+                            errors.append(
+                                f"workspace.files + workspace.prior_history total size "
+                                f"({total_seed_bytes + ph_bytes} bytes) exceeds limit ({MAX_WORKSPACE_SEED_BYTES} bytes)"
+                            )
+                        if norm_prior_history["dir"] not in norm_readonly:
+                            norm_readonly.append(norm_prior_history["dir"])
+
         normalized["prompt"] = prompt if isinstance(prompt, str) else ""
         if submit_forecast is not None:
             normalized["submit_forecast"] = submit_forecast
-        normalized["workspace"] = {
+        ws_norm_obj: dict[str, Any] = {
             "files": norm_files,
             "readonly": norm_readonly,
             "ensure_dirs": norm_ensure_dirs,
@@ -564,6 +588,9 @@ def validate_job_spec(raw: Any) -> dict:
             "validate_script": validate_script,
             "validate_args": validate_args,
         }
+        if norm_prior_history is not None:
+            ws_norm_obj["prior_history"] = norm_prior_history
+        normalized["workspace"] = ws_norm_obj
 
     if errors:
         raise SpecValidationError(errors)
@@ -609,6 +636,9 @@ def _workspace_seed_total_bytes(spec: dict) -> int:
                 total += (len(content) * 3) // 4
             else:
                 total += len(str(content).encode("utf-8"))
+    ph = ws.get("prior_history")
+    if isinstance(ph, dict) and ph.get("scope") != "none":
+        total += len(json.dumps(ph, ensure_ascii=False).encode("utf-8"))
     return total
 
 
@@ -964,6 +994,7 @@ def aggregate_job_results(spec: dict, panel_info: dict, model_receipts: list[dic
                         "workspace_artifacts": r.get("workspace_artifacts") or [],
                         "validation_ok": r.get("validation_ok"),
                         "validation_problems": r.get("validation_problems") or [],
+                        **({"prior_history": r["prior_history"]} if r.get("prior_history") is not None else {}),
                     }
                     if spec["mode"] == "workspace"
                     else {}
