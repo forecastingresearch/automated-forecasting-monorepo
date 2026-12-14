@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import errno
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import importlib.util
 import io
@@ -10,9 +11,11 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import struct
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 
 import pytest
@@ -1242,3 +1245,579 @@ def test_check_queue_caps_oversized_counts_at_boundary_and_above(tmp_path, monke
     assert res_stall['dead_worker_running'] == 2
     assert res_stall['stalled_running'] == 2
     assert res_stall['capped_counts'] == ['running', 'stalled_running', 'dead_worker_running']
+
+
+def _read_bytes_in_subprocess(path: Path) -> bytes:
+    """Read `path` from a child process so same-process POSIX fcntl locks on `-shm` are preserved."""
+    return subprocess.check_output(
+        [
+            sys.executable,
+            '-I',
+            '-S',
+            '-c',
+            'import pathlib, sys; sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())',
+            str(path),
+        ]
+    )
+
+
+def _write_bytes_in_subprocess(path: Path, data: bytes) -> None:
+    """Write `data` to `path` from a child process without releasing parent POSIX fcntl locks."""
+    subprocess.run(
+        [
+            sys.executable,
+            '-I',
+            '-S',
+            '-c',
+            'import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.read())',
+            str(path),
+        ],
+        input=data,
+        check=True,
+    )
+
+
+def _independent_ro_job_ids(db_path: Path) -> list[str]:
+    """Read job_ids from `db_path` using an independent SQLite reader in a child process."""
+    code = """
+import json, sqlite3, sys, urllib.parse
+db_path = sys.argv[1]
+uri = f'file:{urllib.parse.quote(db_path, safe="/")}?mode=ro'
+conn = sqlite3.connect(uri, uri=True, timeout=0.5, isolation_level=None)
+try:
+    rows = [r[0] for r in conn.execute('SELECT job_id FROM jobs ORDER BY job_id').fetchall()]
+    print(json.dumps(rows))
+finally:
+    conn.close()
+"""
+    raw = subprocess.check_output([sys.executable, '-I', '-c', code, str(db_path)], text=True)
+    return json.loads(raw)
+
+
+def test_check_queue_honors_shm_mxframe_excludes_uncommitted_wal_commit_frame(tmp_path):
+    """Audit Finding 1(a): uncommitted/failed-sync commit frame beyond live -shm mxFrame is never visible."""
+    live_dir = tmp_path / 'wal_mxframe'
+    live_dir.mkdir()
+    db = live_dir / 'queue.db'
+    _create_queue_db(db, jobs=[])
+
+    # Commit 1 stalled queued job strictly into -wal (autocheckpoint disabled).
+    writer = sqlite3.connect(db)
+    try:
+        writer.execute('PRAGMA wal_autocheckpoint = 0')
+        writer.execute(
+            """
+            INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at)
+            VALUES ('j-committed-stalled', 'a', 't', '{}', 'queued', ?)
+            """,
+            ((NOW - timedelta(minutes=45)).isoformat(),),
+        )
+        writer.commit()
+
+        # Capture the live -shm state publishing only the 1st committed transaction (mxFrame = M1)
+        # from a child process so writer's POSIX DMS lock on -shm is preserved.
+        shm_path = Path(f'{db}-shm')
+        wal_path = Path(f'{db}-wal')
+        shm_at_commit1 = _read_bytes_in_subprocess(shm_path)
+        wal_len_commit1 = wal_path.stat().st_size
+
+        # Now write a 2nd valid commit frame into -wal that would mark a job running and mask the stall,
+        # then restore -shm to M1 (matching the exact on-disk state when fdatasync pauses or fails with EIO
+        # before SQLite publishes the new mxFrame to -shm).
+        writer.execute(
+            """
+            INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at, started_at, worker_pid)
+            VALUES ('j-uncommitted-running', 'a', 't', '{}', 'running', ?, ?, 4242)
+            """,
+            (NOW.isoformat(), NOW.isoformat()),
+        )
+        writer.commit()
+        assert wal_path.stat().st_size > wal_len_commit1
+        _write_bytes_in_subprocess(shm_path, shm_at_commit1)
+
+        # Independent SQLite reader MUST see only the committed row.
+        assert _independent_ro_job_ids(db) == ['j-committed-stalled']
+
+        # check_queue MUST also see only the committed stalled row (never the uncommitted running job)
+        # and must never mutate live -shm / -wal / db.
+        before = _dir_fingerprint_via_subprocess(live_dir)
+        res = sh.check_queue(db, now=NOW, pid_alive=lambda pid: pid == 4242)
+        assert res['ok'] is False
+        assert res['integrity_ok'] is True
+        assert res['reason'] == 'stalled_queued'
+        assert res['queued'] == 1
+        assert res['running'] == 0
+        assert res['stalled_queued'] == 1
+        assert _dir_fingerprint_via_subprocess(live_dir) == before
+    finally:
+        writer.close()
+
+
+def test_check_queue_honors_shm_mxframe_zero_with_wal_frames_present(tmp_path):
+    """Audit Finding 1(b): mxFrame == 0 in valid -shm ignores uncommitted frames in -wal."""
+    # Subcase 1: fresh reader initialized -shm with mxFrame=0 (salt=0) while -wal contains a valid commit frame.
+    dir_fresh = tmp_path / 'mxframe_zero_fresh'
+    dir_fresh.mkdir()
+    db_fresh = dir_fresh / 'queue.db'
+    _create_queue_db(
+        db_fresh,
+        jobs=[{
+            'job_id': 'j-base',
+            'status': 'queued',
+            'created_at': (NOW - timedelta(minutes=5)).isoformat(),
+        }],
+    )
+    reader = sqlite3.connect(db_fresh)
+    try:
+        assert reader.execute('SELECT COUNT(*) FROM jobs').fetchone()[0] == 1
+        shm_zero_fresh = _read_bytes_in_subprocess(Path(f'{db_fresh}-shm'))
+
+        # Produce a valid -wal containing a 2nd committed row on a copy of db_fresh.
+        stage_dir = tmp_path / 'stage_fresh'
+        stage_dir.mkdir()
+        stage_db = stage_dir / 'queue.db'
+        shutil.copyfile(db_fresh, stage_db)
+        w = sqlite3.connect(stage_db)
+        w.execute('PRAGMA wal_autocheckpoint = 0')
+        w.execute(
+            """
+            INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at)
+            VALUES ('j-uncommitted-wal', 'a', 't', '{}', 'pending_approval', ?)
+            """,
+            (NOW.isoformat(),),
+        )
+        w.commit()
+        uncommitted_wal = Path(f'{stage_db}-wal').read_bytes()
+        w.close()
+
+        _write_bytes_in_subprocess(Path(f'{db_fresh}-wal'), uncommitted_wal)
+        _write_bytes_in_subprocess(Path(f'{db_fresh}-shm'), shm_zero_fresh)
+
+        assert _independent_ro_job_ids(db_fresh) == ['j-base']
+        before = _dir_fingerprint_via_subprocess(dir_fresh)
+        res = sh.check_queue(db_fresh, now=NOW)
+        assert res['ok'] is True and res['integrity_ok'] is True
+        assert res['queued'] == 1 and res['pending_approval'] == 0
+        assert _dir_fingerprint_via_subprocess(dir_fresh) == before
+    finally:
+        reader.close()
+
+    # Subcase 2: post-checkpoint(TRUNCATE) -shm has mxFrame=0 with non-zero salt matching -wal header.
+    dir_trunc = tmp_path / 'mxframe_zero_trunc'
+    dir_trunc.mkdir()
+    db_trunc = dir_trunc / 'queue.db'
+    _create_queue_db(
+        db_trunc,
+        jobs=[{
+            'job_id': 'j-base-trunc',
+            'status': 'queued',
+            'created_at': (NOW - timedelta(minutes=5)).isoformat(),
+        }],
+    )
+    w2 = sqlite3.connect(db_trunc)
+    try:
+        w2.execute('PRAGMA wal_autocheckpoint = 0')
+        w2.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        shm_after_trunc = _read_bytes_in_subprocess(Path(f'{db_trunc}-shm'))
+        shm_state, shm_hdr = sh._parse_shm_wal_index_header(shm_after_trunc[:136])
+        assert shm_state == 'ok' and shm_hdr is not None and shm_hdr['mx_frame'] == 0
+
+        # Commit a row into -wal (matching the post-truncate salt), then restore -shm to mxFrame=0.
+        w2.execute(
+            """
+            INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at)
+            VALUES ('j-uncommitted-after-trunc', 'a', 't', '{}', 'pending_approval', ?)
+            """,
+            (NOW.isoformat(),),
+        )
+        w2.commit()
+        assert Path(f'{db_trunc}-wal').stat().st_size > 32
+        _write_bytes_in_subprocess(Path(f'{db_trunc}-shm'), shm_after_trunc)
+
+        assert _independent_ro_job_ids(db_trunc) == ['j-base-trunc']
+        before2 = _dir_fingerprint_via_subprocess(dir_trunc)
+        res2 = sh.check_queue(db_trunc, now=NOW)
+        assert res2['ok'] is True and res2['integrity_ok'] is True
+        assert res2['queued'] == 1 and res2['pending_approval'] == 0
+        assert _dir_fingerprint_via_subprocess(dir_trunc) == before2
+    finally:
+        w2.close()
+
+
+def test_check_queue_rejects_torn_and_invalid_shm_headers_without_exposing_uncommitted_wal(tmp_path):
+    """Audit Finding 1(c): torn/mismatched or corrupt -shm fails safely and never exposes uncommitted WAL."""
+    live_dir = tmp_path / 'torn_shm'
+    live_dir.mkdir()
+    db = live_dir / 'queue.db'
+    _create_queue_db(db, jobs=[])
+
+    writer = sqlite3.connect(db)
+    try:
+        writer.execute('PRAGMA wal_autocheckpoint = 0')
+        writer.execute(
+            """
+            INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at)
+            VALUES ('j-wal-only', 'a', 't', '{}', 'queued', ?)
+            """,
+            ((NOW - timedelta(minutes=5)).isoformat(),),
+        )
+        writer.commit()
+
+        shm_path = Path(f'{db}-shm')
+        valid_shm = bytearray(_read_bytes_in_subprocess(shm_path))
+
+        # (a) Torn header copies: hdr1 != hdr2 -> must retry and fail safely (db_locked), never expose WAL.
+        torn_shm = bytearray(valid_shm)
+        torn_shm[16] ^= 0xFF  # mutate mxFrame byte in copy 1 only
+        _write_bytes_in_subprocess(shm_path, bytes(torn_shm))
+        before_torn = _dir_fingerprint_via_subprocess(live_dir)
+        res_torn = sh.check_queue(db, now=NOW, sqlite_timeout=0.05)
+        assert res_torn['ok'] is False and res_torn['integrity_ok'] is False
+        assert res_torn['reason'] == 'db_locked'
+        assert res_torn['queued'] == 0
+        assert _dir_fingerprint_via_subprocess(live_dir) == before_torn
+
+        # (b) Bad checksum in both matching header copies -> fails safely (db_error).
+        bad_ck = bytearray(valid_shm)
+        bad_ck[40] ^= 0xFF
+        bad_ck[48 + 40] ^= 0xFF
+        _write_bytes_in_subprocess(shm_path, bytes(bad_ck))
+        before_ck = _dir_fingerprint_via_subprocess(live_dir)
+        res_ck = sh.check_queue(db, now=NOW, sqlite_timeout=0.05)
+        assert res_ck['ok'] is False and res_ck['integrity_ok'] is False
+        assert res_ck['reason'] == 'db_error'
+        assert res_ck['queued'] == 0
+        assert _dir_fingerprint_via_subprocess(live_dir) == before_ck
+
+        # (c) Salt mismatch between valid -shm (mxFrame > 0) and -wal header -> fails safely.
+        bad_salt = bytearray(valid_shm)
+        bad_salt[32] ^= 0x55
+        ck0, ck1 = sh._wal_checksum(bytes(bad_salt[:40]), native=True)
+        struct.pack_into('=2I', bad_salt, 40, ck0, ck1)
+        bad_salt[48:96] = bad_salt[:48]
+        _write_bytes_in_subprocess(shm_path, bytes(bad_salt))
+        res_salt = sh.check_queue(db, now=NOW, sqlite_timeout=0.05)
+        assert res_salt['ok'] is False and res_salt['integrity_ok'] is False
+        assert res_salt['reason'] == 'db_locked'
+        assert res_salt['queued'] == 0
+    finally:
+        writer.close()
+
+
+def test_snapshot_cli_rejects_overlapping_symlink_and_nonempty_destinations_without_deletion(tmp_path):
+    """Audit Finding 2: private --_snapshot-queue CLI never deletes or overwrites source or existing files."""
+    live_dir = tmp_path / 'live_queue'
+    live_dir.mkdir()
+    db = live_dir / 'queue.db'
+    _create_queue_db(
+        db,
+        jobs=[{
+            'job_id': 'j-keep',
+            'status': 'queued',
+            'created_at': (NOW - timedelta(minutes=5)).isoformat(),
+        }],
+    )
+    writer = sqlite3.connect(db)
+    try:
+        writer.execute('PRAGMA wal_autocheckpoint = 0')
+        writer.execute("UPDATE jobs SET title = 'kept' WHERE job_id = 'j-keep'")
+        writer.commit()
+        assert sorted(p.name for p in live_dir.iterdir()) == ['queue.db', 'queue.db-shm', 'queue.db-wal']
+
+        before = _dir_fingerprint_via_subprocess(live_dir)
+
+        def run_cli(dst_arg: str) -> dict:
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    '-I',
+                    '-S',
+                    str(OPS_DIR / 'service_health.py'),
+                    '--_snapshot-queue',
+                    str(db),
+                    dst_arg,
+                    '0',
+                    '1048576',
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=True,
+            )
+            return json.loads(proc.stdout.strip())
+
+        # (a) dest == src_dir (exact audit repro).
+        assert run_cli(str(live_dir)) == {'status': 'error'}
+        assert _dir_fingerprint_via_subprocess(live_dir) == before
+
+        # (b) dest == symlink to src_dir (with and without trailing slash).
+        sym_to_live = tmp_path / 'sym_to_live'
+        sym_to_live.symlink_to(live_dir, target_is_directory=True)
+        assert run_cli(str(sym_to_live)) == {'status': 'error'}
+        assert run_cli(f'{sym_to_live}/') == {'status': 'error'}
+        assert _dir_fingerprint_via_subprocess(live_dir) == before
+
+        # (c) dest == non-empty directory containing a hardlink to queue.db and an unrelated file.
+        non_empty = tmp_path / 'non_empty_dst'
+        non_empty.mkdir()
+        os.link(db, non_empty / 'queue.db')
+        (non_empty / 'keep.txt').write_text('do-not-delete', encoding='utf-8')
+        non_empty_before = _dir_fingerprint_via_subprocess(non_empty)
+        assert run_cli(str(non_empty)) == {'status': 'error'}
+        assert _dir_fingerprint_via_subprocess(live_dir) == before
+        assert _dir_fingerprint_via_subprocess(non_empty) == non_empty_before
+
+        # (d) dest == symlink to an empty directory.
+        empty_real = tmp_path / 'empty_real'
+        empty_real.mkdir()
+        sym_to_empty = tmp_path / 'sym_to_empty'
+        sym_to_empty.symlink_to(empty_real, target_is_directory=True)
+        assert run_cli(str(sym_to_empty)) == {'status': 'error'}
+        assert list(empty_real.iterdir()) == []
+        assert _dir_fingerprint_via_subprocess(live_dir) == before
+
+        # (e) dest == empty subdirectory inside src_dir.
+        nested_sub = live_dir / 'nested_empty'
+        nested_sub.mkdir()
+        assert run_cli(str(nested_sub)) == {'status': 'error'}
+        assert list(nested_sub.iterdir()) == []
+        nested_sub.rmdir()
+        assert _dir_fingerprint_via_subprocess(live_dir) == before
+    finally:
+        writer.close()
+
+
+def test_check_queue_preserves_aged_atime_and_falls_back_on_eperm(tmp_path, monkeypatch):
+    """Audit Finding 3(a): O_NOATIME preserves explicitly aged atime; falls back on EPERM only."""
+    live_dir = tmp_path / 'atime_dir'
+    live_dir.mkdir()
+    db = live_dir / 'queue.db'
+    _create_queue_db(db, jobs=[])
+
+    writer = sqlite3.connect(db)
+    try:
+        writer.execute('PRAGMA wal_autocheckpoint = 0')
+        writer.execute(
+            """
+            INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at)
+            VALUES ('j-atime', 'a', 't', '{}', 'queued', ?)
+            """,
+            ((NOW - timedelta(minutes=5)).isoformat(),),
+        )
+        writer.commit()
+
+        files = [db, Path(f'{db}-wal'), Path(f'{db}-shm')]
+        # Age atime explicitly by 2 days relative to mtime so normal reads on relatime advance it.
+        now_ts = time.time()
+        aged_atime = now_ts - 2 * 86400
+        aged_mtime = now_ts - 3600
+        for p in files:
+            os.utime(p, (aged_atime, aged_mtime))
+        before_atimes = {p.name: os.lstat(p).st_atime_ns for p in files}
+
+        res = sh.check_queue(db, now=NOW)
+        assert res['ok'] is True and res['integrity_ok'] is True and res['queued'] == 1
+
+        after_atimes = {p.name: os.lstat(p).st_atime_ns for p in files}
+        assert after_atimes == before_atimes
+    finally:
+        writer.close()
+
+    # Verify EPERM fallback when O_NOATIME is denied (e.g. file owned by another user).
+    noatime = getattr(os, 'O_NOATIME', 0)
+    if noatime:
+        real_open = os.open
+        seen_flags = []
+
+        def fake_open(path_str, flags, *args, **kwargs):
+            seen_flags.append(flags)
+            if flags & noatime:
+                raise PermissionError(errno.EPERM, 'Operation not permitted')
+            return real_open(path_str, flags, *args, **kwargs)
+
+        monkeypatch.setattr(os, 'open', fake_open)
+        fd = sh._open_ro_if_exists(db)
+        assert fd is not None
+        os.close(fd)
+        assert len(seen_flags) == 2
+        assert bool(seen_flags[0] & noatime) is True
+        assert bool(seen_flags[1] & noatime) is False
+        assert bool(seen_flags[1] & getattr(os, 'O_NOFOLLOW', 0)) is True
+        assert bool(seen_flags[1] & getattr(os, 'O_NONBLOCK', 0)) is True
+
+
+def test_check_queue_ignores_tmpdir_resolving_to_live_queue_dir(tmp_path, monkeypatch):
+    """Audit Finding 3(b): TMPDIR pointing to (or inside) live queue dir never mutates live dir mtime."""
+    live_dir = tmp_path / 'live_tmpdir'
+    live_dir.mkdir()
+    db = live_dir / 'queue.db'
+    _create_queue_db(
+        db,
+        jobs=[{
+            'job_id': 'j-tmp',
+            'status': 'queued',
+            'created_at': (NOW - timedelta(minutes=5)).isoformat(),
+        }],
+    )
+    nested_sub = live_dir / 'nested'
+    nested_sub.mkdir()
+    sym_dir = tmp_path / 'sym_to_live_tmpdir'
+    sym_dir.symlink_to(live_dir, target_is_directory=True)
+
+    aged_ts = time.time() - 7200
+    os.utime(nested_sub, (aged_ts, aged_ts))
+    os.utime(live_dir, (aged_ts, aged_ts))
+    live_mtime_before = os.lstat(live_dir).st_mtime_ns
+    sub_mtime_before = os.lstat(nested_sub).st_mtime_ns
+    entries_before = sorted(p.name for p in live_dir.iterdir())
+
+    for bad_tmpdir in (live_dir, sym_dir, nested_sub):
+        monkeypatch.setenv('TMPDIR', str(bad_tmpdir))
+        monkeypatch.delenv('TEMP', raising=False)
+        monkeypatch.delenv('TMP', raising=False)
+        res = sh.check_queue(db, now=NOW)
+        assert res['ok'] is True and res['integrity_ok'] is True and res['queued'] == 1
+        assert os.lstat(live_dir).st_mtime_ns == live_mtime_before
+        assert os.lstat(nested_sub).st_mtime_ns == sub_mtime_before
+        assert sorted(p.name for p in live_dir.iterdir()) == entries_before
+
+
+def test_check_queue_rejects_fifos_fast_within_timeout_and_cleans_scratch(tmp_path, monkeypatch):
+    """Audit Finding 3(c): FIFOs at -shm/-wal/db fail fast (<1s) with 20ms timeout and clean scratch dirs."""
+    scratch_parent = tmp_path / 'scratch_parent'
+    scratch_parent.mkdir()
+    monkeypatch.setenv('TMPDIR', str(scratch_parent))
+    monkeypatch.delenv('TEMP', raising=False)
+    monkeypatch.delenv('TMP', raising=False)
+
+    # (a) FIFO at queue.db-shm
+    dir_shm = tmp_path / 'fifo_shm'
+    dir_shm.mkdir()
+    db_shm = dir_shm / 'queue.db'
+    _create_queue_db(db_shm)
+    os.mkfifo(Path(f'{db_shm}-shm'))
+
+    t0 = time.monotonic()
+    res_shm = sh.check_queue(db_shm, now=NOW, sqlite_timeout=0.02)
+    elapsed_shm = time.monotonic() - t0
+    assert res_shm['ok'] is False and res_shm['integrity_ok'] is False and res_shm['reason'] == 'db_error'
+    assert elapsed_shm < 1.0
+    assert list(scratch_parent.iterdir()) == []
+
+    # (b) FIFO at queue.db-wal
+    dir_wal = tmp_path / 'fifo_wal'
+    dir_wal.mkdir()
+    db_wal = dir_wal / 'queue.db'
+    _create_queue_db(db_wal)
+    os.mkfifo(Path(f'{db_wal}-wal'))
+
+    t0 = time.monotonic()
+    res_wal = sh.check_queue(db_wal, now=NOW, sqlite_timeout=0.02)
+    elapsed_wal = time.monotonic() - t0
+    assert res_wal['ok'] is False and res_wal['integrity_ok'] is False and res_wal['reason'] == 'db_error'
+    assert elapsed_wal < 1.0
+    assert list(scratch_parent.iterdir()) == []
+
+    # (c) FIFO at queue.db itself
+    dir_db = tmp_path / 'fifo_db'
+    dir_db.mkdir()
+    fifo_db = dir_db / 'queue.db'
+    os.mkfifo(fifo_db)
+
+    t0 = time.monotonic()
+    res_db = sh.check_queue(fifo_db, now=NOW, sqlite_timeout=0.02)
+    elapsed_db = time.monotonic() - t0
+    assert res_db['ok'] is False and res_db['integrity_ok'] is False and res_db['reason'] == 'db_error'
+    assert elapsed_db < 1.0
+    assert list(scratch_parent.iterdir()) == []
+
+    # (d) Parent subprocess wait enforces tight timeout budget even if child hangs, and cleans scratch dir.
+    dir_hang = tmp_path / 'hang_child'
+    dir_hang.mkdir()
+    db_hang = dir_hang / 'queue.db'
+    _create_queue_db(db_hang)
+
+    real_run = subprocess.run
+
+    def slow_child(argv, **kwargs):
+        return real_run([sys.executable, '-I', '-S', '-c', 'import time; time.sleep(10)'], **kwargs)
+
+    monkeypatch.setattr(sh.subprocess, 'run', slow_child)
+    t0 = time.monotonic()
+    res_hang = sh.check_queue(db_hang, now=NOW, sqlite_timeout=0.02)
+    elapsed_hang = time.monotonic() - t0
+    assert res_hang['ok'] is False and res_hang['integrity_ok'] is False and res_hang['reason'] == 'db_error'
+    assert elapsed_hang < 1.5
+    assert list(scratch_parent.iterdir()) == []
+
+
+def test_check_queue_rejects_symlinked_sidecars_and_db_without_following_external_target(tmp_path):
+    """Audit Finding 3(c): symlinked -wal/-shm/-journal/db pointing outside queue dir are rejected unread."""
+    outside_dir = tmp_path / 'outside'
+    outside_dir.mkdir()
+    outside_db = outside_dir / 'external.db'
+    _create_queue_db(
+        outside_db,
+        jobs=[{
+            'job_id': 'j-external-secret',
+            'status': 'queued',
+            'created_at': (NOW - timedelta(minutes=5)).isoformat(),
+        }],
+    )
+    ext_writer = sqlite3.connect(outside_db)
+    try:
+        ext_writer.execute('PRAGMA wal_autocheckpoint = 0')
+        ext_writer.execute(
+            """
+            INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at)
+            VALUES ('j-external-wal', 'a', 't', '{}', 'pending_approval', ?)
+            """,
+            (NOW.isoformat(),),
+        )
+        ext_writer.commit()
+        ext_wal = outside_dir / 'ext.wal'
+        ext_shm = outside_dir / 'ext.shm'
+        ext_journal = outside_dir / 'ext.journal'
+        shutil.copyfile(Path(f'{outside_db}-wal'), ext_wal)
+        shutil.copyfile(Path(f'{outside_db}-shm'), ext_shm)
+        ext_journal.write_bytes(b'\xd9\xd5\x05\xf9\x20\xa1\x63\xd7' + b'\x00' * 504)
+    finally:
+        ext_writer.close()
+
+    now_ts = time.time()
+    aged_atime = now_ts - 2 * 86400
+    aged_mtime = now_ts - 3600
+    for target in (outside_db, ext_wal, ext_shm, ext_journal):
+        os.utime(target, (aged_atime, aged_mtime))
+
+    # (a) Symlinked -wal, -shm, and -journal sidecars pointing outside live_dir.
+    for suffix, target in (('-wal', ext_wal), ('-shm', ext_shm), ('-journal', ext_journal)):
+        qdir = tmp_path / f'sym_sidecar_{suffix.lstrip("-")}'
+        qdir.mkdir()
+        qdb = qdir / 'queue.db'
+        _create_queue_db(qdb)
+        Path(f'{qdb}{suffix}').symlink_to(target)
+
+        before_target_atime = os.lstat(target).st_atime_ns
+        res = sh.check_queue(qdb, now=NOW)
+        assert res['ok'] is False and res['integrity_ok'] is False and res['reason'] == 'db_error'
+        assert os.lstat(target).st_atime_ns == before_target_atime
+
+    # (b) Dangling symlink at -wal sidecar.
+    qdir_dangling = tmp_path / 'sym_dangling_wal'
+    qdir_dangling.mkdir()
+    qdb_dangling = qdir_dangling / 'queue.db'
+    _create_queue_db(qdb_dangling)
+    Path(f'{qdb_dangling}-wal').symlink_to(outside_dir / 'nonexistent.wal')
+    res_dangling = sh.check_queue(qdb_dangling, now=NOW)
+    assert res_dangling['ok'] is False and res_dangling['integrity_ok'] is False and res_dangling['reason'] == 'db_error'
+
+    # (c) Symlinked queue.db itself pointing outside live_dir.
+    qdir_db = tmp_path / 'sym_db'
+    qdir_db.mkdir()
+    sym_db = qdir_db / 'queue.db'
+    sym_db.symlink_to(outside_db)
+    before_db_atime = os.lstat(outside_db).st_atime_ns
+    res_db = sh.check_queue(sym_db, now=NOW)
+    assert res_db['ok'] is False and res_db['integrity_ok'] is False and res_db['reason'] == 'db_error'
+    assert os.lstat(outside_db).st_atime_ns == before_db_atime
