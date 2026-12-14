@@ -218,7 +218,7 @@ def _build_prior_history_cfg(runs_dir, survey, history, today, *, scope, exclude
     )
     if not kept:
         sys.exit("Prior EEAI history exceeds workspace seed budget even for a single round")
-    return prior_history.make_config(kept, scope=scope, max_rounds=max_rounds, append_prompt=False)
+    return prior_history.make_config(kept, scope=scope, append_prompt=False)
 
 
 def main(args):
