@@ -214,6 +214,9 @@ while read -r exp dest conds; do
         [ "$dest" != publish ] || WITHHELD=1
         continue
     fi
+    if [ "$exp" = airo ] && [ "$dest" = publish ]; then
+        args+=(--workspace)
+    fi
     seen="$(wc -l < "$LOG")"
     if DASHBOARD_SCHEDULED_FORECAST=1 "$PY" code/run_unified.py --experiment "$exp" "${args[@]}" --workers 10 </dev/null; then
         [ "$dest" = publish ] && PUBLISHED=1

@@ -93,9 +93,9 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT)
 
 from redlines.llm import load_keys, reasoning_for, research_coverage  # noqa: E402
-from redlines.pi_loop import call_tools  # noqa: E402
+from redlines.pi_loop import call_tools, call_workspace  # noqa: E402
 from redlines.logs import run_file  # noqa: E402
-from redlines import experiments  # noqa: E402
+from redlines import experiments, workspace_mode  # noqa: E402
 from redlines.experiments import DEFAULT_VARIANT, VARIANTS, check_patterns  # noqa: E402
 from redlines.tools import FORECAST_TOOLS, BLOCK_ENV     # noqa: E402
 from fri_forecaster.tool_cli import DEFAULT_SEARCH, SEARCH_ENV, SEARCH_KEYS, search_name          # noqa: E402
@@ -1306,8 +1306,34 @@ def coverage_line(rows):
     return "coverage " + " ".join(f"{k}:{n}" for k, n in cov.items()) if cov else "coverage none"
 
 
+def resolve_execution_mode(args, conditions, *, side_only=False):
+    """Determine whether this run uses blind workspace mode or legacy inline mode.
+
+    - `--workspace` explicitly enables blind workspace mode (refusing unsupported conditions).
+    - `--inline` explicitly forces legacy inline mode (overrides scheduled default).
+    - When `DASHBOARD_SCHEDULED_FORECAST` is set and neither flag is passed,
+      defaults to blind workspace mode whenever every condition supports it
+      (all live AIRO conditions do; legacy prior/news shadows stay inline).
+    """
+    ws_flag = bool(getattr(args, "workspace", False))
+    inline_flag = bool(getattr(args, "inline", False))
+    if ws_flag and inline_flag:
+        raise ValueError("--workspace and --inline are mutually exclusive")
+    if ws_flag:
+        for c in conditions:
+            workspace_mode.check_condition_supported(c, side_only=side_only)
+        return "workspace"
+    if inline_flag:
+        return "inline"
+    if os.environ.get("DASHBOARD_SCHEDULED_FORECAST", "").strip():
+        if all(workspace_mode.is_condition_supported(c, side_only=side_only) for c in conditions):
+            return "workspace"
+    return "inline"
+
+
 def run_one_joint(label, model_id, groups, by_group, horizons, run_id, retries, spec,
-                  scenarios, policies, condition, experiment, arm=None, panel=None, today=None):
+                  scenarios, policies, condition, experiment, arm=None, panel=None, today=None,
+                  execution_mode="inline"):
     """One call: the full instrument, as `condition` (redlines.experiments) asks
     it. -> rows, one per (question, scenario)."""
     today = today or datetime.now(timezone.utc).date()
@@ -1323,6 +1349,9 @@ def run_one_joint(label, model_id, groups, by_group, horizons, run_id, retries, 
     prompt, n, want_cells = build_prompt_joint(groups, by_group, horizons, spec,
                                                scenarios, policies, today)
     prompt = condition_prompt(prompt, condition)
+    use_workspace = execution_mode == "workspace"
+    if use_workspace:
+        workspace_mode.check_condition_supported(condition, side_only=side)
     # A condition's URL guard goes to THIS call's tool processes through the
     # loop's `env` (redlines/pi_loop.py -> agent-box harness.run), never into
     # os.environ, which every worker shares. A guard set in the process
@@ -1372,7 +1401,33 @@ def run_one_joint(label, model_id, groups, by_group, horizons, run_id, retries, 
                for g in groups for q in by_group[g["key"]]}
     want = want_cells * (len(scenarios) + 1)
     elicits = set_elicits(policies)
+    ws_files = ws_survey_spec = ws_files_sha = None
+    recorded_prompt = prompt
+    if use_workspace:
+        ws_files, ws_survey_spec = workspace_mode.build_workspace_files(
+            today=today,
+            inline_prompt=prompt,
+            groups=groups,
+            by_group=by_group,
+            horizons=horizons,
+            spec=spec,
+            scenarios=scenarios,
+            policies=policies,
+            condition=condition,
+            elicits=elicits,
+            side_only=side,
+        )
+        ws_files_sha = workspace_mode.readonly_files_sha256(ws_files)
+        recorded_prompt = workspace_mode.build_workspace_prompt(
+            today,
+            variant=variant,
+            elicit_keys=[e["key"] for e in elicits],
+            side_only=side,
+        )
+        extra["execution_mode"] = "workspace"
+        extra["survey_sha256"] = ws_files_sha[workspace_mode.SURVEY_MD_FILE]
     grids, answer, evidence, attempts, elicited = None, {}, [], 0, None
+    submit_summary = None
     usage = {}   # the whole call's tokens and price, retries included
     # The grid arrives in pieces (submit_cells; redlines.pi_loop.call_tools
     # partial_tool): keyed by cell, a later piece replacing an earlier one,
@@ -1406,23 +1461,55 @@ def run_one_joint(label, model_id, groups, by_group, horizons, run_id, retries, 
         received.clear()
         delivery.update(cells_calls=0, cells_in_pieces=0, cells_in_final=0)
         try:
-            research, coverage = research_tools(groups)
-            debrief = None if minimal else debrief_state(groups, by_group)
-            if minimal:
-                research, coverage = minimal_tools(research), None
-            final = submit_tool_joint(qids, horizons, scenario_ids, elicits)
-            if side:
-                del final["parameters"]["properties"]["forecasts"]
-            answer, evidence = call_tools(
-                model_id, prompt, research, final,
-                system=MINIMAL_SYSTEM if minimal else SYSTEM,
-                max_iters=(condition["max_turns"] if condition.get("max_turns") is not None
-                           else MINIMAL_MAX_TURNS if minimal else MAX_ROUNDS),
-                min_evidence=0 if minimal else MIN_RESEARCH, usage=usage,
-                partial_tool=None if side else partial,
-                coverage=coverage, debrief=debrief,
-                allowed_keys=[f"{q}|{h}" for q, hs in allowed.items() for h in sorted(hs)],
-                **({"env": call_env} if call_env else {}))
+            if use_workspace:
+                debrief = None
+                submit_summary, evidence, ws_dir = call_workspace(
+                    model_id,
+                    recorded_prompt,
+                    files=ws_files,
+                    readonly=workspace_mode.BASE_READONLY,
+                    submit_forecast=workspace_mode.workspace_submission_tool(),
+                    max_iters=(condition["max_turns"] if condition.get("max_turns") is not None
+                               else workspace_mode.DEFAULT_MAX_TURNS),
+                    usage=usage,
+                    **({"env": call_env} if call_env else {}),
+                )
+                ws_data = workspace_mode.load_workspace_forecast(ws_dir, ws_survey_spec)
+                ws_rationale = (ws_data.get("rationale") or "").strip()
+                sub_rationale = (submit_summary.get("rationale") or "").strip() if isinstance(submit_summary, dict) else ""
+                ws_sources = ws_data.get("key_sources")
+                sub_sources = submit_summary.get("key_sources") if isinstance(submit_summary, dict) else None
+                answer = {
+                    "rationale": ws_rationale or sub_rationale,
+                    "key_sources": ws_sources if (isinstance(ws_sources, list) and ws_sources) else (sub_sources or []),
+                }
+                if not side:
+                    answer["forecasts"] = ws_data.get("forecasts")
+                for e in elicits:
+                    answer[e["key"]] = ws_data.get(e["key"])
+                delivery = {
+                    "mode": "workspace",
+                    "forecast_file": workspace_mode.FORECAST_FILE,
+                    "cells_in_workspace": len(answer.get("forecasts") or []),
+                }
+            else:
+                research, coverage = research_tools(groups)
+                debrief = None if minimal else debrief_state(groups, by_group)
+                if minimal:
+                    research, coverage = minimal_tools(research), None
+                final = submit_tool_joint(qids, horizons, scenario_ids, elicits)
+                if side:
+                    del final["parameters"]["properties"]["forecasts"]
+                answer, evidence = call_tools(
+                    model_id, prompt, research, final,
+                    system=MINIMAL_SYSTEM if minimal else SYSTEM,
+                    max_iters=(condition["max_turns"] if condition.get("max_turns") is not None
+                               else MINIMAL_MAX_TURNS if minimal else MAX_ROUNDS),
+                    min_evidence=0 if minimal else MIN_RESEARCH, usage=usage,
+                    partial_tool=None if side else partial,
+                    coverage=coverage, debrief=debrief,
+                    allowed_keys=[f"{q}|{h}" for q, hs in allowed.items() for h in sorted(hs)],
+                    **({"env": call_env} if call_env else {}))
         except Exception as exc:
             # A provider error or a call that never submitted: worth the same
             # retry budget as a short grid, and just as visible in the log.
@@ -1430,13 +1517,14 @@ def run_one_joint(label, model_id, groups, by_group, horizons, run_id, retries, 
                 raise
             print(f"  retry {label:16} attempt {attempts}: {type(exc).__name__}: {str(exc)[:160]}")
             continue
-        delivery["cells_in_pieces"] = len(received)
-        merged = dict(received)
-        for f in _as_list(answer.get("forecasts")):
-            if isinstance(f, dict) and "question_id" in f and "horizon" in f:
-                merged[(f["question_id"], f["horizon"])] = f
-                delivery["cells_in_final"] += 1
-        answer["forecasts"] = list(merged.values())
+        if not use_workspace:
+            delivery["cells_in_pieces"] = len(received)
+            merged = dict(received)
+            for f in _as_list(answer.get("forecasts")):
+                if isinstance(f, dict) and "question_id" in f and "horizon" in f:
+                    merged[(f["question_id"], f["horizon"])] = f
+                    delivery["cells_in_final"] += 1
+            answer["forecasts"] = list(merged.values())
         grids = clean_forecasts_joint(answer.get("forecasts"), allowed, horizons, scenario_ids)
         got = sum(len(v) for g in (grids or {}).values() for v in g.values())
         elicited = ({e["key"]: clean_elicit(answer.get(e["key"]), e) for e in elicits}
@@ -1498,9 +1586,13 @@ def run_one_joint(label, model_id, groups, by_group, horizons, run_id, retries, 
                     "instrument_version": spec.get("instrument_version"),
                     **({"resolution_snapshot": spec["resolution_snapshot"]} if "resolution_snapshot" in spec else {}),
                     "counting_window": counting_windows(q, horizons, today, spec),
-                    "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
-                    "prompt": prompt if first else None,
+                    "prompt_sha256": hashlib.sha256(recorded_prompt.encode()).hexdigest(),
+                    "prompt": recorded_prompt if first else None,
                     "system_prompt": (MINIMAL_SYSTEM if minimal else SYSTEM) if first else None,
+                    **({"survey_md": ws_files[workspace_mode.SURVEY_MD_FILE] if first else None,
+                        "workspace_files_sha256": ws_files_sha if first else None,
+                        "submit_summary": submit_summary if first else None}
+                       if use_workspace else {}),
                     "protocol": set_protocol(policies),
                     "scenario_set": set_slug(policies),
                     "call_id": call_id, "attempts": attempts,
@@ -1549,8 +1641,13 @@ def run_one_joint(label, model_id, groups, by_group, horizons, run_id, retries, 
             "unread_sources": unread, "run_date": today.isoformat(),
             "instrument_version": spec.get("instrument_version"),
             **({"resolution_snapshot": spec["resolution_snapshot"]} if "resolution_snapshot" in spec else {}),
-            "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(), "prompt": prompt,
-            "system_prompt": MINIMAL_SYSTEM, "protocol": set_protocol(policies),
+            "prompt_sha256": hashlib.sha256(recorded_prompt.encode()).hexdigest(), "prompt": recorded_prompt,
+            "system_prompt": MINIMAL_SYSTEM,
+            **({"survey_md": ws_files[workspace_mode.SURVEY_MD_FILE],
+                "workspace_files_sha256": ws_files_sha,
+                "submit_summary": submit_summary}
+               if use_workspace else {}),
+            "protocol": set_protocol(policies),
             "scenario_set": set_slug(policies), "call_id": call_id, "attempts": attempts,
             "batch_size": 0, "scenario": None,
             "elicited": {**elicited,
@@ -1673,7 +1770,15 @@ def main():
                     help="print each condition's prompt and exit; no model is called")
     ap.add_argument("--date", type=date.fromisoformat,
                     help="with --dry-run: the prompts as of this UTC date (default: today)")
+    ap.add_argument("--workspace", action="store_true",
+                    help="run in Forecast-in-Environment blind workspace mode "
+                         "(read-only survey + forecast.json + validate.py; no prior history)")
+    ap.add_argument("--inline", action="store_true",
+                    help="explicitly run in legacy inline prompt mode "
+                         "(overrides scheduled workspace default)")
     args = ap.parse_args()
+    if args.workspace and args.inline:
+        ap.error("--workspace and --inline are mutually exclusive")
     if args.date and not args.dry_run:
         sys.exit("--date is for --dry-run: a run is made on the day it is made")
     try:
@@ -1830,6 +1935,10 @@ def run(args, exp, conditions, path, publish):
     def part(c):
         return parts.get(c["asks"], (by_group, scenarios, policies))
 
+    try:
+        execution_mode = resolve_execution_mode(args, conditions, side_only=side_only)
+    except ValueError as e:
+        sys.exit(str(e))
     prompt, n, cells = build_prompt_joint(groups, by_group, horizons, spec, scenarios,
                                           policies, today)
     for el in set_elicits(resolve_set(policies, today)):
@@ -1838,12 +1947,43 @@ def run(args, exp, conditions, path, publish):
     if args.dry_run:
         for c in conditions:
             batch, asked, its_set = part(c)
+            resolved_set = resolve_set(its_set, today)
+            c_elicits = set_elicits(resolved_set)
+            c_side = not any(batch.get(g["key"]) for g in groups)
+            c_scenarios = [] if c_side else [x for x in resolved_set["conditions"] if x["id"] in {y["id"] for y in asked}]
             p, qn, qcells = build_prompt_joint(groups, batch, horizons, spec, asked, its_set, today)
             p = condition_prompt(p, c)
-            print(f"##### {exp['name']} / {c['id']} [{slug}: {proto}; {condition_line(c)}]: "
-                  f"{qn} questions, {qcells} cells x (unconditional + {len(asked)} "
-                  f"scenarios) = {qcells * (len(asked) + 1)} probabilities, {len(p)} chars #####")
-            print(p)
+            if execution_mode == "workspace":
+                ws_files, _ = workspace_mode.build_workspace_files(
+                    today=today,
+                    inline_prompt=p,
+                    groups=groups,
+                    by_group=batch,
+                    horizons=horizons,
+                    spec=spec,
+                    scenarios=c_scenarios,
+                    policies=resolved_set,
+                    condition=c,
+                    elicits=c_elicits,
+                    side_only=c_side,
+                )
+                ws_p = workspace_mode.build_workspace_prompt(
+                    today,
+                    variant=c["variant"],
+                    elicit_keys=[e["key"] for e in c_elicits],
+                    side_only=c_side,
+                )
+                file_summary = ", ".join(f"{k}={len(v.encode('utf-8'))}B" for k, v in ws_files.items())
+                print(f"##### {exp['name']} / {c['id']} [{slug}: {proto}; {condition_line(c)}; workspace/blind]: "
+                      f"{qn} questions, {qcells} cells x (unconditional + {len(asked)} "
+                      f"scenarios) = {qcells * (len(asked) + 1)} probabilities, "
+                      f"prompt {len(ws_p)} chars, files: {file_summary} #####")
+                print(ws_p)
+            else:
+                print(f"##### {exp['name']} / {c['id']} [{slug}: {proto}; {condition_line(c)}]: "
+                      f"{qn} questions, {qcells} cells x (unconditional + {len(asked)} "
+                      f"scenarios) = {qcells * (len(asked) + 1)} probabilities, {len(p)} chars #####")
+                print(p)
             print(f"##### URL GUARD ({BLOCK_ENV}): "
                   f"{c['url_block_patterns'] or os.environ.get(BLOCK_ENV) or 'off'} #####")
         return
@@ -1878,7 +2018,7 @@ def run(args, exp, conditions, path, publish):
     calls = [(c, f"joint#{i + 1}", label, model)
              for c in conditions for i in range(c["repeats"])
              for label, model in panels[c["model_set"]][0]]
-    print(f"run {run_id} experiment {exp['name']}, protocol {proto} [set {slug}]: {len(calls)} calls; "
+    print(f"run {run_id} experiment {exp['name']}, protocol {proto} [set {slug}, mode {execution_mode}]: {len(calls)} calls; "
           f"the whole survey is {n} questions x {len(horizons)} horizons = {cells} cells x (unconditional + "
           f"{len(scenarios)} scenarios) = {cells * (len(scenarios) + 1)} probabilities")
     for scope, (batch, _, _) in parts.items():
@@ -1900,7 +2040,7 @@ def run(args, exp, conditions, path, publish):
         cond_out = str(run_file(cond_out, run_id))
     os.makedirs(os.path.dirname(os.path.abspath(cond_out)), exist_ok=True)
     execute_calls(args, exp, conditions, panels, calls, out, cond_out, groups, by_group, horizons,
-                  run_id, spec, scenarios, policies, today, publish, parts=parts)
+                  run_id, spec, scenarios, policies, today, publish, parts=parts, execution_mode=execution_mode)
     if (os.environ.get("AIRO_PAIRED_RATIONALE") == "1" and exp["name"] == "prior-recent-shadow"
             and not publish and not args.models and not args.smoke and len(conditions) == 1):
         # The control has completed and advanced its own pointer. Reuse the original
@@ -1915,7 +2055,7 @@ def run(args, exp, conditions, path, publish):
 
 
 def execute_calls(args, exp, conditions, panels, calls, out, cond_out, groups, by_group, horizons,
-                  run_id, spec, scenarios, policies, today, publish, parts=None):
+                  run_id, spec, scenarios, policies, today, publish, parts=None, execution_mode="inline"):
     """`parts`: {scope: (by_group, scenarios, policies)} for the calls that ask
     a scope in place of the whole survey (run())."""
     lock = threading.Lock()
@@ -1929,7 +2069,7 @@ def execute_calls(args, exp, conditions, panels, calls, out, cond_out, groups, b
             cf.ThreadPoolExecutor(max_workers=args.workers) as ex:
         futs = {ex.submit(run_one_joint, label, model, groups, part(c)[0], horizons, run_id,
                           args.retries, spec, part(c)[1], part(c)[2], c, exp["name"], arm,
-                          panels[c["model_set"]][1], today): (c, arm, label)
+                          panels[c["model_set"]][1], today, execution_mode=execution_mode): (c, arm, label)
                 for c, arm, label, model in calls}
         for fut in cf.as_completed(futs):
             c, arm, label = futs[fut]
