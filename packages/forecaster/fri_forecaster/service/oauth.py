@@ -29,6 +29,7 @@ import urllib.parse
 import urllib.request
 
 from .auth import AccessJWTVerifier, AuthError, AuthenticatedCaller, CallerRegistry, b64url_decode, b64url_encode
+from .store import _ensure_private_db_file
 
 ACCESS_TOKEN_TTL_SEC = 24 * 3600       # 24 hours
 REFRESH_TOKEN_TTL_SEC = 30 * 24 * 3600 # 30 days
@@ -532,17 +533,16 @@ class MCPOAuthService:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        fd = os.open(self.db_path, os.O_CREAT | os.O_WRONLY, 0o600)
-        os.close(fd)
         conn = sqlite3.connect(self.db_path, timeout=15.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=15000")
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA busy_timeout=15000")
         conn.execute("PRAGMA foreign_keys=ON")
         return conn
 
     def _init_db(self) -> None:
+        _ensure_private_db_file(self.db_path)
         conn = self._connect()
         try:
             conn.executescript(_OAUTH_SCHEMA_SQL)

@@ -10,10 +10,31 @@ import os
 from pathlib import Path
 import secrets
 import sqlite3
+import threading
 import time
 import uuid
 
 from .schema import aggregate_job_results, write_job_artifacts
+
+_DB_CREATE_LOCK = threading.Lock()
+
+
+def _ensure_private_db_file(path: Path) -> None:
+    """Create a brand-new SQLite file with mode 0o600 without opening an existing DB.
+
+    On POSIX/Linux, closing any file descriptor referencing an existing SQLite
+    database inode immediately releases all fcntl advisory locks held by every
+    thread in the same process (SQLite "How To Corrupt An SQLite Database File"
+    §2.2.1). Only create via O_CREAT | O_EXCL when the file does not exist yet.
+    """
+    with _DB_CREATE_LOCK:
+        if path.exists():
+            return
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            return
+        os.close(fd)
 
 APPROVAL_TTL_SEC = 900  # 15 minutes
 DEFAULT_AUTO_APPROVE_USD = 50.0
@@ -348,13 +369,11 @@ class JobStore:
         return time.time()
 
     def _connect(self) -> sqlite3.Connection:
-        fd = os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600)
-        os.close(fd)
         conn = sqlite3.connect(self.path, timeout=15.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=15000")
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA busy_timeout=15000")
         conn.execute("PRAGMA foreign_keys=ON")
         return conn
 
@@ -458,6 +477,7 @@ class JobStore:
             conn.execute("PRAGMA foreign_keys=ON")
 
     def _init_db(self) -> None:
+        _ensure_private_db_file(self.path)
         conn = self._connect()
         try:
             self._migrate_jobs_table_if_needed(conn)
