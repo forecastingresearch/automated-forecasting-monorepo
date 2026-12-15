@@ -71,10 +71,15 @@ describe("with a history of runs", () => {
     show("SURVEY.history");
     expect(document.getElementById("updated")!.textContent).toBe("Updated: 2026-11-27");
     const first = document.querySelector("button.metric")!;
-    expect(first.getAttribute("aria-label")).toMatch(/^2027 · [\d.]+% · Open Q3\.1 · /);
+    expect(first.getAttribute("aria-label")).toMatch(/^2027 · [\d.]+% \([+-][\d.]+ pp week-on-week\) · Open Q3\.1 · /);
     expect(first.getAttribute("aria-haspopup")).toBe("dialog");
     const row = [...document.querySelectorAll("#questions tbody tr")].find((tr) => tr.firstChild!.textContent === "Q3.2")!;
     expect(texts("td", row).slice(2)).toEqual(["38.5%", "30%–47%", "+5 pp"]);
+    expect(row.querySelector(".delta-badge.delta-up")).not.toBeNull();
+    expect(row.querySelector(".delta-bar-fill.delta-up")).not.toBeNull();
+    const downRow = [...document.querySelectorAll("#questions tbody tr")].find((tr) => tr.firstChild!.textContent === "Q3.1")!;
+    expect(downRow.querySelector(".delta-badge.delta-down")!.textContent).toBe("-10.75 pp");
+    expect(downRow.querySelector(".delta-bar-fill.delta-down")).not.toBeNull();
   });
 
   it("expands and collapses the weekly summary dropdown and opens linked questions", () => {
@@ -84,7 +89,20 @@ describe("with a history of runs", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(document.getElementById("weekly-summary-body")).toBeNull();
     expect(toggle.textContent).toContain("Weekly summary · 2026-11-20 → 2026-11-27");
+    expect(toggle.textContent).toContain("15 up");
+    expect(toggle.textContent).toContain("4 down");
     expect(toggle.textContent).toContain("panel nudged 2030 fast-year odds up");
+
+    // Pulled-out movers strip is visible immediately and opens the question dialog on click.
+    const movers = section.querySelectorAll<HTMLButtonElement>(".mover-card");
+    expect(movers).toHaveLength(4);
+    expect(movers[0]!.textContent).toContain("Q3.1");
+    expect(movers[0]!.textContent).toContain("-10.75 pp");
+    fireEvent.click(movers[0]!);
+    expect(dialog().open).toBe(true);
+    expect(document.getElementById("question-id")!.textContent).toBe("Q3.1 · Fast years");
+    fireEvent.click(screen.getByText("Close"));
+    expect(dialog().open).toBe(false);
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
@@ -96,9 +114,52 @@ describe("with a history of runs", () => {
     ]);
     expect(body.textContent).toContain("Synthesized from panel rationales by Example Alpha.");
 
-    // Clicking a question chip opens that question's dialog.
+    // Clicking a question chip opens that question's dialog, and chips display value + delta inline.
     const chip = within(body).getByRole("button", { name: /^Open Q3\.2/ });
+    expect(chip.textContent).toContain("38.5%");
+    expect(chip.textContent).toContain("+5 pp");
+    expect(chip.getAttribute("title")).toBeNull();
+
+    // Hovering or focusing a question chip shows its headline in the themed tooltip and dismisses cleanly.
+    const chipTooltip = document.getElementById("weekly-summary-tooltip")!;
+    expect(chipTooltip.getAttribute("role")).toBe("tooltip");
+    expect(chipTooltip.classList.contains("forecast-tooltip")).toBe(true);
+    expect(chipTooltip.hasAttribute("data-note")).toBe(true);
+    expect(chipTooltip.hidden).toBe(true);
+
+    fireEvent.pointerEnter(chip, { pointerType: "touch" });
+    expect(chipTooltip.hidden).toBe(true);
+
+    fireEvent.pointerEnter(chip, { pointerType: "mouse" });
+    expect(chipTooltip.hidden).toBe(false);
+    expect(chipTooltip.textContent).toBe("Fast year by 2030");
+    expect(chip.getAttribute("aria-describedby")).toBe("weekly-summary-tooltip");
+
+    fireEvent.pointerLeave(chip);
+    expect(chipTooltip.hidden).toBe(true);
+    expect(chip.getAttribute("aria-describedby")).toBeNull();
+
+    const matches = vi.spyOn(chip, "matches").mockReturnValue(false);
+    fireEvent.focus(chip);
+    expect(chipTooltip.hidden).toBe(true);
+    matches.mockReturnValue(true);
+    fireEvent.focus(chip);
+    expect(chipTooltip.hidden).toBe(false);
+    expect(chipTooltip.textContent).toBe("Fast year by 2030");
+    expect(chip.getAttribute("aria-describedby")).toBe("weekly-summary-tooltip");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(chipTooltip.hidden).toBe(true);
+    fireEvent.focus(chip);
+    expect(chipTooltip.hidden).toBe(false);
+    fireEvent.blur(chip);
+    expect(chipTooltip.hidden).toBe(true);
+    matches.mockRestore();
+
+    // Clicking the chip dismisses the tooltip and opens the question dialog.
+    fireEvent.pointerEnter(chip, { pointerType: "mouse" });
+    expect(chipTooltip.hidden).toBe(false);
     fireEvent.click(chip);
+    expect(chipTooltip.hidden).toBe(true);
     expect(dialog().open).toBe(true);
     expect(document.getElementById("question-id")!.textContent).toBe("Q3.2 · Fast years");
     fireEvent.click(screen.getByText("Close"));
@@ -107,6 +168,26 @@ describe("with a history of runs", () => {
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(document.getElementById("weekly-summary-body")).toBeNull();
+  });
+
+  it("handles zero-change weeks and missing prior runs gracefully in the weekly summary", () => {
+    const noChange = fixture("SURVEY.history");
+    const latestArm = noChange.runs.at(-1)!;
+    const prevArms = noChange.runs.filter((run) => run.date === "2026-11-20");
+    for (const arm of prevArms) arm.answers = structuredClone(latestArm.answers);
+    render(<App survey={noChange} />);
+    const section = document.getElementById("weekly-summary")!;
+    expect(section.textContent).toContain("Unchanged (19)");
+    expect(section.querySelector(".weekly-summary-movers")).toBeNull();
+
+    cleanup();
+    const noPrior = fixture("SURVEY.history");
+    noPrior.runs = [structuredClone(noPrior.runs.at(-1)!)];
+    noPrior.runs[0]!.weekly_summary!.prior_date = null;
+    render(<App survey={noPrior} />);
+    const solo = document.getElementById("weekly-summary")!;
+    expect(solo.querySelector(".weekly-summary-tally")).toBeNull();
+    expect(solo.querySelector(".weekly-summary-movers")).toBeNull();
   });
 
   it("lets visitors switch between weeks when multiple weekly summaries exist", () => {

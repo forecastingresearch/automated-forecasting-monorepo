@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   buildModel,
   csvRows,
+  deltaDirection,
   format,
+  formatDelta,
   groupRuns,
   implied,
   interval,
@@ -13,7 +15,10 @@ import {
   methodologyChangeTime,
   modelRange,
   modelsOf,
+  priorRunFor,
+  questionDelta,
   weekChange,
+  weekMovement,
   withInterval,
 } from "../src/model.ts";
 import { fixture } from "./fixtures.ts";
@@ -141,5 +146,48 @@ describe("the model behind the page", () => {
     expect(methodologyChangeTime([{ date: "2026-12-08", arms: [arm("full-web")] }])).toBe(base + 0.75 * 86_400_000);
     // Sees-last-forecast run on Dec 8 itself: line sits right on Dec 8.
     expect(methodologyChangeTime([{ date: "2026-12-08", arms: [arm("sees-last-forecast")] }])).toBe(base);
+  });
+
+  it("computes directional deltas, prior-run lookup, and section-balanced top movers", () => {
+    expect(deltaDirection(0.004)).toBe("flat");
+    expect(deltaDirection(-0.004)).toBe("flat");
+    expect(deltaDirection(0.5)).toBe("up");
+    expect(deltaDirection(-1.2)).toBe("down");
+    expect(formatDelta(-0.001, true)).toBe("0 pp");
+    expect(formatDelta(4.714, true)).toBe("+4.71 pp");
+    expect(formatDelta(-2.5, false)).toBe("-2.5");
+
+    expect(priorRunFor(history, history.latest, "2026-11-20")?.date).toBe("2026-11-20");
+    expect(priorRunFor(history, history.latest)?.date).toBe("2026-11-20");
+    expect(priorRunFor(history, history.runs[0])).toBeUndefined();
+
+    const q31 = questionDelta(history, "Q3.1")!;
+    expect(q31.direction).toBe("down");
+    expect(q31.deltaText).toBe("-10.75 pp");
+    expect(q31.currentText).toBe("20.5%");
+    expect(q31.priorText).toBe("31.25%");
+
+    const movement = weekMovement(history, history.latest, history.weekAgo, ["Q3.2", "Q1.1"])!;
+    expect(movement.down).toBe(4);
+    expect(movement.up).toBe(15);
+    expect(movement.flat).toBe(0);
+    expect(movement.movers).toHaveLength(4);
+    // Q3.1 has the largest absolute move (-10.75 pp), and Q3.2 breaks the +5 pp tie via mentionedIds.
+    expect(movement.movers[0]!.id).toBe("Q3.1");
+    expect(movement.movers[1]!.id).toBe("Q3.2");
+    // No more than 2 movers from the same section when multiple sections moved.
+    const counts = new Map<string, number>();
+    for (const mover of movement.movers) counts.set(mover.sectionId, (counts.get(mover.sectionId) ?? 0) + 1);
+    expect(Math.max(...counts.values())).toBeLessThanOrEqual(2);
+
+    // Zero-change week yields empty movers and all-flat counts.
+    const same = weekMovement(history, history.latest, history.latest)!;
+    expect(same.up).toBe(0);
+    expect(same.down).toBe(0);
+    expect(same.flat).toBe(19);
+    expect(same.movers).toEqual([]);
+
+    // Missing prior run returns undefined cleanly.
+    expect(weekMovement(history, history.latest, undefined)).toBeUndefined();
   });
 });

@@ -1,5 +1,6 @@
 import { Card, type HoverHint } from "@fri/dashboard-ui";
-import { format, interval, type Model, point } from "./model.ts";
+import { DeltaBadge } from "./Delta.tsx";
+import { format, interval, type Model, point, questionDelta } from "./model.ts";
 import { type OpenQuestion, questionButton } from "./questions.ts";
 
 /** The headline tiles: one quantity each, at 2027 and at 2030. */
@@ -22,15 +23,25 @@ export function Cards({ model, hint, open }: { model: Model; hint: HoverHint; op
             const id = ids[index]!;
             const answer = id ? model.latest?.answers[id] : undefined;
             const value = format(model, point(answer), id);
+            const range = interval(model, answer, id);
+            const change = id ? questionDelta(model, id) : undefined;
             const body = (
               <>
                 <span>{year}</span>
                 <span className="number">{value}</span>
-                <small>{interval(model, answer, id)}</small>
+                <span className="metric-meta">
+                  {change && <DeltaBadge direction={change.direction} text={change.deltaText} compact />}
+                  {range && <small>{range}</small>}
+                </span>
               </>
             );
             return id ? (
-              <button key={year} className="metric" aria-label={`${year} · ${value} · Open ${id} · ${model.questions.get(id)?.label}`} {...questionButton(id, hint, open)}>
+              <button
+                key={year}
+                className="metric"
+                aria-label={`${year} · ${value}${change ? ` (${change.deltaText} week-on-week)` : ""} · Open ${id} · ${model.questions.get(id)?.label}`}
+                {...questionButton(id, hint, open)}
+              >
                 {body}
               </button>
             ) : (
