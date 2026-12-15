@@ -130,10 +130,6 @@ def refresh(*, snapshot_dir=None, lock_path=None, k=panel.PANEL_K, rule=panel.DE
         for name, why in skipped:
             print(f"skipped {name}: {why}", file=sys.stderr)
 
-        curr_labels, curr_summary = _snapshot_panel(
-            k, snapshot_dir, auto_path, rule=rule, half_life=half_life, held=held, env=env,
-        )
-
         _, path = eci.latest(snapshot_dir)
         ranked = eci.ranked(path, snapshot_dir)
         table = panel.models(auto_path, snapshot_dir)
@@ -151,6 +147,14 @@ def refresh(*, snapshot_dir=None, lock_path=None, k=panel.PANEL_K, rule=panel.DE
                 body = panel.format_missing_keys(check["missing_keys"], path.name)
                 send_alert(alert_deployment, "missing API key for ensemble", body, severity="page")
 
+        if problems:
+            print("FATAL: the ensemble cannot be seated, and no other model stands in: "
+                  + "\n".join(problems))
+            return 1
+
+        curr_labels, curr_summary = _snapshot_panel(
+            k, snapshot_dir, auto_path, rule=rule, half_life=half_life, held=held, env=env,
+        )
         panel_text = ", ".join(curr_labels or ())
         print(f"panel: {panel_text}")
 
@@ -164,10 +168,6 @@ def refresh(*, snapshot_dir=None, lock_path=None, k=panel.PANEL_K, rule=panel.DE
                 severity="notice",
             )
 
-        if problems:
-            print("FATAL: the ensemble cannot be seated, and no other model stands in: "
-                  + "\n".join(problems))
-            return 1
         return 0
 
 

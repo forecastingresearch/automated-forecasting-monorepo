@@ -161,6 +161,31 @@ def test_unrunnable_keyed_top_model_fails_hard(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "FATAL: the ensemble cannot be seated" in out
     assert "Gemini 9 Unregistered" in out
+    assert "panel:" not in out
+    assert sent == []
+
+
+def test_unrunnable_keyed_model_with_missing_key_never_emits_ensemble_changed(tmp_path, capsys):
+    _write_snapshot(tmp_path, date(2026, 12, 10), SNAP_DAY1)
+    three_keys = {k: v for k, v in ALL_KEYS.items() if k != "XAI_API_KEY"}
+    with_unknown = [
+        ("Claude Opus 5.5", 170.0, "Anthropic"),
+        ("GPT-6 Astra", 168.0, "OpenAI"),
+        ("Gemini 9 Unregistered", 167.0, "Google DeepMind"),
+        ("Grok 4.20", 164.0, "xAI"),
+    ]
+    sent = []
+    rc = panel_refresh.refresh(
+        snapshot_dir=tmp_path,
+        env=three_keys,
+        fetch_fn=lambda snapshot_dir: _write_snapshot(snapshot_dir, date(2026, 12, 11), with_unknown),
+        autoreg_fn=lambda **kw: ([], [("Gemini 9 Unregistered", "no match")]),
+        notify_fn=lambda dep, title, msg, severity="page": sent.append((dep, title, severity)) or 1,
+    )
+    assert rc == 1
+    assert not any(title == "ensemble changed" for _, title, _ in sent)
+    assert any(dep == "panel" and title == "missing API key for ensemble" and sev == "page"
+               for dep, title, sev in sent)
 
 
 def test_missing_lab_key_emits_page_and_continues_on_keyed_subset(tmp_path, capsys):

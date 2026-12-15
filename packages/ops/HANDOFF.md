@@ -209,7 +209,7 @@ gh workflow run dashboard-probe.yml -f dashboard=airo -f dry_run=true  # match t
 On the server this fetches today's index into a temporary directory, finds
 each panel model that has no registry row yet, matches its name to exactly
 one API id in its lab's model list, and sends it the same one-cell request
-the scheduled run would (`python -m redlines.autoreg --check`). The Summary
+the scheduled run would (`python -m fri_forecaster.autoreg --check`). The Summary
 names the panel, each new model with its API id, and for a model that cannot
 be run one of six fixed reasons. A red run means the next forecast run would
 stop on that model: give it a hand row (`dashboards/airo/docs/model-set.md`
@@ -219,8 +219,8 @@ It changes nothing: no registry row, index snapshot, run receipt or website
 is written, so the scheduled run still registers the model and pages the
 changed ensemble itself. It takes no lock, so it neither waits for nor delays
 a forecast. It does not page. A model that already has a row is listed, not
-called again. The panel is AIRO's and shared, so `eeai` and `rsi` give the
-same answer through their own installations; `airo` is the usual choice. A
+called again. The Rule B panel is shared, so `airo`, `eeai`, and `rsi` give the
+same answer through their own installations. A
 probe costs a few cents per new model and can take up to ten minutes each.
 
 **A server set up before this command existed** rejects it ("the gate

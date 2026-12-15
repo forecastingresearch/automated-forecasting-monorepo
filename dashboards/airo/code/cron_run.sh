@@ -138,8 +138,12 @@ cd "$REPO"
 
 # THE ECI SNAPSHOT & SHARED PANEL: refresh Epoch's index, auto-register any
 # newly ranked model, and emit a shared `panel` warning if the Rule B ensemble
-# changed (same shared CLI used by RSI, EEAI, and ForecastBench). When launched
-# by production.py (FRI_PANEL_REFRESHED=1), the scheduler already ran this.
+# changed (same shared CLI used by RSI, EEAI, and ForecastBench). Default
+# FORECASTER_ECI_DIR to $REPO/data for standalone runs so panel_refresh and
+# redlines.eci / check_eci_snapshot.py always read and write the same directory.
+# When launched by production.py (FRI_PANEL_REFRESHED=1), the scheduler already
+# ran panel_refresh against the shared FORECASTER_ECI_DIR.
+export FORECASTER_ECI_DIR="${FORECASTER_ECI_DIR:-$REPO/data}"
 if [ "${FRI_PANEL_REFRESHED:-0}" != 1 ]; then
     "$PY" -m fri_forecaster.panel_refresh || exit 1
 fi
