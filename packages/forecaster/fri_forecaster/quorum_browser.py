@@ -23,8 +23,13 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
 import hashlib
 import html
 from html.parser import HTMLParser
@@ -826,6 +831,299 @@ class QuorumBrowserConfig:
     block_url_patterns: tuple[str, ...] = ()
 
 
+def _extract_quorum_multipart_json(post_data: str) -> Any:
+    """Extract a JSON payload from raw JSON or Quorum's multipart `name="file"` form body."""
+    raw = (post_data or "").strip()
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        pass
+
+    # Quorum's Distiller.httpSendAsync sends multipart/form-data with field `file`
+    # whose value is URL-encoded JSON.
+    m = re.search(r'name="file"\r?\n\r?\n(.*?)(?:\r?\n--|$)', post_data, re.S)
+    candidate = m.group(1).strip() if m else raw
+    for text in (candidate, urllib.parse.unquote(candidate)):
+        s = text.strip()
+        if not s:
+            continue
+        try:
+            return json.loads(s)
+        except ValueError:
+            pass
+        # Fallback: slice outermost JSON array/object if trailing boundary text remains.
+        for open_ch, close_ch in (("[", "]"), ("{", "}")):
+            lo = s.find(open_ch)
+            hi = s.rfind(close_ch)
+            if 0 <= lo < hi:
+                try:
+                    return json.loads(s[lo:hi + 1])
+                except ValueError:
+                    pass
+    return None
+
+
+def _parse_save_current_forecast(url: str, post_data: str = "") -> dict[int, dict[int, Any]]:
+    """Parse Quorum's saveCurrentForecast / saveCurrentForecastsAndRationales into {qid: {aid: val}}."""
+    parsed = urllib.parse.urlsplit(url)
+    path = parsed.path or ""
+    out: dict[int, dict[int, Any]] = {}
+
+    m = re.search(r"/api/saveCurrentForecast/\d+/(\d+)/(.+)$", path)
+    if m:
+        qid = int(m.group(1))
+        raw_seg = urllib.parse.unquote(m.group(2))
+        try:
+            rows = json.loads(raw_seg)
+        except ValueError:
+            rows = None
+        if isinstance(rows, list):
+            ans_map: dict[int, Any] = {}
+            for row in rows:
+                if isinstance(row, dict) and row.get("answerId") is not None:
+                    try:
+                        ans_map[int(row["answerId"])] = row.get("forecast")
+                    except (TypeError, ValueError):
+                        continue
+            if ans_map:
+                out[qid] = ans_map
+        return out
+
+    if "/api/saveCurrentForecastsAndRationales/" in path:
+        payload = _extract_quorum_multipart_json(post_data)
+        if isinstance(payload, dict):
+            forecasts = payload.get("forecasts")
+            if isinstance(forecasts, list):
+                for item in forecasts:
+                    if not isinstance(item, dict) or item.get("questionId") is None:
+                        continue
+                    try:
+                        qid = int(item["questionId"])
+                    except (TypeError, ValueError):
+                        continue
+                    rows = item.get("answers") or item.get("forecast") or []
+                    if isinstance(rows, list):
+                        ans_map = out.setdefault(qid, {})
+                        for row in rows:
+                            if isinstance(row, dict) and row.get("answerId") is not None:
+                                try:
+                                    ans_map[int(row["answerId"])] = row.get("forecast")
+                                except (TypeError, ValueError):
+                                    continue
+    return out
+
+
+def _is_option_selected(val: Any) -> bool:
+    if val is None or val is False:
+        return False
+    if val is True:
+        return True
+    if isinstance(val, (int, float)):
+        return val > 0
+    s = str(val).strip().lower()
+    if s in ("", "0", "0.0", "false", "null", "none"):
+        return False
+    try:
+        return float(s) > 0
+    except ValueError:
+        return True
+
+
+def _compare_numeric(actual: Any, op: str, target: Any) -> bool:
+    try:
+        a = float(actual)
+    except (TypeError, ValueError):
+        return False
+    op_low = (op or "equal").strip().lower()
+    if op_low == "between" and isinstance(target, (list, tuple)) and len(target) == 2:
+        try:
+            return float(target[0]) <= a <= float(target[1])
+        except (TypeError, ValueError):
+            return False
+    try:
+        t = float(target)
+    except (TypeError, ValueError):
+        return False
+    if op_low in ("equal", "eq", "=="):
+        return a == t
+    if op_low in ("not_equal", "ne", "!="):
+        return a != t
+    if op_low in ("less", "lt", "<"):
+        return a < t
+    if op_low in ("less_or_equal", "lte", "<="):
+        return a <= t
+    if op_low in ("greater", "gt", ">"):
+        return a > t
+    if op_low in ("greater_or_equal", "gte", ">="):
+        return a >= t
+    return False
+
+
+def _evaluate_quorum_filter_rule(
+    rule: Any,
+    forecasts: dict[int, dict[int, Any]],
+    rationales: dict[int, str] | None = None,
+) -> bool:
+    """Evaluate a Quorum QueryBuilder `filtersJson` / `userPath.rules` tree against local answers."""
+    if not isinstance(rule, dict):
+        return False
+
+    # Group node: {"condition": "AND" | "OR", "rules": [...]}
+    if isinstance(rule.get("rules"), list):
+        sub_rules = rule["rules"]
+        if not sub_rules:
+            return True
+        cond = str(rule.get("condition") or "AND").strip().upper()
+        results = [_evaluate_quorum_filter_rule(r, forecasts, rationales) for r in sub_rules]
+        return any(results) if cond == "OR" else all(results)
+
+    rule_id = str(rule.get("id") or rule.get("field") or "").strip()
+    operator = str(rule.get("operator") or "equal").strip().lower()
+    raw_val = rule.get("value")
+
+    if rule_id == "participatedInStudy":
+        return operator != "not_equal"
+    if rule_id == "notParticipatedInStudy":
+        return operator == "not_equal"
+
+    if rule_id == "submission":
+        spec = raw_val
+        if isinstance(raw_val, str):
+            try:
+                spec = json.loads(raw_val)
+            except ValueError:
+                spec = None
+        if not isinstance(spec, list) or len(spec) < 3:
+            return False
+        try:
+            qid = int(spec[1])
+        except (TypeError, ValueError):
+            return False
+        q_ans = forecasts.get(qid) or {}
+        kind = str(spec[2]).strip().lower()
+        matched = False
+
+        if kind == "options":
+            # Form A: [setId, questionId, "options", answerId, "selected" | "not_selected"]
+            if len(spec) >= 5:
+                try:
+                    aid = int(spec[3])
+                except (TypeError, ValueError):
+                    return False
+                state = str(spec[4]).strip().lower()
+                is_sel = _is_option_selected(q_ans.get(aid))
+                if state == "selected":
+                    matched = is_sel
+                elif state in ("not_selected", "unselected"):
+                    matched = not is_sel
+                elif state == "is_not_null":
+                    matched = q_ans.get(aid) is not None and str(q_ans.get(aid)).strip() != ""
+                elif state == "is_null":
+                    matched = q_ans.get(aid) is None or str(q_ans.get(aid)).strip() == ""
+            # Form B: [setId, questionId, "options", "is_not_null" | "is_null"]
+            elif len(spec) == 4:
+                state = str(spec[3]).strip().lower()
+                has_any = any(_is_option_selected(v) for v in q_ans.values())
+                if state == "is_not_null":
+                    matched = has_any
+                elif state == "is_null":
+                    matched = not has_any
+        elif kind in ("numeric", "number", "slider", "open_response", "text"):
+            if len(spec) == 4:
+                state = str(spec[3]).strip().lower()
+                has_val = any(v is not None and str(v).strip() != "" for v in q_ans.values())
+                matched = has_val if state == "is_not_null" else (not has_val if state == "is_null" else False)
+            elif len(spec) >= 5:
+                try:
+                    aid = int(spec[3])
+                    val = q_ans.get(aid)
+                except (TypeError, ValueError):
+                    val = next((v for v in q_ans.values() if v is not None), None)
+                sub_op = str(spec[4]).strip().lower()
+                if sub_op == "is_not_null":
+                    matched = val is not None and str(val).strip() != ""
+                elif sub_op == "is_null":
+                    matched = val is None or str(val).strip() == ""
+                elif len(spec) >= 6:
+                    matched = _compare_numeric(val, sub_op, spec[5])
+        elif kind in ("rationale", "comment"):
+            r_text = (rationales or {}).get(qid, "").strip()
+            state = str(spec[3]).strip().lower() if len(spec) >= 4 else "is_not_null"
+            matched = bool(r_text) if state == "is_not_null" else (not bool(r_text) if state == "is_null" else False)
+
+        if operator in ("not_equal", "ne", "not_in", "not_contains"):
+            return not matched
+        return matched
+
+    return False
+
+
+def evaluate_quorum_show_hide_payload(
+    url: str,
+    post_data: str,
+    forecasts: dict[int, dict[int, Any]],
+    rationales: dict[int, str] | None = None,
+) -> dict[str, Any]:
+    """Evaluate Quorum's `POST /api/evaluateShowHideIf/{uid}/{studyId}/{setId}` locally in dry-run mode."""
+    m = re.search(r"/api/evaluateShowHideIf/\d+/\d+/(\d+)", urllib.parse.urlsplit(url).path or "")
+    set_id = int(m.group(1)) if m else 0
+    payload = _extract_quorum_multipart_json(post_data)
+    if not isinstance(payload, list):
+        return {"err": False, "setId": set_id, "data": []}
+
+    evaluated: list[dict[str, Any]] = []
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        row = dict(item)
+        filters = row.get("filtersJson")
+        matched = _evaluate_quorum_filter_rule(filters, forecasts, rationales) if filters else True
+        row["status"] = 1 if matched else 0
+        evaluated.append(row)
+    return {"err": False, "setId": set_id, "data": evaluated}
+
+
+def _extract_server_gated_branches(question_sets_payload: Any) -> list[dict[str, Any]]:
+    """Return `userPath` `showif` branches whose target sets are withheld by Quorum's server."""
+    if not isinstance(question_sets_payload, dict):
+        return []
+    visible_set_ids: set[int] = set()
+    for qs in question_sets_payload.get("questionSets") or []:
+        if isinstance(qs, dict) and qs.get("setId") is not None:
+            try:
+                visible_set_ids.add(int(qs["setId"]))
+            except (TypeError, ValueError):
+                pass
+    user_path = question_sets_payload.get("userPath")
+    if not isinstance(user_path, list):
+        return []
+
+    gated: list[dict[str, Any]] = []
+    for entry in user_path:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("action") or "").strip().lower() != "showif":
+            continue
+        branch_sets: list[int] = []
+        for step in entry.get("path") or []:
+            if isinstance(step, dict) and step.get("set") is not None:
+                try:
+                    sid = int(step["set"])
+                except (TypeError, ValueError):
+                    continue
+                if sid not in visible_set_ids:
+                    branch_sets.append(sid)
+        if branch_sets:
+            gated.append({
+                "branch_id": str(entry.get("branchId") or ""),
+                "gated_set_ids": branch_sets,
+                "rules": entry.get("rules"),
+            })
+    return gated
+
+
 class QuorumBrowserSession:
     """Manages one persistent headless Chromium Playwright session for a Quorum study."""
 
@@ -859,6 +1157,9 @@ class QuorumBrowserSession:
         self._step_counter = 0
         self._recorded_answers: list[dict[str, Any]] = []
         self._dry_run_blocked_count = 0
+        self._dry_run_forecasts: dict[int, dict[int, Any]] = {}
+        self._dry_run_rationales: dict[int, str] = {}
+        self._server_gated_branches: list[dict[str, Any]] = []
 
         if self.answers_path.is_file():
             try:
@@ -909,12 +1210,57 @@ class QuorumBrowserSession:
                 route.abort("blockedbyclient")
                 return
 
-        # Guard 3: Dry-run mode blocks all mutating writes to Quorum.
+        # Guard 3: Dry-run mode blocks all mutating writes to Quorum while emulating
+        # local saveCurrentForecast state + evaluateShowHideIf rules so in-page branching
+        # works cleanly with zero server writes.
         if self.config.dry_run and not is_dry_run_allowed_request(method, url):
             try:
                 post_data = req.post_data or ""
             except Exception:
                 post_data = ""
+            path = parsed.path or ""
+
+            if "/api/saveCurrentForecast" in path:
+                parsed_fc = _parse_save_current_forecast(url, post_data)
+                for qid, ans_map in parsed_fc.items():
+                    self._dry_run_forecasts.setdefault(qid, {}).update(ans_map)
+                self._log_dry_run_blocked(method, url, "dry_run_mutating_request", post_data)
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({"ok": True, "dryRun": True, "saved": False}),
+                )
+                return
+
+            if "/api/sendCurrentRationale/" in path or "/api/sendUpdatedCurrentRationale/" in path:
+                m_rat = re.search(r"/api/send(?:Updated)?CurrentRationale/\d+/(\d+)/", path)
+                if m_rat:
+                    rat_payload = _extract_quorum_multipart_json(post_data)
+                    if isinstance(rat_payload, dict) and rat_payload.get("newText") is not None:
+                        self._dry_run_rationales[int(m_rat.group(1))] = str(rat_payload["newText"])
+                self._log_dry_run_blocked(method, url, "dry_run_mutating_request", post_data)
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({"ok": True, "dryRun": True, "saved": False}),
+                )
+                return
+
+            if "/api/evaluateShowHideIf/" in path:
+                self._log_dry_run_blocked(method, url, "dry_run_local_show_hide_eval", post_data)
+                local_resp = evaluate_quorum_show_hide_payload(
+                    url,
+                    post_data,
+                    self._dry_run_forecasts,
+                    self._dry_run_rationales,
+                )
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(local_resp),
+                )
+                return
+
             self._log_dry_run_blocked(method, url, "dry_run_mutating_request", post_data)
             route.fulfill(
                 status=200,
@@ -922,6 +1268,22 @@ class QuorumBrowserSession:
                 body=json.dumps({"ok": True, "dryRun": True, "saved": False}),
             )
             return
+
+        # In dry-run mode, inspect read-only GET /api/questionSets responses to detect
+        # server-gated userPath `showif` branches whose pages Quorum's server withholds
+        # until a gating answer is saved server-side.
+        if self.config.dry_run and method == "GET" and "/api/questionSets/" in (parsed.path or ""):
+            try:
+                resp = route.fetch()
+                try:
+                    qs_json = json.loads(resp.text())
+                    self._server_gated_branches = _extract_server_gated_branches(qs_json)
+                except Exception:
+                    pass
+                route.fulfill(response=resp)
+                return
+            except Exception:
+                pass
 
         route.continue_()
 
@@ -1065,6 +1427,35 @@ class QuorumBrowserSession:
             "screenshot_paths": shot_paths,
             **snap,
         }
+        if self.config.dry_run and self._server_gated_branches:
+            gated_ids: list[int] = []
+            branch_ids: list[str] = []
+            any_satisfied = False
+            for br in self._server_gated_branches:
+                branch_ids.append(br["branch_id"])
+                gated_ids.extend(br["gated_set_ids"])
+                if br.get("rules") and _evaluate_quorum_filter_rule(
+                    br["rules"], self._dry_run_forecasts, self._dry_run_rationales
+                ):
+                    any_satisfied = True
+            out["dry_run_server_gated_branch"] = {
+                "branch_ids": branch_ids,
+                "gated_set_ids": gated_ids,
+                "gated_page_count": len(gated_ids),
+                "satisfied_locally": any_satisfied,
+                "message": (
+                    f"Quorum's server is withholding {len(gated_ids)} branch-gated page(s) behind "
+                    f"server-side path evaluation (reEvaluatePath). Because dry_run=True blocks "
+                    f"all server writes, Quorum's server will not serve those pages in dry-run mode. "
+                    + (
+                        "Your local answers already satisfy the branch condition; do NOT keep retrying "
+                        "Next page. Finish recording the accessible pages and call submit_forecast "
+                        "noting that server-gated pages require dry_run=False."
+                        if any_satisfied
+                        else "Complete the accessible pages; traversing server-gated pages requires dry_run=False."
+                    )
+                ),
+            }
         if shot_paths:
             out["_pi_images"] = [{"path": p, "mimeType": "image/png"} for p in shot_paths]
         return out
@@ -1240,7 +1631,20 @@ class QuorumBrowserSession:
             # Brief pause between chained actions so Knockout showIf / validation / navigation settle
             self._page.wait_for_timeout(200)
 
-        self._page.wait_for_timeout(DEFAULT_PAGE_SETTLE_MS)
+        # Quorum debounces saveCurrentForecast + evaluateShowHideIf + reEvaluatePath (~1.2s)
+        # after click/fill/select; settle long enough on real Quorum pages so newly unhidden
+        # controls (e.g. C2 and Next page) appear immediately in the returned observation.
+        did_mutate = any(
+            r.get("ok") and r.get("op") in ("click", "fill", "select")
+            for r in action_results
+        )
+        settle_ms = 1500 if (did_mutate and not self.config.allow_localhost) else DEFAULT_PAGE_SETTLE_MS
+        self._page.wait_for_timeout(settle_ms)
+        if did_mutate and not self.config.allow_localhost:
+            try:
+                self._page.wait_for_load_state("networkidle", timeout=1500)
+            except Exception:
+                pass
         obs = self.observe(include_screenshots=include_screenshots)
         obs["action_results"] = action_results
         return obs
@@ -1437,6 +1841,64 @@ def _daemon_meta_path(workdir: str | Path) -> Path:
     return Path(workdir).expanduser().resolve() / "quorum_browser_daemon.json"
 
 
+def _daemon_lock_path(workdir: str | Path) -> Path:
+    return Path(workdir).expanduser().resolve() / "quorum_browser_daemon.lock"
+
+
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    # Reap if this PID is a direct exited child of the current process (avoids zombie false positives).
+    try:
+        waited_pid, _ = os.waitpid(pid, os.WNOHANG)
+        if waited_pid == pid:
+            return False
+    except ChildProcessError:
+        pass
+    except OSError:
+        pass
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    # On Linux, treat zombie ('Z') processes as dead even before their parent reaps them.
+    stat_path = Path(f"/proc/{pid}/stat")
+    if stat_path.is_file():
+        try:
+            stat_txt = stat_path.read_text(encoding="utf-8", errors="replace")
+            rparen = stat_txt.rfind(")")
+            if rparen >= 0:
+                state = stat_txt[rparen + 1:].strip().split(" ", 1)[0]
+                if state == "Z":
+                    return False
+        except OSError:
+            pass
+    return True
+
+
+@contextlib.contextmanager
+def _workdir_lock(workdir: str | Path):
+    """Serialize daemon spawn and RPC calls per workdir so parallel tool calls never race."""
+    wd = Path(workdir).expanduser().resolve()
+    wd.mkdir(parents=True, exist_ok=True)
+    lock_path = _daemon_lock_path(wd)
+    with lock_path.open("a+", encoding="utf-8") as lockf:
+        if fcntl is not None:
+            fcntl.flock(lockf.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                try:
+                    fcntl.flock(lockf.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+
+
 def _socket_path_for_workdir(workdir: str | Path) -> str:
     h = hashlib.sha256(str(Path(workdir).expanduser().resolve()).encode("utf-8")).hexdigest()[:20]
     return os.path.join(tempfile.gettempdir(), f"fri-qb-{h}.sock")
@@ -1461,19 +1923,37 @@ def _send_rpc(sock_path: str, payload: dict[str, Any], *, timeout: float = 90.0)
     return json.loads(text)
 
 
-def _ensure_daemon(config: QuorumBrowserConfig) -> tuple[str, str]:
-    """Ensure the per-workdir Playwright browser daemon is running; return (sock_path, token)."""
+def _ensure_daemon_unlocked(config: QuorumBrowserConfig) -> tuple[str, str]:
+    """Ensure the per-workdir Playwright browser daemon is running (caller holds `_workdir_lock`)."""
     meta_path = _daemon_meta_path(config.workdir)
     if meta_path.is_file():
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             sock_path = str(meta["socket"])
             token = str(meta["token"])
-            resp = _send_rpc(sock_path, {"token": token, "method": "ping"}, timeout=5.0)
+            resp = _send_rpc(sock_path, {"token": token, "method": "ping"}, timeout=10.0)
             if resp.get("ok"):
                 return sock_path, token
         except Exception:
-            pass
+            # If the recorded daemon PID is still alive (e.g. finishing a slow render),
+            # retry ping briefly before ever considering it dead and spawning a new one.
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                pid = int(meta.get("pid") or 0)
+                sock_path = str(meta.get("socket") or "")
+                token = str(meta.get("token") or "")
+                if _pid_is_alive(pid) and sock_path:
+                    resp = _send_rpc(sock_path, {"token": token, "method": "ping"}, timeout=20.0)
+                    if resp.get("ok"):
+                        return sock_path, token
+                    # Unresponsive live daemon: terminate cleanly before respawning so we never leak Chromium.
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                        time.sleep(0.5)
+                    except OSError:
+                        pass
+            except Exception:
+                pass
 
     sock_path = _socket_path_for_workdir(config.workdir)
     if os.path.exists(sock_path):
@@ -1483,10 +1963,12 @@ def _ensure_daemon(config: QuorumBrowserConfig) -> tuple[str, str]:
             pass
 
     token = secrets.token_hex(16)
-    cfg_path = Path(config.workdir).expanduser().resolve() / "quorum_browser_config.json"
+    wd_resolved = Path(config.workdir).expanduser().resolve()
+    wd_resolved.mkdir(parents=True, exist_ok=True)
+    cfg_path = wd_resolved / "quorum_browser_config.json"
     cfg_payload = {
         "study_url": config.study_url,
-        "workdir": str(Path(config.workdir).expanduser().resolve()),
+        "workdir": str(wd_resolved),
         "dry_run": config.dry_run,
         "participant_id": config.participant_id,
         "include_screenshots": config.include_screenshots,
@@ -1502,7 +1984,7 @@ def _ensure_daemon(config: QuorumBrowserConfig) -> tuple[str, str]:
     cfg_path.write_text(json.dumps(cfg_payload), encoding="utf-8")
     os.chmod(cfg_path, 0o600)
 
-    log_path = Path(config.workdir).expanduser().resolve() / "quorum_browser_daemon.log"
+    log_path = wd_resolved / "quorum_browser_daemon.log"
     env = dict(os.environ)
     pkg_parent = str(Path(__file__).resolve().parent.parent)
     existing_pp = env.get("PYTHONPATH", "")
@@ -1517,13 +1999,16 @@ def _ensure_daemon(config: QuorumBrowserConfig) -> tuple[str, str]:
             stderr=logf,
             env=env,
             close_fds=True,
+            start_new_session=True,
         )
 
-    meta_path.write_text(
+    meta_tmp = meta_path.with_suffix(".tmp")
+    meta_tmp.write_text(
         json.dumps({"pid": proc.pid, "socket": sock_path, "token": token}),
         encoding="utf-8",
     )
-    os.chmod(meta_path, 0o600)
+    os.chmod(meta_tmp, 0o600)
+    meta_tmp.replace(meta_path)
 
     deadline = time.monotonic() + 25.0
     last_err: str | None = None
@@ -1540,6 +2025,12 @@ def _ensure_daemon(config: QuorumBrowserConfig) -> tuple[str, str]:
                 last_err = str(exc)
         time.sleep(0.15)
     raise RuntimeError(f"timed out waiting for quorum browser daemon ({last_err or 'no socket'})")
+
+
+def _ensure_daemon(config: QuorumBrowserConfig) -> tuple[str, str]:
+    """Ensure the per-workdir Playwright browser daemon is running; return (sock_path, token)."""
+    with _workdir_lock(config.workdir):
+        return _ensure_daemon_unlocked(config)
 
 
 def shutdown_browser(workdir: str | Path) -> bool:
@@ -1561,12 +2052,20 @@ def shutdown_browser(workdir: str | Path) -> bool:
             stopped = True
         except Exception:
             pass
-    if not stopped and pid > 0:
-        try:
-            os.kill(pid, signal.SIGTERM)
-            stopped = True
-        except OSError:
-            pass
+    if pid > 0:
+        # Wait briefly for graceful Playwright browser teardown; escalate to SIGTERM if still alive.
+        wait_until = time.monotonic() + (3.0 if stopped else 0.0)
+        while time.monotonic() < wait_until and _pid_is_alive(pid):
+            time.sleep(0.1)
+        if _pid_is_alive(pid):
+            try:
+                os.kill(pid, signal.SIGTERM)
+                stopped = True
+            except OSError:
+                pass
+            sig_until = time.monotonic() + 2.0
+            while time.monotonic() < sig_until and _pid_is_alive(pid):
+                time.sleep(0.1)
     for p in (sock_path, str(meta_path)):
         if p and os.path.exists(p):
             try:
@@ -1628,11 +2127,16 @@ def _run_daemon_server(cfg_path: str) -> None:
             with conn:
                 conn.settimeout(60.0)
                 chunks: list[bytes] = []
-                while True:
-                    data = conn.recv(65536)
-                    if not data:
-                        break
-                    chunks.append(data)
+                try:
+                    while True:
+                        data = conn.recv(65536)
+                        if not data:
+                            break
+                        chunks.append(data)
+                except (BrokenPipeError, ConnectionResetError, TimeoutError, socket.timeout, OSError):
+                    continue
+                if not chunks:
+                    continue
                 try:
                     req = json.loads(b"".join(chunks).decode("utf-8"))
                     if not isinstance(req, dict) or not secrets.compare_digest(str(req.get("token") or ""), token):
@@ -1657,7 +2161,11 @@ def _run_daemon_server(cfg_path: str) -> None:
                             resp = {"ok": False, "error": f"unknown method {method!r}"}
                 except Exception as exc:
                     resp = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-                conn.sendall((json.dumps(resp, allow_nan=False) + "\n").encode("utf-8"))
+                try:
+                    conn.sendall((json.dumps(resp, allow_nan=False) + "\n").encode("utf-8"))
+                except (BrokenPipeError, ConnectionResetError, TimeoutError, socket.timeout, OSError):
+                    # Client disconnected or timed out mid-response; keep the browser daemon alive.
+                    continue
     finally:
         session.close()
         srv.close()
@@ -1685,8 +2193,9 @@ def _config_from_kwargs(workdir: str, **kw: Any) -> QuorumBrowserConfig:
 
 def _rpc_call(method: str, args: dict[str, Any], *, workdir: str, **kw: Any) -> dict[str, Any]:
     cfg = _config_from_kwargs(workdir, **kw)
-    sock_path, token = _ensure_daemon(cfg)
-    resp = _send_rpc(sock_path, {"token": token, "method": method, "args": args})
+    with _workdir_lock(cfg.workdir):
+        sock_path, token = _ensure_daemon_unlocked(cfg)
+        resp = _send_rpc(sock_path, {"token": token, "method": method, "args": args})
     if not resp.get("ok"):
         raise RuntimeError(str(resp.get("error") or f"{method} failed"))
     return resp["result"]

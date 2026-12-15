@@ -918,3 +918,364 @@ class TestQuorumPlaywrightFixtureEndToEnd:
         finally:
             session.close()
             fixture.close()
+
+
+# ── Tests for Bug Fixes #1, #2, #3 (Dry-Run ShowHide, Worker Attempt Cleanup, Daemon Hardening) ──
+
+class TestQuorumDryRunShowHideEvaluation:
+    def _consent_multipart_body(self) -> str:
+        payload = [
+            {
+                "questionId": 233829,
+                "elementType": "question",
+                "workflowIndex": 3,
+                "action": "showIf",
+                "filtersJson": {
+                    "condition": "AND",
+                    "rules": [
+                        {
+                            "id": "submission",
+                            "field": "submission",
+                            "type": "string",
+                            "operator": "equal",
+                            "value": '[19582,233828,"options",444685,"selected"]',
+                        }
+                    ],
+                    "valid": True,
+                },
+                "status": "loading",
+            },
+            {
+                "elementType": "button",
+                "workflowIndex": 4,
+                "action": "showIf",
+                "filtersJson": {
+                    "condition": "AND",
+                    "rules": [
+                        {
+                            "id": "submission",
+                            "field": "submission",
+                            "type": "string",
+                            "operator": "equal",
+                            "value": '[19582,233828,"options",444685,"selected"]',
+                        },
+                        {
+                            "id": "submission",
+                            "field": "submission",
+                            "type": "string",
+                            "operator": "equal",
+                            "value": '[19582,233829,"options","is_not_null"]',
+                        },
+                    ],
+                    "valid": True,
+                },
+                "status": "loading",
+            },
+            {
+                "elementType": "text",
+                "workflowIndex": 5,
+                "action": "showIf",
+                "filtersJson": {
+                    "condition": "AND",
+                    "rules": [
+                        {
+                            "id": "submission",
+                            "field": "submission",
+                            "type": "string",
+                            "operator": "equal",
+                            "value": '[19582,233828,"options",444686,"selected"]',
+                        }
+                    ],
+                    "valid": True,
+                },
+                "status": "loading",
+            },
+        ]
+        import urllib.parse
+        encoded = urllib.parse.quote(json.dumps(payload))
+        return (
+            '------WebKitFormBoundaryTest\r\n'
+            'Content-Disposition: form-data; name="file"\r\n\r\n'
+            f'{encoded}\r\n'
+            '------WebKitFormBoundaryTest--\r\n'
+        )
+
+    def test_parse_save_current_forecast_and_local_evaluate_show_hide_if(self):
+        eval_url = "https://quorumapp.com/api/evaluateShowHideIf/218422/1253/19582"
+        body = self._consent_multipart_body()
+
+        # Before any answers: C2, Next, and decline message are all hidden (status=0)
+        forecasts: dict[int, dict[int, object]] = {}
+        r0 = qb.evaluate_quorum_show_hide_payload(eval_url, body, forecasts)
+        assert r0["err"] is False
+        assert r0["setId"] == 19582
+        assert [row["status"] for row in r0["data"]] == [0, 0, 0]
+
+        # Select C1 = Yes (answerId 444685)
+        save_c1 = (
+            "https://quorumapp.com/api/saveCurrentForecast/218422/233828/"
+            "[%7B%22answerId%22:444685,%22forecast%22:1%7D,%7B%22answerId%22:444686,%22forecast%22:null%7D]"
+        )
+        parsed = qb._parse_save_current_forecast(save_c1)
+        assert parsed == {233828: {444685: 1, 444686: None}}
+        for qid, amap in parsed.items():
+            forecasts.setdefault(qid, {}).update(amap)
+
+        # C2 (index 3) is now shown; Next (index 4) still waits for C2 is_not_null; decline text stays hidden
+        r1 = qb.evaluate_quorum_show_hide_payload(eval_url, body, forecasts)
+        assert [row["status"] for row in r1["data"]] == [1, 0, 0]
+
+        # Select C2 = No (answerId 444688) -> satisfies is_not_null -> Next page appears!
+        save_c2 = (
+            "https://quorumapp.com/api/saveCurrentForecast/218422/233829/"
+            "[%7B%22answerId%22:444687,%22forecast%22:0%7D,%7B%22answerId%22:444688,%22forecast%22:1%7D]"
+        )
+        for qid, amap in qb._parse_save_current_forecast(save_c2).items():
+            forecasts.setdefault(qid, {}).update(amap)
+
+        r2 = qb.evaluate_quorum_show_hide_payload(eval_url, body, forecasts)
+        assert [row["status"] for row in r2["data"]] == [1, 1, 0]
+
+        # Switch C1 = No (answerId 444686) -> hides C2 & Next, reveals decline text
+        save_c1_no = (
+            "https://quorumapp.com/api/saveCurrentForecast/218422/233828/"
+            "[%7B%22answerId%22:444685,%22forecast%22:0%7D,%7B%22answerId%22:444686,%22forecast%22:1%7D]"
+        )
+        for qid, amap in qb._parse_save_current_forecast(save_c1_no).items():
+            forecasts.setdefault(qid, {}).update(amap)
+        r3 = qb.evaluate_quorum_show_hide_payload(eval_url, body, forecasts)
+        assert [row["status"] for row in r3["data"]] == [0, 0, 1]
+
+    def test_evaluate_nested_or_numeric_rationale_and_server_gated_branches(self):
+        forecasts = {100: {10: 75.0}, 101: {20: 1}}
+        rationales = {100: "Strong evidence from recent benchmarks."}
+        nested_rule = {
+            "condition": "OR",
+            "rules": [
+                {
+                    "id": "submission",
+                    "operator": "equal",
+                    "value": '[1, 100, "numeric", 10, "greater", 80]',
+                },
+                {
+                    "condition": "AND",
+                    "rules": [
+                        {
+                            "id": "submission",
+                            "operator": "equal",
+                            "value": '[1, 100, "numeric", 10, "between", [50, 80]]',
+                        },
+                        {
+                            "id": "submission",
+                            "operator": "equal",
+                            "value": '[1, 100, "rationale", "is_not_null"]',
+                        },
+                        {"id": "participatedInStudy", "operator": "equal", "value": 1253},
+                    ],
+                },
+            ],
+        }
+        assert qb._evaluate_quorum_filter_rule(nested_rule, forecasts, rationales) is True
+        assert qb._evaluate_quorum_filter_rule(nested_rule, forecasts, {}) is False
+
+        # Batch saveCurrentForecastsAndRationales parser
+        batch_body = json.dumps({
+            "forecasts": [{"questionId": 200, "answers": [{"answerId": 500, "forecast": 42}]}]
+        })
+        assert qb._parse_save_current_forecast(
+            "https://quorumapp.com/api/saveCurrentForecastsAndRationales/99", batch_body
+        ) == {200: {500: 42}}
+
+        # Server-gated userPath branch detection
+        qs_payload = {
+            "questionSets": [{"setId": 19581, "setName": "Welcome"}, {"setId": 19582, "setName": "Consent"}],
+            "userPath": [
+                {"set": 19581},
+                {"set": 19582},
+                {
+                    "branchId": "5CNjn7",
+                    "action": "showif",
+                    "rules": {
+                        "condition": "AND",
+                        "rules": [{"id": "submission", "operator": "equal", "value": '[19582,233828,"options",444685,"selected"]'}],
+                    },
+                    "path": [{"set": 19583}, {"set": 19584}],
+                },
+            ],
+        }
+        gated = qb._extract_server_gated_branches(qs_payload)
+        assert len(gated) == 1
+        assert gated[0]["branch_id"] == "5CNjn7"
+        assert gated[0]["gated_set_ids"] == [19583, 19584]
+
+        # Once unlocked on the server, gated list is empty
+        qs_payload["questionSets"].extend([{"setId": 19583}, {"setId": 19584}])
+        assert qb._extract_server_gated_branches(qs_payload) == []
+
+
+class TestQuorumWorkerAttemptDirsAndCleanup:
+    def test_quorum_attempt_dirs_and_metrics_across_attempt_subdirectories(self, tmp_path: Path):
+        from fri_forecaster.service import worker as worker_mod
+
+        call_dir = tmp_path / "attempts" / "gpt-6.2-astra" / "call"
+        att1 = call_dir / "attempt-1"
+        att2 = call_dir / "attempt-2"
+        (att1 / "quorum_screenshots").mkdir(parents=True)
+        (att2 / "quorum_screenshots").mkdir(parents=True)
+
+        (att1 / "quorum_screenshots" / "page_001_t0.png").write_bytes(_TINY_PNG)
+        (att1 / "quorum_screenshots" / "page_002_t0.png").write_bytes(_TINY_PNG)
+        (att2 / "quorum_screenshots" / "page_001_t0.png").write_bytes(_TINY_PNG)
+        (att1 / "quorum_answers.json").write_text(json.dumps([{"op": "click"}, {"op": "fill"}]), encoding="utf-8")
+        (att1 / "quorum_dry_run_blocked.jsonl").write_text('{"a":1}\n{"a":2}\n{"a":3}\n', encoding="utf-8")
+        (att2 / "quorum_dry_run_blocked.jsonl").write_text('{"a":4}\n', encoding="utf-8")
+
+        dirs = worker_mod._quorum_attempt_dirs(call_dir)
+        assert dirs == [att1, att2, call_dir]
+        shots, ans, blk = worker_mod._collect_quorum_metrics(dirs)
+        assert shots == 3
+        assert ans == 2
+        assert blk == 4
+
+    def test_worker_finally_shuts_down_attempt_dir_and_records_nonzero_telemetry(self, tmp_path: Path, monkeypatch):
+        """End-to-end check on worker.py's attempt-* shutdown and quorum_* receipt fields."""
+        jobs_dir = tmp_path / "jobs"
+        jobs_dir.mkdir()
+        store = JobStore(jobs_dir / "state.db")
+        env_file = tmp_path / "env"
+        env_file.write_text("OPENAI_API_KEY=sk-test\nEXA_API_KEY=exa-test\n", encoding="utf-8")
+        eci_dir = tmp_path / "eci"
+        eci_dir.mkdir()
+        (eci_dir / "epoch_capabilities_index_2026-12-15.csv").write_text(
+            "Model version,Organization,ECI Score,Release date\nGPT-6.2 Astra,OpenAI,170.77,2026-11-01\n",
+            encoding="utf-8",
+        )
+        spec = validate_job_spec(_sample_quorum_spec(ensemble={"rule": "explicit", "models": ["openai/gpt-6.2-astra"]}))
+        panel = {
+            "rule": "explicit",
+            "set": "explicit",
+            "half_life": None,
+            "snapshot": None,
+            "members": [
+                {
+                    "key": "gpt-6.2-astra",
+                    "model": "GPT-6.2 Astra",
+                    "label": "GPT-6.2 Astra",
+                    "epoch_name": "GPT-6.2 Astra",
+                    "lab": "OpenAI",
+                    "pi_model": "openai/gpt-6.2-astra",
+                    "eci": None,
+                    "weight": 1.0,
+                }
+            ],
+        }
+        created, _dedup = store.create_job(
+            caller_id="caller-1",
+            caller_name="tester",
+            spec=spec,
+            panel_info=panel,
+            estimated_cost_usd=6.75,
+            monthly_budget_usd=200.0,
+            initial_status="queued",
+        )
+        job_id = created["job_id"]
+
+        shutdown_calls: list[Path] = []
+        monkeypatch.setattr(qb, "shutdown_browser", lambda d: shutdown_calls.append(Path(d)) or True)
+
+        def fake_runner(model, prompt, *, workdir, extra_tools=None, **kwargs):
+            # Mirror harness.run_with_retries writing inside workdir/attempt-1/
+            att1 = Path(workdir) / "attempt-1"
+            (att1 / "quorum_screenshots").mkdir(parents=True, exist_ok=True)
+            (att1 / "quorum_screenshots" / "page_001_t0.png").write_bytes(_TINY_PNG)
+            (att1 / "quorum_screenshots" / "page_002_t0.png").write_bytes(_TINY_PNG)
+            (att1 / "quorum_answers.json").write_text(json.dumps([{"op": "click", "ref": "c5"}]), encoding="utf-8")
+            (att1 / "quorum_dry_run_blocked.jsonl").write_text('{"x":1}\n{"x":2}\n', encoding="utf-8")
+            (att1 / "events.jsonl").write_text('{"type":"agent_end"}\n', encoding="utf-8")
+            return {
+                "rc": 0,
+                "attempts": 1,
+                "answer": {
+                    "survey_title": "Test Survey",
+                    "pages_visited": ["Welcome", "Consent"],
+                    "answers": [
+                        {
+                            "question_id": "C1",
+                            "page": "Consent",
+                            "question": "Agree?",
+                            "answer_type": "categorical",
+                            "choice": "Yes",
+                            "optional": False,
+                        }
+                    ],
+                    "overall_rationale": "ok",
+                },
+                "cells": {},
+                "evidence": [],
+                "usage": {"cost_usd": 0.12, "research_cost_usd": 0.01, "input_tokens": 100, "output_tokens": 50, "turns": 3},
+            }
+
+        status = execute_job(
+            job_id,
+            store=store,
+            jobs_dir=jobs_dir,
+            env_file=env_file,
+            eci_dir=eci_dir,
+            baseline_runner=fake_runner,
+        )
+        assert status == "succeeded"
+
+        # Confirm shutdown_browser was called on attempt-1 (not only call_workdir)
+        assert any(p.name == "attempt-1" for p in shutdown_calls)
+        model_receipt = json.loads((jobs_dir / job_id / "models" / "gpt-6.2-astra.json").read_text(encoding="utf-8"))
+        assert model_receipt["quorum_screenshots_count"] == 2
+        assert model_receipt["quorum_recorded_answers_count"] == 1
+        assert model_receipt["quorum_dry_run_blocked_requests"] == 2
+
+
+class TestQuorumDaemonResilience:
+    def test_daemon_survives_broken_pipe_and_serializes_parallel_spawns(self, tmp_path: Path):
+        """Verify BrokenPipeError cannot kill the daemon and concurrent _ensure_daemon spawns only 1 PID."""
+        import concurrent.futures
+        import socket
+
+        workdir = tmp_path / "daemon-hardening"
+        workdir.mkdir()
+        cfg = qb.QuorumBrowserConfig(
+            study_url="http://127.0.0.1:1/?sid=1",
+            workdir=str(workdir),
+            dry_run=True,
+            include_screenshots=False,
+            allow_localhost=True,
+        )
+        try:
+            # 1. Hammer _ensure_daemon concurrently from 6 threads — must converge to 1 PID
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+                results = list(ex.map(lambda _: qb._ensure_daemon(cfg), range(6)))
+            assert len(set(results)) == 1
+            sock_path, token = results[0]
+            meta_before = json.loads(qb._daemon_meta_path(workdir).read_text(encoding="utf-8"))
+            pid_before = int(meta_before["pid"])
+            assert qb._pid_is_alive(pid_before)
+
+            # 2. Simulate abrupt client disconnect (BrokenPipeError on daemon conn.sendall)
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.connect(sock_path)
+            s.sendall((json.dumps({"token": token, "method": "ping"}) + "\n").encode("utf-8"))
+            s.close()  # close BEFORE reading response so server sendall hits BrokenPipeError / ECONNRESET
+            time.sleep(0.2)
+
+            # 3. Daemon MUST still be alive with the exact same PID and answer subsequent pings cleanly!
+            resp = qb._send_rpc(sock_path, {"token": token, "method": "ping"}, timeout=5.0)
+            assert resp == {"ok": True, "result": {"status": "ready"}}
+            assert qb._pid_is_alive(pid_before)
+            log_text = (workdir / "quorum_browser_daemon.log").read_text(encoding="utf-8", errors="replace")
+            assert "BrokenPipeError" not in log_text
+            assert "Traceback" not in log_text
+        finally:
+            assert qb.shutdown_browser(workdir) is True
+            # Verify daemon actually exited cleanly (zero leaked PIDs)
+            meta_path = qb._daemon_meta_path(workdir)
+            assert not meta_path.exists()
+            if "pid_before" in locals():
+                assert not qb._pid_is_alive(pid_before)
