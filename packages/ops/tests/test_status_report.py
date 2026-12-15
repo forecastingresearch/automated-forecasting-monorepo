@@ -857,3 +857,66 @@ def test_real_alert_tags_jordan_and_keeps_warnings_before_needs_attention(tmp_pa
         '  Now: Model B, Model A\n'
         '<https://example.invalid/run/88|Workflow run> · runbook: packages/ops/HANDOFF.md'
     )
+
+
+
+def test_shared_panel_ensemble_warning_deduplicates_across_all_dashboards(tmp_path):
+    """Shared `deployment: 'panel'` ensemble changes emit ONCE with `panel:` label (no `airo:` or 3x spam)."""
+    alert = tmp_path / 'alert.json'
+    shared_notice = {
+        'at': '2026-12-01T12:00:00Z',
+        'deployment': 'panel',
+        'severity': 'notice',
+        'title': 'ensemble changed',
+        'was': ['Fable 5.2 (44.2%)', 'GPT-6.2 Astra (33.1%)', 'Gemini 4 Neon (22.7%)'],
+        'now': ['Fable 5.2 (44.2%)', 'Gemini 4 Neon (33.5%)', 'GPT-6.2 Astra (22.3%)'],
+    }
+    statuses = {
+        'airo': healthy(recent_alerts=[shared_notice]),
+        'eeai': healthy(recent_alerts=[shared_notice]),
+        'rsi': healthy(recent_alerts=[shared_notice]),
+    }
+    code, text = run(statuses, '--alert', str(alert), '--link', 'https://example.invalid/run/99')
+    assert code == 0
+    assert text.count('panel: warning ensemble changed') == 1
+    assert 'airo: warning' not in text
+    assert 'eeai: warning' not in text
+    assert 'rsi: warning' not in text
+    assert '#### Warnings' in text
+    assert (
+        '- panel: warning ensemble changed at 2026-12-01 12:00 UTC '
+        '(Was: Fable 5.2 (44.2%), GPT-6.2 Astra (33.1%), Gemini 4 Neon (22.7%) -> '
+        'Now: Fable 5.2 (44.2%), Gemini 4 Neon (33.5%), GPT-6.2 Astra (22.3%))'
+    ) in text
+
+    payload = json.loads(alert.read_text())['text']
+    assert payload == (
+        ':warning: Dashboard status warning\n'
+        '• panel: warning ensemble changed at 2026-12-01 12:00 UTC\n'
+        '  Was: Fable 5.2 (44.2%), GPT-6.2 Astra (33.1%), Gemini 4 Neon (22.7%)\n'
+        '  Now: Fable 5.2 (44.2%), Gemini 4 Neon (33.5%), GPT-6.2 Astra (22.3%)\n'
+        '<https://example.invalid/run/99|Workflow run> · runbook: packages/ops/HANDOFF.md'
+    )
+    assert report.SLACK_ALERT_MENTION not in payload
+
+
+def test_shared_panel_real_alert_deduplicates_once_and_tags_oncall(tmp_path):
+    """Actionable shared `deployment: 'panel'` alerts (e.g. ECI fetch failed) page ONCE and tag on-call."""
+    alert = tmp_path / 'alert.json'
+    fetch_failed = {
+        'at': '2026-12-01T12:00:00Z',
+        'deployment': 'panel',
+        'severity': 'notice',
+        'title': 'ECI fetch failed',
+    }
+    statuses = {
+        'airo': healthy(recent_alerts=[fetch_failed]),
+        'eeai': healthy(recent_alerts=[fetch_failed]),
+        'rsi': healthy(recent_alerts=[fetch_failed]),
+    }
+    code, text = run(statuses, '--alert', str(alert), '--link', 'https://example.invalid/run/100')
+    assert code == 1
+    assert text.count('panel: alert [notice] ECI fetch failed at 2026-12-01 12:00 UTC') == 1
+    payload = json.loads(alert.read_text())['text']
+    assert payload.startswith(f':rotating_light: Dashboard status check {report.SLACK_ALERT_MENTION}\n')
+    assert payload.count('• panel: alert [notice] ECI fetch failed at 2026-12-01 12:00 UTC') == 1

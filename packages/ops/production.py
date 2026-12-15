@@ -379,8 +379,9 @@ class Runtime:
                    TMPDIR=str(self.root / 'tmp'), TZ='UTC', NODE_USE_ENV_PROXY='1',
                    NO_PROXY='localhost,127.0.0.1,::1', no_proxy='localhost,127.0.0.1,::1')
         panel_dir = (self.panel_runtime or self).state / 'data'
+        panel_lock = str(panel_dir.parent / 'panel.lock')
         env.update(FORECASTER_ECI_DIR=str(panel_dir), EEAI_ECI_DIR=str(panel_dir),
-                   AIRO_PANEL_LOCK=str(panel_dir.parent / 'panel.lock'))
+                   FORECASTER_PANEL_LOCK=panel_lock, AIRO_PANEL_LOCK=panel_lock)
         if self.name == 'eeai':
             env['EEAI_RESULTS'] = str(self.state / 'economic-data')
         elif self.name == 'rsi':
@@ -715,20 +716,20 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
 
 
     def probe_panel(self, dry_run=False):
-        """Can the next run's panel be called? One JSON line on stdout (redlines.autoreg --check).
+        """Can the next run's panel be called? One JSON line on stdout (fri_forecaster.autoreg --check).
 
-        The panel is AIRO's, whichever dashboard asks. Takes no lock and writes
-        no receipt, data or site, so it may run beside a forecast; a model the
-        index has newly ranked into the panel gets one short paid call unless
-        `dry_run`. Never pages: the caller reads the result.
+        Runs from this dashboard's release against the shared ECI snapshot
+        directory and keys. Takes no lock and writes no receipt, data or site,
+        so it may run beside a forecast; a model the index has newly ranked
+        into the panel gets one short paid call unless `dry_run`. Never pages:
+        the caller reads the result.
         """
-        primary = self.panel_runtime or self
-        release = primary.current.resolve(strict=True)
+        release = self.current.resolve(strict=True)
         code = release / 'code'
-        with primary.pin(release) as pin:
-            done = subprocess.run([str(code / '.venv/bin/python'), '-m', 'redlines.autoreg', '--check',
-                                   *(['--dry-run'] if dry_run else [])], cwd=code / AIRO,
-                                  env=primary.environment(code, primary.root / 'tmp'), pass_fds=[pin])
+        with self.pin(release) as pin:
+            done = subprocess.run([str(code / '.venv/bin/python'), '-m', 'fri_forecaster.autoreg', '--check',
+                                   *(['--dry-run'] if dry_run else [])], cwd=code,
+                                  env=self.environment(code, self.root / 'tmp'), pass_fds=[pin])
         return done.returncode == 0
 
     def probe(self, release):
@@ -1218,13 +1219,7 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         if retry and (job['kind'] != 'refresh' or not re.fullmatch(r'[a-zA-Z0-9_-]+', retry) or retry == key):
             raise ValueError('Invalid refresh retry ID')
         with ExitStack() as pins:
-            with ExitStack() as start_locks:
-                # Legacy lock already covers the primary. With the queue enabled,
-                # acquire the primary before our own lock to pin its panel code.
-                use_panel = self.panel_runtime and job['kind'] == 'forecast' and self.name != 'airo'
-                if use_panel and self.queue_enabled():
-                    start_locks.enter_context(self.panel_runtime.lock())
-                start_locks.enter_context(self.lock())
+            with self.lock():
                 receipt = self.root / 'runs' / (key + '.json')
                 now = datetime.now(timezone.utc)
                 if (latest_start is not None and now >= latest_start
@@ -1251,11 +1246,6 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                 pass_fds = [pins.enter_context(self.pin(path)) for path in pin_paths]
                 env = self.environment(code, site)
                 survey_job = job['kind'] == 'forecast' and self.name != 'airo'
-                panel_release = None
-                if use_panel:
-                    primary = self.panel_runtime
-                    panel_release = primary.current.resolve(strict=True)
-                    pass_fds.append(pins.enter_context(primary.pin(panel_release)))
                 started = {'key': key, 'job': job['id'], 'release': release.name,
                            'status': 'running', 'started': now.isoformat()}
                 refresh = self.name == 'eeai' and job['kind'] == 'refresh'
@@ -1306,22 +1296,14 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                     return True
                 stage = 'run FAILED'
                 with (self.root / 'logs' / (key + '.log')).open('a') as log:
+                    if job['kind'] == 'forecast':
+                        run([code / '.venv/bin/python', '-m', 'fri_forecaster.panel_refresh'],
+                            cwd=code, env=env, stdout=log, stderr=subprocess.STDOUT, pass_fds=pass_fds)
+                        env['FRI_PANEL_REFRESHED'] = '1'
+                        env['DASHBOARD_SCHEDULED_FORECAST'] = '1'
                     if survey_job:
-                        if panel_release:
-                            primary = self.panel_runtime
-                            primary_code = panel_release / 'code'
-                            panel_refresh = primary_code / AIRO / 'code/refresh_panel.sh'
-                            try:
-                                run(['bash', panel_refresh], cwd=panel_refresh.parent.parent,
-                                    env=primary.environment(primary_code, primary.root / 'tmp'),
-                                    stdout=log, stderr=subprocess.STDOUT, pass_fds=pass_fds)
-                            finally:
-                                with primary.lock():
-                                    primary.save_generated_data(primary_code)
                         incoming = self.state / 'attempts' / key
                         argv = self.project_command(code, self.dashboard.forecast, site, incoming)
-                    if job['kind'] == 'forecast':
-                        env['DASHBOARD_SCHEDULED_FORECAST'] = '1'
                     launched = True
                     try:
                         run(argv, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, pass_fds=pass_fds)
@@ -1986,7 +1968,7 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         def matches_dashboard(entry):
             deployment = entry.get('deployment')
             severity = entry.get('severity')
-            if deployment == self.name:
+            if deployment == self.name or deployment == 'panel':
                 return True
             if self.name == 'airo' and deployment == 'forecastbench' and severity == 'page':
                 return True

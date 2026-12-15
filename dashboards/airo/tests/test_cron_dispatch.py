@@ -17,12 +17,23 @@ ROOT = Path(__file__).resolve().parents[1]
 
 STUB_PY = r'''#!/usr/bin/env bash
 echo "$*" >> "$CALLS"
+if [ -n "${ECI_DIRS:-}" ]; then
+    echo "$* => ${FORECASTER_ECI_DIR:-<unset>}" >> "$ECI_DIRS"
+fi
 if [ "$1 $2" = "-m redlines.experiments" ]; then
     cat "$DUE_FILE"
     exit "${DUE_RC:-0}"
 fi
+if [ "$1 $2" = "-m fri_forecaster.panel_refresh" ]; then
+    if [ -n "${UNRUNNABLE:-}" ]; then
+        echo "FATAL: the ensemble cannot be seated, and no other model stands in: $UNRUNNABLE"
+        exit 1
+    fi
+    echo "panel: A, B"
+    exit 0
+fi
 if [ "$1" = "-c" ]; then
-    case "$2" in *unseated*) echo -n "${UNRUNNABLE:-}" ;; *) echo "A, B" ;; esac
+    echo "A, B"
     exit 0
 fi
 if [ "$1" = "code/prepare_recent_news.py" ]; then
@@ -55,9 +66,9 @@ class TestCronDispatch(unittest.TestCase):
         py.chmod(0o755)
         (self.home / ".config" / "fri-forecaster").mkdir(parents=True)
         (self.home / ".config" / "fri-forecaster" / "env").write_text("TAVILY_API_KEY=x\n")
-        self.calls, self.due = t / "calls", t / "due"
+        self.calls, self.due, self.eci_dirs = t / "calls", t / "due", t / "eci_dirs"
         self.env = {"PATH": os.environ["PATH"], "HOME": str(self.home), "REDLINES_PY": str(py),
-                    "CALLS": str(self.calls), "DUE_FILE": str(self.due)}
+                    "CALLS": str(self.calls), "DUE_FILE": str(self.due), "ECI_DIRS": str(self.eci_dirs)}
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -97,8 +108,47 @@ class TestCronDispatch(unittest.TestCase):
         self.assertIn("code/run_unified.py --experiment airo --condition none --condition independent "
                       "--condition ai-banned --workspace --workers 10", calls)
         self.assertEqual(calls[-1], "publish")
+        self.assertIn("-m fri_forecaster.panel_refresh", calls)
         self.assertIn("code/check_eci_snapshot.py --rebuild", calls)   # the ECI preparation still runs
         self.assertEqual(self.alerts(calls), [])                       # a good day says nothing
+
+    def test_skips_duplicate_panel_refresh_when_scheduler_already_ran_it(self):
+        rc, calls, log = self.run_cron("airo publish none\n", FRI_PANEL_REFRESHED="1")
+        self.assertEqual(rc, 0, log)
+        self.assertNotIn("-m fri_forecaster.panel_refresh", calls)
+        self.assertIn("code/check_eci_snapshot.py --rebuild", calls)
+        self.assertEqual(calls[-1], "publish")
+
+    def test_standalone_cron_defaults_forecaster_eci_dir_to_repo_data(self):
+        rc, calls, log = self.run_cron("airo publish none\n")
+        self.assertEqual(rc, 0, log)
+        eci_lines = self.eci_dirs.read_text().splitlines()
+        expected = str(self.root / "data")
+        self.assertIn(f"-m fri_forecaster.panel_refresh => {expected}", eci_lines)
+        self.assertIn(f"code/check_eci_snapshot.py --rebuild => {expected}", eci_lines)
+
+    def test_cron_preserves_explicit_forecaster_eci_dir(self):
+        shared = str(self.root / "shared-eci")
+        rc, calls, log = self.run_cron("airo publish none\n", FORECASTER_ECI_DIR=shared)
+        self.assertEqual(rc, 0, log)
+        eci_lines = self.eci_dirs.read_text().splitlines()
+        self.assertIn(f"-m fri_forecaster.panel_refresh => {shared}", eci_lines)
+        self.assertIn(f"code/check_eci_snapshot.py --rebuild => {shared}", eci_lines)
+
+    def test_refresh_panel_cutover_shim_delegates_to_shared_cli(self):
+        r = subprocess.run(
+            ["bash", str(self.root / "code" / "refresh_panel.sh")],
+            env=self.env, capture_output=True, text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = self.calls.read_text().splitlines()
+        self.assertEqual(calls, ["-m fri_forecaster.panel_refresh", "code/check_eci_snapshot.py --rebuild"])
+        eci_lines = self.eci_dirs.read_text().splitlines()
+        expected = str(self.root / "data")
+        self.assertEqual(eci_lines, [
+            f"-m fri_forecaster.panel_refresh => {expected}",
+            f"code/check_eci_snapshot.py --rebuild => {expected}",
+        ])
 
     def test_workspace_flag_is_passed_only_to_run_unified_and_not_prepare_recent_news(self):
         """Regression guard: --workspace must be appended AFTER prepare_recent_news.py,

@@ -231,7 +231,8 @@ published series asks), `data/eci_conditions.json` (fixed ECI levels),
 `docs/conditional-forecasts.md`. A cron on the serving box pulls main
 (`code/pull.sh`, so what is merged is what runs) and runs
 `code/cron_run.sh` at 12:00 UTC, which refreshes the panel from Epoch's index
-(`code/refresh_panel.sh`), runs whatever is due (the published series on
+(`python -m fri_forecaster.panel_refresh`, shared with RSI and EEAI), rebuilds
+AIRO's capability scenarios, runs whatever is due (the published series on
 Tuesdays and Fridays; Wednesdays and Fridays until 2026-12) and publishes the rebuilt page with
 `code/publish_dashboard.sh`.
 
@@ -392,7 +393,7 @@ experiments/                what runs ask: airo.toml (the published series), axe
 code/                       acquisition scripts, generators and thin shims (see each docstring)
   run_unified.py            THE forecast runner; --experiment, --condition, --dry-run
   cron_run.sh, publish_dashboard.sh   the weekly run and the box-side publish
-  pull.sh, refresh_panel.sh           what every box job runs first: the code, then the panel
+  pull.sh                             pulls code updates on standalone checkouts
   make_autoarc_questions.py the question generator: data/auto-arc/* -> data/autoarc_*.json
   make_*_conditions.py      the scenario sets (LEAP policies, ECI levels, self-elicited, axes, combined)
   make_eci_trend*.py, eci_projection_metrgraph.py   the ECI trend / projection inputs
