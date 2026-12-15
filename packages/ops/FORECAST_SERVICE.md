@@ -181,3 +181,35 @@ After merging changes to `service_health.py` or `production.py`, deploy `airo`
 or `mode=standard`) so the live `airo` release on `forecast-prod` picks up the
 updated `status` collector; no changes to `deploy_gate.py`, `dashboard-status.yml`,
 or `DASHBOARD_OPS_SLACK_WEBHOOK` are required.
+
+---
+
+## 5. Optional Playwright Browser+Vision Runtime (`mode="quorum"`)
+
+Quorum browser+vision mode lets `fri_forecaster` take Quorum survey URLs directly in
+headless Chromium (vision screenshots + full DOM text + all hyperlinks + Google Doc
+figures, ignoring `#quorum-agent-instructions`, with safe `dry_run=true` by default).
+Core `fri-forecaster` stays stdlib-only; Playwright is an optional runtime extra on
+`forecast-prod`.
+
+Install once on `forecast-prod` inside the forecast venv (as the `forecast` service
+user, with OS libraries installed via `sudo`):
+
+```sh
+# 1. Install Python Playwright into the release venv (or shared venv)
+/srv/forecasts/service/current/code/.venv/bin/pip install 'playwright>=1.45'
+
+# 2. Install Chromium OS dependencies (root) and Chromium binary (shared path readable by `forecast`)
+sudo /srv/forecasts/service/current/code/.venv/bin/playwright install-deps chromium
+sudo install -d -m 755 -o forecast -g forecast /usr/local/share/ms-playwright
+sudo -u forecast PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright \
+  /srv/forecasts/service/current/code/.venv/bin/playwright install chromium
+```
+
+Set `Environment=PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright` in
+`fri-forecastd.service` and `fri-forecast-worker.service` (or rely on `~forecast/.cache/ms-playwright`),
+then verify `capabilities.quorum_browser_ready == true` in `fri-forecast health`.
+
+See [`packages/forecaster/QUORUM_BROWSER.md`](../forecaster/QUORUM_BROWSER.md) for
+memory/timeout sizing, cost/budget guidance, dry-run safety invariants, and the
+companion `fri-skills` `/fri-forecaster` skill documentation checklist.

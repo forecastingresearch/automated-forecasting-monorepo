@@ -103,7 +103,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { execFile, execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { extname, resolve, sep } from "node:path";
 
 const OUT = process.env.FORECASTER_OUT;
 if (!OUT) throw new Error("FORECASTER_OUT is not set (the driver sets it)");
@@ -131,6 +132,55 @@ const extraTools: ExtraToolSpec[] = Array.isArray(spec.extra_tools) ? spec.extra
 const extraToolNames: string[] = extraTools.map((t) => t.name);
 const DEFAULT_EXTRA_TIMEOUT_SECONDS = 60;
 const EXTRA_TOOL_MAX_CHARS = 128 * 1024;
+const EXTRA_TOOL_MAX_IMAGES = 4;
+const EXTRA_TOOL_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const IMAGE_EQUIV_CHARS = 4800;
+const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+const EXT_TO_MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+};
+
+function extractExtraImages(value: any): {
+  cleanValue: any;
+  images: Array<{ type: "image"; data: string; mimeType: string }>;
+} {
+  if (!value || typeof value !== "object" || Array.isArray(value) || !Array.isArray(value._pi_images)) {
+    return { cleanValue: value, images: [] };
+  }
+  const cleanValue = { ...value };
+  delete cleanValue._pi_images;
+  const images: Array<{ type: "image"; data: string; mimeType: string }> = [];
+  let outReal: string;
+  try {
+    outReal = realpathSync(OUT!);
+  } catch {
+    return { cleanValue, images };
+  }
+  const outPrefix = outReal.endsWith(sep) ? outReal : outReal + sep;
+  for (const item of value._pi_images.slice(0, EXTRA_TOOL_MAX_IMAGES)) {
+    if (!item || typeof item !== "object" || typeof item.path !== "string" || !item.path.trim()) continue;
+    try {
+      const candidate = resolve(outReal, item.path);
+      const real = realpathSync(candidate);
+      if (!real.startsWith(outPrefix)) continue;
+      const st = statSync(real);
+      if (!st.isFile() || st.size <= 0 || st.size > EXTRA_TOOL_MAX_IMAGE_BYTES) continue;
+      const rawMime = typeof item.mimeType === "string" ? item.mimeType.trim().toLowerCase() : "";
+      const mimeType = ALLOWED_IMAGE_MIMES.has(rawMime)
+        ? rawMime
+        : (EXT_TO_MIME[extname(real).toLowerCase()] || "image/png");
+      const data = readFileSync(real).toString("base64");
+      images.push({ type: "image", data, mimeType });
+    } catch {
+      // Ignore unreadable or out-of-bounds image entries rather than failing the tool call.
+    }
+  }
+  return { cleanValue, images };
+}
 const flat: {
   carry?: string[];
   carry_chars?: number;
@@ -624,15 +674,21 @@ export default function (pi: ExtensionAPI) {
         if (!envelope.ok) {
           return refuse({ error: String(envelope.error || `${t.name} failed`) });
         }
-        const value = envelope.result === undefined ? null : envelope.result;
-        const rawText = typeof value === "string" ? value : JSON.stringify(value);
+        const rawValue = envelope.result === undefined ? null : envelope.result;
+        const { cleanValue, images } = extractExtraImages(rawValue);
+        const rawText = typeof cleanValue === "string" ? cleanValue : JSON.stringify(cleanValue);
         const text = rawText.length > EXTRA_TOOL_MAX_CHARS
           ? `${rawText.slice(0, EXTRA_TOOL_MAX_CHARS)}... [truncated; ${rawText.length} chars total]`
           : rawText;
         if (flat && t.prune_result) {
-          pruneResults.set(id, `[${t.name} result (${rawText.length} chars) omitted after reading; call ${t.name} again if needed]`);
+          const imgNote = images.length ? ` + ${images.length} image(s)` : "";
+          pruneResults.set(id, `[${t.name} result (${rawText.length} chars${imgNote}) omitted after reading; call ${t.name} again if needed]`);
         }
-        return { content: [{ type: "text" as const, text }], details: value };
+        const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [
+          { type: "text" as const, text },
+          ...images,
+        ];
+        return { content, details: cleanValue };
       },
     });
   }
@@ -1009,7 +1065,7 @@ export default function (pi: ExtensionAPI) {
     const u = m.usage || {};
     const used = u.totalTokens || (u.input || 0) + (u.output || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0);
     const results = toolResults.reduce((n: number, r: any) =>
-      n + (r.content || []).reduce((k: number, c: any) => k + (c.type === "text" ? c.text.length : 0), 0), 0);
+      n + (r.content || []).reduce((k: number, c: any) => k + (c.type === "text" ? c.text.length : (c.type === "image" ? IMAGE_EQUIV_CHARS : 0)), 0), 0);
     const window = ctx?.model?.contextWindow || 0;
     const at = flat.compact_at || (window > 0 ? Math.max(window / 2, window - (ctx.model.maxTokens || 0) - RESULT_ROOM) : 0);
     // Only between a tool call and the model's next reply: the kept turn must
