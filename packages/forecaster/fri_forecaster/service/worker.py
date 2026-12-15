@@ -60,6 +60,53 @@ DISALLOWED_ENV_FILE_KEYS = frozenset({"OPENROUTER_API_KEY", "OPENAI_AUTH_TOKEN",
 AMBIENT_SECRET_EXACT_KEYS = frozenset({"OPENAI_AUTH_TOKEN", *harness.LOGIN_TOKENS})
 
 
+def _quorum_attempt_dirs(call_workdir: Path) -> list[Path]:
+    """Return `attempt-*` subdirectories under `call_workdir` (plus `call_workdir` fallback).
+
+    `harness.run_with_retries` executes each attempt inside `call_workdir/attempt-N/`
+    and points `$FORECASTER_OUT` there, so Quorum browser daemons, screenshots,
+    answer ledgers, and dry-run logs live under `attempt-*` rather than directly in
+    `call_workdir`. Including `call_workdir` as a fallback also covers direct calls.
+    """
+    dirs: list[Path] = []
+    if call_workdir.is_dir():
+        attempt_dirs = sorted(
+            (p for p in call_workdir.iterdir() if p.is_dir() and p.name.startswith("attempt-")),
+            key=lambda p: p.name,
+        )
+        dirs.extend(attempt_dirs)
+        dirs.append(call_workdir)
+    return dirs
+
+
+def _collect_quorum_metrics(quorum_dirs: list[Path]) -> tuple[int, int, int]:
+    """Count `(screenshots, recorded_answers, dry_run_blocked_requests)` across Quorum attempt dirs."""
+    screenshots = 0
+    recorded_answers = 0
+    blocked_requests = 0
+    for qdir in quorum_dirs:
+        shots_dir = qdir / "quorum_screenshots"
+        if shots_dir.is_dir():
+            screenshots += sum(1 for p in shots_dir.glob("*.png") if p.is_file())
+        ans_file = qdir / "quorum_answers.json"
+        if ans_file.is_file():
+            try:
+                loaded_ans = json.loads(ans_file.read_text(encoding="utf-8"))
+                if isinstance(loaded_ans, list):
+                    recorded_answers += len(loaded_ans)
+            except (OSError, ValueError):
+                pass
+        blk_file = qdir / "quorum_dry_run_blocked.jsonl"
+        if blk_file.is_file():
+            try:
+                blocked_requests += sum(
+                    1 for ln in blk_file.read_text(encoding="utf-8").splitlines() if ln.strip()
+                )
+            except OSError:
+                pass
+    return screenshots, recorded_answers, blocked_requests
+
+
 def _strip_ambient_secrets(env: dict[str, str]) -> dict[str, str]:
     """Remove inherited `*_API_KEY` and consumer CLI login/OAuth tokens from an env dict copy."""
     cleaned = dict(env)
@@ -684,30 +731,17 @@ def execute_job(
                     call_finished = True
                 finally:
                     if spec["mode"] == "quorum":
-                        try:
-                            quorum_browser.shutdown_browser(call_workdir)
-                        except Exception:
-                            pass
-                        # Collect Quorum audit metrics from the model call directory.
-                        shots_dir = call_workdir / "quorum_screenshots"
-                        if shots_dir.is_dir():
-                            quorum_screenshots_count += sum(1 for p in shots_dir.glob("*.png") if p.is_file())
-                        ans_file = call_workdir / "quorum_answers.json"
-                        if ans_file.is_file():
+                        quorum_dirs = _quorum_attempt_dirs(call_workdir)
+                        for qdir in quorum_dirs:
                             try:
-                                loaded_ans = json.loads(ans_file.read_text(encoding="utf-8"))
-                                if isinstance(loaded_ans, list):
-                                    quorum_recorded_answers_count += len(loaded_ans)
-                            except (OSError, ValueError):
+                                quorum_browser.shutdown_browser(qdir)
+                            except Exception:
                                 pass
-                        blk_file = call_workdir / "quorum_dry_run_blocked.jsonl"
-                        if blk_file.is_file():
-                            try:
-                                quorum_dry_run_blocked_requests += sum(
-                                    1 for ln in blk_file.read_text(encoding="utf-8").splitlines() if ln.strip()
-                                )
-                            except OSError:
-                                pass
+                        # Collect Quorum audit metrics across attempt-* directories (and call_workdir fallback).
+                        q_shots, q_ans, q_blk = _collect_quorum_metrics(quorum_dirs)
+                        quorum_screenshots_count += q_shots
+                        quorum_recorded_answers_count += q_ans
+                        quorum_dry_run_blocked_requests += q_blk
                     cap_err = _record_call_cost(
                         call_llm_cost + call_research_cost,
                         finished_calls=finished_now,
