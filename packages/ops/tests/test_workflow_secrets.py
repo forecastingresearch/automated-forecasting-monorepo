@@ -310,9 +310,9 @@ def test_probe_spends_money_so_it_waits_for_production_approval_and_prints_only_
     assert 'case "$DASHBOARD" in airo|eeai|rsi)' in job and 'case "$DRY_RUN" in true|false)' in job
 
 
-@pytest.mark.parametrize('status, expected', [
-    ('', 'all: status unavailable'),
-    ('{"airo":{"storage":{"healthy":false}}}', 'airo: storage unhealthy'),
+@pytest.mark.parametrize('status, expected_code, expected_text, expect_mention', [
+    ('', 1, 'all: status unavailable', True),
+    ('{"airo":{"storage":{"healthy":false}}}', 1, 'airo: storage unhealthy', True),
     (
         json.dumps({
             'airo': {
@@ -329,15 +329,35 @@ def test_probe_spends_money_so_it_waits_for_production_approval_and_prints_only_
                 },
             },
         }),
+        1,
         'forecast-service: alert [page] fri-forecastd.service inactive',
+        True,
     ),
-    ('{"airo":{"storage":{"healthy":true}}}', None),
+    (
+        json.dumps({
+            'airo': {
+                'storage': {'healthy': True},
+                'recent_alerts': [{
+                    'at': '2099-01-01T00:00:00Z',
+                    'deployment': 'airo',
+                    'severity': 'notice',
+                    'title': 'ensemble changed',
+                    'was': ['Model A (55.0%)', 'Model B (45.0%)'],
+                    'now': ['Model B (52.0%)', 'Model A (48.0%)'],
+                }],
+            },
+        }),
+        0,
+        'Was: Model A (55.0%), Model B (45.0%)\n  Now: Model B (52.0%), Model A (48.0%)',
+        False,
+    ),
+    ('{"airo":{"storage":{"healthy":true}}}', 0, None, False),
 ])
-def test_dashboard_status_exposes_failures_to_poller_without_push(tmp_path, status, expected):
+def test_dashboard_status_exposes_failures_to_poller_without_push(tmp_path, status, expected_code, expected_text, expect_mention):
     text = (WORKFLOWS / 'dashboard-status.yml').read_text()
     assert 'ntfy' not in code(text).lower()
     assert 'continue-on-error' not in code(text)
-    assert "if: failure() && steps.status.outcome == 'failure'" in text
+    assert "if: (success() || failure()) && steps.configured.outputs.ready == 'true' && (steps.status.outcome == 'failure' || steps.status.outcome == 'success')" in text
     assert code(text).count('curl ') == 1 and '"$SLACK_WEBHOOK"' in status_script('alert')
 
     # Run the actual status step and report against a fake gate. Only a
@@ -361,15 +381,45 @@ def test_dashboard_status_exposes_failures_to_poller_without_push(tmp_path, stat
                               cwd=tmp_path, capture_output=True, text=True)
 
     done = run('status')
-    assert done.returncode == (1 if expected else 0)
+    assert done.returncode == expected_code
     assert summary.read_text() in done.stdout
     assert 'private-diagnostic' not in done.stdout + done.stderr
     assert not (tmp_path / 'calls').exists()
-    if expected:
-        assert '**Needs attention.**' in done.stdout and f'- {expected}' in done.stdout
-        assert run('alert').returncode == 0
+    outcome = 'failure' if expected_code else 'success'
+    if expected_text:
+        if expected_code:
+            assert '**Needs attention.**' in done.stdout and f'- {expected_text}' in done.stdout
+        else:
+            assert '**Needs attention.**' not in done.stdout and '#### Warnings' in done.stdout
+        assert run('alert', STATUS_OUTCOME=outcome).returncode == 0
         assert not (tmp_path / 'calls').exists()
         webhook = 'https://example.invalid/slack'
-        assert run('alert', SLACK_WEBHOOK=webhook).returncode == 0
+        assert run('alert', STATUS_OUTCOME=outcome, SLACK_WEBHOOK=webhook).returncode == 0
         assert (tmp_path / 'calls').read_text().splitlines()[-2:] == ['@alert.json', webhook]
-        assert expected in json.loads((tmp_path / 'alert.json').read_text())['text']
+        payload = json.loads((tmp_path / 'alert.json').read_text())['text']
+        assert expected_text in payload
+        assert ('<@U0BCNDLG9A7>' in payload) is expect_mention
+        assert (':rotating_light:' in payload) is expect_mention
+        assert (':warning:' in payload) is (not expect_mention)
+    else:
+        assert not (tmp_path / 'alert.json').exists()
+        assert run('alert', STATUS_OUTCOME=outcome, SLACK_WEBHOOK='https://example.invalid/slack').returncode == 0
+        assert not (tmp_path / 'calls').exists()
+
+
+def test_dashboard_status_alert_fallback_tags_oncall_when_status_fails_without_alert_file(tmp_path):
+    curl = tmp_path / 'curl'
+    curl.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> calls\n')
+    curl.chmod(0o755)
+    webhook = 'https://example.invalid/slack'
+    env = {
+        'PATH': f'{tmp_path}:{os.environ["PATH"]}',
+        'STATUS_OUTCOME': 'failure',
+        'SLACK_WEBHOOK': webhook,
+        'RUN_URL': 'https://example.invalid/99',
+    }
+    done = subprocess.run(['bash', '-e', '-c', status_script('alert')], env=env, cwd=tmp_path, capture_output=True, text=True)
+    assert done.returncode == 0
+    assert (tmp_path / 'calls').read_text().splitlines()[-2:] == ['@alert.json', webhook]
+    payload = json.loads((tmp_path / 'alert.json').read_text())['text']
+    assert ':rotating_light:' in payload and '<@U0BCNDLG9A7>' in payload and 'https://example.invalid/99' in payload

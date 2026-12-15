@@ -302,12 +302,16 @@ def test_soft_alerts_surface_in_report_and_slack_payload(tmp_path):
     assert '- airo: alert [page] backup FAILED at 2026-12-01 14:30 UTC' in text
     assert '- airo: alert [page] publish FAILED at 2026-12-01 14:20 UTC' in text
     assert '- airo: alert [notice] ECI trend needs attention at 2026-12-01 14:10 UTC' in text
-    assert '- airo: alert [notice] ensemble changed at 2026-12-01 14:05 UTC' in text
+    assert '- airo: warning ensemble changed at 2026-12-01 14:05 UTC' in text
+    assert 'alert [notice] ensemble changed' not in text
+    assert text.index('#### Warnings') < text.index('**Needs attention.**')
     assert '- airo: alert [page] missing API key at 2026-12-01 14:00 UTC' in text
     assert '- airo: alert [page] forecastbench upload FAILED at 2026-12-01 13:50 UTC' in text
     assert 'stale page' not in text
     payload = json.loads(alert.read_text())['text']
+    assert payload.startswith(f':rotating_light: Dashboard status check {report.SLACK_ALERT_MENTION}\n')
     assert 'backup FAILED' in payload and 'ECI trend needs attention' in payload
+    assert 'warning ensemble changed' in payload
 
     # --verify-only lists soft alerts without failing deploy verification when commit matches.
     vcode, vtext = run(status, '--dashboard', 'airo', '--verify-only', '--expect-commit', 'a' * 40)
@@ -607,7 +611,7 @@ def test_slack_payload_preserves_forecast_service_alerts_when_many_dashboard_fai
     assert code == 1
     payload = json.loads(alert.read_text())['text']
     lines = payload.splitlines()
-    assert lines[0] == ':rotating_light: Forecast-prod status check'
+    assert lines[0] == f':rotating_light: Forecast-prod status check {report.SLACK_ALERT_MENTION}'
     # Service failure must appear at the top (never truncated away by the 16 dashboard failures).
     assert lines[1] == '• forecast-service: alert [page] service health config error (missing_config)'
     bullets = [ln for ln in lines if ln.startswith('• ') and not ln.startswith('• …')]
@@ -730,3 +734,126 @@ def test_queue_counts_at_boundary_and_above_never_collapse_to_zero_in_markdown_a
     assert code == 0
     assert '| queue | ok | integrity ok; queued=0, running=0, pending_approval=0 |' in text
     assert '/etc/secret' not in text
+
+
+def test_ensemble_change_is_warning_only_with_before_after_diff_and_no_mention(tmp_path):
+    alert = tmp_path / 'alert.json'
+    status = healthy(recent_alerts=[
+        {
+            'at': '2026-12-01T12:00:00Z',
+            'deployment': 'airo',
+            'severity': 'notice',
+            'title': 'ensemble changed',
+            'was': [
+                'Fable 5.2 (35.0%)',
+                'Gemini 4 Neon (29.2%)',
+                'GPT-6.2 Astra (28.4%)',
+                'Muse Wonder (7.4%)',
+            ],
+            'now': [
+                'Fable 5.2 (35.3%)',
+                'GPT-6.2 Astra (28.4%)',
+                'Gemini 4 Neon (28.3%)',
+                'Muse Wonder (8.0%)',
+            ],
+        },
+    ])
+    code, text = run({'airo': status, 'eeai': healthy()}, '--alert', str(alert), '--link', 'https://example.invalid/run/55')
+    # Warning-only run keeps exit code 0 (green) so watchers/fixers are not woken up.
+    assert code == 0
+    assert '**Needs attention.**' not in text
+    assert 'All dashboards readable; no failed, missed, interrupted or expired runs. Warnings noted above.' in text
+    assert '**warning** ensemble changed 12-01 12:00' in text
+    assert '#### Warnings' in text
+    assert (
+        '- airo: warning ensemble changed at 2026-12-01 12:00 UTC '
+        '(Was: Fable 5.2 (35.0%), Gemini 4 Neon (29.2%), GPT-6.2 Astra (28.4%), Muse Wonder (7.4%) '
+        '-> Now: Fable 5.2 (35.3%), GPT-6.2 Astra (28.4%), Gemini 4 Neon (28.3%), Muse Wonder (8.0%))'
+    ) in text
+
+    payload = json.loads(alert.read_text())['text']
+    assert payload == (
+        ':warning: Dashboard status warning\n'
+        '• airo: warning ensemble changed at 2026-12-01 12:00 UTC\n'
+        '  Was: Fable 5.2 (35.0%), Gemini 4 Neon (29.2%), GPT-6.2 Astra (28.4%), Muse Wonder (7.4%)\n'
+        '  Now: Fable 5.2 (35.3%), GPT-6.2 Astra (28.4%), Gemini 4 Neon (28.3%), Muse Wonder (8.0%)\n'
+        '<https://example.invalid/run/55|Workflow run> · runbook: packages/ops/HANDOFF.md'
+    )
+    assert ':rotating_light:' not in payload
+    assert report.SLACK_ALERT_MENTION not in payload
+
+
+def test_ensemble_change_without_diff_or_with_hostile_diff_stays_warning_and_sanitized(tmp_path):
+    # Missing was/now (e.g. older server release) still warns cleanly with exit 0 and no mention.
+    alert_plain = tmp_path / 'plain.json'
+    plain = healthy(recent_alerts=[
+        {'at': '2026-12-01T12:00:00Z', 'deployment': 'airo', 'severity': 'notice', 'title': 'ensemble changed'},
+    ])
+    code, text = run({'airo': plain}, '--alert', str(alert_plain))
+    assert code == 0
+    assert '**Needs attention.**' not in text
+    payload = json.loads(alert_plain.read_text())['text']
+    assert payload == (
+        ':warning: Dashboard status warning\n'
+        '• airo: warning ensemble changed at 2026-12-01 12:00 UTC'
+    )
+    assert report.SLACK_ALERT_MENTION not in payload
+
+    # Hostile was/now values (paths, mentions, pipes) are dropped fail-closed.
+    alert_hostile = tmp_path / 'hostile.json'
+    hostile = healthy(recent_alerts=[
+        {
+            'at': '2026-12-01T12:00:00Z',
+            'deployment': 'airo',
+            'severity': 'notice',
+            'title': 'ensemble changed',
+            'was': ['/srv/private/secret', '<@U99999>'],
+            'now': ['Model A | injected'],
+            'message': 'Was: /etc/passwd\nNow: sk-secret',
+        },
+        {
+            'at': '2026-12-01T12:05:00Z',
+            'deployment': 'airo',
+            'severity': 'page',
+            'title': 'backup FAILED',
+            'was': ['should-not-appear'],
+            'now': ['should-not-appear'],
+        },
+    ])
+    code_h, text_h = run({'airo': hostile}, '--alert', str(alert_hostile))
+    assert code_h == 1
+    combined = text_h + '\n' + json.loads(alert_hostile.read_text())['text']
+    for bad in ('/srv/private', '<@U99999>', 'injected', '/etc/passwd', 'sk-secret', 'should-not-appear'):
+        assert bad not in combined
+
+
+def test_real_alert_tags_jordan_and_keeps_warnings_before_needs_attention(tmp_path):
+    alert = tmp_path / 'alert.json'
+    status = healthy(
+        recent_runs=[
+            {'key': 'airo-2', 'job': 'airo', 'status': 'failed', 'stage': 'publish FAILED',
+             'started': '2026-12-01T12:00:00+00:00', 'finished': '2026-12-01T13:30:00+00:00'},
+        ],
+        recent_alerts=[
+            {'at': '2026-12-01T12:00:00Z', 'deployment': 'airo', 'severity': 'notice',
+             'title': 'ensemble changed', 'was': ['Model A', 'Model B'], 'now': ['Model B', 'Model A']},
+        ],
+    )
+    code, text = run({'airo': status}, '--alert', str(alert), '--link', 'https://example.invalid/run/88')
+    assert code == 1
+    # Warnings appear before **Needs attention.** so pollers parsing lines after Needs attention only see real alerts.
+    needs_idx = text.index('**Needs attention.**')
+    assert text.index('#### Warnings') < needs_idx
+    after_needs = text[needs_idx:]
+    assert '- airo: airo failed at 2026-12-01 13:30 UTC (publish FAILED)' in after_needs
+    assert 'ensemble changed' not in after_needs
+
+    payload = json.loads(alert.read_text())['text']
+    assert payload == (
+        ':rotating_light: Dashboard status check <@U0BCNDLG9A7>\n'
+        '• airo: airo failed at 2026-12-01 13:30 UTC (publish FAILED)\n'
+        '• airo: warning ensemble changed at 2026-12-01 12:00 UTC\n'
+        '  Was: Model A, Model B\n'
+        '  Now: Model B, Model A\n'
+        '<https://example.invalid/run/88|Workflow run> · runbook: packages/ops/HANDOFF.md'
+    )

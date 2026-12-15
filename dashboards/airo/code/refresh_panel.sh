@@ -34,7 +34,20 @@ try:
 except Exception:
     print(", ".join(m["label"] for m, _ in registry.panel()))'
 }
+panel_summary() {
+    "$PY" -c 'from redlines import registry
+from fri_forecaster import panel as fpanel
+try:
+    members, _ = registry.live_panel(warn=False)
+    items = [(m["label"], w) for m, _, w in members]
+except Exception:
+    chosen = registry.panel()
+    ws = fpanel.eci_weights([r["eci"] for _, r in chosen], half_life=registry.ECI_WEIGHT_HALF_LIFE)
+    items = [(m["label"], w) for (m, _), w in zip(chosen, ws)]
+print(", ".join(f"{label} ({w * 100:.1f}%)" for label, w in items))'
+}
 PREV_PANEL="$(panel_labels 2>/dev/null || true)"
+PREV_PANEL_SUMMARY="$(panel_summary 2>/dev/null || true)"
 if ! "$PY" -m redlines.eci --fetch; then
     notify "ECI fetch failed" "The forecast job has stopped. Check https://epoch.ai/data/eci_scores.csv"
     exit 1
@@ -49,6 +62,7 @@ fi
 [ -z "$ADDED" ] || echo "$ADDED"
 "$PY" code/check_eci_snapshot.py --rebuild
 PANEL="$(panel_labels)"
+PANEL_SUMMARY="$(panel_summary 2>/dev/null || true)"
 # A top model that cannot be run, though its lab's key is held (stdout); one
 # whose lab's key is not held is left out of the ensemble (a NOTE, stderr) and
 # pages a soft missing-key alert under Rule B.
@@ -66,8 +80,8 @@ if omitted:
         fpanel.notify_missing_keys("airo", check["missing_keys"], path.name)')"
 echo "panel: $PANEL"
 if [ -n "$PREV_PANEL" ] && [ "$PANEL" != "$PREV_PANEL" ]; then
-    notify "ensemble changed" "Was: $PREV_PANEL
-Now: $PANEL"
+    notify "ensemble changed" "Was: ${PREV_PANEL_SUMMARY:-$PREV_PANEL}
+Now: ${PANEL_SUMMARY:-$PANEL}"
 fi
 # NO FALLBACK (2026-11-13): the run asks the index's top models or it does not
 # run. The caller fails its run on this exit and pages that.

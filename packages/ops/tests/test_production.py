@@ -1498,9 +1498,25 @@ def test_status_reads_configured_file_alerts_and_filters_recovered_retries(runti
         ('airo', 'page', 'missing API key'),
         ('forecastbench', 'page', 'upload FAILED'),
     }
+    # Ensemble change carries sanitized before/after members (and nothing else carries message fields).
+    ens = next(item for item in got if item['title'] == 'ensemble changed')
+    assert ens['was'] == ['A'] and ens['now'] == ['B']
+    for item in got:
+        assert 'message' not in item
+        if item['title'] != 'ensemble changed':
+            assert 'was' not in item and 'now' not in item
     # Never leak private log paths or raw message bodies in status JSON.
     dumped = json.dumps(got)
     assert '/srv/private' not in dumped and 'private secret path' not in dumped
+
+    # Weighted before/after lists are preserved; hostile/path-like Was/Now lines are dropped fail-closed.
+    assert p.parse_ensemble_change(
+        'Was: Fable 5.2 (35.0%), Gemini 4 Neon (29.2%)\nNow: Fable 5.2 (35.3%), GPT-6.2 Astra (28.4%)'
+    ) == {
+        'was': ['Fable 5.2 (35.0%)', 'Gemini 4 Neon (29.2%)'],
+        'now': ['Fable 5.2 (35.3%)', 'GPT-6.2 Astra (28.4%)'],
+    }
+    assert p.parse_ensemble_change('Was: /srv/private/secret\nNow: <@U12345>') is None
 
 
 def test_read_only_secondary_dashboard_status_reads_primary_alert_log(tmp_path, capsys, monkeypatch):
