@@ -7,8 +7,10 @@ Reads either one dashboard's status object (with `--dashboard NAME`) or the
 `{dashboard: status}` object printed by `status all`. Prints Markdown for a
 GitHub job summary and exits 1 when something needs a person: a dashboard
 whose status could not be read, unhealthy storage, or a run that failed, was missed, was
-interrupted or expired within the window. `--alert FILE` also writes a Slack
-webhook payload there when (and only when) something needs attention.
+interrupted or expired within the window. Informational warnings (such as
+`ensemble changed`) keep the exit code 0 while still writing a `:warning:`
+Slack payload to `--alert FILE`. Actionable alerts exit 1 and write a
+`:rotating_light:` Slack payload tagging the on-call operator.
 After a deploy or rollback, `--verify-only [--expect-commit SHA]` still lists
 those problems but fails only when the status is unreadable or the selected
 release's code is not the expected commit. That is the release's `commit`,
@@ -33,6 +35,9 @@ SOFT_ALERT_TITLES = frozenset({
     'ensemble changed',
     'condition failed',
 })
+WARNING_ALERT_TITLES = frozenset({
+    'ensemble changed',
+})
 GENERIC_FAILURE_TITLES = frozenset({
     'run FAILED',
     'news fetch failed',
@@ -45,9 +50,12 @@ SHA = re.compile(r'[0-9a-f]{40}')
 RELEASE = re.compile(r'\d{8}T\d{6}-[0-9a-f]{12}')
 RETRY_SUFFIX = re.compile(r'-retry-\d+$')
 MODEL_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,63}')
+ENSEMBLE_MEMBER = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,63}(?: \(\d{1,3}(?:\.\d)?%\))?')
 ENV_VAR = re.compile(r'[A-Z][A-Z0-9_]{1,63}')
 # Error texts this report may repeat; anything else is server output.
 KNOWN_ERROR = re.compile(r'status exited \d{1,3}|status output was not a JSON object')
+# On-call Slack mention included on actionable alerts only (never on warning-only notices).
+SLACK_ALERT_MENTION = '<@U0BCNDLG9A7>'
 
 SERVICE_UNIT_KEYS = ('fri-forecastd', 'fri-forecast-worker', 'cloudflared')
 SERVICE_UNIT_DEFAULTS = {
@@ -161,6 +169,65 @@ def problems(status, since):
     return sorted(found.values(), key=lambda item: item['at'], reverse=True)
 
 
+def sanitize_ensemble_members(raw):
+    """Sanitize a list or comma-separated string of public ensemble member labels/weights."""
+    if isinstance(raw, str):
+        parts = raw.split(',')
+    elif isinstance(raw, list):
+        parts = raw
+    else:
+        return None
+    items = []
+    for part in parts:
+        if not isinstance(part, str):
+            return None
+        token = ' '.join(part.split())
+        if not token:
+            continue
+        if not ENSEMBLE_MEMBER.fullmatch(token):
+            return None
+        items.append(token)
+        if len(items) > 8:
+            return None
+    return items or None
+
+
+def parse_ensemble_change(message):
+    """Extract strictly sanitized `was`/`now` member lists from an `ensemble changed` message."""
+    if not isinstance(message, str) or not message.strip():
+        return None
+    was, now_members = None, None
+    for raw_line in message.splitlines():
+        line = raw_line.strip()
+        if line.startswith('Was:'):
+            was = sanitize_ensemble_members(line[4:])
+        elif line.startswith('Now:'):
+            now_members = sanitize_ensemble_members(line[4:])
+    if was and now_members:
+        return {'was': was, 'now': now_members}
+    return None
+
+
+def is_warning_alert(item):
+    """True when a recent alert entry is informational warning-only (not actionable)."""
+    return item.get('severity') == 'notice' and item.get('title') in WARNING_ALERT_TITLES
+
+
+def format_warning_line(name, item, *, multiline=False):
+    """Format one warning line (with optional sanitized before -> after ensemble diff)."""
+    prefix = f"{item['deployment']} " if item['deployment'] and item['deployment'] != name else ''
+    base = f"{name}: warning {prefix}{item['title']} at {item['at']:%Y-%m-%d %H:%M} UTC"
+    was = item.get('was')
+    now_members = item.get('now')
+    if was and now_members:
+        was_str = ', '.join(was)
+        now_str = ', '.join(now_members)
+        if multiline:
+            return f'{base}\n  Was: {was_str}\n  Now: {now_str}'
+        return f'{base} (Was: {was_str} -> Now: {now_str})'
+    return base
+
+
 def soft_alerts(status, since, bad_runs=None):
     """Recent soft/exit-0 and unrecovered alerts from status['recent_alerts']."""
     raw_alerts = status.get('recent_alerts')
@@ -237,12 +304,23 @@ def soft_alerts(status, since, bad_runs=None):
         dedupe_key = (deployment, severity, title, occ)
         existing = found.get(dedupe_key)
         if existing is None or at > existing['at']:
-            found[dedupe_key] = {
+            record = {
                 'at': at,
                 'deployment': deployment,
                 'severity': severity,
                 'title': title,
             }
+            if title == 'ensemble changed':
+                was = sanitize_ensemble_members(entry.get('was'))
+                now_members = sanitize_ensemble_members(entry.get('now'))
+                if (was is None or now_members is None) and isinstance(entry.get('message'), str):
+                    parsed = parse_ensemble_change(entry.get('message'))
+                    if parsed:
+                        was, now_members = parsed['was'], parsed['now']
+                if was and now_members:
+                    record['was'] = was
+                    record['now'] = now_members
+            found[dedupe_key] = record
     return sorted(found.values(), key=lambda item: item['at'], reverse=True)
 
 
@@ -539,9 +617,12 @@ def service_health_section(service_health):
     return lines, alerts
 
 
-def report(statuses, now, since_hours, expect_commit=None):
-    """Return (markdown, alert lines, blocking). Alert lines are empty when all is well.
+def build_report(statuses, now, since_hours, expect_commit=None):
+    """Return (markdown, alert lines, warning lines, blocking).
 
+    `alerts` are actionable problems that fail the check and tag on-call in Slack.
+    `warnings` are informational notices (e.g. `ensemble changed`) that keep the
+    check green while still posting a `:warning:` Slack message.
     `blocking` is true when a status was unreadable or the selected release is
     not `expect_commit`: the conditions that fail a deploy's verification.
     """
@@ -552,6 +633,8 @@ def report(statuses, now, since_hours, expect_commit=None):
     lines = ['| Dashboard | Release | Code commit | Frontend commit | Jobs enabled | Disk free | Recent problems |',
              '|---|---|---|---|---|---|---|']
     alerts = []
+    warnings = []
+    md_warnings = []
     for name in sorted(dashboard_statuses):
         status = dashboard_statuses[name]
         if not isinstance(status, dict) or 'error' in status:
@@ -577,9 +660,14 @@ def report(statuses, now, since_hours, expect_commit=None):
             alerts.append(f"{name}: {item['job']} {item['status']} at {item['at']:%Y-%m-%d %H:%M} UTC"
                           + (f" ({item['detail']})" if item['detail'] else ''))
         soft = soft_alerts(status, since, bad)
-        for item in soft:
+        soft_real = [item for item in soft if not is_warning_alert(item)]
+        soft_warn = [item for item in soft if is_warning_alert(item)]
+        for item in soft_real:
             prefix = f"{item['deployment']} " if item['deployment'] and item['deployment'] != name else ''
             alerts.append(f"{name}: alert [{item['severity']}] {prefix}{item['title']} at {item['at']:%Y-%m-%d %H:%M} UTC")
+        for item in soft_warn:
+            warnings.append(format_warning_line(name, item, multiline=True))
+            md_warnings.append(format_warning_line(name, item, multiline=False))
         missing_keys = missing_ensemble_keys(status)
         for mk in missing_keys:
             eci_part = f", ECI {mk['eci']:.2f}" if mk['eci'] is not None else ''
@@ -588,7 +676,11 @@ def report(statuses, now, since_hours, expect_commit=None):
         cell_items = [f"{item['job']} **{item['status']}** {item['at']:%m-%d %H:%M}" for item in bad]
         cell_items.extend(
             f"**{item['severity']}** {short(item['title'], 60).replace('|', '/')} {item['at']:%m-%d %H:%M}"
-            for item in soft
+            for item in soft_real
+        )
+        cell_items.extend(
+            f"**warning** {short(item['title'], 60).replace('|', '/')} {item['at']:%m-%d %H:%M}"
+            for item in soft_warn
         )
         cell_items.extend(f"missing key **{mk['model']}** ({mk['lab']})" for mk in missing_keys)
         cell = '<br>'.join(cell_items) or 'none'
@@ -598,14 +690,25 @@ def report(statuses, now, since_hours, expect_commit=None):
     service_lines, service_alerts = service_health_section(service_health)
     lines.extend(service_lines)
     alerts.extend(service_alerts)
+    if md_warnings:
+        lines.extend(['', '#### Warnings', ''])
+        lines.extend('- ' + line for line in md_warnings)
     heading = f'### Dashboard status ({now:%Y-%m-%d %H:%M} UTC, last {since_hours:g} h)'
     if alerts:
         verdict = '**Needs attention.**'
-    elif service_health is not None:
-        verdict = 'All dashboards readable; no failed, missed, interrupted or expired runs. Forecast service healthy.'
     else:
         verdict = 'All dashboards readable; no failed, missed, interrupted or expired runs.'
-    return '\n'.join([heading, '', *lines, '', verdict]) + '\n', alerts, blocking
+        if service_health is not None:
+            verdict += ' Forecast service healthy.'
+        if md_warnings:
+            verdict += ' Warnings noted above.'
+    return '\n'.join([heading, '', *lines, '', verdict]) + '\n', alerts, warnings, blocking
+
+
+def report(statuses, now, since_hours, expect_commit=None):
+    """Return (markdown, alert lines, blocking). Alert lines are empty when all is well."""
+    markdown, alerts, _warnings, blocking = build_report(statuses, now, since_hours, expect_commit)
+    return markdown, alerts, blocking
 
 
 def slack_alert_lines(alerts, *, max_lines=SLACK_MAX_ALERT_LINES, max_service_lines=SLACK_MAX_SERVICE_LINES):
@@ -622,6 +725,32 @@ def slack_alert_lines(alerts, *, max_lines=SLACK_MAX_ALERT_LINES, max_service_li
     return shown, max(0, len(alerts) - len(shown))
 
 
+def build_slack_payload(alerts, warnings=(), *, link=None, mention=SLACK_ALERT_MENTION):
+    """Build Slack webhook text: `:rotating_light:` + mention on real alerts, `:warning:` on warning-only."""
+    warnings = list(warnings or ())
+    if alerts:
+        has_service_alert = any(line.startswith('forecast-service:') for line in alerts)
+        title = 'Forecast-prod status check' if has_service_alert else 'Dashboard status check'
+        header = f':rotating_light: {title} {mention}' if mention else f':rotating_light: {title}'
+        shown, omitted_alerts = slack_alert_lines(alerts)
+        remaining = max(0, SLACK_MAX_ALERT_LINES - len(shown))
+        shown_warnings = warnings[:remaining]
+        bullets = shown + shown_warnings
+        omitted = omitted_alerts + max(0, len(warnings) - len(shown_warnings))
+    elif warnings:
+        header = ':warning: Dashboard status warning'
+        bullets = warnings[:SLACK_MAX_ALERT_LINES]
+        omitted = max(0, len(warnings) - len(bullets))
+    else:
+        return None
+    body = header + '\n' + '\n'.join('• ' + line for line in bullets)
+    if omitted:
+        body += f'\n• … and {omitted} more'
+    if link:
+        body += f'\n<{link}|Workflow run> · runbook: packages/ops/HANDOFF.md'
+    return body
+
+
 def main(argv=None, stdin=None, now=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--dashboard', help='stdin is this one dashboard\'s status object')
@@ -630,7 +759,7 @@ def main(argv=None, stdin=None, now=None):
     parser.add_argument('--verify-only', action='store_true',
                         help='after a deploy or rollback: list run problems but exit 1 only for an unreadable '
                              'status or an unexpected code commit')
-    parser.add_argument('--alert', help='write a Slack webhook payload here when something needs attention')
+    parser.add_argument('--alert', help='write a Slack webhook payload here when something needs attention or warns')
     parser.add_argument('--link', help='URL to include in the alert (the workflow run)')
     args = parser.parse_args(argv)
     now = now or datetime.now(timezone.utc)
@@ -644,21 +773,15 @@ def main(argv=None, stdin=None, now=None):
         statuses = {args.dashboard or 'all': data}
     else:
         statuses = {args.dashboard: data} if args.dashboard else data
-    markdown, alerts, blocking = report(statuses, now, args.since_hours, args.expect_commit)
+    markdown, alerts, warnings, blocking = build_report(statuses, now, args.since_hours, args.expect_commit)
     print(markdown, end='')
     for line in alerts:
         print('- ' + line)
-    if alerts and args.alert:
-        has_service_alert = any(line.startswith('forecast-service:') for line in alerts)
-        title = 'Forecast-prod status check' if has_service_alert else 'Dashboard status check'
-        shown, omitted = slack_alert_lines(alerts)
-        body = f':rotating_light: {title}\n' + '\n'.join('• ' + line for line in shown)
-        if omitted:
-            body += f'\n• … and {omitted} more'
-        if args.link:
-            body += f'\n<{args.link}|Workflow run> · runbook: packages/ops/HANDOFF.md'
-        with open(args.alert, 'w', encoding='utf-8') as handle:
-            json.dump({'text': body}, handle)
+    if (alerts or warnings) and args.alert:
+        body = build_slack_payload(alerts, warnings, link=args.link)
+        if body is not None:
+            with open(args.alert, 'w', encoding='utf-8') as handle:
+                json.dump({'text': body}, handle)
     return 1 if (blocking if args.verify_only else alerts) else 0
 
 

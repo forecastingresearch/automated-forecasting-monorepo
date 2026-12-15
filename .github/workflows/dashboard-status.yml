@@ -17,7 +17,9 @@
 # The independent monitor polls completed runs and deduplicates incidents
 # from the failed status step's report. If setup fails before a report exists,
 # it uses the failed step name instead. Preserve the step name, output and
-# exit code. An optional Slack webhook also receives status failures.
+# exit code. An optional Slack webhook receives both actionable status failures
+# (`:rotating_light:`, red run) and warning-only notices such as ensemble
+# changes (`:warning:`, green run).
 # The six-hour window overlaps checks so a delay need not hide a failure.
 #
 # This repository is public, and so are this log and summary: they show the
@@ -139,10 +141,15 @@ jobs:
         if: always() && steps.configured.outputs.ready == 'true' && steps.configured.outputs.transport == 'iap'
         run: packages/ops/gate_iap_tunnel.sh stop
       - name: alert
-        if: failure() && steps.status.outcome == 'failure'
+        if: (success() || failure()) && steps.configured.outputs.ready == 'true' && (steps.status.outcome == 'failure' || steps.status.outcome == 'success')
+        env:
+          STATUS_OUTCOME: ${{ steps.status.outcome }}
         run: |
+          if [ "$STATUS_OUTCOME" != "failure" ] && [ ! -f alert.json ]; then
+            exit 0
+          fi
           if [ -z "$SLACK_WEBHOOK" ]; then
             echo "::notice::DASHBOARD_OPS_SLACK_WEBHOOK is not set; no Slack alert sent."; exit 0
           fi
-          [ -f alert.json ] || printf '{"text":":rotating_light: Dashboard status check failed. <%s|Workflow run>"}' "$RUN_URL" > alert.json
+          [ -f alert.json ] || printf '{"text":":rotating_light: Dashboard status check failed <@U0BCNDLG9A7>. <%s|Workflow run>"}' "$RUN_URL" > alert.json
           curl -sS --fail --max-time 20 -X POST -H 'Content-Type: application/json' --data @alert.json "$SLACK_WEBHOOK" > /dev/null

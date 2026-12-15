@@ -58,6 +58,7 @@ DEPLOYMENT = {'forecast': 'airo', 'news-poll': 'airo', 'forecastbench': 'forecas
 RETIRED_KINDS = ('eci-upstream',)
 ALERT_RETRY_SUFFIX = re.compile(r'-retry-\d+$')
 ALERT_KEY_PREFIX = re.compile(r'^([A-Za-z0-9][A-Za-z0-9_-]*)(?::|\s)')
+ENSEMBLE_MEMBER = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,63}(?: \(\d{1,3}(?:\.\d)?%\))?')
 SOFT_ALERT_TITLES = frozenset({
     'backup FAILED',
     'ECI trend needs attention',
@@ -66,6 +67,45 @@ SOFT_ALERT_TITLES = frozenset({
 })
 ALERT_STATUS_WINDOW_HOURS = 168
 ALERT_STATUS_LIMIT = 50
+
+
+def sanitize_ensemble_members(raw):
+    """Sanitize a comma-separated string or list of public ensemble member labels/weights."""
+    if isinstance(raw, str):
+        parts = raw.split(',')
+    elif isinstance(raw, list):
+        parts = raw
+    else:
+        return None
+    items = []
+    for part in parts:
+        if not isinstance(part, str):
+            return None
+        token = ' '.join(part.split())
+        if not token:
+            continue
+        if not ENSEMBLE_MEMBER.fullmatch(token):
+            return None
+        items.append(token)
+        if len(items) > 8:
+            return None
+    return items or None
+
+
+def parse_ensemble_change(message):
+    """Extract strictly sanitized `was`/`now` member lists from an `ensemble changed` message."""
+    if not isinstance(message, str) or not message.strip():
+        return None
+    was, now = None, None
+    for raw_line in message.splitlines():
+        line = raw_line.strip()
+        if line.startswith('Was:'):
+            was = sanitize_ensemble_members(line[4:])
+        elif line.startswith('Now:'):
+            now = sanitize_ensemble_members(line[4:])
+    if was and now:
+        return {'was': was, 'now': now}
+    return None
 
 DATA_FILES = AIRO_FILES
 
@@ -1989,6 +2029,11 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                     'severity': severity,
                     'title': title,
                 }
+                if title == 'ensemble changed':
+                    change = parse_ensemble_change(entry.get('message'))
+                    if change:
+                        item['was'] = change['was']
+                        item['now'] = change['now']
                 if run_key:
                     item['run_key'] = run_key
                 collected.append((at, item))

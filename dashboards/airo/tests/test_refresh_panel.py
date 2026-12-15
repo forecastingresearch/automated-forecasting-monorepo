@@ -24,6 +24,7 @@ if [ "$1 $2" = "-m redlines.autoreg" ]; then echo -n "${ADDED:-}"; exit 0; fi
 if [ "$1" = "-c" ]; then
     case "$2" in
         *unseated*) echo -n "${UNRUNNABLE:-}" ;;
+        *eci_weights*) if [ -e "$FETCHED" ]; then echo "${AFTER_SUMMARY:-$AFTER}"; else echo "${BEFORE_SUMMARY:-$BEFORE}"; fi ;;
         *) if [ -e "$FETCHED" ]; then echo "$AFTER"; else echo "$BEFORE"; fi ;;
     esac
     exit 0
@@ -68,12 +69,30 @@ class TestRefreshPanel(unittest.TestCase):
         self.assertEqual(pages, [])
 
     def test_a_changed_panel_pages_once_whoever_fetches_first(self):
-        rc, out, pages = self.refresh(AFTER="A, C")
+        rc, out, pages = self.refresh(
+            AFTER="A, C",
+            BEFORE_SUMMARY="A (60.0%), B (40.0%)",
+            AFTER_SUMMARY="A (55.0%), C (45.0%)",
+        )
         self.assertEqual(rc, 0)
         self.assertIn("panel: A, C", out)
-        self.assertTrue(any("--severity notice --title ensemble changed" in p for p in pages), pages)
+        joined = "\n".join(pages)
+        self.assertIn("--severity notice --title ensemble changed", joined)
+        self.assertIn("Was: A (60.0%), B (40.0%)", joined)
+        self.assertIn("Now: A (55.0%), C (45.0%)", joined)
         # The next job's refresh starts from the snapshot the first one fetched.
         _, _, pages = self.refresh(AFTER="A, C")
+        self.assertEqual(pages, [])
+
+    def test_unchanged_panel_labels_with_weight_drift_page_nothing(self):
+        rc, out, pages = self.refresh(
+            BEFORE="A, B",
+            AFTER="A, B",
+            BEFORE_SUMMARY="A (60.0%), B (40.0%)",
+            AFTER_SUMMARY="A (59.5%), B (40.5%)",
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("panel: A, B", out)
         self.assertEqual(pages, [])
 
     def test_a_failed_fetch_pages_and_stops(self):

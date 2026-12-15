@@ -85,8 +85,12 @@ The run's **Summary** shows, per dashboard, the selected release, its code and
 frontend commits, whether schedules are enabled, free disk, and any run that
 failed, was missed, was interrupted or expired in the last six hours (`since_hours` input to
 change the window). A green run means all three were readable and had no such
-runs. The scheduled run posts to Slack when it is red. Run it from `main`: the
-`production-status` environment refuses any other branch before a step starts.
+runs. When `DASHBOARD_OPS_SLACK_WEBHOOK` is set, actionable failures fail the
+run and post a `:rotating_light:` Slack alert tagging on-call; informational
+warnings (such as an ensemble change, with the before/after model list and
+weights) keep the run green and post a `:warning:` Slack message without paging
+on-call. Run it from `main`: the `production-status` environment refuses any
+other branch before a step starts.
 
 ### Deploy
 
