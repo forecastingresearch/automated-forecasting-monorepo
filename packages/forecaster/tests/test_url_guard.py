@@ -131,3 +131,108 @@ def test_domain_only_condition(monkeypatch):
     with patch("urllib.request.urlopen", return_value=reply({"results": [
             {"url": "https://forecastingresearch.org/", "raw_content": "excluded"}]})):
         assert tools.read_page(allowed)["text"] == ""
+
+
+TASK_391_MIRROR_DOMAINS = (
+    "oraclemarkets.io",
+    "tickerz.com",
+    "probsee.com",
+    "kresmion.com",
+    "terminal.vectorialdata.com",
+    "wyldmarkets.com",
+    "marketlens.trade",
+    "willhappen.ai",
+    "yield3.app",
+    "predictionhero.com",
+    "brierpoint.com",
+    "forecast.agenticlearning.ai",
+)
+
+
+def test_canonical_blocked_domains_include_task_391_mirrors_and_valid_hostnames():
+    from fri_forecaster.service.schema import validate_job_spec
+
+    assert tools.BLOCKED_DOMAINS == tools.PREDICTION_MARKET_DOMAINS
+    assert set(tools.PREDICTION_MARKET_MIRROR_DOMAINS) <= set(tools.BLOCKED_DOMAINS)
+    assert len(tools.BLOCKED_DOMAINS) == len(set(tools.BLOCKED_DOMAINS)), "duplicate domain in BLOCKED_DOMAINS"
+    for dom in tools.BLOCKED_DOMAINS:
+        assert dom == dom.strip().lower()
+        assert "://" not in dom and "/" not in dom
+
+    for mirror in TASK_391_MIRROR_DOMAINS:
+        assert mirror in tools.PREDICTION_MARKET_MIRROR_DOMAINS
+        assert mirror in tools.BLOCKED_DOMAINS
+        assert tools.domain_blocked(f"https://{mirror}/market/123", tools.BLOCKED_DOMAINS)
+        assert tools.domain_blocked(f"https://www.{mirror}/event/abc", tools.BLOCKED_DOMAINS)
+
+    # Subdomain-scoped mirrors must not block unrelated apex sites or primary sources.
+    for allowed_url in (
+        "https://agenticlearning.ai/",
+        "https://vectorialdata.com/",
+        "https://fred.stlouisfed.org/series/CPIAUCSL",
+        "https://reuters.com/world/",
+        "https://huggingface.co/datasets",
+        "https://raw.githubusercontent.com/org/repo/main/file.json",
+    ):
+        assert not tools.domain_blocked(allowed_url, tools.BLOCKED_DOMAINS), allowed_url
+
+    # Canonical blocklist passes ForecastJobSpec v1 schema validation.
+    spec = validate_job_spec({
+        "schema_version": "1",
+        "project": "forecastbench",
+        "title": "Market-blocked spec validation",
+        "mode": "questions",
+        "ensemble": {"rule": "explicit", "models": ["google/gemini-4-neon"]},
+        "research": {
+            "backend": "exa",
+            "min_research": 0,
+            "block_domains": list(tools.BLOCKED_DOMAINS),
+        },
+        "questions": [
+            {
+                "id": "q1",
+                "question": "Will X happen by 2027?",
+                "answer_type": "binary",
+            }
+        ],
+    })
+    assert spec["research"]["block_domains"] == list(tools.BLOCKED_DOMAINS)
+
+
+def test_task_391_mirrors_enforced_across_exa_and_perplexity(monkeypatch):
+    from fri_forecaster import exa_tools, perplexity_tools
+
+    monkeypatch.setenv("EXA_API_KEY", "test-exa")
+    monkeypatch.setenv("PERPLEXITY_API_KEY", "test-pplx")
+    monkeypatch.setenv(tools.BLOCK_DOMAINS_ENV, " ".join(tools.BLOCKED_DOMAINS))
+
+    exa_body = exa_tools.search_body("test query", exclude=tools.blocked_domains())
+    for mirror in TASK_391_MIRROR_DOMAINS:
+        assert mirror in exa_body["excludeDomains"]
+
+    pplx_body = perplexity_tools.search_body("test query", exclude=tools.blocked_domains())
+    for mirror in TASK_391_MIRROR_DOMAINS:
+        assert f"-{mirror}" in pplx_body["search_domain_filter"]
+
+    # Exa web_search client-side filter drops mirror snippets while preserving unrelated apex/primary URLs.
+    fake_exa = {
+        "results": [
+            {"title": "Mirror 1", "url": "https://oraclemarkets.io/predictions/fb-dbnomics-1", "text": "odds"},
+            {"title": "Mirror 2", "url": "https://forecast.agenticlearning.ai/scans/v2/8933", "text": "scan"},
+            {"title": "Mirror 3", "url": "https://terminal.vectorialdata.com/events/x", "text": "resolved"},
+            {"title": "NYU Lab", "url": "https://agenticlearning.ai/research", "text": "lab"},
+            {"title": "Primary", "url": "https://fred.stlouisfed.org/series/GDP", "text": "gdp"},
+        ],
+    }
+    with patch("urllib.request.urlopen", return_value=reply(fake_exa)):
+        out = exa_tools.web_search("gdp")
+    assert [r["url"] for r in out["results"]] == [
+        "https://agenticlearning.ai/research",
+        "https://fred.stlouisfed.org/series/GDP",
+    ]
+
+    # Exa read_page refuses mirror URLs without making a network request.
+    with patch("urllib.request.urlopen", side_effect=AssertionError("blocked mirror fetched")):
+        for mirror in TASK_391_MIRROR_DOMAINS:
+            res = exa_tools.read_page(f"https://{mirror}/item")
+            assert res["error"] == "page read failed: page unavailable"

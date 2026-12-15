@@ -79,6 +79,74 @@ BLOCK_ENV = "FORECASTER_BLOCK_URL_PATTERNS"
 BLOCK_DOMAINS_ENV = "FORECASTER_BLOCK_DOMAINS"
 BLOCK_TITLES = ("Automated Artificial Intelligence Risk Outlook",)
 
+# Third-party prediction-market mirrors, odds scrapers, and forecast-agent sites.
+# Includes the 12 domains surfaced by Task #391's 872-search Exa forensic audit
+# (41 incidental snippets, 0 citations). Subdomains are kept where the apex hosts
+# unrelated content (e.g. NYU's agenticlearning.ai research lab).
+PREDICTION_MARKET_MIRROR_DOMAINS = (
+    "polymarketanalytics.com",
+    "polydata.org",
+    "kalshidata.com",
+    "adj.news",
+    # Task #391 Exa forensic audit (2026-12-15)
+    "oraclemarkets.io",
+    "tickerz.com",
+    "probsee.com",
+    "kresmion.com",
+    "terminal.vectorialdata.com",
+    "wyldmarkets.com",
+    "marketlens.trade",
+    "willhappen.ai",
+    "yield3.app",
+    "predictionhero.com",
+    "brierpoint.com",
+    "forecast.agenticlearning.ai",
+)
+
+# Canonical opt-in prediction-market and forecast-aggregator domain blocklist
+# for anti-leakage / market-free research experiments. Off by default unless
+# passed via FORECASTER_BLOCK_DOMAINS or research.block_domains.
+# domain_blocked() and search-backend filters match each host and its subdomains.
+PREDICTION_MARKET_DOMAINS = (
+    # Primary prediction markets & forecasting platforms
+    "polymarket.com",
+    "kalshi.com",
+    "kalshi.news",
+    "metaculus.com",
+    "metaculus.org",
+    "manifold.markets",
+    "predictit.org",
+    "gjopen.com",
+    "goodjudgment.com",
+    "infer-pub.com",
+    "futuur.com",
+    "insightprediction.com",
+    "hypermind.com",
+    "cultivatelabs.com",
+    "fatebook.io",
+    "metaforecast.org",
+    "mantic.systems",
+    "futuresearch.ai",
+    "lightningrod.ai",
+    # Betting exchanges, odds aggregators & sportsbooks
+    "betfair.com",
+    "smarkets.com",
+    "oddschecker.com",
+    "electionbettingodds.com",
+    "predictwise.com",
+    "draftkings.com",
+    "fanduel.com",
+    "pinnacle.com",
+    "covers.com",
+    "vegasinsider.com",
+    "actionnetwork.com",
+    # Third-party prediction-market mirrors & forecast-agent scrapers
+    *PREDICTION_MARKET_MIRROR_DOMAINS,
+)
+
+# Canonical opt-in anti-leakage prediction-market / aggregator blocklist.
+BLOCKED_DOMAINS = PREDICTION_MARKET_DOMAINS
+
 
 def blocked_patterns():
     raw = os.environ.get(BLOCK_ENV) or ""

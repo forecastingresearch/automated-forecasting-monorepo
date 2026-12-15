@@ -44,7 +44,7 @@ import time
 from typing import Any, Callable, Mapping, Sequence
 
 import forecastbench as fb
-from fri_forecaster import baseline, harness, panel, workspace as fri_workspace
+from fri_forecaster import baseline, harness, panel, tools as fri_tools, workspace as fri_workspace
 from fri_forecaster.keys import load_keys
 from fri_forecaster.service.client import ForecastClient, load_client_config
 from fri_forecaster.service.schema import estimate_job_cost, validate_job_spec
@@ -59,6 +59,18 @@ DEFAULT_WORKSPACE_MAX_TURNS = 250
 DEFAULT_PYTHON_TIMEOUT = 120.0
 VALIDATE_SCRIPT_PATH = Path(__file__).resolve().with_name("validate_workspace.py")
 _FILE_TOOLS = frozenset({"read", "write", "edit", "ls", "grep"})
+
+
+def _normalize_block_domains(domains: Sequence[str] | None) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in domains or ():
+        for token in str(raw).replace(",", " ").split():
+            host = token.strip().lower().rstrip(".")
+            if host and host not in seen:
+                seen.add(host)
+                out.append(host)
+    return out
 
 
 @dataclass(frozen=True)
@@ -458,7 +470,7 @@ def build_service_job_spec(
             "backend": search,
             "min_research": 0,
             "block_url_patterns": list(block_url_patterns or ()),
-            "block_domains": list(block_domains or ()),
+            "block_domains": _normalize_block_domains(block_domains),
         },
         "execution": {
             "batch_mode": "batched",
@@ -839,6 +851,7 @@ def run_chunk_local(
     pi: str | None = None,
     sandbox_backend: str | None = None,
     workspace_runner: Callable[..., dict[str, Any]] | None = None,
+    block_domains: Sequence[str] | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     """Execute one workspace chunk locally via `fri_forecaster.workspace.run`."""
     cdir = Path(chunk_dir)
@@ -870,6 +883,10 @@ def run_chunk_local(
     started_at = datetime.now(timezone.utc).isoformat()
     t0 = time.monotonic()
     runner = workspace_runner or fri_workspace.run
+    norm_block_domains = _normalize_block_domains(block_domains)
+    run_env = {SEARCH_ENV: search}
+    if norm_block_domains:
+        run_env[fri_tools.BLOCK_DOMAINS_ENV] = " ".join(norm_block_domains)
     res = runner(
         model,
         prompt,
@@ -885,7 +902,7 @@ def run_chunk_local(
         sandbox_backend=sandbox_backend,
         max_turns=int(max_turns),
         timeout=timeout,
-        env={SEARCH_ENV: search},
+        env=run_env,
         retries=int(retries),
         pi=pi,
     )
@@ -926,6 +943,7 @@ def run_chunk_service(
     poll_interval: float = 5.0,
     max_poll_interval: float = 30.0,
     on_update: Callable[[str], None] | None = None,
+    block_domains: Sequence[str] | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     """Submit one workspace chunk to `fri-forecastd`, wait for completion, and download outputs."""
     cdir = Path(chunk_dir)
@@ -940,6 +958,7 @@ def run_chunk_service(
         python_timeout_sec=python_timeout,
         max_retries=max_retries,
         idempotency_key=idempotency_key,
+        block_domains=block_domains,
     )
     (cdir / "job_spec.json").write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
 
@@ -1053,9 +1072,11 @@ def workspace_manifest_of(
     sample_seed: int | None = None,
     n_market: int | None = None,
     n_dataset: int | None = None,
+    block_domains: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Build manifest.json for a ForecastBench workspace member directory."""
     readme_sample = render_workspace_readme(chunks[0], qset) if chunks else ""
+    norm_block_domains = _normalize_block_domains(block_domains)
     return {
         "model": model,
         "thinking": thinking,
@@ -1083,6 +1104,7 @@ def workspace_manifest_of(
         **({"sample_seed": sample_seed} if sample_seed is not None else {}),
         **({"sample_market": n_market} if n_market is not None else {}),
         **({"sample_dataset": n_dataset} if n_dataset is not None else {}),
+        **({"block_domains": norm_block_domains} if norm_block_domains else {}),
     }
 
 
@@ -1171,6 +1193,7 @@ def run_workspace_round(
     api_url: str | None = None,
     workspace_runner: Callable[..., dict[str, Any]] | None = None,
     idempotency_prefix: str | None = None,
+    block_domains: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Orchestrate a ForecastBench in-environment run (dry-run, estimate, local, or fri-forecastd)."""
     root_path = Path(root).resolve()
@@ -1212,6 +1235,7 @@ def run_workspace_round(
         exp_path.write_text(json.dumps(sampled_qset, indent=2) + "\n", encoding="utf-8")
 
     chunks = plan_chunks(qs, chunk_size=chunk_size, group_by=group_by)
+    norm_block_domains = _normalize_block_domains(block_domains)
     thinking = panel.reasoning_for(model) if model.strip().lower() != "rule_b" else "top"
     mdir = Path(fb.member_dir(str(root_path), model, thinking, "airo-none", search))
     mdir.mkdir(parents=True, exist_ok=True)
@@ -1259,6 +1283,7 @@ def run_workspace_round(
                 python_timeout_sec=python_timeout,
                 max_retries=retries,
                 idempotency_key=idem,
+                block_domains=norm_block_domains,
             )
             (cdir / "job_spec.json").write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
             if svc_client is not None:
@@ -1335,6 +1360,7 @@ def run_workspace_round(
         sample_seed=sample_seed if (sample is not None or sample_market is not None or sample_dataset is not None) else None,
         n_market=sample_market,
         n_dataset=sample_dataset,
+        block_domains=norm_block_domains,
     )
     fb.check_manifest(str(mdir / "manifest.json"), manifest)
 
@@ -1379,6 +1405,7 @@ def run_workspace_round(
                 pi=pi,
                 sandbox_backend=sandbox_backend,
                 workspace_runner=workspace_runner,
+                block_domains=norm_block_domains,
             )
         elif backend == "service":
             assert svc_client is not None
@@ -1396,6 +1423,7 @@ def run_workspace_round(
                 max_retries=retries,
                 idempotency_key=idem,
                 on_update=lambda line: print(line, file=sys.stderr, flush=True),
+                block_domains=norm_block_domains,
             )
         else:
             raise ValueError(f"unknown backend {backend!r}; expected 'local' or 'service'")
@@ -1491,7 +1519,23 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pi", default=harness.DEFAULT_PI, help="Path to pi executable (local mode)")
     ap.add_argument("--dry-run", action="store_true", help="Seed workspaces, validate specs, and estimate cost locally without spending")
     ap.add_argument("--estimate", action="store_true", help="Call fri-forecastd /v1/jobs/estimate on every chunk (free preflight)")
+    ap.add_argument(
+        "--block-prediction-markets",
+        action="store_true",
+        help="Exclude canonical prediction-market, aggregator, and mirror domains (fri_forecaster.tools.BLOCKED_DOMAINS)",
+    )
+    ap.add_argument(
+        "--block-domain",
+        action="append",
+        default=[],
+        help="Additional hostname to exclude from research (repeatable)",
+    )
     args = ap.parse_args(argv)
+
+    cli_block_domains: list[str] = []
+    if args.block_prediction_markets:
+        cli_block_domains.extend(fri_tools.BLOCKED_DOMAINS)
+    cli_block_domains.extend(args.block_domain or ())
 
     result = run_workspace_round(
         root=args.root,
@@ -1519,6 +1563,7 @@ def main(argv: list[str] | None = None) -> int:
         env_file=args.env_file,
         api_url=args.api_url,
         idempotency_prefix=args.idempotency_prefix,
+        block_domains=cli_block_domains or None,
     )
     print(json.dumps(result, indent=2))
     if args.dry_run or args.estimate:

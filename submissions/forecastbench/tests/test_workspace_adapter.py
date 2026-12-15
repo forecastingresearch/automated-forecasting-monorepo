@@ -944,3 +944,73 @@ def test_eci_weighted_discovers_auto_models_beside_eci_snapshot(tmp_path):
     assert ecis == {"m1": 174.0}
     assert weights == {"m1": pytest.approx(1.0)}
 
+
+def test_workspace_adapter_opt_in_block_prediction_markets_cli_and_default_empty(tmp_path):
+    from fri_forecaster import tools as fri_tools
+
+    qset = _make_synthetic_qset(n_per_market_src=2, n_per_dataset_src=2)
+    qpath = tmp_path / "2026-12-20-llm.json"
+    qpath.write_text(json.dumps(qset), encoding="utf-8")
+
+    # Default ForecastBench run keeps block_domains empty.
+    rc_default = WA.main([
+        "--root", str(tmp_path / "default"),
+        "--question-set", str(qpath),
+        "--model", "google/gemini-4-neon",
+        "--chunk-size", "all",
+        "--dry-run",
+    ])
+    assert rc_default == 0
+    default_spec = json.loads(
+        next((tmp_path / "default").glob("members/*/chunks/*/job_spec.json")).read_text(encoding="utf-8")
+    )
+    assert default_spec["research"]["block_domains"] == []
+
+    # Opt-in --block-prediction-markets + --block-domain populates research.block_domains cleanly.
+    rc_blocked = WA.main([
+        "--root", str(tmp_path / "blocked"),
+        "--question-set", str(qpath),
+        "--model", "google/gemini-4-neon",
+        "--chunk-size", "all",
+        "--block-prediction-markets",
+        "--block-domain", "forecastbench.org",
+        "--dry-run",
+    ])
+    assert rc_blocked == 0
+    blocked_spec = json.loads(
+        next((tmp_path / "blocked").glob("members/*/chunks/*/job_spec.json")).read_text(encoding="utf-8")
+    )
+    domains = blocked_spec["research"]["block_domains"]
+    assert "oraclemarkets.io" in domains
+    assert "forecast.agenticlearning.ai" in domains
+    assert "terminal.vectorialdata.com" in domains
+    assert "forecastbench.org" in domains
+    assert set(fri_tools.BLOCKED_DOMAINS) <= set(domains)
+    assert len(domains) == len(set(domains))
+
+    # Local backend passes FORECASTER_BLOCK_DOMAINS in env only when configured.
+    seen_envs: list[dict[str, str]] = []
+
+    def fake_runner(model, prompt, **kwargs):
+        seen_envs.append(dict(kwargs.get("env") or {}))
+        _write_valid_outputs(Path(kwargs["workspace_dir"]), p_market=0.4, p_dataset=0.6)
+        return {"rc": 0, "usage": {}, "evidence": []}
+
+    WA.run_workspace_round(
+        root=tmp_path / "local-blocked",
+        question_set=qpath,
+        model="google/gemini-4-neon",
+        chunk_size="all",
+        backend="local",
+        workspace_runner=fake_runner,
+        block_domains=fri_tools.BLOCKED_DOMAINS,
+    )
+    assert len(seen_envs) == 1
+    env_domains = seen_envs[0][fri_tools.BLOCK_DOMAINS_ENV].split()
+    assert env_domains == list(fri_tools.BLOCKED_DOMAINS)
+    manifest = json.loads(
+        next((tmp_path / "local-blocked").glob("members/*/manifest.json")).read_text(encoding="utf-8")
+    )
+    assert manifest["block_domains"] == list(fri_tools.BLOCKED_DOMAINS)
+
+
