@@ -1,6 +1,9 @@
 import "@fri/dashboard-ui/theme.css";
 import "@fri/dashboard-ui/components.css";
-import "./fonts.css";
+import "@fri/dashboard-ui/shell.css";
+import "@fri/dashboard-ui/fonts/dm-mono.css";
+import "@fri/dashboard-ui/fonts/dm-sans.css";
+import "@fri/dashboard-ui/fonts/lora.css";
 import "./page.css";
 import { BlobMissingError, loadBlob } from "@fri/dashboard-ui";
 import { survey } from "@fri/dashboard-ui/schemas";

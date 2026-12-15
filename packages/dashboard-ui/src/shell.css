@@ -803,6 +803,15 @@ table.table {
 .row-label {
   font: 600 15px var(--font-body);
 }
+/* A row's label as a button: it looks like the plain label. */
+.row-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
 .bar {
   height: 10px;
   background: #e2e8e1;

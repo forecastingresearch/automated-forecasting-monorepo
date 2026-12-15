@@ -108,13 +108,18 @@ export interface ForecastRow {
   note?: ReactNode;
 }
 
-/** A card that opens the question dialog wherever it is clicked. */
+/**
+ * A card that opens the question dialog wherever it is clicked. A row's own
+ * button (see ForecastCard) opens that row, and focus goes back to it.
+ */
 function useCardOpen(onOpen?: Opener) {
   const details = useRef<HTMLButtonElement>(null);
   const onClick = (event: MouseEvent<HTMLElement>) => {
-    if (!onOpen || !details.current || !opensDialog(event, details.current)) return;
-    const row = (event.target as Element).closest?.("[data-row]")?.getAttribute("data-row");
-    onOpen(details.current, row == null ? undefined : Number(row));
+    const target = event.target as Element;
+    const opener = target.closest?.<HTMLElement>(".row-open") ?? details.current;
+    if (!onOpen || !opener || !opensDialog(event, opener)) return;
+    const row = target.closest?.("[data-row]")?.getAttribute("data-row");
+    onOpen(opener, row == null ? undefined : Number(row));
   };
   return { details, onClick };
 }
@@ -151,6 +156,8 @@ export function ForecastCard({
   const [copied, copy] = useCopy();
   const { details, onClick } = useCardOpen(onOpen);
   const showBars = max != null && max > 0;
+  // A card with several rows gives each row's label a button, so a keyboard opens each row.
+  const rowButtons = onOpen && rows.length > 1;
   const pc = (v: number) => Math.max(0, Math.min(100, (v / max!) * 100)) + "%";
   return (
     <article className={onOpen ? "forecast-card opens" : "forecast-card"} id={id} onClick={onClick}>
@@ -169,7 +176,18 @@ export function ForecastCard({
           <div className={showBars ? "rows" : "rows bare"}>
             {rows.map((row, index) => (
               <div className="row" key={index} data-row={index}>
-                <span className="row-label">{row.label}</span>
+                {rowButtons ? (
+                  <button
+                    type="button"
+                    className="row-label row-open"
+                    aria-haspopup="dialog"
+                    aria-label={typeof row.label === "string" ? `${row.label}: ${row.text}` : undefined}
+                  >
+                    {row.label}
+                  </button>
+                ) : (
+                  <span className="row-label">{row.label}</span>
+                )}
                 {showBars && (
                   <span className="bar" aria-hidden="true">
                     {row.value != null &&

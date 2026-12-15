@@ -195,7 +195,7 @@ dashboardctl airo status
 dashboardctl eeai doctor
 ```
 
-RSI runs both Baseline research-access conditions every Friday at 02:00 UTC, ahead of AIRO’s 12:00 UTC decision. Its reviewed schedule is:
+RSI runs its one condition, sees-last-forecast, every Friday at 02:00 UTC, ahead of AIRO’s 12:00 UTC decision. Runs before 8 Dec 2026 ran two research-access conditions. Its reviewed schedule is:
 
 ```json
 {"id":"rsi-weekly","dashboard":"rsi","kind":"forecast","weekly_utc":"Fri 02:00"}
@@ -215,7 +215,7 @@ dashboardctl rsi status
 ```
 
 For an explicitly authorized paid run, use
-`dashboardctl rsi run-dashboard --run-id rsi-YYYYMMDD-first`. RSI's production job runs both research-access conditions (eight calls for a four-model panel). Manual and scheduled jobs use the same execution path. A receipt is written before
+`dashboardctl rsi run-dashboard --run-id rsi-YYYYMMDD-first`. RSI's production job runs one condition, sees-last-forecast: four forecast calls for a four-model panel, then one call for the weekly summary. Manual and scheduled jobs use the same execution path. A receipt is written before
 forecasting. Reusing its ID never spends again. Missed or interrupted jobs
 are recorded and alerted without catch-up. For surveys, partial attempts
 remain in `state/attempts/<receipt-id>/`; a successful run moves into
