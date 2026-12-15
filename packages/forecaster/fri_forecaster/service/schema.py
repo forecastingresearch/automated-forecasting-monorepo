@@ -27,7 +27,7 @@ from .panel_resolver import (
 SCHEMA_VERSION = "1"
 ALLOWED_MODES = frozenset({"questions", "raw_prompt", "workspace"})
 ALLOWED_ANSWER_TYPES = frozenset({"binary", "percentile", "numeric", "categorical"})
-ALLOWED_RESEARCH_BACKENDS = frozenset({"exa", "tavily", "keenable"})
+ALLOWED_RESEARCH_BACKENDS = frozenset({"exa", "exa-lite", "tavily", "keenable", "perplexity-fast"})
 ALLOWED_BATCH_MODES = frozenset({"batched", "per_question"})
 ALLOWED_ENSEMBLE_RULES = frozenset({"rule_b", "explicit"})
 

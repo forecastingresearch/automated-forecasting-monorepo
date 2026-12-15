@@ -68,11 +68,64 @@ DIRECT_PROVIDER_KEYS = {
     "cohere": "COHERE_API_KEY",
 }
 
-RESEARCH_BACKEND_KEYS = {
-    "exa": "EXA_API_KEY",
-    "tavily": "TAVILY_API_KEY",
-    "keenable": "KEENABLE_API_KEY",
+RESEARCH_BACKEND_KEYS: dict[str, tuple[str, ...]] = {
+    "exa": ("EXA_API_KEY",),
+    "exa-lite": ("EXA_API_KEY",),
+    "tavily": ("TAVILY_API_KEY",),
+    "keenable": ("KEENABLE_API_KEY",),
+    "perplexity-fast": ("PERPLEXITY_API_KEY", "EXA_API_KEY"),
 }
+
+
+def _research_backend_env_vars(research_backend: str | None) -> tuple[str, ...]:
+    if not research_backend:
+        return ()
+    spec = RESEARCH_BACKEND_KEYS.get(research_backend)
+    if not spec:
+        return ()
+    if isinstance(spec, str):
+        return (spec,)
+    return tuple(spec)
+
+
+def _all_research_backend_env_vars() -> set[str]:
+    out: set[str] = set()
+    for spec in RESEARCH_BACKEND_KEYS.values():
+        if isinstance(spec, str):
+            out.add(spec)
+        else:
+            out.update(spec)
+    return out
+
+
+def _check_research_backend_keys(research_backend: str | None, present: set[str]) -> tuple[dict | None, list[dict]]:
+    if not research_backend:
+        return None, []
+    rkeys = _research_backend_env_vars(research_backend)
+    missing_rkeys = [k for k in rkeys if k not in present]
+    r_present = not missing_rkeys
+    primary = rkeys[0] if rkeys else None
+    info = {
+        "backend": research_backend,
+        "env_var": primary,
+        "env_vars": list(rkeys),
+        "has_key": r_present,
+    }
+    missing_entries = [
+        {
+            "seat": None,
+            "model": f"research:{research_backend}",
+            "lab": research_backend,
+            "eci": None,
+            "env_var": mk,
+            "env_vars": list(rkeys),
+            "routing": "direct",
+            "has_key": False,
+            "message": f"research backend '{research_backend}' requires {mk}",
+        }
+        for mk in missing_rkeys
+    ]
+    return info, missing_entries
 
 DISALLOWED_ROUTE_PROVIDERS = frozenset({"openrouter"})
 _EXPLICIT_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -290,7 +343,7 @@ def read_key_names(*, env: dict[str, str] | None = None, env_file: str | Path | 
         if v:
             found.add(k)
     if env_file is None:
-        for k in set(keys.KEYS) | set(DIRECT_LAB_KEYS.values()) | set(RESEARCH_BACKEND_KEYS.values()):
+        for k in set(keys.KEYS) | set(DIRECT_LAB_KEYS.values()) | _all_research_backend_env_vars():
             if os.environ.get(k):
                 found.add(k)
     return found
@@ -415,23 +468,8 @@ def validate_ensemble_keys(
         for m, aw in zip(members, active_weights):
             m["weight"] = round(aw, 6)
 
-    research_info = None
-    if research_backend:
-        rkey = RESEARCH_BACKEND_KEYS.get(research_backend)
-        r_present = bool(rkey and rkey in present) if rkey else True
-        research_info = {"backend": research_backend, "env_var": rkey, "has_key": r_present}
-        if rkey and not r_present:
-            missing_keys.append({
-                "seat": None,
-                "model": f"research:{research_backend}",
-                "lab": research_backend,
-                "eci": None,
-                "env_var": rkey,
-                "env_vars": [rkey],
-                "routing": "direct",
-                "has_key": False,
-                "message": f"research backend '{research_backend}' requires {rkey}",
-            })
+    research_info, research_missing = _check_research_backend_keys(research_backend, present)
+    missing_keys.extend(research_missing)
 
     return {
         "ok": not missing_keys and not unrunnable_with_key and len(roster) >= k,
@@ -600,23 +638,8 @@ def resolve_explicit_models(
         for m in members:
             m["weight"] = aw
 
-    research_info = None
-    if research_backend:
-        rkey = RESEARCH_BACKEND_KEYS.get(research_backend)
-        r_present = bool(rkey and rkey in present) if rkey else True
-        research_info = {"backend": research_backend, "env_var": rkey, "has_key": r_present}
-        if rkey and not r_present:
-            missing_keys.append({
-                "seat": None,
-                "model": f"research:{research_backend}",
-                "lab": research_backend,
-                "eci": None,
-                "env_var": rkey,
-                "env_vars": [rkey],
-                "routing": "direct",
-                "has_key": False,
-                "message": f"research backend '{research_backend}' requires {rkey}",
-            })
+    research_info, research_missing = _check_research_backend_keys(research_backend, present)
+    missing_keys.extend(research_missing)
 
     check = {
         "ok": not missing_keys and not unrunnable and len(members) == len(validated_models),

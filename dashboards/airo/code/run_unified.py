@@ -98,7 +98,8 @@ from redlines.logs import run_file  # noqa: E402
 from redlines import experiments, workspace_mode  # noqa: E402
 from redlines.experiments import DEFAULT_VARIANT, VARIANTS, check_patterns  # noqa: E402
 from redlines.tools import FORECAST_TOOLS, BLOCK_ENV     # noqa: E402
-from fri_forecaster.tool_cli import DEFAULT_SEARCH, SEARCH_ENV, SEARCH_KEYS, search_name          # noqa: E402
+from fri_forecaster.tool_cli import (DEFAULT_SEARCH, SEARCH_ENV, SEARCH_KEYS, required_search_keys,  # noqa: E402
+                                     search_name)
 from redlines.registry import MODEL_SETS, PANEL_SET, live_panel, panel_provenance  # noqa: E402
 from redlines.instrument import counting_windows  # noqa: E402
 from redlines.config import UNBATCHED                      # noqa: E402
@@ -2003,8 +2004,8 @@ def run(args, exp, conditions, path, publish):
             c["_prior_snapshot"] = (load_self("results", args.prior_publication, args.seed_prior_baseline)
                                     if c.get("prior_self") else freeze(args.prior_publication, "results"))
     load_keys()
-    # The key of each search backend in use. Keenable needs none.
-    keys = {SEARCH_KEYS.get(c["search"]) for c in conditions}
+    # The key(s) of each search backend in use. Keenable needs none.
+    keys = {k for c in conditions for k in required_search_keys(c["search"])}
     unset = sorted(k for k in keys if k and not os.environ.get(k))
     if unset and not args.allow_ungrounded:
         # Without search credentials every model can still answer

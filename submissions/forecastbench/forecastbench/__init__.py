@@ -66,7 +66,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from fri_forecaster import baseline, eci, harness, panel
 from fri_forecaster.eligibility import is_resolved
 from fri_forecaster.keys import load_keys
-from fri_forecaster.tool_cli import BACKENDS, DEFAULT_SEARCH, SEARCH_ENV, SEARCH_KEYS
+from fri_forecaster.tool_cli import BACKENDS, DEFAULT_SEARCH, SEARCH_ENV, SEARCH_KEYS, required_search_keys
 from fri_forecaster.variants import VARIANTS
 
 QSETS = "https://raw.githubusercontent.com/forecastingresearch/forecastbench-datasets/main/datasets/question_sets"
@@ -472,7 +472,7 @@ def cmd_run(args):
         args.search = "tavily" if args.mode == "noresearch" else DEFAULT_SEARCH
     searches = BACKENDS if args.search == "all" else (args.search,)
     if args.mode != "noresearch":
-        missing = [SEARCH_KEYS[s] for s in searches if s in SEARCH_KEYS and not os.environ.get(SEARCH_KEYS[s])]
+        missing = sorted({k for s in searches for k in required_search_keys(s) if not os.environ.get(k)})
         if missing:
             sys.exit(f"--search {args.search} needs {', '.join(missing)} in the keys file")
     if args.search == "all":   # one member for each backend

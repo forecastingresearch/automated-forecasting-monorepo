@@ -48,7 +48,7 @@ from fri_forecaster import baseline, harness, panel, workspace as fri_workspace
 from fri_forecaster.keys import load_keys
 from fri_forecaster.service.client import ForecastClient, load_client_config
 from fri_forecaster.service.schema import estimate_job_cost, validate_job_spec
-from fri_forecaster.tool_cli import BACKENDS, DEFAULT_SEARCH, SEARCH_ENV, SEARCH_KEYS
+from fri_forecaster.tool_cli import BACKENDS, DEFAULT_SEARCH, SEARCH_ENV, SEARCH_KEYS, required_search_keys
 
 from . import validate_workspace as validator
 
@@ -1307,8 +1307,9 @@ def run_workspace_round(
     if backend == "local" and workspace_runner is None:
         harness.pi_argv(pi or harness.DEFAULT_PI)
         load_keys()
-        if search in SEARCH_KEYS and not os.environ.get(SEARCH_KEYS[search]):
-            raise SystemExit(f"--search {search} needs {SEARCH_KEYS[search]} in the keys file")
+        missing = [k for k in required_search_keys(search) if not os.environ.get(k)]
+        if missing:
+            raise SystemExit(f"--search {search} needs {', '.join(missing)} in the keys file")
 
     svc_client = client
     if backend == "service" and svc_client is None:
