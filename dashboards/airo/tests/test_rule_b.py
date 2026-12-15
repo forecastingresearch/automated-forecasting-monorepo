@@ -360,18 +360,11 @@ class TestAiroRuleBAggregationAndHistory(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("--results", proc.stdout)
 
-        # 2. Embedded UNRUNNABLE python snippet in code/refresh_panel.sh
-        script_text = (REPO / "code" / "refresh_panel.sh").read_text(encoding="utf-8")
-        m = re.search(r'UNRUNNABLE="\$\("\$PY" -c \'([^\']+)\'\)"', script_text)
-        self.assertIsNotNone(m, "Could not locate embedded UNRUNNABLE python snippet in refresh_panel.sh")
-        snippet_imports = "\n".join(
-            line for line in m.group(1).splitlines()
-            if line.startswith(("import ", "from "))
-        )
-        self.assertIn("from redlines import", snippet_imports)
-        self.assertIn("from fri_forecaster import", snippet_imports)
+        # 2. redlines.autoreg + fri_forecaster.panel_refresh import cleanly under bare python3 -S
         proc_snippet = subprocess.run(
-            [sys.executable, "-S", "-c", snippet_imports],
+            [sys.executable, "-S", "-c",
+             "from redlines import eci, autoreg, registry\n"
+             "from fri_forecaster import panel, panel_refresh\n"],
             capture_output=True, text=True, cwd=REPO, env=bare_env,
         )
         self.assertEqual(proc_snippet.returncode, 0, proc_snippet.stdout + proc_snippet.stderr)
@@ -424,6 +417,25 @@ class TestAiroRuleBAggregationAndHistory(unittest.TestCase):
             self.assertNotIn("Grok 4.20", emitted)
             notes = [line for line in err.getvalue().splitlines() if "Muse Wonder" in line]
             self.assertEqual(len(notes), 1, err.getvalue())
+
+    def test_redlines_eci_and_autoreg_honor_forecaster_eci_dir(self):
+        """AIRO reads shared $FORECASTER_ECI_DIR snapshots/auto_models.json while keeping pinned vintages."""
+        from redlines import autoreg
+        with tempfile.TemporaryDirectory() as tmp:
+            shared_dir = Path(tmp)
+            snap_path = shared_dir / "epoch_capabilities_index_2026-12-19.csv"
+            _write_published_csv(snap_path, [
+                ("Claude Opus 5.5", 173.0, "Anthropic"),
+                ("GPT-6 Astra", 171.0, "OpenAI"),
+                ("Gemini 3.1 Pro", 168.0, "Google DeepMind"),
+                ("Grok 4.20", 164.0, "xAI"),
+            ])
+            with mock.patch.dict(os.environ, {"FORECASTER_ECI_DIR": str(shared_dir)}, clear=False):
+                day, latest = eci.latest()
+                self.assertEqual(day, date(2026, 12, 19))
+                self.assertEqual(latest, snap_path)
+                self.assertTrue(eci.snapshot_path(eci.PINNED).exists())
+                self.assertEqual(autoreg.default_auto_models(), shared_dir / "auto_models.json")
 
 
 if __name__ == "__main__":

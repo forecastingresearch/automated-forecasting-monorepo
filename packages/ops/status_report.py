@@ -215,8 +215,11 @@ def is_warning_alert(item):
 
 def format_warning_line(name, item, *, multiline=False):
     """Format one warning line (with optional sanitized before -> after ensemble diff)."""
-    prefix = f"{item['deployment']} " if item['deployment'] and item['deployment'] != name else ''
-    base = f"{name}: warning {prefix}{item['title']} at {item['at']:%Y-%m-%d %H:%M} UTC"
+    if item.get('deployment') == 'panel':
+        base = f"panel: warning {item['title']} at {item['at']:%Y-%m-%d %H:%M} UTC"
+    else:
+        prefix = f"{item['deployment']} " if item['deployment'] and item['deployment'] != name else ''
+        base = f"{name}: warning {prefix}{item['title']} at {item['at']:%Y-%m-%d %H:%M} UTC"
     was = item.get('was')
     now_members = item.get('now')
     if was and now_members:
@@ -635,6 +638,8 @@ def build_report(statuses, now, since_hours, expect_commit=None):
     alerts = []
     warnings = []
     md_warnings = []
+    seen_shared_alerts = set()
+    seen_shared_warnings = set()
     for name in sorted(dashboard_statuses):
         status = dashboard_statuses[name]
         if not isinstance(status, dict) or 'error' in status:
@@ -662,10 +667,27 @@ def build_report(statuses, now, since_hours, expect_commit=None):
         soft = soft_alerts(status, since, bad)
         soft_real = [item for item in soft if not is_warning_alert(item)]
         soft_warn = [item for item in soft if is_warning_alert(item)]
+        row_soft_real = []
         for item in soft_real:
+            if item['deployment'] == 'panel':
+                key = (item['severity'], item['title'], item['at'])
+                if key not in seen_shared_alerts:
+                    seen_shared_alerts.add(key)
+                    alerts.append(f"panel: alert [{item['severity']}] {item['title']} at {item['at']:%Y-%m-%d %H:%M} UTC")
+                continue
+            row_soft_real.append(item)
             prefix = f"{item['deployment']} " if item['deployment'] and item['deployment'] != name else ''
             alerts.append(f"{name}: alert [{item['severity']}] {prefix}{item['title']} at {item['at']:%Y-%m-%d %H:%M} UTC")
+        row_soft_warn = []
         for item in soft_warn:
+            if item['deployment'] == 'panel':
+                key = (item['title'], item['at'], tuple(item.get('was') or ()), tuple(item.get('now') or ()))
+                if key not in seen_shared_warnings:
+                    seen_shared_warnings.add(key)
+                    warnings.append(format_warning_line('panel', item, multiline=True))
+                    md_warnings.append(format_warning_line('panel', item, multiline=False))
+                continue
+            row_soft_warn.append(item)
             warnings.append(format_warning_line(name, item, multiline=True))
             md_warnings.append(format_warning_line(name, item, multiline=False))
         missing_keys = missing_ensemble_keys(status)
@@ -676,11 +698,11 @@ def build_report(statuses, now, since_hours, expect_commit=None):
         cell_items = [f"{item['job']} **{item['status']}** {item['at']:%m-%d %H:%M}" for item in bad]
         cell_items.extend(
             f"**{item['severity']}** {short(item['title'], 60).replace('|', '/')} {item['at']:%m-%d %H:%M}"
-            for item in soft_real
+            for item in row_soft_real
         )
         cell_items.extend(
             f"**warning** {short(item['title'], 60).replace('|', '/')} {item['at']:%m-%d %H:%M}"
-            for item in soft_warn
+            for item in row_soft_warn
         )
         cell_items.extend(f"missing key **{mk['model']}** ({mk['lab']})" for mk in missing_keys)
         cell = '<br>'.join(cell_items) or 'none'

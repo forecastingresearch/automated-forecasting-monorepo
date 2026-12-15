@@ -116,6 +116,7 @@ def build_isolated_env(
             resolved_env_file = home / ".config" / "fri-forecaster" / "env"
         if resolved_eci_dir is None:
             resolved_eci_dir = root / "state" / "data"
+        env["FORECASTER_PANEL_LOCK"] = str(root / "state" / "panel.lock")
         env["AIRO_PANEL_LOCK"] = str(root / "state" / "panel.lock")
         env.setdefault("FRI_ALERTS_FILE", str(home / ".config" / "fri-forecaster" / "alerts.json"))
     else:

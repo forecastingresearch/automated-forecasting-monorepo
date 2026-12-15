@@ -28,8 +28,10 @@ frontier history, staleness -- is fri_forecaster.eci in this repository
     python3 -m redlines.eci          # snapshots, age, the current top of the index
     python3 -m redlines.eci --fetch  # code/cron_run.sh, before every elicitation
 """
+import os
 import sys
 from datetime import date
+from pathlib import Path
 
 from .config import REPO_ROOT
 
@@ -41,7 +43,8 @@ except ImportError:
     sys.path.insert(0, str(REPO_ROOT.parents[1] / "packages" / "forecaster"))
     from fri_forecaster import eci as _shared
 
-SNAPSHOT_DIR = REPO_ROOT / "data"
+_DEFAULT_SNAPSHOT_DIR = REPO_ROOT / "data"
+SNAPSHOT_DIR = _DEFAULT_SNAPSHOT_DIR
 SNAPSHOT_PREFIX = _shared.SNAPSHOT_PREFIX
 SNAPSHOT_URL = "https://epoch.ai/benchmarks/eci"
 SCORES_URL = _shared.SCORES_URL
@@ -55,43 +58,64 @@ SUPPLEMENT = date(2026, 9, 8)
 load = _shared.load
 
 
-# Every function reads SNAPSHOT_DIR at call time, so a test can point the
-# module at a temporary directory by assignment.
+def _snapshot_dir():
+    """Active ECI snapshot directory: monkeypatched SNAPSHOT_DIR, else $FORECASTER_ECI_DIR, else data/."""
+    if SNAPSHOT_DIR != _DEFAULT_SNAPSHOT_DIR:
+        return SNAPSHOT_DIR
+    explicit = os.environ.get("FORECASTER_ECI_DIR")
+    return Path(explicit) if explicit else SNAPSHOT_DIR
+
+
+def _display_path(path):
+    try:
+        return str(path.relative_to(REPO_ROOT))
+    except ValueError:
+        return str(path)
+
+
+# Every function reads _snapshot_dir() at call time, so a test can point
+# SNAPSHOT_DIR at a temporary directory by assignment and production can share
+# $FORECASTER_ECI_DIR across AIRO, RSI, and EEAI.
 def snapshot_path(day):
-    return _shared.snapshot_path(day, SNAPSHOT_DIR)
+    path = _shared.snapshot_path(day, _snapshot_dir())
+    if not path.exists() and day in (PINNED, SUPPLEMENT):
+        tracked = _shared.snapshot_path(day, _DEFAULT_SNAPSHOT_DIR)
+        if tracked.exists():
+            return tracked
+    return path
 
 
 def snapshots():
-    """[(date, path)] of every snapshot under data/, oldest first."""
-    return _shared.snapshots(SNAPSHOT_DIR)
+    """[(date, path)] of every snapshot under the active snapshot dir, oldest first."""
+    return _shared.snapshots(_snapshot_dir())
 
 
 def latest():
     """(date, path) of the newest snapshot. Raises if there is none."""
-    return _shared.latest(SNAPSHOT_DIR)
+    return _shared.latest(_snapshot_dir())
 
 
 def fetch(today=None, url=SCORES_URL, timeout=60):
-    """Download Epoch's published scores into data/ as today's snapshot."""
-    return _shared.fetch(today, url, timeout, SNAPSHOT_DIR)
+    """Download Epoch's published scores into the active snapshot dir as today's snapshot."""
+    return _shared.fetch(today, url, timeout, _snapshot_dir())
 
 
 def latest_published():
-    return _shared.latest_published(SNAPSHOT_DIR)
+    return _shared.latest_published(_snapshot_dir())
 
 
 def frontier_history(path=None, since="2023-03-01", country=US):
-    return _shared.frontier_history(path, since, country, SNAPSHOT_DIR)
+    return _shared.frontier_history(path, since, country, _snapshot_dir())
 
 
 def ranked(path=None):
     """The snapshot's models, best first: by ECI descending, then Epoch's rank."""
-    return _shared.ranked(path, SNAPSHOT_DIR)
+    return _shared.ranked(path, _snapshot_dir())
 
 
 def age_days(today=None):
     """Days since the newest snapshot was retrieved (by its filename date)."""
-    return _shared.age_days(today, SNAPSHOT_DIR)
+    return _shared.age_days(today, _snapshot_dir())
 
 
 def stale_message(today=None):
@@ -101,7 +125,7 @@ def stale_message(today=None):
     age = (today - day).days
     if age <= STALE_AFTER_DAYS:
         return None
-    return (f"ECI snapshot {path.relative_to(REPO_ROOT)} is {age} days old "
+    return (f"ECI snapshot {_display_path(path)} is {age} days old "
             f"(> {STALE_AFTER_DAYS}); the model panel is selected from it and may no "
             f"longer be the top of the index. Retrieve a new one from {SNAPSHOT_URL} as "
             f"data/{SNAPSHOT_PREFIX}{today.isoformat()}.csv")
@@ -119,19 +143,18 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     today = date.today()
     if "--fetch" in argv:
-        # code/cron_run.sh, before every elicitation. Exit 1 on failure; the
-        # caller decides whether the previous snapshot is still young enough.
+        # Exit 1 on failure; the caller decides whether the previous snapshot is still young enough.
         try:
             path = fetch(today)
         except Exception as e:
             print(f"ECI fetch failed: {type(e).__name__}: {e}", file=sys.stderr)
             return 1
         scored = ranked(path)
-        print(f"{path.relative_to(REPO_ROOT)}: {len(scored)} scored models; "
+        print(f"{_display_path(path)}: {len(scored)} scored models; "
               f"top {scored[0]['model']} {scored[0]['eci']:.1f}")
         return 0
     snaps = snapshots()
-    print(f"ECI snapshots under {SNAPSHOT_DIR.relative_to(REPO_ROOT)}/:")
+    print(f"ECI snapshots under {_display_path(_snapshot_dir())}/:")
     for day, p in snaps:
         idx = load(p)
         tag = "  <- pinned (Graph 4)" if day == PINNED else ""

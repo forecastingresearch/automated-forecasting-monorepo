@@ -21,8 +21,16 @@ if [ "$1 $2" = "-m redlines.experiments" ]; then
     cat "$DUE_FILE"
     exit "${DUE_RC:-0}"
 fi
+if [ "$1 $2" = "-m fri_forecaster.panel_refresh" ]; then
+    if [ -n "${UNRUNNABLE:-}" ]; then
+        echo "FATAL: the ensemble cannot be seated, and no other model stands in: $UNRUNNABLE"
+        exit 1
+    fi
+    echo "panel: A, B"
+    exit 0
+fi
 if [ "$1" = "-c" ]; then
-    case "$2" in *unseated*) echo -n "${UNRUNNABLE:-}" ;; *) echo "A, B" ;; esac
+    echo "A, B"
     exit 0
 fi
 if [ "$1" = "code/prepare_recent_news.py" ]; then
@@ -45,7 +53,7 @@ class TestCronDispatch(unittest.TestCase):
         t = Path(self.tmp.name)
         self.root, self.home = t / "repo", t / "home"
         (self.root / "code").mkdir(parents=True)
-        for f in ("cron_run.sh", "refresh_panel.sh", "notify.sh"):
+        for f in ("cron_run.sh", "notify.sh"):
             shutil.copy(ROOT / "code" / f, self.root / "code" / f)
         publish = self.root / "code" / "publish_dashboard.sh"
         publish.write_text('#!/usr/bin/env bash\necho publish >> "$CALLS"\n')
@@ -97,8 +105,16 @@ class TestCronDispatch(unittest.TestCase):
         self.assertIn("code/run_unified.py --experiment airo --condition none --condition independent "
                       "--condition ai-banned --workspace --workers 10", calls)
         self.assertEqual(calls[-1], "publish")
+        self.assertIn("-m fri_forecaster.panel_refresh", calls)
         self.assertIn("code/check_eci_snapshot.py --rebuild", calls)   # the ECI preparation still runs
         self.assertEqual(self.alerts(calls), [])                       # a good day says nothing
+
+    def test_skips_duplicate_panel_refresh_when_scheduler_already_ran_it(self):
+        rc, calls, log = self.run_cron("airo publish none\n", FRI_PANEL_REFRESHED="1")
+        self.assertEqual(rc, 0, log)
+        self.assertNotIn("-m fri_forecaster.panel_refresh", calls)
+        self.assertIn("code/check_eci_snapshot.py --rebuild", calls)
+        self.assertEqual(calls[-1], "publish")
 
     def test_workspace_flag_is_passed_only_to_run_unified_and_not_prepare_recent_news(self):
         """Regression guard: --workspace must be appended AFTER prepare_recent_news.py,

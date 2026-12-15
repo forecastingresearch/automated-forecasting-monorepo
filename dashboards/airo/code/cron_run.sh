@@ -136,13 +136,21 @@ echo "$DUE" | sed 's/^/  /'
 
 cd "$REPO"
 
-# THE ECI SNAPSHOT (2026-10-01): fetch Epoch's index, add rows for models it
-# ranks into the panel, rebuild the capability scenarios -- the frontier
-# history the prompt quotes -- and page what changed. code/refresh_panel.sh
-# since 2026-10-21, shared with the ForecastBench rounds, which refresh the
-# same panel on their own days.
-"$REPO/code/refresh_panel.sh" || exit 1
-PANEL="$(sed -n 's/^panel: //p' "$LOG" | tail -1)"
+# THE ECI SNAPSHOT & SHARED PANEL: refresh Epoch's index, auto-register any
+# newly ranked model, and emit a shared `panel` warning if the Rule B ensemble
+# changed (same shared CLI used by RSI, EEAI, and ForecastBench). When launched
+# by production.py (FRI_PANEL_REFRESHED=1), the scheduler already ran this.
+if [ "${FRI_PANEL_REFRESHED:-0}" != 1 ]; then
+    "$PY" -m fri_forecaster.panel_refresh || exit 1
+fi
+# AIRO-specific capability scenario sets (quote Epoch's frontier history).
+"$PY" code/check_eci_snapshot.py --rebuild || exit 1
+PANEL="$("$PY" -c 'from redlines import registry
+try:
+    members, _ = registry.live_panel(warn=False)
+    print(", ".join(m["label"] for m, _, _ in members))
+except Exception:
+    print(", ".join(m["label"] for m, _ in registry.panel()))')"
 # ONE call per model, every question. The second command that used to run here
 # forecast XPT question #2 (a natural pandemic), which was held out of the batch
 # because it nested under no rung of the bio ladder. The Auto-ARC set retired
