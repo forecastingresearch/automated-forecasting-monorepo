@@ -12,6 +12,7 @@ dependencies = []            # stdlib only; the agent loop is pi (node), pinned 
 
 [project.optional-dependencies]
 dev = ["pytest"]
+quorum = ["playwright>=1.45"]
 
 [project.scripts]
 fri-forecastd = "fri_forecaster.service.server:main"

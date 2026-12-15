@@ -32,7 +32,7 @@ import tempfile
 import threading
 import time
 
-from fri_forecaster import baseline, harness, keys, prior_history, tools, workspace
+from fri_forecaster import baseline, harness, keys, prior_history, quorum_browser, tools, workspace
 
 from .auth import AuthError, CallerRegistry
 from .panel_resolver import is_safe_model_segment
@@ -518,6 +518,9 @@ def execute_job(
         workspace_artifacts: list[str] = []
         validation_ok: bool | None = None
         validation_problems: list[str] = []
+        quorum_dry_run_blocked_requests = 0
+        quorum_screenshots_count = 0
+        quorum_recorded_answers_count = 0
         error_msg: str | None = None
 
         ws_real: str | None = None
@@ -590,6 +593,18 @@ def execute_job(
                                 "sandbox_backend": "bwrap",
                             },
                         }
+                elif spec["mode"] == "quorum":
+                    q_cfg = spec.get("quorum") or {}
+                    q_prefix = str(q_cfg.get("participant_prefix") or "fri-forecaster")
+                    q_participant = f"{q_prefix}-{mk}-{job_id[-8:]}"
+                    extra_kwargs["extra_tools"] = quorum_browser.quorum_browser_tools(
+                        q_cfg["url"],
+                        dry_run=bool(q_cfg.get("dry_run", True)),
+                        participant_id=q_participant,
+                        include_screenshots=bool(q_cfg.get("include_screenshots", True)),
+                        block_domains=spec["research"].get("block_domains") or (),
+                        block_url_patterns=spec["research"].get("block_url_patterns") or (),
+                    )
                 call_prompt = (
                     prior_history.apply_prompt_instruction(cspec["prompt"], history_bundle)
                     if history_bundle is not None
@@ -656,7 +671,11 @@ def execute_job(
                             output_tokens=call_out_tok,
                         )
                     if res.get("fatal") or usage.get("api_error") or (res.get("rc") not in (0, None)):
-                        has_output = bool(res.get("cells") or {}) if spec["mode"] != "workspace" else bool(res.get("answer"))
+                        has_output = (
+                            bool(res.get("answer"))
+                            if spec["mode"] in ("workspace", "quorum")
+                            else bool(res.get("cells") or {})
+                        )
                         if not has_output:
                             call_failed = True
                             error_msg = str(res.get("fatal") or usage.get("api_error") or f"exit rc={res.get('rc')}")
@@ -664,6 +683,31 @@ def execute_job(
                     unaccounted_calls = max(0, unaccounted_calls - finished_now)
                     call_finished = True
                 finally:
+                    if spec["mode"] == "quorum":
+                        try:
+                            quorum_browser.shutdown_browser(call_workdir)
+                        except Exception:
+                            pass
+                        # Collect Quorum audit metrics from the model call directory.
+                        shots_dir = call_workdir / "quorum_screenshots"
+                        if shots_dir.is_dir():
+                            quorum_screenshots_count += sum(1 for p in shots_dir.glob("*.png") if p.is_file())
+                        ans_file = call_workdir / "quorum_answers.json"
+                        if ans_file.is_file():
+                            try:
+                                loaded_ans = json.loads(ans_file.read_text(encoding="utf-8"))
+                                if isinstance(loaded_ans, list):
+                                    quorum_recorded_answers_count += len(loaded_ans)
+                            except (OSError, ValueError):
+                                pass
+                        blk_file = call_workdir / "quorum_dry_run_blocked.jsonl"
+                        if blk_file.is_file():
+                            try:
+                                quorum_dry_run_blocked_requests += sum(
+                                    1 for ln in blk_file.read_text(encoding="utf-8").splitlines() if ln.strip()
+                                )
+                            except OSError:
+                                pass
                     cap_err = _record_call_cost(
                         call_llm_cost + call_research_cost,
                         finished_calls=finished_now,
@@ -773,7 +817,16 @@ def execute_job(
                     **({"prior_history": history_bundle.metadata} if history_bundle is not None else {}),
                 }
                 if spec["mode"] == "workspace"
-                else {}
+                else (
+                    {
+                        "quorum_dry_run": bool((spec.get("quorum") or {}).get("dry_run", True)),
+                        "quorum_dry_run_blocked_requests": quorum_dry_run_blocked_requests,
+                        "quorum_screenshots_count": quorum_screenshots_count,
+                        "quorum_recorded_answers_count": quorum_recorded_answers_count,
+                    }
+                    if spec["mode"] == "quorum"
+                    else {}
+                )
             ),
             "evidence": merged_evidence,
             "trace_files": trace_paths,
