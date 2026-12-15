@@ -347,11 +347,15 @@ What FRI's dashboards share when they ask a standing panel of models (AIRO, EEAI
 - `EXA_API_KEY` for research with the default backend, and the providers' API keys, from the environment or an
   env file (`keys.py`).
 - Optional: `FORECASTER_SEARCH`, the search backend of the research tools. `exa` is the
-  default and uses Exa's `deep` search and Contents endpoint for page text.
-  `tavily` requires `TAVILY_API_KEY` and `keenable` uses Keenable
+  default and uses Exa's `deep` search and Contents endpoint for page text; `exa-lite` uses
+  Exa's `lite` search (cached contents, no `outputSchema` summary) with the same `EXA_API_KEY`
+  and Contents endpoint. `perplexity-fast` uses Perplexity's Search API (`search_type="fast"`,
+  requiring `PERPLEXITY_API_KEY`) and delegates `read_page` to Exa Contents (requiring
+  `EXA_API_KEY`). `tavily` requires `TAVILY_API_KEY` and `keenable` uses Keenable
   (`keenable_tools.py`; `KEENABLE_API_KEY` is optional and removes the limit of 1,000
-  requests an hour), with the same tools and result shapes. Keenable writes no summary of
-  a search (`answer`), and its publish dates are less exact, so `recent_days` is too. Pass it per run with `harness.run(env=...)`.
+  requests an hour), with the same tools and result shapes. Keenable and Perplexity write no
+  summary of a search (`answer`), and Keenable's publish dates are less exact, so `recent_days`
+  is too. Pass it per run with `harness.run(env=...)`.
 - Optional: `FORECASTER_BLOCK_URL_PATTERNS`, regular expressions separated by commas or
   newlines, matched case-insensitively against URLs. When set, `web_search` drops matching
   results and `read_page` refuses matching URLs; unset or empty, nothing changes. Pass it

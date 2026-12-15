@@ -5,9 +5,10 @@ returns. One implementation for every harness, so comparisons are of loops,
 not search stacks. Keys come from the environment the harness passes down.
 
 The search backend also comes from that environment. FORECASTER_SEARCH is
-exa (exa_tools.py, the default), tavily (tools.py) or keenable
-(keenable_tools.py): the same tools and result shapes. A caller sets it for
-each call with harness.run(env=...).
+exa (exa_tools.py deep, the default), exa-lite (exa_tools.py lite),
+perplexity-fast (perplexity_tools.py + Exa /contents), tavily (tools.py),
+or keenable (keenable_tools.py): the same tools and result shapes. A caller
+sets it for each call with harness.run(env=...).
 
 `tool_cli.py validate` (arguments on stdin: {file, function, kwargs, value})
 runs a caller's debrief validator, `function(value, **kwargs)` from the
@@ -32,13 +33,41 @@ import traceback
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from fri_forecaster import exa_tools, keenable_tools, tools  # noqa: E402
+from fri_forecaster import exa_tools, keenable_tools, perplexity_tools, tools  # noqa: E402
 from fri_forecaster.keys import load_keys  # noqa: E402
 
 SEARCH_ENV = "FORECASTER_SEARCH"
 DEFAULT_SEARCH = "exa"
-SEARCH_KEYS = {"exa": "EXA_API_KEY", "tavily": "TAVILY_API_KEY"}
-BACKENDS = {"tavily": tools, "exa": exa_tools, "keenable": keenable_tools}
+# Primary key per backend (single env var name for backwards compatibility with callers).
+SEARCH_KEYS = {
+    "exa": "EXA_API_KEY",
+    "exa-lite": "EXA_API_KEY",
+    "tavily": "TAVILY_API_KEY",
+    "perplexity-fast": "PERPLEXITY_API_KEY",
+}
+# All required keys per backend (`perplexity-fast` also needs EXA_API_KEY for read_page via Exa /contents).
+SEARCH_REQUIRED_KEYS = {
+    "exa": ("EXA_API_KEY",),
+    "exa-lite": ("EXA_API_KEY",),
+    "tavily": ("TAVILY_API_KEY",),
+    "perplexity-fast": ("PERPLEXITY_API_KEY", "EXA_API_KEY"),
+}
+BACKENDS = {
+    "tavily": tools,
+    "exa": exa_tools,
+    "exa-lite": exa_tools.LITE_BACKEND,
+    "keenable": keenable_tools,
+    "perplexity-fast": perplexity_tools,
+}
+
+
+def required_search_keys(name=None):
+    """Return the tuple of required API key env var names for `name` (default: active backend)."""
+    backend_name = search_name() if name is None else name
+    if backend_name in SEARCH_REQUIRED_KEYS:
+        return SEARCH_REQUIRED_KEYS[backend_name]
+    primary = SEARCH_KEYS.get(backend_name)
+    return (primary,) if primary else ()
 
 
 def search_name():

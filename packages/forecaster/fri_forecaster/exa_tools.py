@@ -4,11 +4,14 @@
 Same two tools as tools.py -- `web_search` and `read_page` -- with the same
 arguments and the same result shapes, so pi_tools.ts, the tool descriptions
 and the evidence records do not change. tool_cli.py uses this module when the
-environment selects Exa or leaves the backend unset.
+environment selects `exa` (default, Exa `deep` search) or `exa-lite` (Exa
+`lite` search via LITE_BACKEND; both share Exa `/contents` for `read_page`).
 
 Two additions to each result: `cost_usd`, Exa's own `costDollars.total` for
-the request, so a run can total its search cost from its evidence; and, on
-web_search, `excluded_domains` when the domain block below is on.
+the request (falling back to the tier's published per-search price when Exa
+omits `costDollars` on a successful search), so a run can total its search
+cost from its evidence; and, on web_search, `excluded_domains` when the
+domain block below is on.
 
 Blocking, both OFF unless the environment sets them, with the rules of tools.py:
   * FORECASTER_BLOCK_URL_PATTERNS (the URL guard): web_search drops matching
@@ -34,8 +37,13 @@ EXA_SEARCH_URL = "https://api.exa.ai/search"
 EXA_CONTENTS_URL = "https://api.exa.ai/contents"
 SNIPPET_CHARS = 1500       # one result's `content`, as tools.py caps Tavily's
 # Exa's search of more than one step: $0.012 and 6 to 7 seconds for each search (2 live searches, 2026-11-19).
-# "auto", the search of one step, costs $0.007.
+# "auto", the search of one step, costs $0.007. "lite" costs $0.004 (cached contents, no outputSchema).
 SEARCH_TYPE = "deep"
+LITE_SEARCH_TYPE = "lite"
+DEFAULT_SEARCH_COSTS_USD = {
+    "deep": 0.012,
+    "lite": 0.004,
+}
 # Exa writes about 1000 characters for this (4 live searches, 2026-11-18). Tavily's `answer` is about 250.
 ANSWER = "A short answer to the query, in two or three sentences."
 PAGE_FETCH_CHARS = 200000  # the most of one page read_page asks Exa for
@@ -51,14 +59,17 @@ def _post(url, body, timeout):
         return json.load(resp)
 
 
-def _cost(data):
-    return ((data or {}).get("costDollars") or {}).get("total")
+def _cost(data, default=None):
+    total = ((data or {}).get("costDollars") or {}).get("total")
+    return default if total is None else total
 
 
-def search_body(query, max_results=5, recent_days=None, today=None, exclude=()):
+def search_body(query, max_results=5, recent_days=None, today=None, exclude=(), search_type=SEARCH_TYPE):
     """The Exa request for a search. With `recent_days`, news published in
-    [today - recent_days, today], as tools.search_body bounds Tavily's."""
-    body = {"query": query, "type": SEARCH_TYPE, "numResults": max(1, min(int(max_results or 5), 10)),
+    [today - recent_days, today], as tools.search_body bounds Tavily's.
+    Exa's `outputSchema` works with every search type except `lite`, so `lite`
+    always omits it."""
+    body = {"query": query, "type": search_type, "numResults": max(1, min(int(max_results or 5), 10)),
             "contents": {"highlights": {"maxCharacters": SNIPPET_CHARS}}}
     if exclude:
         body["excludeDomains"] = list(exclude)
@@ -68,7 +79,8 @@ def search_body(query, max_results=5, recent_days=None, today=None, exclude=()):
         body.update({"category": "news",
                      "startPublishedDate": f"{(today - timedelta(days=days)).isoformat()}T00:00:00.000Z",
                      "endPublishedDate": f"{today.isoformat()}T23:59:59.999Z"})
-    elif not exclude:   # as tools.py: no summary on a news search or with the domain block
+    elif not exclude and search_type != LITE_SEARCH_TYPE:
+        # as tools.py: no summary on a news search, with the domain block, or on Exa lite
         body["outputSchema"] = {"type": "text", "description": ANSWER}
     return body
 
@@ -79,24 +91,34 @@ def _snippet(r):
     return text[:SNIPPET_CHARS]
 
 
-def web_search(query, max_results=5, recent_days=None, cause=None):
+def web_search(query, max_results=5, recent_days=None, cause=None, search_type=SEARCH_TYPE):
     """Search the web via Exa. Returns {query, answer, results:[{title, url,
     content, published?}], cost_usd}, the shape of tools.web_search. `answer`
     is the text that Exa writes from the results (`outputSchema`), with the
-    rules of tools.py: a general search only, and None when the guard drops
-    a result. The function removes Exa's citation marks ([1]): they refer to
-    a source list that is not in the result."""
+    rules of tools.py: a general search only, None for `lite`, and None when
+    the guard drops a result. The function removes Exa's citation marks ([1]):
+    they refer to a source list that is not in the result."""
     tag = {"cause": cause} if cause is not None else {}
     exclude = blocked_domains()
-    spec = search_body(query, max_results, recent_days, exclude=exclude)
+    spec = search_body(query, max_results, recent_days, exclude=exclude, search_type=search_type)
     try:
         data = _post(EXA_SEARCH_URL, spec, timeout=45)
     except LookupError:
         return {"query": query, **tag, "results": [], "error": "web search unavailable (no EXA_API_KEY set)"}
     except (urllib.error.URLError, ValueError, TimeoutError) as e:
         return {"query": query, **tag, "results": [], "error": f"web search failed: {e}"}
-    answer = re.sub(r" ?\[\d+\]", "", (data.get("output") or {}).get("content") or "")
-    out = {"query": query, **tag, "answer": answer or None, "results": [], "cost_usd": _cost(data)}
+    answer = (
+        ""
+        if search_type == LITE_SEARCH_TYPE
+        else re.sub(r" ?\[\d+\]", "", (data.get("output") or {}).get("content") or "")
+    )
+    out = {
+        "query": query,
+        **tag,
+        "answer": answer or None,
+        "results": [],
+        "cost_usd": _cost(data, DEFAULT_SEARCH_COSTS_USD.get(search_type)),
+    }
     if exclude:
         out["excluded_domains"] = len(exclude)
     if recent_days:
@@ -146,3 +168,25 @@ def read_page(url, offset=0):
     if start + PAGE_CHARS < len(text):
         out["next_offset"] = start + PAGE_CHARS
     return out
+
+
+def web_search_lite(query, max_results=5, recent_days=None, cause=None):
+    """Search the web via Exa's `lite` tier ($4/1k; cached contents, no outputSchema)."""
+    return web_search(query, max_results=max_results, recent_days=recent_days,
+                      cause=cause, search_type=LITE_SEARCH_TYPE)
+
+
+class _ExaLiteBackend:
+    """Backend adapter pairing Exa `lite` search with shared Exa `/contents` read_page."""
+
+    @staticmethod
+    def web_search(query, max_results=5, recent_days=None, cause=None):
+        return web_search(query, max_results=max_results, recent_days=recent_days,
+                          cause=cause, search_type=LITE_SEARCH_TYPE)
+
+    @staticmethod
+    def read_page(url, offset=0):
+        return read_page(url, offset=offset)
+
+
+LITE_BACKEND = _ExaLiteBackend()

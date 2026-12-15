@@ -51,6 +51,7 @@ DEFAULT_KEYS: tuple[str, ...] = (
     "EXA_API_KEY",
     "TAVILY_API_KEY",
     "KEENABLE_API_KEY",
+    "PERPLEXITY_API_KEY",
     "DEEPINFRA_API_KEY",
     "MOONSHOT_API_KEY",
     "DASHSCOPE_API_KEY",

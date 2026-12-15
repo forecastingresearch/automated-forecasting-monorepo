@@ -189,10 +189,13 @@ class ForecastBenchTest(unittest.TestCase):
             with unittest.mock.patch.dict(os.environ, {"EXA_API_KEY": ""}), self.assertRaises(SystemExit):
                 fb.main(run)
             self.assertFalse(os.path.exists(os.path.join(root, "members")))
-            with unittest.mock.patch.dict(os.environ, {"FAKE_ALL": "1", "EXA_API_KEY": "unused"}):
+            with unittest.mock.patch.dict(os.environ, {"FAKE_ALL": "1", "EXA_API_KEY": "unused",
+                                                       "PERPLEXITY_API_KEY": "unused"}):
                 self.assertEqual(fb.main(run), 0)           # all: one member for each backend
             for folder, search in (("a_one--high--airo-none", "tavily"), ("a_one--high--airo-none--exa", "exa"),
-                                   ("a_one--high--airo-none--keenable", "keenable")):
+                                   ("a_one--high--airo-none--exa-lite", "exa-lite"),
+                                   ("a_one--high--airo-none--keenable", "keenable"),
+                                   ("a_one--high--airo-none--perplexity-fast", "perplexity-fast")):
                 mdir = os.path.join(root, "members", folder)
                 env = json.load(open(os.path.join(mdir, "calls", "metaculus__m1", "attempt-1", "env.json")))
                 self.assertEqual(env["FORECASTER_SEARCH"], search)

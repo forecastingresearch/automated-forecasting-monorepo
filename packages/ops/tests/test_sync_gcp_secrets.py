@@ -985,3 +985,29 @@ def test_unreadable_airo_config_and_write_oserror_handled_cleanly(tmp_path):
         ro_dir.chmod(0o700)
 
 
+def test_perplexity_api_key_in_default_keys_and_syncs(tmp_path):
+    assert "PERPLEXITY_API_KEY" in sgs.DEFAULT_KEYS
+    assert "PERPLEXITY_API_KEY" in fc_keys.KEYS
+    env_file = tmp_path / "env"
+    http_open, _ = _make_mock_http(
+        secrets={
+            "fri-forecaster-PERPLEXITY_API_KEY": "pplx-sync-test",
+            "fri-forecaster-EXA_API_KEY": "exa-sync-test",
+        }
+    )
+    res = sgs.sync_secrets(
+        config_path=None,
+        project="demo-proj",
+        env_file=env_file,
+        environ={},
+        http_open=http_open,
+    )
+    assert res.status == "synced"
+    assert "PERPLEXITY_API_KEY" in res.fetched
+    assert "EXA_API_KEY" in res.fetched
+    parsed = fc_keys.parse_env(env_file)
+    assert parsed["PERPLEXITY_API_KEY"] == "pplx-sync-test"
+    assert parsed["EXA_API_KEY"] == "exa-sync-test"
+
+
+
