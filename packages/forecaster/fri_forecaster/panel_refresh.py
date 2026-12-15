@@ -11,10 +11,11 @@ and refreshes the same Rule B panel through one mechanism:
      (`fri_forecaster.autoreg.resolve`).
   5. Verify the panel can be seated (`fri_forecaster.panel.unseated`); alert on
      any missing direct lab keys and fail hard if a keyed top-k model cannot run.
-  6. If the panel roster or order changed, emit ONE shared `ensemble changed`
-     notice under deployment `panel` with `Was:` / `Now:` weighted summaries.
-     Whichever job fetches the change first emits it; subsequent jobs see the
-     updated snapshot and emit nothing.
+  6. If the ensemble membership changed (a model entered or left the panel,
+     ignoring rank-only or weight-only changes among the same models), emit ONE
+     shared `ensemble changed` notice under deployment `panel` with `Was:` /
+     `Now:` weighted summaries. Whichever job fetches the change first emits
+     it; subsequent jobs see the updated snapshot and emit nothing.
 
     python3 -m fri_forecaster.panel_refresh [--dir DIR] [--lock PATH] [--deployment panel]
 """
@@ -158,7 +159,7 @@ def refresh(*, snapshot_dir=None, lock_path=None, k=panel.PANEL_K, rule=panel.DE
         panel_text = ", ".join(curr_labels or ())
         print(f"panel: {panel_text}")
 
-        if prev_labels and curr_labels and curr_labels != prev_labels:
+        if prev_labels and curr_labels and set(curr_labels) != set(prev_labels):
             was_text = prev_summary or ", ".join(prev_labels)
             now_text = curr_summary or panel_text
             send_alert(
