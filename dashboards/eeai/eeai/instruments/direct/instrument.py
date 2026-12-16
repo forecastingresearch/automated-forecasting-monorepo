@@ -5,7 +5,7 @@ scenario and three short items) and every economic question, unconditionally
 and under each scenario, at every date still ahead (the survey's 2030 and
 2050, and the nearer dates FRI added), with a rationale per question as the
 survey asks.
-The prompt is the survey's own wording (eeai/data/questions.json) and the
+The prompt is the survey's own wording (instruments/direct/questions.json) and the
 delivery mechanics; nothing advises the model how to forecast (the Baseline
 condition, fri_forecaster.baseline). What a human respondent saw as a chart,
 the model gets as the series.
@@ -14,7 +14,7 @@ Every answer is in the question's unit, percentages as numbers of percent.
 """
 import math
 
-from . import survey as S
+from . import questions as S
 
 DELIVERY = """Deliver the economic forecasts with submit_cells, in as many calls as you like:
 any subset of the {n} questions per call, each with every value the question

@@ -32,7 +32,9 @@ from typing import Any, Mapping, Sequence
 from fri_forecaster import prior_history, workspace as ws_mod
 from fri_forecaster.service import schema as service_schema
 
-from . import config, instrument, survey as S
+from ... import config
+from ...outcomes import past_values
+from . import instrument, questions as S
 
 README_FILE = "README.md"
 SURVEY_MD_FILE = "survey.md"
@@ -712,7 +714,7 @@ def build_service_job_spec(
     from datetime import datetime, timezone
 
     survey = survey or S.load()
-    history = history if history is not None else S.history()
+    history = history if history is not None else past_values.history()
     today = today or datetime.now(timezone.utc).date()
     effective_scope = history_scope
 

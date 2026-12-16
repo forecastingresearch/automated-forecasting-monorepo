@@ -1,6 +1,7 @@
 {
- "instrument": "eeai-survey-v3",
+ "instrument": "eeai-survey-v4",
  "continues": [
+  "eeai-survey-v3",
   "eeai-survey-v2",
   "eeai-survey-v1"
  ],
@@ -154,8 +155,8 @@
  ],
  "questions": [
   {
-   "id": "gdp",
-   "title": "Change in Gross Domestic Product",
+   "id": "gdp_growth",
+   "title": "Real GDP Growth by Year",
    "short": "Real GDP growth",
    "category": "Economic Activity",
    "unit": "% per year",
@@ -165,44 +166,74 @@
    ],
    "decimals": 1,
    "uncertainty": true,
+   "range_scenarios": [
+    "unconditional",
+    "slow",
+    "moderate",
+    "rapid"
+   ],
+   "period": "year",
    "preamble": null,
-   "stem": "What will be the annualized change, in percent, in the real Gross Domestic Product (GDP) of the U.S. between",
+   "stem": "What will be the growth rate, in percent, of the real Gross Domestic Product (GDP) of the U.S.",
    "horizons": [
     {
+     "id": "2026",
+     "text": "in 2026?",
+     "added": true
+    },
+    {
      "id": "2027",
-     "text": "the beginning of 2022 and the beginning of 2027?",
+     "text": "in 2027?",
      "added": true
     },
     {
      "id": "2028",
-     "text": "the beginning of 2023 and the beginning of 2028?",
+     "text": "in 2028?",
      "added": true
     },
     {
      "id": "2029",
-     "text": "the beginning of 2024 and the beginning of 2029?",
+     "text": "in 2029?",
      "added": true
     },
     {
      "id": "2030",
-     "text": "the beginning of 2025 and the beginning of 2030?",
-     "added": false
+     "text": "in 2030?",
+     "added": true
+    },
+    {
+     "id": "2035",
+     "text": "per year on average from 2031 to 2035?",
+     "added": true
+    },
+    {
+     "id": "2040",
+     "text": "per year on average from 2036 to 2040?",
+     "added": true
+    },
+    {
+     "id": "2045",
+     "text": "per year on average from 2041 to 2045?",
+     "added": true
     },
     {
      "id": "2050",
-     "text": "the beginning of 2045 and the beginning of 2050?",
-     "added": false
+     "text": "per year on average from 2046 to 2050?",
+     "added": true
     }
    ],
-   "details": "Gross Domestic Product (GDP) measures the total value of goods and services a country produces in a given period of time. Real GDP is the GDP after adjusting for inflation—how much the value of money has decreased during that period—so it captures changes in actual output rather than just price changes.\n\nHere we ask you to estimate the annualized change in the real GDP. We can understand annualization with an example.\n\n1. The GDP in the U.S. increased by 2.5% between 2021 and 2022, and by 2.9% between 2022 and 2023.\n2. That means that the total change in the real GDP of the U.S. between 2021–2023 was an increase of approximately 5.47%: (100% + 2.5%) * (100% + 2.9%) - 100% = 5.47%.\n3. The corresponding annualized change is approximately 2.70%, because constant growth at this rate for two years would lead to the same total growth of 5.47%: (100% + 2.70%)^2 - 100% = 5.47%.\n\nIn this question, annualized change can be calculated by the formula\n\n(real GDP in 2030 / real GDP in 2025)^(1/5) - 100%\n\nfor the first question, and equivalently for the second question.\n\nIf you believe the question becomes invalid—for example, if human economic activity ceases—please enter -100% for the corresponding percentile and explain your reasoning below.\n\nThe historical data shown in the graph, as well as more information, can be found on FRED (https://fred.stlouisfed.org/series/A191RL1A225NBEA) (data from U.S. Bureau of Economic Analysis), which we will use to resolve this question. We show annualized rates over five years. For example, the point dated January 1, 2025, is the annualized change for the years 2020–2024.",
-   "history": "gdp",
+   "details": "Gross Domestic Product (GDP) measures the total value of goods and services a country produces in a given period of time. Real GDP is the GDP after adjusting for inflation, so it captures changes in actual output rather than just price changes.\n\nA year's growth rate is the percent change in real GDP from the previous year to that year, comparing annual totals, as the U.S. Bureau of Economic Analysis publishes it. For 2026 to 2030, give the growth rate in that single year. For 2035, 2040, 2045 and 2050, give the average annual growth rate over the five years ending in that year: the constant yearly rate that would take real GDP from its level five years earlier to its level in that year. For 2035 that is\n\n(real GDP in 2035 / real GDP in 2030)^(1/5) - 100%\n\nIf you believe the question becomes invalid—for example, if human economic activity ceases—please enter -100% for the corresponding percentile and explain your reasoning below.\n\nThe historical data, as well as more information, can be found on FRED (https://fred.stlouisfed.org/series/A191RL1A225NBEA) (data from U.S. Bureau of Economic Analysis), which we will use to resolve this question. Each point is one year's growth rate: the point dated January 1, 2025, is the growth from 2024 to 2025.",
+   "history": "gdp_annual",
+   "history_start": 1930,
    "resolver": "fred",
    "resolution": {
     "version": 1,
-    "method": "five_year_growth",
+    "method": "annual_growth",
     "series": "A191RL1A225NBEA",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "gdp",
+   "as_surveyed": false
   },
   {
    "id": "labor_productivity",
@@ -253,7 +284,9 @@
     "method": "q4_five_year_growth",
     "series": "PRS85006091",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "labor_productivity",
+   "as_surveyed": true
   },
   {
    "id": "tfp",
@@ -304,7 +337,9 @@
     "method": "five_year_growth",
     "series": "MPU4910013",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "tfp",
+   "as_surveyed": true
   },
   {
    "id": "lfpr",
@@ -355,7 +390,9 @@
     "method": "january",
     "series": "CIVPART",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "lfpr",
+   "as_surveyed": true
   },
   {
    "id": "unemployment",
@@ -406,7 +443,9 @@
     "method": "january",
     "series": "UNRATE",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "unemployment",
+   "as_surveyed": true
   },
   {
    "id": "youth_unemployment",
@@ -457,7 +496,9 @@
     "method": "january",
     "series": "LNS14000036",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "youth_unemployment",
+   "as_surveyed": true
   },
   {
    "id": "jobs_business_analytical",
@@ -513,7 +554,9 @@
     ],
     "denominator": "CLF16OV",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "jobs_business_analytical",
+   "as_surveyed": true
   },
   {
    "id": "jobs_skilled_trade_industrial",
@@ -567,7 +610,9 @@
     ],
     "denominator": "CLF16OV",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "jobs_skilled_trade_industrial",
+   "as_surveyed": true
   },
   {
    "id": "jobs_care_service",
@@ -624,7 +669,9 @@
     ],
     "denominator": "CLF16OV",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "jobs_care_service",
+   "as_surveyed": true
   },
   {
    "id": "wealth_inequality",
@@ -674,7 +721,9 @@
     "version": 1,
     "method": "adjudicated",
     "period": "US top-decile share in the OWID series for the horizon year, following the survey chart."
-   }
+   },
+   "survey_question": "wealth_inequality",
+   "as_surveyed": true
   },
   {
    "id": "labor_share",
@@ -727,7 +776,9 @@
     "anchor_date": "2023-01-01",
     "anchor_percent": 54.95711044,
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "labor_share",
+   "as_surveyed": true
   },
   {
    "id": "median_household_income",
@@ -780,7 +831,9 @@
     "nominal": "MEHOINUSA646N",
     "base_date": "2023-01-01",
     "vintage": "first_complete"
-   }
+   },
+   "survey_question": "median_household_income",
+   "as_surveyed": true
   },
   {
    "id": "life_satisfaction",
@@ -830,7 +883,9 @@
     "version": 1,
     "method": "adjudicated",
     "period": "US three-year Cantril average ending in the horizon year, published in the following report edition."
-   }
+   },
+   "survey_question": "life_satisfaction",
+   "as_surveyed": true
   },
   {
    "id": "work_hours_assisted",
@@ -875,7 +930,9 @@
     "version": 1,
     "method": "adjudicated",
     "period": "Survey estimate for the beginning of the horizon year under the follow-up or FRI substitute-study criteria."
-   }
+   },
+   "survey_question": "work_hours_assisted",
+   "as_surveyed": true
   },
   {
    "id": "ai_electricity",
@@ -925,7 +982,9 @@
     "version": 1,
     "method": "adjudicated",
     "period": "Full horizon calendar year, using credible reports or input from at least three experts as specified in details."
-   }
+   },
+   "survey_question": "ai_electricity",
+   "as_surveyed": true
   }
  ]
 }

@@ -2,11 +2,11 @@
 
     python3 -m eeai run                 # the panel; PAID: model and search calls
     python3 -m eeai run --smoke         # the panel's top model only
+    python3 -m eeai run --workspace     # each model in a workspace (workspace.py); production's command
     python3 -m eeai run --resume RUN_ID # the models that run does not have yet
     python3 -m eeai run --synthetic --out DIR   # no calls: made-up answers, for the page and tests
 
-Rows go to eeai/results/runs/<stamp>.jsonl (config.RUNS) as each call lands, so
-one failed model does not lose the others; the run exits 1 if any call failed.
+Rows go to the run's folder (eeai/runs.py) as each call lands, so one failed model does not lose the others; the run exits 1 if any call failed.
 A call's first row carries what belongs to the whole call under `call`: the
 Part 1 answers, the sources, the research evidence, what it cost, the prompt.
 
@@ -25,8 +25,11 @@ import threading
 import time
 from datetime import date, datetime, timezone
 
-from . import config, instrument, prior_history as eeai_prior_history, survey as S, workspace_mode
 from dashboard import resolutions
+
+from ... import config, runs as R
+from ...outcomes import past_values
+from . import instrument, prior_history as eeai_prior_history, questions as S, workspace as workspace_mode
 
 # A call that delivers less than this share of the values is asked again.
 COMPLETE = 0.9
@@ -193,11 +196,10 @@ def select_members(args):
 def _build_prior_history_cfg(runs_dir, survey, history, today, *, scope, exclude_run_id=None,
                              max_rounds=None, source_runs=None):
     from fri_forecaster import prior_history
-    from . import build as eeai_build
 
     if scope == "none":
         return None
-    runs = eeai_build.load_runs(runs_dir, instrument=S.instruments(survey))
+    runs = R.load(runs_dir, S.instruments(survey))
     if exclude_run_id:
         runs = [(rid, rows) for rid, rows in runs if rid != exclude_run_id]
     if source_runs is not None:
@@ -250,32 +252,31 @@ def main(args):
         eligible = S.open_survey(survey, today, resolutions.resolved_targets(config.RESULTS / "resolutions.sqlite"))
         if not eligible["questions"] and not eligible["part1"]:
             return resolutions.no_open_targets()
-    from .baselines import current
-    history = S.history(current(today))
+    history = past_values.history(past_values.current(today))
     input_snapshot = {"baseline_sha256": hashlib.sha256(json.dumps(history, sort_keys=True).encode()).hexdigest()}
     members, provenance = select_members(args)
     from fri_forecaster import keys
     from fri_forecaster.tool_cli import SEARCH_ENV, SEARCH_KEYS, search_name
 
     search = search_name()
-    if args.synthetic and not args.out:
-        sys.exit("--synthetic rows are made up: give them a directory with --out (never results/)")
+    if args.synthetic:
+        if not args.out:
+            sys.exit("--synthetic rows are made up: give them a directory with --out (never results/)")
+    else:
+        # A series FRI added (gdp_growth's annual growth) exists only once `eeai refresh` has read it from FRED.
+        empty = [q["id"] for q in survey["questions"] if not history.get(q["history"])]
+        if empty:
+            sys.exit(f"no history for {', '.join(empty)}: run `python3 -m eeai refresh` first, so the prompt has the record")
     runs = args.out or config.RUNS
-    os.makedirs(runs, exist_ok=True)
-    now = datetime.now(timezone.utc)
-    run_id = (f"{today.isoformat()}T0000Z" if args.synthetic else now.strftime("%Y-%m-%dT%H%MZ"))
-    path = os.path.join(runs, f"{run_id}.jsonl")
     prior_history_cfg = None
     prior_runs_dir = flag_prior_runs or runs
-
-    if args.resume:
+    if not args.resume:
+        run_id, path = R.start(runs, "direct", today, args.synthetic)
+    else:
         # Finish an earlier run: same run id, same run date (so the same
         # prompt and execution mode), and only the models it does not have yet.
-        run_id, path = args.resume, os.path.join(runs, f"{args.resume}.jsonl")
-        if not os.path.exists(path):
-            sys.exit(f"--resume {args.resume}: no {path}")
-        with open(path, encoding="utf-8") as f:
-            have = [json.loads(line) for line in f if line.strip()]
+        run_id = args.resume
+        path, have = R.reopen(runs, run_id, S.instruments(survey))
         today = date.fromisoformat(have[0]["run_date"])
         original_call = next(r["call"] for r in have if r.get("call"))
         search = original_call.get("search", "tavily")
@@ -283,7 +284,7 @@ def main(args):
         history_scope = original_call.get("history_scope", "none")
         input_snapshot = have[0].get("input_snapshot")
         survey = original_call.get("question_set") or dict(survey, instrument=have[0]["instrument"])
-        history = original_call.get("history") or S.history(config.HISTORY)
+        history = original_call.get("history") or past_values.history(config.HISTORY)
         if execution_mode == "workspace":
             restored = workspace_mode.build_workspace_prompt(survey, today, history_scope=history_scope)
             if hashlib.sha256(restored.encode()).hexdigest() != have[0]["prompt_sha256"]:
@@ -315,7 +316,7 @@ def main(args):
         members = [m for m in members if m["key"] not in done]
         if not members:
             sys.exit(f"--resume {args.resume}: every selected model has already answered")
-    elif execution_mode == "workspace" and history_scope != "none":
+    if not args.resume and execution_mode == "workspace" and history_scope != "none":
         open_s = S.open_survey(survey, today, resolutions.resolved_targets(config.RESULTS / "resolutions.sqlite"))
         prior_history_cfg = _build_prior_history_cfg(
             prior_runs_dir,
@@ -355,11 +356,10 @@ def main(args):
                    prior_history_cfg=prior_history_cfg, workspace_dir=flag_workspace_dir)
         if not rows:
             return rows
-        with lock, open(path, "a", encoding="utf-8") as f:
-            for r in rows:
-                if input_snapshot is not None:
-                    r["input_snapshot"] = input_snapshot
-                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        if input_snapshot is not None:
+            rows = [dict(r, input_snapshot=input_snapshot) for r in rows]
+        with lock:
+            R.append(path, rows)
         return rows
 
     with cf.ThreadPoolExecutor(max_workers=args.workers) as pool:

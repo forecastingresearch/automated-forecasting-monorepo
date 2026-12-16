@@ -1,10 +1,17 @@
-"""Record a sourced human decision or a reviewed correction from a JSON file."""
+"""Outcomes that a person looks up, because FRED does not have them.
+
+These are wealth inequality, life satisfaction, AI-assisted work hours, AI
+electricity use, and which AI scenario came true by 2030. A person writes a JSON
+file with the value, its source and the reason. This module checks the file and
+stores the outcome. It also stores a reviewed correction to any outcome.
+"""
 import json
 import math
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from . import config, survey
+from .. import config
+from ..instruments.direct import questions as direct
 from dashboard import resolutions
 
 
@@ -68,7 +75,7 @@ class ReviewedResolver:
 
 def apply(path, today=None):
     decision = json.loads(Path(path).read_text())
-    target, rule, outcome = validate(decision, today or datetime.now(timezone.utc).date(), survey.load())
+    target, rule, outcome = validate(decision, today or datetime.now(timezone.utc).date(), direct.load())
     qid, horizon, _ = target
     db = config.RESULTS / "resolutions.sqlite"
     if "previous" in decision:

@@ -1,4 +1,4 @@
-"""Tests for EEAI workspace prior-history adapter (`eeai.prior_history`)."""
+"""Tests for EEAI workspace prior-history adapter (`eeai.instruments.direct.prior_history`)."""
 from __future__ import annotations
 
 from datetime import date
@@ -6,12 +6,13 @@ import json
 
 from fri_forecaster import prior_history
 
-from eeai import prior_history as eeai_prior_history, run as eeai_run, survey as S, synthetic
+from eeai.instruments.direct import prior_history as eeai_prior_history, questions as S, run as eeai_run, synthetic
+from eeai.outcomes import past_values
 
 
 def test_eeai_load_workspace_history_preserves_rationales_and_self_isolation(tmp_path):
     survey = S.load()
-    history = S.history()
+    history = past_values.history()
     members = [
         {"key": "alpha", "model": "anthropic/claude-alpha-1", "label": "Alpha 1"},
         {"key": "beta", "model": "openai/gpt-beta-2", "label": "Beta 2"},

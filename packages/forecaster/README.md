@@ -170,7 +170,7 @@ extra_tools = [{
         "required": ["horizon"],
     },
     "handler": {
-        "module": "eeai.model.tools",   # imported via importlib.import_module (relative imports work)
+        "module": "my_dashboard.tools",   # imported via importlib.import_module (relative imports work)
         # or "file": "/abs/path/to/tools.py"  # loaded via spec_from_file_location
         "function": "check_composed",
         "kwargs": {"spec_path": "..."},  # optional JSON-serializable static config
@@ -356,6 +356,10 @@ What FRI's dashboards share when they ask a standing panel of models (AIRO, EEAI
   requests an hour), with the same tools and result shapes. Keenable and Perplexity write no
   summary of a search (`answer`), and Keenable's publish dates are less exact, so `recent_days`
   is too. Pass it per run with `harness.run(env=...)`.
+- Optional: `EXA_BASE_URL`, where the Exa requests go instead of `https://api.exa.ai`: a proxy
+  that adds the real key on the way out, so the machine never holds it (for example
+  `https://proxy.example.com`). `EXA_API_KEY` must still be set, to any placeholder.
+  It is read from the environment, not the env file.
 - Optional: `FORECASTER_BLOCK_URL_PATTERNS`, regular expressions separated by commas or
   newlines, matched case-insensitively against URLs. When set, `web_search` drops matching
   results and `read_page` refuses matching URLs; unset or empty, nothing changes. Pass it

@@ -8,7 +8,8 @@ import hashlib
 import random
 import statistics
 
-from . import survey as S
+from ..human import human
+from . import questions as S
 
 NOTE = "Synthetic placeholder, not a model's forecast."
 STEP = {S.UNCONDITIONAL: 0.25, "slow": -0.4, "moderate": 0.15, "rapid": 1.1}
@@ -21,8 +22,12 @@ def _clamp(v, lo, hi):
 def answer(survey, history, today, model):
     rng = random.Random(int(hashlib.sha256(f"{model}|{today}".encode()).hexdigest()[:12], 16))
     cells = {}
+    surveyed = {s["id"]: s for s in human.questions()}
     for q in survey["questions"]:
-        series = [v for _, v in history.get(q["history"], [])]
+        # A series FRI added has no points until `eeai refresh` reads it; the
+        # survey question's own series is a close enough level for made-up answers.
+        series = [v for _, v in history.get(q["history"])
+                  or history.get(surveyed.get(q.get("survey_question"), {}).get("history"), [])]
         last = series[-1]
         spread = statistics.pstdev(series[-15:]) if len(series) > 3 else abs(last) * 0.4
         spread = spread or abs(last) * 0.1 or 1.0

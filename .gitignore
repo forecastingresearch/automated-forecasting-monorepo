@@ -57,10 +57,16 @@ dashboards/airo/web/fonts/
 dashboards/airo/.local/recent-news/
 
 # EEAI (dashboards/eeai/eeai, one self-contained directory). Not tracked: the survey documents
-# (internal to FRI; eeai/data/questions.json and history.csv are derived from
+# (internal to FRI; the question files and history.csv are derived from
 # them by eeai/make_questions.py), the run files, the built site, and the
 # licensed fonts a box copies in beside the page's source.
 dashboards/eeai/eeai/data/source/
+# the composed instrument's hand-downloaded CPS extract and published figures
+# (eeai/instruments/composed/make_baselines.py), and the 2025 record built from them, whose IPUMS CPS
+# totals may need IPUMS's permission to publish
+dashboards/eeai/eeai/instruments/composed/data/
+# (where they were until December 2026; a checkout may still hold them)
+dashboards/eeai/eeai/data/model/
 dashboards/eeai/eeai/results/
 dashboards/eeai/eeai/site/
 dashboards/eeai/eeai/web/fonts/

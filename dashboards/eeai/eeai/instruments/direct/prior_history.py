@@ -6,7 +6,8 @@ from typing import Any, Mapping, Sequence
 
 from fri_forecaster import prior_history
 
-from . import build as eeai_build, survey as S
+from ... import runs as R
+from . import forecasts as F, questions as S
 
 
 def rounds_from_runs(
@@ -56,17 +57,17 @@ def rounds_from_runs(
             q_rows = by_q.get(q["id"], [])
             if not q_rows:
                 continue
-            ens = eeai_build.ensemble(survey, q, q_rows, panel_meta=panel_meta)
+            ens = F.ensemble(survey, q, q_rows, panel_meta=panel_meta)
             if ens:
                 ens_answers[q["id"]] = ens
 
         ens_payload: dict[str, Any] = {"answers": ens_answers}
-        part1 = eeai_build._part1(survey, calls, panel_meta=panel_meta) if calls else None
+        part1 = F.part1(survey, calls, panel_meta=panel_meta) if calls else None
         if part1:
             ens_payload["extra"] = {"part1": part1}
-        weighted = eeai_build._is_eci_weighted(panel_meta)
+        weighted = R.is_eci_weighted(panel_meta)
         if weighted and panel_meta:
-            wmap = eeai_build._weights_by_label(panel_meta, [rows_m[0]["label"] for rows_m in by_model.values()])
+            wmap = F._weights_by_label(panel_meta, [rows_m[0]["label"] for rows_m in by_model.values()])
             ens_payload["weights"] = {
                 m: round(float(wmap[m_rows[0]["label"]]), 6)
                 for m, m_rows in by_model.items()
@@ -126,7 +127,7 @@ def load_workspace_history(
 ) -> list[dict[str, Any]]:
     """Load EEAI run files from `runs_dir` and convert them into canonical prior-history rounds."""
     survey = survey or S.load()
-    runs = eeai_build.load_runs(runs_dir, instrument=S.instruments(survey))
+    runs = R.load(runs_dir, S.instruments(survey))
     return rounds_from_runs(runs, survey, max_rounds=max_rounds)
 
 

@@ -1,4 +1,4 @@
-"""Tests for EEAI Forecast-in-Environment workspace mode (`eeai.workspace_mode`, `eeai.run`, `eeai.__main__`)."""
+"""Tests for EEAI Forecast-in-Environment workspace mode (`eeai.instruments.direct.workspace`, `eeai.instruments.direct.run`, `eeai.__main__`)."""
 from __future__ import annotations
 
 import copy
@@ -15,7 +15,9 @@ import pytest
 from fri_forecaster import harness, panel as forecaster_panel, prior_history, tools, workspace as ws_mod
 from fri_forecaster.service import validate_job_spec
 
-from eeai import __main__ as eeai_cli, build, config, export, run, survey as S, synthetic, workspace_mode
+from eeai import __main__ as eeai_cli, build, config, export, runs as R
+from eeai.instruments.direct import questions as S, run, synthetic, workspace as workspace_mode
+from eeai.outcomes import past_values
 
 TODAY = date(2026, 12, 14)
 MEMBERS = [
@@ -23,6 +25,21 @@ MEMBERS = [
     {"key": "m-b", "label": "Model B", "model": "openai/m-b", "reasoning": "xhigh"},
     {"key": "m-c", "label": "Model C", "model": "google/m-c", "reasoning": "high"},
 ]
+GDP_ANNUAL = [("2024-01-01", 2.8), ("2025-01-01", 2.1)]
+
+
+@pytest.fixture(autouse=True)
+def gdp_annual(monkeypatch):
+    """A run that is not --synthetic needs gdp_growth's record, which only `eeai refresh` writes.
+    These values replace any that refresh wrote, so the tests do not depend on it."""
+    read = past_values.history
+    monkeypatch.setattr(past_values, "history", lambda path=None: {**read(path), "gdp_annual": GDP_ANNUAL})
+
+
+def run_rows(out_dir: Path) -> list[dict]:
+    """The rows of the one run in out_dir."""
+    (_, rows), = R.load(out_dir)
+    return rows
 
 
 def _assert_prompt_is_pointer_only(prompt: str, *, expect_prior_dir: bool = False):
@@ -33,8 +50,8 @@ def _assert_prompt_is_pointer_only(prompt: str, *, expect_prior_dir: bool = Fals
     for forbidden in (
         "===== AI SCENARIOS =====",
         "===== ECONOMIC OUTCOMES =====",
-        "--- gdp (",
-        "Change in Gross Domestic Product",
+        "--- gdp_growth (",
+        "Real GDP Growth by Year",
         "2025-01-01: 2.39",
         "The most commonly selected option is the assumed scenario.",
         "submit_cells",
@@ -61,7 +78,7 @@ def _all_text(root: Path) -> str:
 
 class TestEEAIWorkspaceFilesAndValidator:
     def test_workspace_files_and_pointer_prompt(self):
-        survey, history = S.load(), S.history()
+        survey, history = S.load(), past_values.history()
         prompt = workspace_mode.build_workspace_prompt(survey, TODAY, history_scope="none")
         _assert_prompt_is_pointer_only(prompt, expect_prior_dir=False)
 
@@ -75,10 +92,10 @@ class TestEEAIWorkspaceFilesAndValidator:
             "forecast.json",
         }
         # Survey text and historical series live inside workspace files, not the prompt.
-        assert "Change in Gross Domestic Product" in files["survey.md"]
-        assert "2025-01-01: 2.39" in files["survey.md"]
+        assert "Real GDP Growth by Year" in files["survey.md"]
+        assert "2025-01-01: 2.1" in files["survey.md"]                # GDP growth's record, a year at a time
         assert "submit_cells" not in files["survey.md"]
-        assert "gdp,2025-01-01,2.39" in files["history.csv"]
+        assert "gdp_annual,2025-01-01,2.1" in files["history.csv"]
 
         spec = json.loads(files["survey.json"])
         assert spec["schema"] == "eeai-workspace-survey-v1"
@@ -92,9 +109,9 @@ class TestEEAIWorkspaceFilesAndValidator:
         assert set(template) == {"part1", "questions"}
         assert set(template["part1"]) == {"scenario_probabilities", "indicator_importance", "household_robot", "reliability"}
         assert set(template["questions"]) == {q["id"] for q in survey["questions"]}
-        assert set(template["questions"]["gdp"]["forecasts"]["2030"]["unconditional"]) == {"p10", "p50", "p90"}
-        assert set(template["questions"]["gdp"]["forecasts"]["2030"]["slow"]) == {"p50"}
-        assert set(template["questions"]["gdp"]["forecasts"]["2030"]["rapid"]) == {"p10", "p50", "p90"}
+        assert set(template["questions"]["gdp_growth"]["forecasts"]["2030"]["unconditional"]) == {"p10", "p50", "p90"}
+        assert set(template["questions"]["gdp_growth"]["forecasts"]["2030"]["rapid"]) == {"p10", "p50", "p90"}
+        assert set(template["questions"]["labor_productivity"]["forecasts"]["2030"]["slow"]) == {"p50"}
 
         # Deterministic readonly hash.
         sha1 = workspace_mode.readonly_files_sha256(files)
@@ -105,7 +122,7 @@ class TestEEAIWorkspaceFilesAndValidator:
         if ws_mod.detect_sandbox_backend("bwrap") != "bwrap":
             pytest.skip("bwrap unavailable in test environment")
 
-        survey, history = S.load(), S.history()
+        survey, history = S.load(), past_values.history()
         ws_dir = tmp_path / "ws"
         files = workspace_mode.build_workspace_files(survey, history, TODAY, history_scope="none")
         ws_mod.prepare_workspace(ws_dir, files=files, readonly=workspace_mode.BASE_READONLY)
@@ -153,11 +170,11 @@ class TestEEAIWorkspaceFilesAndValidator:
         bad["extra_top"] = True
         bad["part1"]["scenario_probabilities"] = {"slow": 0.3, "moderate": 0.5, "rapid": 0.2}
         bad["part1"]["reliability"] = 150
-        bad["questions"]["gdp"]["rationale"] = "   "
-        bad["questions"]["gdp"]["forecasts"]["2030"]["rapid"] = {"p10": 6.0, "p50": 4.0, "p90": 5.0}
-        bad["questions"]["gdp"]["forecasts"]["2030"]["slow"] = {"p50": True}
+        bad["questions"]["gdp_growth"]["rationale"] = "   "
+        bad["questions"]["gdp_growth"]["forecasts"]["2030"]["rapid"] = {"p10": 6.0, "p50": 4.0, "p90": 5.0}
+        bad["questions"]["labor_productivity"]["forecasts"]["2030"]["slow"] = {"p50": True}
         bad["questions"]["unemployment"]["forecasts"]["2030"]["moderate"] = {"p50": 250}
-        bad["questions"]["gdp"]["forecasts"]["2050"]["slow"] = {"p10": 1.0, "p50": 2.0, "p90": 3.0}
+        bad["questions"]["labor_productivity"]["forecasts"]["2050"]["slow"] = {"p10": 1.0, "p50": 2.0, "p90": 3.0}
         ws_mod.tool_write(
             {"path": "forecast.json", "content": json.dumps(bad, indent=2) + "\n"},
             workspace_dir=str(ws_dir),
@@ -175,9 +192,9 @@ class TestEEAIWorkspaceFilesAndValidator:
         assert "unexpected top-level key(s)" in joined
         assert "part1.scenario_probabilities: sums to 1" in joined
         assert "part1.reliability: must be a number in [0, 100]" in joined
-        assert "questions.gdp: requires a non-empty string rationale" in joined
+        assert "questions.gdp_growth: requires a non-empty string rationale" in joined
         assert "percentiles must be non-decreasing" in joined
-        assert "questions.gdp.2030.slow.p50: must be a finite number" in joined
+        assert "questions.labor_productivity.2030.slow.p50: must be a finite number" in joined
         assert "outside [0, 100]" in joined
         assert "requires exact keys ['p50']" in joined
 
@@ -216,7 +233,7 @@ class TestEEAIWorkspaceFilesAndValidator:
                 )
 
     def test_service_job_spec_validates(self):
-        survey, history = S.load(), S.history()
+        survey, history = S.load(), past_values.history()
         spec = workspace_mode.build_service_job_spec(
             survey=survey,
             history=history,
@@ -233,7 +250,7 @@ class TestEEAIWorkspaceFilesAndValidator:
 
 class TestEEAIWorkspaceRunnerEndToEnd:
     def test_ask_workspace_produces_canonical_rows_compatible_with_build_export_and_rule_b(self, tmp_path):
-        survey, history = S.load(), S.history()
+        survey, history = S.load(), past_values.history()
         ecis = [170.0, 165.0, 160.0]
         ws = forecaster_panel.eci_weights(ecis, half_life=5.0)
         prov = {
@@ -315,7 +332,7 @@ class TestEEAIWorkspaceRunnerEndToEnd:
         assert (site_dir / export.NAME).is_file()
 
         # Verify Rule B weighting applied to workspace forecasts.
-        loaded = build.load_runs(runs_dir, S.instruments(survey))
+        loaded = R.load(runs_dir, S.instruments(survey))
         blob = build.build(survey, history, loaded)
         gdp = blob["questions"][0]
         vals = [m["forecasts"]["2030"]["unconditional"]["p50"] for m in gdp["models"]]
@@ -325,7 +342,7 @@ class TestEEAIWorkspaceRunnerEndToEnd:
     def test_resolved_targets_and_part1_only_in_workspace_mode(self, tmp_path):
         from dashboard.resolutions import Target
 
-        survey, history = S.load(), S.history()
+        survey, history = S.load(), past_values.history()
         q0 = survey["questions"][0]
         first_h = q0["horizons"][0]
         closed = {
@@ -390,7 +407,7 @@ class TestEEAIWorkspaceRunnerEndToEnd:
             assert empty_rows == []
 
     def test_retry_on_thin_forecast_preserves_workspace_and_empty_raises(self, tmp_path):
-        survey, history = S.load(), S.history()
+        survey, history = S.load(), past_values.history()
         ws_base = tmp_path / "ws-retry"
         attempts = []
 
@@ -445,7 +462,7 @@ class TestEEAIWorkspaceRunnerEndToEnd:
             )
 
     def test_single_artifact_output_and_resume_in_workspace_mode(self, tmp_path, monkeypatch):
-        """Workspace `eeai run --out DIR` leaves ONLY `<run_id>.jsonl` in DIR (production.py invariant)
+        """Workspace `eeai run --out DIR` leaves ONLY the run's folder in DIR (production.py invariant)
         and `--resume` preserves workspace mode automatically."""
         out_dir = tmp_path / "runs"
         out_dir.mkdir()
@@ -458,36 +475,37 @@ class TestEEAIWorkspaceRunnerEndToEnd:
             "--today", TODAY.isoformat(), "--out", str(out_dir), "--workers", "1", "--retries", "0",
         ])
         assert rc == 0
-        # Production single-artifact invariant: --out must contain ONLY the .jsonl run file.
-        artifacts = list(out_dir.iterdir())
-        assert len(artifacts) == 1 and artifacts[0].name == f"{TODAY.isoformat()}T0000Z.jsonl"
+        # Production single-artifact invariant: --out must contain ONLY the run's folder.
+        run_id = f"{TODAY.isoformat()}T0000Z-direct"
+        assert list(out_dir.iterdir()) == [out_dir / run_id]
+        assert [p.name for p in (out_dir / run_id).iterdir()] == [R.ANSWERS]
 
         # Passing --workspace or --inline with --resume is rejected (exit 2).
         with pytest.raises(SystemExit) as exc:
             eeai_cli.main([
-                "run", "--workspace", "--resume", f"{TODAY.isoformat()}T0000Z",
+                "run", "--workspace", "--resume", run_id,
                 "--synthetic", "--out", str(out_dir),
             ])
         assert exc.value.code == 2
 
         # Resuming without --workspace inherits workspace mode from the run file.
         rc2 = eeai_cli.main([
-            "run", "--resume", f"{TODAY.isoformat()}T0000Z",
+            "run", "--resume", run_id,
             "--synthetic", "--out", str(out_dir), "--workers", "1", "--retries", "0",
         ])
         assert rc2 == 0
-        runs = build.load_runs(out_dir)
+        runs = R.load(out_dir)
         assert len(runs) == 1
         rows = runs[0][1]
         assert len({r["key"] for r in rows}) == forecaster_panel.PANEL_K
         assert all(r["call"]["execution_mode"] == "workspace" for r in rows if r.get("call"))
         assert len({r["prompt_sha256"] for r in rows}) == 1
-        assert list(out_dir.iterdir()) == [out_dir / f"{TODAY.isoformat()}T0000Z.jsonl"]
+        assert list(out_dir.iterdir()) == [out_dir / run_id]
 
     def test_scheduled_forecast_defaults_to_workspace_and_inline_override(self, tmp_path, monkeypatch):
         """`DASHBOARD_SCHEDULED_FORECAST=1` defaults live EEAI to blind workspace mode even without
         `--workspace`, `--inline` opts back out, and `--workspace --inline` exits 2."""
-        survey, history = S.load(), S.history()
+        survey, history = S.load(), past_values.history()
         prov = {
             "set": forecaster_panel.PANEL_SET_RULE_B,
             "rule": forecaster_panel.RULE_LAB,
@@ -518,8 +536,7 @@ class TestEEAIWorkspaceRunnerEndToEnd:
         rc = eeai_cli.main(["run", "--today", TODAY.isoformat(), "--out", str(ws_out), "--workers", "1", "--retries", "0"])
         assert rc == 0
         assert len(ws_calls) == 2
-        run_file, = ws_out.iterdir()
-        rows = [json.loads(line) for line in run_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        rows = run_rows(ws_out)
         assert all(r["call"]["execution_mode"] == "workspace" for r in rows if r.get("call"))
         assert all(r["call"]["history_scope"] == "none" for r in rows if r.get("call"))
 
@@ -538,8 +555,7 @@ class TestEEAIWorkspaceRunnerEndToEnd:
             "run", "--inline", "--today", TODAY.isoformat(), "--out", str(inline_out), "--workers", "1", "--retries", "0",
         ])
         assert rc_inline == 0
-        inline_file, = inline_out.iterdir()
-        inline_rows = [json.loads(line) for line in inline_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        inline_rows = run_rows(inline_out)
         assert all(r["call"].get("execution_mode", "inline") == "inline" for r in inline_rows if r.get("call"))
 
         # 3) --workspace and --inline together are rejected (exit 2).
@@ -549,7 +565,7 @@ class TestEEAIWorkspaceRunnerEndToEnd:
 
     def test_optional_prior_history_self_isolation(self, tmp_path, monkeypatch):
         """Opt-in `--history-scope self` mounts only the model's own prior EEAI rationales/forecasts."""
-        survey, history = S.load(), S.history()
+        survey, history = S.load(), past_values.history()
         prior_dir = tmp_path / "prior-runs"
         prior_dir.mkdir()
         day1 = date(2026, 12, 1)
@@ -597,7 +613,7 @@ class TestEEAIWorkspaceRunnerEndToEnd:
     def test_resume_workspace_with_max_history_rounds(self, tmp_path, monkeypatch):
         """Resuming a workspace run started with `--history-scope ensemble --max-history-rounds 2`
         reproduces the exact prior history and passes SHA-256 verification."""
-        survey, history = S.load(), S.history()
+        survey, history = S.load(), past_values.history()
         prior_dir = tmp_path / "prior-runs"
         prior_dir.mkdir()
         prior_dates = [date(2026, 12, 1), date(2026, 12, 5), date(2026, 12, 10)]
@@ -635,9 +651,9 @@ class TestEEAIWorkspaceRunnerEndToEnd:
             "--today", TODAY.isoformat(), "--out", str(out_dir), "--workers", "1", "--retries", "0",
         ])
         assert rc1 == 0
-        run_file, = out_dir.iterdir()
-        run_id = run_file.stem
-        rows1 = [json.loads(line) for line in run_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        run_folder, = out_dir.iterdir()
+        run_id = run_folder.name
+        rows1 = run_rows(out_dir)
         assert {r["key"] for r in rows1} == {"m-a"}
         call1 = next(r["call"] for r in rows1 if r.get("call"))
         assert call1["execution_mode"] == "workspace"
@@ -662,7 +678,7 @@ class TestEEAIWorkspaceRunnerEndToEnd:
             "--out", str(out_dir), "--workers", "1", "--retries", "0",
         ])
         assert rc2 == 0
-        rows2 = [json.loads(line) for line in run_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        rows2 = run_rows(out_dir)
         assert {r["key"] for r in rows2} == {"m-a", "m-b"}
         calls2 = [r["call"] for r in rows2 if r.get("call")]
         assert len(calls2) == 2

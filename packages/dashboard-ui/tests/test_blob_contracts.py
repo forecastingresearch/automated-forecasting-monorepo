@@ -116,6 +116,17 @@ def test_eeai_builds_match_the_eeai_schema(built):
     assert built["EEAI.empty"]["latest"] is None
 
 
+def test_eeai_detailed_forecast_matches_the_eeai_schema(built):
+    """The same build with a composed run, whose simulation fills GDP growth's `detailed` field."""
+    pytest.importorskip("numpy")
+    check("EEAI.composed", built["EEAI.composed"])
+    gdp = next(q for q in built["EEAI.composed"]["questions"] if q["id"] == "gdp_growth")
+    assert gdp["detailed"]["ensemble"]["2030"]["unconditional"]["p50"]
+    broken = copy.deepcopy(built["EEAI.composed"])
+    next(q for q in broken["questions"] if q["id"] == "gdp_growth")["detailed"]["years"] = None
+    assert problems(schema("EEAI"), broken, "EEAI")
+
+
 def test_airo_page_blobs_match_their_schemas():
     """The thirteen blobs of AIRO's tracked page, which CI's reproduce job
     proves is what `redlines build` + `assemble` write."""

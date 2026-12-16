@@ -9,6 +9,7 @@ and its tracked fixture disagree; rerun this script and fix the schema.
 """
 import contextlib
 import hashlib
+import importlib.util
 import io
 import json
 import re
@@ -219,12 +220,15 @@ EEAI_MEMBERS = [{"key": "m-a", "label": "Model A", "model": "example/m-a", "reas
 
 def eeai_fixtures():
     """`python -m eeai build` over two synthetic runs: the whole page blob,
-    with the human summary and baseline the build adds."""
+    with the human summary and baseline the build adds. Where numpy is
+    installed, also over a composed run, which its simulation needs."""
     from datetime import date
     from types import SimpleNamespace
     from dashboard import page
-    from eeai import build, run, survey as S, synthetic
-    survey, history = S.load(), S.history()
+    from eeai import build
+    from eeai.instruments.direct import questions as S, run, synthetic
+    from eeai.outcomes import past_values
+    survey, history = S.load(), past_values.history()
     panel = {"members": [{"label": m["label"]} for m in EEAI_MEMBERS], "k": len(EEAI_MEMBERS)}
     with tempfile.TemporaryDirectory() as tmp:
         runs, site = Path(tmp) / "runs", Path(tmp) / "site"
@@ -236,8 +240,17 @@ def eeai_fixtures():
             (runs / f"{day}T0000Z.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()):
             build.main(SimpleNamespace(runs=str(runs), out=None, json=None, site=str(site)))
-        return {"EEAI.synthetic": page.payload((site / "index.html").read_bytes(), "EEAI"),
-                "EEAI.empty": build.build(survey, history, [])}
+        out = {"EEAI.synthetic": page.payload((site / "index.html").read_bytes(), "EEAI"),
+               "EEAI.empty": build.build(survey, history, [])}
+        if importlib.util.find_spec("numpy"):
+            from eeai.__main__ import main
+            day = ["--today", "2026-11-11", "--synthetic", "--smoke", "--out", str(runs)]
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                main(["run", "--instrument", "composed", *day])
+                main(["simulate", "2026-11-11T0000Z-composed", "--runs", str(runs), "--worlds", "50"])
+                main(["build", "--runs", str(runs), "--site", str(site)])
+            out["EEAI.composed"] = page.payload((site / "index.html").read_bytes(), "EEAI")
+        return out
 
 
 def airo_blobs():

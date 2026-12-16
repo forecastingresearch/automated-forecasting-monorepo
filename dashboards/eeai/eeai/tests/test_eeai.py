@@ -14,7 +14,10 @@ REPO = Path(__file__).resolve().parent.parent.parent
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from eeai import build, config, instrument, run, survey as S, synthetic  # noqa: E402
+from eeai import build, config, runs as runs_  # noqa: E402
+from eeai.instruments.direct import forecasts as direct_forecasts, instrument, questions as S, run, synthetic  # noqa: E402
+from eeai.instruments.human import human  # noqa: E402
+from eeai.outcomes import past_values  # noqa: E402
 from fri_forecaster import baseline, panel  # noqa: E402
 
 TODAY = date(2026, 11, 11)
@@ -25,54 +28,78 @@ MEMBERS = [{"key": "m-a", "label": "Model A", "model": "anthropic/m-a", "reasoni
 
 class TestQuestionSet(unittest.TestCase):
     def setUp(self):
-        self.survey, self.history = S.load(), S.history()
+        self.survey, self.history = S.load(), past_values.history()
+        self.by_id = {q["id"]: q for q in self.survey["questions"]}
 
     def test_what_is_asked(self):
         s = self.survey
         self.assertEqual(len(s["questions"]), 15)
-        self.assertEqual(S.n_values(s), 396)
-        # The survey's own dates alone: its 156 values.
-        self.assertEqual(sum(1 for q in s["questions"] for h, _, _ in S.asked(s, q) if h in ("2030", "2050")), 156)
+        self.assertEqual(S.n_values(s), 464)
+        # The survey's own questions, as the experts were asked them: its 156 values.
+        self.assertEqual(sum(len(S.asked(s, q)) for q in human.questions()), 156)
         self.assertEqual(S.scenario_ids(s), ["unconditional", "slow", "moderate", "rapid"])
-        gdp = s["questions"][0]
-        self.assertEqual(gdp["id"], "gdp")
-        self.assertEqual(S.percentiles(gdp, "rapid"), ("p10", "p50", "p90"))
-        self.assertEqual(S.percentiles(gdp, "slow"), ("p50",))
+        lfpr = self.by_id["lfpr"]
+        self.assertEqual(S.percentiles(lfpr, "rapid"), ("p10", "p50", "p90"))
+        self.assertEqual(S.percentiles(lfpr, "slow"), ("p50",))
         self.assertEqual({q["id"] for q in s["questions"] if q["uncertainty"]},
-                         {"gdp", "lfpr", "unemployment", "wealth_inequality", "median_household_income"})
-        hours = next(q for q in s["questions"] if q["id"] == "work_hours_assisted")
+                         {"gdp_growth", "lfpr", "unemployment", "wealth_inequality", "median_household_income"})
+        hours = self.by_id["work_hours_assisted"]
         self.assertEqual([h["id"] for h in hours["horizons"]], ["2027", "2028", "2029", "2030"])
-        self.assertEqual([(h["id"], h["added"]) for h in gdp["horizons"]],
+        tfp = self.by_id["tfp"]
+        self.assertEqual([(h["id"], h["added"]) for h in tfp["horizons"]],
                          [("2027", True), ("2028", True), ("2029", True), ("2030", False), ("2050", False)])
         # A near date is the survey's 2030 wording moved back; a five-year window stays five years.
-        self.assertEqual(gdp["horizons"][0]["text"], "the beginning of 2022 and the beginning of 2027?")
-        self.assertEqual(gdp["horizons"][3]["text"], "the beginning of 2025 and the beginning of 2030?")
+        self.assertEqual(tfp["horizons"][0]["text"], "the beginning of 2022 and the beginning of 2027?")
+        self.assertEqual(tfp["horizons"][3]["text"], "the beginning of 2025 and the beginning of 2030?")
         self.assertEqual([p["id"] for p in s["part1"]],
                          ["scenario_probabilities", "indicator_importance", "household_robot", "reliability"])
 
-    def test_a_date_that_has_passed_is_no_longer_asked(self):
+    def test_gdp_growth_is_asked_by_year_in_place_of_the_surveys_five_year_question(self):
         s, gdp = self.survey, self.survey["questions"][0]
-        self.assertEqual([h["id"] for h in S.horizons(gdp, date(2026, 11, 11))], ["2027", "2028", "2029", "2030", "2050"])
-        self.assertEqual([h["id"] for h in S.horizons(gdp, date(2027, 1, 1))], ["2027", "2028", "2029", "2030", "2050"])
-        self.assertEqual([h["id"] for h in S.horizons(gdp, date(2027, 2, 1))], ["2028", "2029", "2030", "2050"])
+        self.assertEqual(gdp["id"], "gdp_growth")
+        self.assertEqual([h["id"] for h in gdp["horizons"]], ["2026", "2027", "2028", "2029", "2030", "2035", "2040", "2045", "2050"])
+        # The composed instrument's years, so the detailed and the direct forecast are of one quantity.
+        from eeai.instruments.composed import spec as M
+        self.assertEqual([h["id"] for h in gdp["horizons"]], M.load()["years"])
+        self.assertTrue(all(S.percentiles(gdp, c) == ("p10", "p50", "p90") for c in S.scenario_ids(s)))
+        self.assertEqual((gdp["survey_question"], gdp["as_surveyed"]), ("gdp", False))
+        # The survey's own question stays, as the experts answered it: its two dates, its wording.
+        surveyed = {q["id"]: q for q in human.questions()}
+        self.assertEqual([h["id"] for h in surveyed["gdp"]["horizons"]], ["2030", "2050"])
+        self.assertEqual(surveyed["gdp"]["resolution"]["method"], "five_year_growth")
+        # Every other question is its survey question as worded.
+        for q in s["questions"][1:]:
+            self.assertEqual((q["survey_question"], q["as_surveyed"]), (q["id"], True))
+            self.assertEqual(surveyed[q["id"]]["stem"], q["stem"])
+
+    def test_a_date_that_has_passed_is_no_longer_asked(self):
+        s, tfp, gdp = self.survey, self.by_id["tfp"], self.by_id["gdp_growth"]
+        self.assertEqual([h["id"] for h in S.horizons(tfp, date(2026, 11, 11))], ["2027", "2028", "2029", "2030", "2050"])
+        self.assertEqual([h["id"] for h in S.horizons(tfp, date(2027, 1, 1))], ["2027", "2028", "2029", "2030", "2050"])
+        self.assertEqual([h["id"] for h in S.horizons(tfp, date(2027, 2, 1))], ["2028", "2029", "2030", "2050"])
+        # A whole year is asked about until it is over.
+        self.assertEqual(S.horizons(gdp, date(2026, 12, 31))[0]["id"], "2026")
+        self.assertEqual(S.horizons(gdp, date(2027, 1, 1))[0]["id"], "2027")
         later = date(2028, 6, 1)
         prompt, _ = instrument.build_prompt(s, self.history, later)
         self.assertNotIn("- 2027:", prompt)
-        self.assertNotIn("- 2028:", prompt)
+        self.assertNotIn("- 2028: the beginning", prompt)
+        self.assertIn("- 2028: in 2028?", prompt)
         self.assertIn(f"{S.n_values(s, later)} numbers in all", prompt)
-        full = synthetic.answer(s, self.history, later, "m")[0]["gdp"]
-        out, _, problems = instrument.clean_cell(s, gdp, full, later)
+        full = synthetic.answer(s, self.history, later, "m")[0]["tfp"]
+        out, _, problems = instrument.clean_cell(s, tfp, full, later)
         self.assertEqual((sorted(out), problems), (["2029", "2030", "2050"], []))
 
     def test_first_complete_vintage_is_reproducible(self):
-        from eeai import resolve
+        from eeai.outcomes import resolve
         from dashboard import resolutions
 
         def observations(series, periods, as_of, **options):
             if series == "UNRATE":
                 return [dict(date="2026-12-01", value="4.0", realtime_start="2027-01-10",
                              realtime_end=as_of)]
-            if series != "A191RL1A225NBEA":
+            # TFP's five annual rates, and GDP growth by year (which asks about 2026 itself).
+            if series not in ("MPU4910013", "A191RL1A225NBEA"):
                 return []
             rows = [dict(date=p, value="2", realtime_start="2027-02-15", realtime_end=as_of)
                     for p in periods]
@@ -84,16 +111,18 @@ class TestQuestionSet(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "outcomes.sqlite"
             for day in (15, 16):
-                self.assertEqual(resolve.refresh(date(2027, 3, day), observations, path), 1)
+                self.assertEqual(resolve.refresh(date(2027, 3, day), observations, path), 3)
             records = resolutions.snapshot(path)
-            self.assertEqual(list(records), [("gdp", "2027", 1)])
-            result = records[("gdp", "2027", 1)]
+            self.assertEqual(sorted(records), [("gdp_growth", "2026", 1), ("gdp_growth", "2027", 1), ("tfp", "2027", 1)])
+            result = records[("tfp", "2027", 1)]
             self.assertAlmostEqual(result["value"], 2)
             self.assertEqual(result["vintage"], "2027-02-15")
             self.assertEqual(sorted(result["inputs"]), [f"{y}-01-01" for y in range(2022, 2027)])
+            # The first complete vintage, not the revision: 2026's growth stays 2.
+            self.assertAlmostEqual(records[("gdp_growth", "2026", 1)]["value"], 2)
 
     def test_january_requires_a_published_january_observation(self):
-        from eeai import resolve
+        from eeai.outcomes import resolve
 
         q = next(q for q in self.survey["questions"] if q["id"] == "unemployment")
         periods = resolve.dates(q["resolution"]["method"], 2027)
@@ -104,14 +133,16 @@ class TestQuestionSet(unittest.TestCase):
 
     def test_every_question_has_its_history_and_no_markdown_left(self):
         for q in self.survey["questions"]:
-            self.assertTrue(self.history.get(q["history"]), q["id"])
+            # (a series FRI added has no seed: eeai refresh reads it whole from FRED, and a real run refuses to start without it)
+            if "history_start" not in q:
+                self.assertTrue(self.history.get(q["history"]), q["id"])
             for text in (q["stem"], q["details"]):
                 self.assertNotIn("![", text)
                 self.assertNotIn("\\", text)
                 self.assertNotIn("**", text)
 
     def test_generated_files_match_the_survey_documents(self):
-        if not (config.DATA / "source" / "survey.md").exists():
+        if not all((config.SURVEY_SOURCE / name).exists() for name in ("survey.md", "supplementary.md", "history.csv")):
             self.skipTest("internal survey documents not present; the tracked set stands")
         r = subprocess.run([sys.executable, str(REPO / "eeai" / "make_questions.py"), "--check"],
                            capture_output=True, text=True)
@@ -120,19 +151,22 @@ class TestQuestionSet(unittest.TestCase):
 
 class TestInstrument(unittest.TestCase):
     def setUp(self):
-        self.survey, self.history = S.load(), S.history()
+        self.survey, self.history = S.load(), past_values.history()
 
     def test_prompt_carries_the_survey_and_nothing_about_how_to_forecast(self):
-        prompt, qids = instrument.build_prompt(self.survey, self.history, TODAY)
-        self.assertEqual(prompt, instrument.build_prompt(self.survey, self.history, TODAY)[0])
+        history = dict(self.history, gdp_annual=[("2024-01-01", 2.8), ("2025-01-01", 2.1)])
+        prompt, qids = instrument.build_prompt(self.survey, history, TODAY)
+        self.assertEqual(prompt, instrument.build_prompt(self.survey, history, TODAY)[0])
         self.assertTrue(prompt.startswith("Today is 2026-11-11."))
         for q in self.survey["questions"]:
             self.assertIn(f"--- {q['id']} ({q['title']}) ---", prompt)
             self.assertIn(q["stem"], prompt)
         for s in ("--- slow: Slow Progress ---", "--- rapid: Rapid Progress ---", "The most commonly selected option is the assumed scenario."):
             self.assertIn(s, prompt)
-        self.assertIn("2025-01-01: 2.39", prompt)
-        self.assertIn("396 numbers in all", prompt)
+        self.assertIn("2025-01-01: 2.1", prompt)                      # GDP growth's record, a year at a time
+        self.assertNotIn("2025-01-01: 2.39", prompt)                  # (not the survey's five-year chart)
+        self.assertIn("Asked: the 10th, 50th and 90th percentiles for unconditional, slow, moderate, rapid.", prompt)
+        self.assertIn("464 numbers in all", prompt)
         self.assertNotIn("superforecaster\n", prompt)
         self.assertNotIn("base rate", prompt.lower())
         self.assertEqual(len(qids), 15)
@@ -141,14 +175,15 @@ class TestInstrument(unittest.TestCase):
         cells, final = instrument.tools(self.survey)
         item = cells["parameters"]["properties"]["forecasts"]["items"]
         self.assertEqual(item["required"], ["question_id", "forecasts", "rationale"])
-        self.assertEqual(set(item["properties"]["forecasts"]["properties"]), {"2027", "2028", "2029", "2030", "2050"})
+        self.assertEqual(set(item["properties"]["forecasts"]["properties"]),
+                         {"2026", "2027", "2028", "2029", "2030", "2035", "2040", "2045", "2050"})
         self.assertEqual(final["parameters"]["required"],
                          ["scenario_probabilities", "indicator_importance", "household_robot", "reliability", "rationale"])
 
     def test_clean_cell_keeps_what_was_asked_and_names_the_rest(self):
-        q = self.survey["questions"][0]
+        q = next(q for q in self.survey["questions"] if q["id"] == "lfpr")      # (ranges asked for unconditional and rapid only)
         cells, _ = synthetic.answer(self.survey, self.history, TODAY, "m")
-        raw = copy.deepcopy(cells["gdp"])
+        raw = copy.deepcopy(cells["lfpr"])
         raw["forecasts"]["2030"]["slow"].update(p10=0.1, p90=9.0)       # not asked: dropped
         raw["forecasts"]["2030"]["rapid"] = {"p10": 5, "p50": 4, "p90": 6}  # out of order: refused
         raw["forecasts"]["2050"]["moderate"] = {"p50": 5000}             # out of bounds
@@ -175,7 +210,7 @@ class TestInstrument(unittest.TestCase):
 
 class TestRunAndBuild(unittest.TestCase):
     def setUp(self):
-        self.survey, self.history = S.load(), S.history()
+        self.survey, self.history = S.load(), past_values.history()
 
     def _rows(self, day, members=MEMBERS, harness_run=None):
         fake = harness_run or synthetic.harness_run(self.survey, self.history, day)
@@ -220,7 +255,7 @@ class TestRunAndBuild(unittest.TestCase):
         self.assertEqual([r["question_id"] for r in rows], [q["id"] for q in self.survey["questions"]])
         self.assertTrue(rows[0]["call"] and all(r["call"] is None for r in rows[1:]))
         call = rows[0]["call"]
-        self.assertEqual((call["values"], call["values_asked"], call["attempts"]), (396, 396, 1))
+        self.assertEqual((call["values"], call["values_asked"], call["attempts"]), (464, 464, 1))
         self.assertEqual(call["system_prompt"], " ")
         self.assertEqual(rows[0]["condition"], "baseline")
         self.assertEqual(rows[0]["instrument"], self.survey["instrument"])
@@ -242,9 +277,12 @@ class TestRunAndBuild(unittest.TestCase):
         for url in ("https://forecastingresearch.org/research/economic-effects-of-ai",
                     "https://leap.forecastingresearch.org/forecasts/baseline-scenarios",
                     "https://forecastingresearch.substack.com/p/anything",
-                    "https://web.archive.org/web/2026/https://forecastingresearch.org/research"):
+                    "https://web.archive.org/web/2026/https://forecastingresearch.org/research",
+                    "https://github.com/forecastingresearch/automated-forecasting-monorepo/blob/main/x.py",
+                    "https://raw.githubusercontent.com/forecastingresearch/automated-forecasting-monorepo/main/x.py"):
             self.assertTrue(tools.is_blocked(url, guard), url)
-        for url in ("https://www.bls.gov/news.release/empsit.nr0.htm", "https://metr.org/blog/x"):
+        for url in ("https://www.bls.gov/news.release/empsit.nr0.htm", "https://metr.org/blog/x",
+                    "https://github.com/other-org/forecasting"):
             self.assertFalse(tools.is_blocked(url, guard), url)
 
     def test_a_thin_answer_is_asked_again_and_an_empty_one_fails(self):
@@ -258,7 +296,7 @@ class TestRunAndBuild(unittest.TestCase):
                 res["cells"] = dict(list(res["cells"].items())[:3])
             return res
         rows = self._rows(TODAY, MEMBERS[:1], thin_then_full)
-        self.assertEqual((len(calls), rows[0]["call"]["attempts"], rows[0]["call"]["values"]), (2, 2, 396))
+        self.assertEqual((len(calls), rows[0]["call"]["attempts"], rows[0]["call"]["values"]), (2, 2, 464))
 
         def empty(**kw):
             return dict(full(**kw), cells={})
@@ -270,18 +308,19 @@ class TestRunAndBuild(unittest.TestCase):
             for day in (date(2026, 11, 4), TODAY):
                 with open(Path(tmp) / f"{day}T0000Z.jsonl", "w") as f:
                     f.writelines(json.dumps(r) + "\n" for r in self._rows(day))
-            runs = build.load_runs(tmp, self.survey["instrument"])
+            runs = runs_.load(tmp, self.survey["instrument"])
             blob = build.build(self.survey, self.history, runs)
         self.assertTrue(blob["synthetic"])
         self.assertEqual(blob["latest"]["date"], "2026-11-11")
         self.assertEqual(blob["latest"]["models"], ["Model A", "Model B", "Model C"])
-        gdp = blob["questions"][0]
+        gdp = next(q for q in blob["questions"] if q["id"] == "tfp")
         mids = sorted(m["forecasts"]["2030"]["unconditional"]["p50"] for m in gdp["models"])
         self.assertAlmostEqual(gdp["ensemble"]["2030"]["unconditional"]["p50"], mids[1], places=3)
         self.assertEqual([s["date"] for s in gdp["series"]], ["2026-11-04", "2026-11-11"])
         # The history view places a run by when it was asked.
         self.assertEqual([s["at"] for s in gdp["series"]], ["2026-11-04T00:00:00Z", "2026-11-11T00:00:00Z"])
         self.assertEqual(build._asked_at("2026-11-11T2258Z", "2026-11-11"), "2026-11-11T22:58:00Z")
+        self.assertEqual(build._asked_at("2026-12-14T0905Z-direct", "2026-12-14"), "2026-12-14T09:05:00Z")
         self.assertEqual(build._asked_at("r1", "2026-11-11"), "2026-11-11T00:00:00Z")
         # ... and carries each model's own answers, for the tooltips' breakdown.
         last = gdp["series"][-1]["models"]
@@ -290,6 +329,14 @@ class TestRunAndBuild(unittest.TestCase):
         self.assertEqual(set(gdp["ensemble"]["2030"]["slow"]), {"p50"})
         probs = blob["part1"]["scenario_probabilities"]["ensemble"]
         self.assertAlmostEqual(sum(probs.values()), 100, places=1)
+        # GDP growth by year opens the detailed dialog, which says so until a model run is published;
+        # its human forecasts are the survey's five-year question's, so none are drawn beside it.
+        growth = blob["questions"][0]
+        self.assertEqual((growth["id"], growth["basis"], growth["detailed"], growth["human_question"]),
+                         ("gdp_growth", "detailed", None, None))
+        self.assertEqual(gdp["human_question"], "tfp")
+        self.assertEqual([q["id"] for q in blob["survey_questions"]], ["gdp"])
+        self.assertEqual([len(i["indicators"]) for i in blob["scenario_text"]["items"]], [6, 6, 6])
         page = build.page(blob)
         self.assertIn("window.__EEAI__ = {", page)
         self.assertEqual(page.count("<!--EEAI_DATA-->"), 1)
@@ -301,10 +348,11 @@ class TestRunAndBuild(unittest.TestCase):
         early, late = date(2026, 11, 11), date(2027, 3, 1)
         runs = [("r1", self._rows(early)), ("r2", self._rows(late))]
         history = {k: list(v) for k, v in self.history.items()}
-        history["gdp"].append(("2027-01-01", 2.0))
-        self.assertIsNone(build.build(self.survey, history, runs)["questions"][0]["horizons"][0]["actual"])
-        outcome = {"rule": self.survey["questions"][0]["resolution"], "value": 2.0}
-        gdp = build.build(self.survey, history, runs, {("gdp", "2027", 1): outcome})["questions"][0]
+        history["tfp"].append(("2027-01-01", 2.0))
+        tfp = lambda blob: next(q for q in blob["questions"] if q["id"] == "tfp")
+        self.assertIsNone(tfp(build.build(self.survey, history, runs))["horizons"][0]["actual"])
+        outcome = {"rule": next(q for q in self.survey["questions"] if q["id"] == "tfp")["resolution"], "value": 2.0}
+        gdp = tfp(build.build(self.survey, history, runs, {("tfp", "2027", 1): outcome}))
         h27 = gdp["horizons"][0]
         self.assertEqual((h27["id"], h27["asked"], h27["actual"]), ("2027", "2026-11-11", {"date": "2027-01-01", **outcome}))
         self.assertEqual((gdp["horizons"][1]["asked"], gdp["horizons"][1]["actual"]), ("2027-03-01", None))
@@ -321,9 +369,9 @@ class TestRunAndBuild(unittest.TestCase):
             r["forecasts"] = {h: v for h, v in r["forecasts"].items() if h in ("2030", "2050")}
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "old.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-            self.assertEqual(len(build.load_runs(tmp, S.instruments(self.survey))), 1)
-            self.assertEqual(build.load_runs(tmp, "some-other-instrument"), [])
-            gdp = build.build(self.survey, self.history, build.load_runs(tmp, S.instruments(self.survey)))["questions"][0]
+            self.assertEqual(len(runs_.load(tmp, S.instruments(self.survey))), 1)
+            self.assertEqual(runs_.load(tmp, "some-other-instrument"), [])
+            gdp = build.build(self.survey, self.history, runs_.load(tmp, S.instruments(self.survey)))["questions"][0]
             self.assertEqual(sorted(gdp["ensemble"]), ["2030", "2050"])
 
     def test_the_site_folder_is_self_contained(self):
@@ -350,12 +398,12 @@ class TestRunAndBuild(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             rows = self._rows(TODAY)
             (Path(tmp) / "r1.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-            runs = build.load_runs(tmp)
+            runs = runs_.load(tmp)
             self.assertEqual(build.build(self.survey, self.history, runs)["download"], export.NAME)
             self.assertEqual(build.build(self.survey, self.history, [])["download"], None)
             names = export.bundle(Path(tmp) / export.NAME, self.survey, runs, tmp)
             self.assertEqual(names, ["README.md", "forecasts.csv", "rationales.csv", "ai_progress.csv",
-                                     "questions.json", "history.csv", "runs/r1.jsonl"])
+                                     "questions.json", "human_questions.json", "history.csv", "runs/r1.jsonl"])
             with zipfile.ZipFile(Path(tmp) / export.NAME) as z:
                 lines = list(csv.DictReader(io.StringIO(z.read("forecasts.csv").decode())))
                 self.assertEqual(len(lines), len(MEMBERS) * S.n_values(self.survey))
@@ -378,20 +426,20 @@ class TestRunAndBuild(unittest.TestCase):
             args = SimpleNamespace(today="2026-11-11", smoke=True, models=None, synthetic=True, out=out,
                                    allow_ungrounded=False, retries=0, workers=1, resume=None)
             self.assertEqual(run.main(args), 0)
-            args.smoke, args.resume, args.today = False, "2026-11-11T0000Z", "2026-11-12"
+            args.smoke, args.resume, args.today = False, "2026-11-11T0000Z-direct", "2026-11-12"
             self.assertEqual(run.main(args), 0)
             # A fetched page can carry U+2028 inside a string: still one row per line.
-            path = next(Path(out).glob("*.jsonl"))
+            path = runs_.answers_path(out, "2026-11-11T0000Z-direct")
             first, _, rest = path.read_text(encoding="utf-8").partition("\n")
             row = json.loads(first)
             row["call"]["evidence"] = [{"tool": "read_page", "args": {}, "result": {"text": "a\u2028b\x85c"}}]
             path.write_text(json.dumps(row, ensure_ascii=False) + "\n" + rest, encoding="utf-8")
-            runs = build.load_runs(out)
+            runs = runs_.load(out)
             self.assertEqual(len(runs), 1)
             rows = runs[0][1]
             self.assertEqual(len({r["key"] for r in rows}), panel.PANEL_K)
             self.assertEqual(len(rows), panel.PANEL_K * len(self.survey["questions"]))
-            self.assertEqual({(r["run_id"], r["run_date"]) for r in rows}, {("2026-11-11T0000Z", "2026-11-11")})
+            self.assertEqual({(r["run_id"], r["run_date"]) for r in rows}, {("2026-11-11T0000Z-direct", "2026-11-11")})
             self.assertEqual(len({r["prompt_sha256"] for r in rows}), 1)
             with self.assertRaises(SystemExit):
                 run.main(args)
@@ -417,7 +465,7 @@ class TestRunAndBuild(unittest.TestCase):
         def scripted(**kw):
             gdp_p50, sp, robot = shifts[kw["model"]]
             cells = copy.deepcopy(base_cells)
-            cells["gdp"]["forecasts"]["2030"]["unconditional"] = {
+            cells["gdp_growth"]["forecasts"]["2030"]["unconditional"] = {
                 "p10": gdp_p50 - 1.0, "p50": gdp_p50, "p90": gdp_p50 + 1.0,
             }
             ans = copy.deepcopy(base_final)
@@ -464,7 +512,7 @@ class TestRunAndBuild(unittest.TestCase):
             ("Model A", {"part1": {"scenario_probabilities": {"slow": None, "moderate": 60, "rapid": 40}}}),
             ("Model B", {"part1": {"scenario_probabilities": {"slow": None, "moderate": 30, "rapid": 70}}}),
         ]
-        out = build._part1(self.survey, calls, panel_meta=prov)
+        out = direct_forecasts.part1(self.survey, calls, panel_meta=prov)
         sp = out["scenario_probabilities"]["ensemble"]
         self.assertIsNone(sp["slow"])
         self.assertAlmostEqual(sp["moderate"], 50.0, places=2)
