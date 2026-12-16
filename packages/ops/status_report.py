@@ -23,8 +23,10 @@ unreadable dashboard the exit code only, never stderr or other error text.
 """
 import argparse
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import math
+import os
 import re
 import sys
 
@@ -96,6 +98,11 @@ QUEUE_COUNT_FIELDS = (
 )
 SLACK_MAX_ALERT_LINES = 15
 SLACK_MAX_SERVICE_LINES = 6
+DEDUPE_STATE_VERSION = 1
+DEDUPE_SKEW_MINUTES = 15
+DEFAULT_STATE_RETENTION_HOURS = 48.0
+MAX_STATE_ENTRIES = 1000
+HEX_SHA256 = re.compile(r'[0-9a-f]{64}')
 ALLOWED_HEALTH_REASONS = frozenset({
     'ok', 'auth_required', 'degraded', 'access_not_configured',
     'unexpected_status', 'unexpected_response', 'timeout',
@@ -747,6 +754,88 @@ def slack_alert_lines(alerts, *, max_lines=SLACK_MAX_ALERT_LINES, max_service_li
     return shown, max(0, len(alerts) - len(shown))
 
 
+def slack_item_key(line):
+    """Stable opaque digest for a sanitized Slack alert or warning line."""
+    return hashlib.sha256(line.encode('utf-8')).hexdigest()
+
+
+def load_alert_state(path):
+    """Load `{digest: posted_at}` from a JSON state file, returning `{}` if missing or corrupt."""
+    if not path:
+        return {}
+    try:
+        with open(path, encoding='utf-8') as handle:
+            raw = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict) or raw.get('version') != DEDUPE_STATE_VERSION:
+        return {}
+    posted = raw.get('posted')
+    if not isinstance(posted, dict):
+        return {}
+    state = {}
+    for key, stamp in posted.items():
+        if not isinstance(key, str) or not HEX_SHA256.fullmatch(key):
+            continue
+        at = moment(stamp)
+        if at is not None:
+            state[key] = at
+    return state
+
+
+def save_alert_state(path, state):
+    """Write `{digest: posted_at}` to a JSON state file."""
+    ordered = sorted(state.items(), key=lambda kv: kv[1], reverse=True)[:MAX_STATE_ENTRIES]
+    payload = {
+        'version': DEDUPE_STATE_VERSION,
+        'posted': {key: at.isoformat() for key, at in sorted(ordered)},
+    }
+    with open(path, 'w', encoding='utf-8') as handle:
+        json.dump(payload, handle, indent=2, sort_keys=True)
+        handle.write('\n')
+
+
+def dedupe_slack_items(alerts, warnings, state, now, dedupe_hours, *, retention_hours=DEFAULT_STATE_RETENTION_HOURS):
+    """Filter out alerts and warnings already posted within `dedupe_hours`.
+
+    Applies one uniform rule across all Slack items (both actionable alerts and
+    informational warnings): an item whose digest was posted within
+    `dedupe_hours` is suppressed without refreshing its original timestamp;
+    unseen or expired items are kept and recorded with `posted_at = now`.
+    """
+    ttl = timedelta(hours=max(0.0, float(dedupe_hours)))
+    retention = timedelta(hours=max(float(retention_hours), float(dedupe_hours)))
+    max_future = timedelta(minutes=DEDUPE_SKEW_MINUTES)
+
+    next_state = {
+        key: posted_at
+        for key, posted_at in (state or {}).items()
+        if -max_future <= (now - posted_at) < retention
+    }
+
+    def _is_recent(key):
+        if ttl <= timedelta(0):
+            return False
+        posted_at = next_state.get(key)
+        return posted_at is not None and -max_future <= (now - posted_at) < ttl
+
+    def _filter(items):
+        fresh = []
+        seen_in_run = set()
+        for line in items:
+            key = slack_item_key(line)
+            if key in seen_in_run or _is_recent(key):
+                continue
+            seen_in_run.add(key)
+            fresh.append(line)
+            next_state[key] = now
+        return fresh
+
+    new_alerts = _filter(alerts)
+    new_warnings = _filter(warnings)
+    return new_alerts, new_warnings, next_state
+
+
 def build_slack_payload(alerts, warnings=(), *, link=None, mention=SLACK_ALERT_MENTION):
     """Build Slack webhook text: `:rotating_light:` + mention on real alerts, `:warning:` on warning-only."""
     warnings = list(warnings or ())
@@ -782,6 +871,13 @@ def main(argv=None, stdin=None, now=None):
                         help='after a deploy or rollback: list run problems but exit 1 only for an unreadable '
                              'status or an unexpected code commit')
     parser.add_argument('--alert', help='write a Slack webhook payload here when something needs attention or warns')
+    parser.add_argument('--alert-state',
+                        help='JSON file of previously posted Slack item digests for cross-run deduplication')
+    parser.add_argument('--alert-state-out',
+                        help='write updated deduplication state JSON here after evaluating Slack items')
+    parser.add_argument('--dedupe-hours', type=float,
+                        help='suppress repeat Slack posts for identical items within this many hours '
+                             '(default: since-hours + 0.25)')
     parser.add_argument('--link', help='URL to include in the alert (the workflow run)')
     args = parser.parse_args(argv)
     now = now or datetime.now(timezone.utc)
@@ -799,11 +895,31 @@ def main(argv=None, stdin=None, now=None):
     print(markdown, end='')
     for line in alerts:
         print('- ' + line)
-    if (alerts or warnings) and args.alert:
-        body = build_slack_payload(alerts, warnings, link=args.link)
+    slack_alerts, slack_warnings = alerts, warnings
+    next_state = None
+    if args.alert_state or args.alert_state_out:
+        state = load_alert_state(args.alert_state)
+        dedupe_hours = (
+            args.dedupe_hours
+            if args.dedupe_hours is not None
+            else args.since_hours + (DEDUPE_SKEW_MINUTES / 60.0)
+        )
+        slack_alerts, slack_warnings, next_state = dedupe_slack_items(
+            alerts, warnings, state, now, dedupe_hours,
+        )
+    if args.alert:
+        body = (
+            build_slack_payload(slack_alerts, slack_warnings, link=args.link)
+            if (slack_alerts or slack_warnings)
+            else None
+        )
         if body is not None:
             with open(args.alert, 'w', encoding='utf-8') as handle:
                 json.dump({'text': body}, handle)
+        elif os.path.exists(args.alert):
+            os.unlink(args.alert)
+    if args.alert_state_out and next_state is not None:
+        save_alert_state(args.alert_state_out, next_state)
     return 1 if (blocking if args.verify_only else alerts) else 0
 
 

@@ -1,6 +1,6 @@
 """Status report tests: what the scheduled check flags and what it leaves alone."""
 import contextlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import io
 import json
@@ -20,10 +20,10 @@ def healthy(**extra):
             'scheduled_runs': [], **extra}
 
 
-def run(data, *argv):
+def run(data, *argv, now=NOW):
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        code = report.main(list(argv), stdin=io.StringIO(data if isinstance(data, str) else json.dumps(data)), now=NOW)
+        code = report.main(list(argv), stdin=io.StringIO(data if isinstance(data, str) else json.dumps(data)), now=now)
     return code, out.getvalue()
 
 
@@ -920,3 +920,200 @@ def test_shared_panel_real_alert_deduplicates_once_and_tags_oncall(tmp_path):
     payload = json.loads(alert.read_text())['text']
     assert payload.startswith(f':rotating_light: Dashboard status check {report.SLACK_ALERT_MENTION}\n')
     assert payload.count('• panel: alert [notice] ECI fetch failed at 2026-12-01 12:00 UTC') == 1
+
+
+def test_alert_state_deduplicates_all_warnings_and_alerts_across_overlapping_runs(tmp_path):
+    """Uniform cross-run deduplication suppresses repeat warnings and alerts without altering exit code or summary."""
+    t0 = datetime(2026, 12, 1, 16, 23, tzinfo=timezone.utc)
+    alert = tmp_path / 'alert.json'
+    state = tmp_path / 'alert-state.json'
+    state_next = tmp_path / 'alert-state.next.json'
+
+    unhealthy_svc = healthy_service(
+        ok=False,
+        units={
+            **healthy_service()['units'],
+            'fri-forecastd': {
+                'unit': 'fri-forecastd.service', 'load_state': 'loaded',
+                'active_state': 'inactive', 'sub_state': 'dead', 'restarts': 0, 'ok': False,
+            },
+        },
+    )
+    statuses = {
+        'airo': healthy(
+            recent_runs=[{
+                'key': 'airo-20261201', 'job': 'airo', 'status': 'failed',
+                'stage': 'publish FAILED', 'finished': '2026-12-01T15:30:00+00:00',
+            }],
+            recent_alerts=[
+                {'at': '2026-12-01T15:45:00Z', 'deployment': 'airo', 'severity': 'notice',
+                 'title': 'ECI trend needs attention'},
+                {'at': '2026-12-01T16:17:00Z', 'deployment': 'panel', 'severity': 'notice',
+                 'title': 'ensemble changed',
+                 'was': ['Model A (60.0%)', 'Model B (40.0%)'],
+                 'now': ['Model A (60.0%)', 'Model C (40.0%)']},
+            ],
+            forecast_service=unhealthy_svc,
+        ),
+    }
+
+    # Run 1 (cold start, no state file): posts all alerts and warnings, saves opaque hashed state.
+    code1, md1 = run(
+        statuses, '--since-hours', '6', '--alert', str(alert),
+        '--alert-state', str(state), '--alert-state-out', str(state_next),
+        now=t0,
+    )
+    assert code1 == 1 and '**Needs attention.**' in md1 and '#### Warnings' in md1
+    payload1 = json.loads(alert.read_text())['text']
+    assert 'publish FAILED' in payload1
+    assert 'ECI trend needs attention' in payload1
+    assert 'ensemble changed' in payload1
+    assert 'fri-forecastd.service inactive' in payload1
+    saved_text = state_next.read_text()
+    assert 'ensemble changed' not in saved_text and 'publish FAILED' not in saved_text
+    saved1 = json.loads(saved_text)
+    assert saved1['version'] == 1 and len(saved1['posted']) == 4
+    state_next.replace(state)
+
+    # Run 2 (+4h overlap): exit code & markdown stay identical, Slack payload suppressed & stale alert removed.
+    t1 = t0 + timedelta(hours=4)
+    code2, md2 = run(
+        statuses, '--since-hours', '6', '--alert', str(alert),
+        '--alert-state', str(state), '--alert-state-out', str(state_next),
+        now=t1,
+    )
+    assert code2 == 1 and '**Needs attention.**' in md2 and '#### Warnings' in md2
+    assert not alert.exists()
+    # Original posted_at timestamps are preserved (never refreshed on suppression).
+    assert json.loads(state_next.read_text()) == saved1
+    state_next.replace(state)
+
+    # Run 2b (+4h overlap + a brand-new warning): only the new warning posts (no repeat alert or on-call mention).
+    statuses_with_new_warning = {
+        'airo': {
+            **statuses['airo'],
+            'recent_alerts': [
+                *statuses['airo']['recent_alerts'],
+                {'at': '2026-12-01T20:10:00Z', 'deployment': 'panel', 'severity': 'notice',
+                 'title': 'ensemble changed',
+                 'was': ['Model A (60.0%)', 'Model C (40.0%)'],
+                 'now': ['Model A (60.0%)', 'Model D (40.0%)']},
+            ],
+        },
+    }
+    code2b, _ = run(
+        statuses_with_new_warning, '--since-hours', '6', '--alert', str(alert),
+        '--alert-state', str(state), '--alert-state-out', str(state_next),
+        now=t1,
+    )
+    assert code2b == 1
+    payload2b = json.loads(alert.read_text())['text']
+    assert payload2b.startswith(':warning: Dashboard status warning\n')
+    assert report.SLACK_ALERT_MENTION not in payload2b
+    assert '2026-12-01 20:10 UTC' in payload2b
+    assert '16:17 UTC' not in payload2b and 'publish FAILED' not in payload2b
+    state_next.replace(state)
+
+    # Run 3 (+8h from Run 1): old timestamped events aged out of 6h window; ongoing service failure re-alerts.
+    t2 = t0 + timedelta(hours=8)
+    code3, _ = run(
+        statuses, '--since-hours', '6', '--alert', str(alert),
+        '--alert-state', str(state), '--alert-state-out', str(state_next),
+        now=t2,
+    )
+    assert code3 == 1
+    payload3 = json.loads(alert.read_text())['text']
+    assert 'fri-forecastd.service inactive' in payload3
+    assert 'publish FAILED' not in payload3 and 'ensemble changed' not in payload3
+
+
+def test_alert_state_warning_only_overlap_and_delayed_run(tmp_path):
+    """Delayed runs never miss a warning; overlapping follow-up suppresses it; later distinct event posts."""
+    alert = tmp_path / 'alert.json'
+    state = tmp_path / 'alert-state.json'
+    state_next = tmp_path / 'alert-state.next.json'
+
+    first_warning = {
+        'at': '2026-12-01T16:17:00Z', 'deployment': 'panel', 'severity': 'notice',
+        'title': 'ensemble changed',
+        'was': ['Model A (55.0%)', 'Model B (45.0%)'],
+        'now': ['Model A (55.0%)', 'Model C (45.0%)'],
+    }
+    # Delayed first run (almost 5h after event, still inside 6h lookback): must post.
+    t_delayed = datetime(2026, 12, 1, 21, 10, tzinfo=timezone.utc)
+    code, md = run(
+        {'airo': healthy(recent_alerts=[first_warning])},
+        '--since-hours', '6', '--alert', str(alert),
+        '--alert-state', str(state), '--alert-state-out', str(state_next),
+        now=t_delayed,
+    )
+    assert code == 0 and '#### Warnings' in md
+    assert '16:17 UTC' in json.loads(alert.read_text())['text']
+    state_next.replace(state)
+
+    # Immediate follow-up manual run (30m later, still inside 6h lookback): suppressed, exit 0, markdown kept.
+    code2, md2 = run(
+        {'airo': healthy(recent_alerts=[first_warning])},
+        '--since-hours', '6', '--alert', str(alert),
+        '--alert-state', str(state), '--alert-state-out', str(state_next),
+        now=t_delayed + timedelta(minutes=30),
+    )
+    assert code2 == 0 and '#### Warnings' in md2 and not alert.exists()
+
+
+def test_alert_state_corrupt_future_dated_and_expired_entries_degrade_safely(tmp_path):
+    """Missing, corrupt, wrong-version, or future-dated state never crashes or silences alerts."""
+    alert = tmp_path / 'alert.json'
+    state = tmp_path / 'alert-state.json'
+    state_next = tmp_path / 'alert-state.next.json'
+    warning_status = {
+        'airo': healthy(recent_alerts=[{
+            'at': '2026-12-01T12:00:00Z', 'deployment': 'panel', 'severity': 'notice',
+            'title': 'ensemble changed',
+        }]),
+    }
+
+    for corrupt in (
+        '',
+        '{not valid json',
+        '[]',
+        json.dumps({'version': 99, 'posted': {}}),
+        json.dumps({'version': 1, 'posted': ['not-a-dict']}),
+        json.dumps({
+            'version': 1,
+            'posted': {
+                'not-a-sha256': NOW.isoformat(),
+                '0' * 64: 'not-a-timestamp',
+                # Future-dated digest for this exact warning must not permanently silence it.
+                report.slack_item_key('panel: warning ensemble changed at 2026-12-01 12:00 UTC'): '2099-01-01T00:00:00+00:00',
+            },
+        }),
+    ):
+        state.write_text(corrupt, encoding='utf-8')
+        if alert.exists():
+            alert.unlink()
+        code, _ = run(
+            warning_status, '--since-hours', '6', '--alert', str(alert),
+            '--alert-state', str(state), '--alert-state-out', str(state_next),
+            now=NOW,
+        )
+        assert code == 0 and alert.exists()
+        assert 'ensemble changed' in json.loads(alert.read_text())['text']
+
+    # Stale entries older than retention are pruned on write.
+    stale_key = 'a' * 64
+    recent_key = 'b' * 64
+    state.write_text(json.dumps({
+        'version': 1,
+        'posted': {
+            stale_key: (NOW - timedelta(hours=72)).isoformat(),
+            recent_key: (NOW - timedelta(hours=2)).isoformat(),
+        },
+    }), encoding='utf-8')
+    run(
+        warning_status, '--since-hours', '6', '--alert', str(alert),
+        '--alert-state', str(state), '--alert-state-out', str(state_next),
+        now=NOW,
+    )
+    pruned = json.loads(state_next.read_text())['posted']
+    assert stale_key not in pruned and recent_key in pruned
