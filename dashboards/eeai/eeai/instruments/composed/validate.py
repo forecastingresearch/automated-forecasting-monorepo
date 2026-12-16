@@ -241,6 +241,20 @@ def _check_rationales_anti_boilerplate(
     return problems
 
 
+def link_problem(ws: Path, path: Path) -> str | None:
+    """Why `path` is not read, or None. An output file must be a file in the
+    workspace itself: not a link, not in a linked folder. The host reads the
+    same files, so a link could show it a file from outside the workspace."""
+    rel = path.relative_to(ws).as_posix()
+    if path.is_symlink() or path.parent.is_symlink():
+        return f"{rel}: must be a regular file, not a link"
+    try:
+        path.resolve().relative_to(ws.resolve())
+    except ValueError:
+        return f"{rel}: must be inside the workspace"
+    return None
+
+
 def validate_workspace(workspace_dir: str | Path = ".") -> dict[str, Any]:
     """Validate all workspace deliverables against `spec/components.json`.
 
@@ -288,7 +302,9 @@ def validate_workspace(workspace_dir: str | Path = ".") -> dict[str, Any]:
     stats["rationales_expected"] = len(expected_why)
 
     # ── 1. scenario_probabilities.json ───────────────────────────────────────
-    if not probs_path.is_file():
+    if bad := link_problem(ws, probs_path):
+        problems.append(bad)
+    elif not probs_path.is_file():
         problems.append("missing output/scenario_probabilities.json")
     else:
         try:
@@ -326,7 +342,9 @@ def validate_workspace(workspace_dir: str | Path = ".") -> dict[str, Any]:
     unknown_keys: list[str] = []
     row_errors: list[str] = []
 
-    if not forecasts_path.is_file():
+    if bad := link_problem(ws, forecasts_path):
+        problems.append(bad)
+    elif not forecasts_path.is_file():
         problems.append("missing output/forecasts.csv")
     else:
         try:
@@ -463,7 +481,9 @@ def validate_workspace(workspace_dir: str | Path = ".") -> dict[str, Any]:
             )
 
     # ── 4. rationales.json + anti-boilerplate ────────────────────────────────
-    if not rationales_path.is_file():
+    if bad := link_problem(ws, rationales_path):
+        problems.append(bad)
+    elif not rationales_path.is_file():
         problems.append("missing output/rationales.json")
     else:
         try:

@@ -188,6 +188,39 @@ class TestValidateWorkspace:
         assert "automation share sum check failed" in joined
         assert "earnings percentile ordering check failed" in joined
 
+    def test_links_out_of_the_workspace_are_not_read(self, tmp_path):
+        spec = M.load()
+        record = syn.placeholder_record(spec)
+        secret = "FAKE_KEY=sk-made-up-0000"
+        outside = tmp_path / "host"
+        outside.mkdir()
+        (outside / "keys.env").write_text(secret, encoding="utf-8")
+        (outside / "why.json").write_text(json.dumps({"x": secret * 10}), encoding="utf-8")
+
+        # each output file a link
+        ws = tmp_path / "ws"
+        _populate_valid_workspace(ws, spec, record, date(2026, 12, 10))
+        for name, target in (("scenario_probabilities.json", "keys.env"), ("rationales.json", "why.json"),
+                             ("forecasts.csv", "keys.env")):
+            (ws / "output" / name).unlink()
+            (ws / "output" / name).symlink_to(outside / target)
+        report = V.validate_workspace(ws)
+        assert not report["ok"]
+        assert sum("must be a regular file, not a link" in p for p in report["problems"]) == 3
+        loaded = WA.load_workspace_outputs(ws, spec)
+        assert loaded["rationales"] == {} and loaded["forecasts"] == {}
+        assert secret not in json.dumps(loaded)
+        assert secret not in json.dumps(WA.validate_submission({"scenario_probabilities": {}}, workspace_dir=str(ws)))
+
+        # output/ itself a link to a folder of valid files outside
+        ws2 = tmp_path / "ws2"
+        _populate_valid_workspace(ws2, spec, record, date(2026, 12, 10))
+        (ws2 / "output").rename(outside / "output")
+        (ws2 / "output").symlink_to(outside / "output")
+        report = V.validate_workspace(ws2)
+        assert sum("must be a regular file, not a link" in p for p in report["problems"]) == 3
+        assert WA.load_workspace_outputs(ws2, spec)["forecasts"] == {}
+
     def test_catches_boilerplate_for_loop_and_stub_rationales(self, tmp_path):
         spec = M.load()
         record = syn.placeholder_record(spec)

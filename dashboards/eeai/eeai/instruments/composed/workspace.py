@@ -253,15 +253,15 @@ def seed_eeai_workspace(
 def validate_submission(answer: dict[str, Any], *, workspace_dir: str) -> list[str]:
     """Host-side submission validator invoked by `pi_tools.ts` before accepting `submit_forecast`.
 
-    Runs the trusted host copy of `validate_workspace.validate_workspace` (never trusting
-    any workspace file modification) and checks that `submit_forecast.scenario_probabilities`
+    Runs the host's own copy of `validate.py` (a model can change its workspace copy,
+    never this one) and checks that `submit_forecast.scenario_probabilities`
     agrees with `output/scenario_probabilities.json`.
     """
     report = V.validate_workspace(workspace_dir)
     problems = list(report.get("problems") or [])
 
     probs_path = Path(workspace_dir) / "output" / "scenario_probabilities.json"
-    if probs_path.is_file() and isinstance(answer, dict) and isinstance(answer.get("scenario_probabilities"), dict):
+    if V.link_problem(Path(workspace_dir), probs_path) is None and probs_path.is_file() and isinstance(answer, dict) and isinstance(answer.get("scenario_probabilities"), dict):
         try:
             disk_probs = json.loads(probs_path.read_text(encoding="utf-8"))
         except Exception:
@@ -314,16 +314,21 @@ def load_workspace_outputs(
     spec: dict[str, Any],
     answer: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Read and clean `output/` deliverables into EEAI's internal structures."""
+    """Read and clean `output/` deliverables into EEAI's internal structures.
+    A file that is a link, or is in a linked folder, is not read
+    (validate.link_problem): validate.py reports it instead."""
     ws = Path(workspace_dir)
     out_dir = ws / "output"
     every = M.by_id(spec)
     quantiles = list(spec["quantiles"])
 
+    def readable(path: Path) -> bool:
+        return V.link_problem(ws, path) is None and path.is_file()
+
     # 1. forecasts.csv -> nested raw dict per component -> clean.clean_cell
     raw_by_cid: dict[str, dict[str, dict[str, dict[str, float]]]] = {}
     forecasts_path = out_dir / "forecasts.csv"
-    if forecasts_path.is_file():
+    if readable(forecasts_path):
         with forecasts_path.open("r", encoding="utf-8", newline="") as f:
             reader = csv.DictReader(f)
             for row in reader:
@@ -356,7 +361,7 @@ def load_workspace_outputs(
     # 2. rationales.json
     why: dict[str, str] = {}
     why_path = out_dir / "rationales.json"
-    if why_path.is_file():
+    if readable(why_path):
         try:
             loaded_why = json.loads(why_path.read_text(encoding="utf-8"))
             if isinstance(loaded_why, dict):
@@ -369,7 +374,7 @@ def load_workspace_outputs(
     # 3. scenario_probabilities.json (falling back to submit_forecast answer)
     prob_source: dict[str, Any] = {}
     probs_path = out_dir / "scenario_probabilities.json"
-    if probs_path.is_file():
+    if readable(probs_path):
         try:
             disk_p = json.loads(probs_path.read_text(encoding="utf-8"))
             if isinstance(disk_p, dict):
