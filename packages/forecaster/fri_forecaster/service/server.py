@@ -24,12 +24,14 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from fri_forecaster import harness, panel as base_panel, quorum_browser as quorum_mod, workspace as ws_mod
+from fri_forecaster import harness, panel as base_panel, panel_refresh, quorum_browser as quorum_mod, workspace as ws_mod
 
 from .approval import (
     render_already_decided_page,
@@ -143,6 +145,18 @@ def resolve_airo_alerts_file(airo_config_path: str | Path | None) -> Path | None
     return root / "home" / ".config" / "fri-forecaster" / "alerts.json"
 
 
+def resolve_airo_panel_lock(airo_config_path: str | Path | None) -> Path | None:
+    """Derive `<airo_root>/state/panel.lock` from `airo.json` when present."""
+    if not airo_config_path:
+        return None
+    p = Path(airo_config_path)
+    if not p.is_file():
+        return None
+    cfg = json.loads(p.read_text(encoding="utf-8"))
+    root = Path(cfg["root"]).expanduser().resolve()
+    return root / "state" / "panel.lock"
+
+
 class ForecastApp:
     """Application state & endpoint logic for `fri-forecastd`."""
 
@@ -157,6 +171,12 @@ class ForecastApp:
         eci_dir: str | Path | None = None,
         env_file: str | Path | None = None,
         env_override: dict[str, str] | None = None,
+        airo_config: str | Path | None = None,
+        panel_lock_path: str | Path | None = None,
+        panel_refresh_enabled: bool = False,
+        panel_freshness_ttl_sec: float | None = None,
+        panel_freshness_fn=None,
+        panel_autoreg_fn=None,
         alert_deployment: str | None = "forecast-service",
         signal_pgid_fn=None,
         mcp_oauth: MCPOAuthService | None = None,
@@ -173,6 +193,16 @@ class ForecastApp:
         self.eci_dir = Path(eci_dir).expanduser().resolve() if eci_dir else None
         self.env_file = Path(env_file).expanduser().resolve() if env_file else None
         self.env_override = env_override
+        self.airo_config = Path(airo_config).expanduser().resolve() if airo_config else None
+        self.panel_lock_path = Path(panel_lock_path).expanduser().resolve() if panel_lock_path else None
+        self.panel_refresh_enabled = bool(panel_refresh_enabled or panel_freshness_fn is not None)
+        self.panel_freshness_ttl_sec = (
+            max(0.0, float(panel_freshness_ttl_sec))
+            if panel_freshness_ttl_sec is not None
+            else None
+        )
+        self._panel_freshness_fn = panel_freshness_fn
+        self._panel_autoreg_fn = panel_autoreg_fn
         self.alert_deployment = alert_deployment
         self._signal_pgid = signal_pgid_fn or self._default_signal_pgid
         self.mcp_oauth = mcp_oauth
@@ -287,8 +317,81 @@ class ForecastApp:
         payload = active_verifier.verify(token)
         return self.callers.authorize_payload(payload)
 
+    def _run_isolated_autoreg(self, *, k: int = PANEL_K, snapshot_dir=None, path=None, rule=None, timeout: float = 300.0):
+        """Run `fri_forecaster.autoreg` in an isolated subprocess when a brand-new keyed model appears.
+
+        Keeps `fri-forecastd`'s own `os.environ` strictly free of API keys, keeps
+        HOME and probe scratch files inside PrivateTmp (`tempfile.TemporaryDirectory`)
+        so `ProtectSystem=strict` remains intact, and terminates the child process
+        group cleanly on timeout so a hung probe cannot orphan processes.
+        """
+        from .worker import build_isolated_env
+
+        target_dir = Path(snapshot_dir) if snapshot_dir else self.eci_dir
+        if target_dir is None:
+            return [], []
+        env = dict(
+            build_isolated_env(
+                airo_config=self.airo_config,
+                env_file=self.env_file,
+                eci_dir=target_dir,
+            )
+        )
+        eff_rule = rule or base_panel.DEFAULT_RULE
+        with tempfile.TemporaryDirectory(prefix="fri-autoreg-") as tmp:
+            tmp_path = Path(tmp)
+            tmp_home = tmp_path / "home"
+            tmp_home.mkdir()
+            env["HOME"] = str(tmp_home)
+            env["TMPDIR"] = str(tmp_path)
+            env["FORECASTER_PROBE_DIR"] = str(tmp_path / "probe")
+            env["PI_CODING_AGENT_DIR"] = str(tmp_path / "agent")
+            env["REDLINES_PI_CWD"] = str(tmp_path / "w")
+            if path is not None:
+                env["FORECASTER_AUTO_MODELS"] = str(path)
+            cmd = [
+                sys.executable,
+                "-m",
+                "fri_forecaster.autoreg",
+                "--dir",
+                str(target_dir),
+                "--k",
+                str(int(k)),
+                "--rule",
+                str(eff_rule),
+            ]
+            proc = subprocess.Popen(
+                cmd,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+            try:
+                stdout, stderr = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    proc.communicate()
+                raise RuntimeError(f"isolated autoreg timed out after {timeout:g}s")
+            if proc.returncode != 0:
+                detail = (stderr or stdout or f"exit {proc.returncode}").strip()
+                raise RuntimeError(f"isolated autoreg exited {proc.returncode}: {detail[:300]}")
+        return [], []
+
     def _resolve_panel(self, *, k: int = PANEL_K, require_all_keys: bool = True, research_backend: str = "exa",
-                       send_alert: bool = False, ensemble: dict | None = None) -> dict:
+                       send_alert: bool = False, ensemble: dict | None = None,
+                       refresh: bool = False) -> dict:
         if ensemble and ensemble.get("rule") == "explicit":
             return resolve_explicit_models(
                 list(ensemble.get("models") or []),
@@ -298,6 +401,10 @@ class ForecastApp:
                 require_all_keys=require_all_keys,
                 research_backend=research_backend,
             )
+        should_refresh = bool(refresh and self.panel_refresh_enabled)
+        autoreg_hook = self._panel_autoreg_fn
+        if autoreg_hook is None and should_refresh and self.env_override is None and (self.env_file or self.airo_config):
+            autoreg_hook = self._run_isolated_autoreg
         return resolve_rule_b_panel(
             snapshot_dir=self.eci_dir,
             k=k,
@@ -306,6 +413,12 @@ class ForecastApp:
             require_all_keys=require_all_keys,
             research_backend=research_backend,
             alert_deployment=self.alert_deployment if send_alert else None,
+            ensure_fresh=should_refresh,
+            freshness_ttl_sec=self.panel_freshness_ttl_sec,
+            lock_path=self.panel_lock_path,
+            fail_open=True,
+            freshness_fn=self._panel_freshness_fn,
+            autoreg_fn=autoreg_hook,
         )
 
     def _available_artifacts(self, job_id: str) -> list[str]:
@@ -423,7 +536,13 @@ class ForecastApp:
 
     def handle_health(self, caller: AuthenticatedCaller) -> tuple[int, dict]:
         try:
-            check = self._resolve_panel(require_all_keys=False, research_backend="exa", send_alert=False)
+            check = self._resolve_panel(require_all_keys=False, research_backend="exa", send_alert=False, refresh=False)
+            checked_at_raw = check.get("snapshot_checked_at")
+            checked_at_iso = (
+                datetime.fromtimestamp(float(checked_at_raw), timezone.utc).isoformat(timespec="seconds")
+                if isinstance(checked_at_raw, (int, float)) and not isinstance(checked_at_raw, bool)
+                else None
+            )
             panel_payload = {
                 "ok": check["ok"],
                 "keys_ok": check["keys_ok"],
@@ -434,6 +553,7 @@ class ForecastApp:
                 "snapshot": check["snapshot"],
                 "snapshot_date": check.get("snapshot_date"),
                 "snapshot_age_days": check.get("snapshot_age_days"),
+                "snapshot_checked_at": checked_at_iso,
                 "roster": [
                     {
                         "seat": r["seat"],
@@ -530,8 +650,9 @@ class ForecastApp:
                 research_backend=spec["research"]["backend"],
                 send_alert=False,
                 ensemble=spec["ensemble"],
+                refresh=True,
             )
-        except (FileNotFoundError, base_panel.PanelError) as exc:
+        except (FileNotFoundError, base_panel.PanelError, OSError, ValueError) as exc:
             return 503, {"error": "panel_unavailable", "message": str(exc)}
 
         hist = self.store.historical_cost_per_call()
@@ -647,6 +768,7 @@ class ForecastApp:
                 research_backend=spec["research"]["backend"],
                 send_alert=True,
                 ensemble=spec["ensemble"],
+                refresh=True,
             )
         except MissingKeyError as exc:
             return 503, {
@@ -654,7 +776,7 @@ class ForecastApp:
                 "message": str(exc),
                 "missing_keys": exc.missing_keys,
             }
-        except (FileNotFoundError, base_panel.PanelError) as exc:
+        except (FileNotFoundError, base_panel.PanelError, OSError, ValueError) as exc:
             return 503, {"error": "panel_unavailable", "message": str(exc)}
 
         if not panel_info.get("members"):
@@ -1671,6 +1793,17 @@ def main(argv=None) -> int:
     ap.add_argument("--alerts-file", default=None)
     ap.add_argument("--mcp-env-file", default=None, help="Path to MCP OAuth/OIDC env file to enable Remote MCP")
     ap.add_argument("--public-url", default=None, help="Public Cloudflare-Access-protected base URL (for browser approval links)")
+    ap.add_argument(
+        "--panel-freshness-ttl",
+        type=float,
+        default=None,
+        help="ECI freshness TTL in seconds before re-checking Epoch via conditional GET (default: 300; 0 = every forecast)",
+    )
+    ap.add_argument(
+        "--no-panel-refresh",
+        action="store_true",
+        help="Disable automatic pre-forecast ECI freshness checks",
+    )
     ap.add_argument("--allow-non-loopback", action="store_true", help="Dev/test override to allow non-loopback bind")
     args = ap.parse_args(argv)
 
@@ -1696,8 +1829,24 @@ def main(argv=None) -> int:
     airo_cfg = args.airo_config or os.environ.get("FRI_FORECAST_AIRO_CONFIG") or cfg.get("airo_config") or str(DEFAULT_AIRO_CONFIG)
     airo_env_file, airo_eci_dir = resolve_airo_paths(airo_cfg)
     airo_alerts_file = resolve_airo_alerts_file(airo_cfg)
+    airo_panel_lock = resolve_airo_panel_lock(airo_cfg)
     env_file = args.env_file or os.environ.get("FRI_FORECAST_ENV_FILE") or cfg.get("env_file") or airo_env_file
     eci_dir = args.eci_dir or os.environ.get("FRI_FORECAST_ECI_DIR") or cfg.get("eci_dir") or airo_eci_dir
+    panel_lock_path = (
+        os.environ.get("FORECASTER_PANEL_LOCK")
+        or cfg.get("panel_lock")
+        or airo_panel_lock
+        or (Path(eci_dir).expanduser().resolve().parent / "panel.lock" if eci_dir else None)
+    )
+    panel_refresh_enabled = (not args.no_panel_refresh) and bool(cfg.get("panel_refresh_enabled", True))
+    if args.panel_freshness_ttl is not None:
+        panel_freshness_ttl_sec = max(0.0, float(args.panel_freshness_ttl))
+    elif os.environ.get("FORECASTER_ECI_FRESHNESS_TTL_SEC"):
+        panel_freshness_ttl_sec = panel_refresh.freshness_ttl_sec()
+    elif cfg.get("panel_freshness_ttl_sec") is not None:
+        panel_freshness_ttl_sec = max(0.0, float(cfg["panel_freshness_ttl_sec"]))
+    else:
+        panel_freshness_ttl_sec = panel_refresh.DEFAULT_FRESHNESS_TTL_SEC
     if args.alerts_file:
         os.environ["FRI_ALERTS_FILE"] = str(Path(args.alerts_file).expanduser().resolve())
     elif not os.environ.get("FRI_ALERTS_FILE"):
@@ -1732,6 +1881,10 @@ def main(argv=None) -> int:
         approval_verifier=approval_verifier,
         eci_dir=eci_dir,
         env_file=env_file,
+        airo_config=airo_cfg if airo_cfg and Path(airo_cfg).is_file() else None,
+        panel_lock_path=panel_lock_path,
+        panel_refresh_enabled=panel_refresh_enabled,
+        panel_freshness_ttl_sec=panel_freshness_ttl_sec,
         alert_deployment=cfg.get("alert_deployment", "forecast-service"),
         mcp_oauth=mcp_oauth,
         public_url=public_url,

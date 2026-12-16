@@ -2,9 +2,11 @@
 fetched and refused when it does not look like the index, the ranking, the
 frontier history, and the CLI a round's eci_ranked can be."""
 import csv
+import gzip
 import io
 import tempfile
 import unittest
+import urllib.error
 import urllib.request
 from datetime import date
 from pathlib import Path
@@ -87,6 +89,56 @@ class EciTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(out.getvalue().split(), [f"M{eci.MIN_SCORED - 1}", f"M{eci.MIN_SCORED - 2}", f"M{eci.MIN_SCORED - 3}"])
         self.assertEqual(eci.main(["--dir", str(self.dir / "none")]), 1)      # nothing fetched there
+
+    def test_fetch_if_changed_uses_etag_304_and_materializes_new_utc_day(self):
+        good = published([(f"M{i}", 100 + i, "2025-01-01", eci.US) for i in range(eci.MIN_SCORED)])
+        seen_headers = []
+
+        class HeaderResp(io.BytesIO):
+            def __init__(self, payload, headers):
+                super().__init__(payload)
+                self.headers = headers
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def handler_200(req, timeout=60):
+            seen_headers.append(dict(req.header_items()))
+            return HeaderResp(gzip.compress(good.encode()), {"ETag": '"etag-v1"', "Content-Encoding": "gzip"})
+
+        urllib.request.urlopen = handler_200
+        res1 = eci.fetch_if_changed(today=date(2026, 12, 15), snapshot_dir=self.dir, now_fn=lambda: 1000.0)
+        self.assertTrue(res1["changed"])
+        self.assertFalse(res1["not_modified"])
+        self.assertEqual(res1["etag"], '"etag-v1"')
+        self.assertNotIn("If-none-match", seen_headers[-1])
+        self.assertEqual((self.dir / "epoch_capabilities_index_2026-12-15.csv").read_bytes(), good.encode())
+
+        # Second check on same day sends If-None-Match and handles 304 without rewriting CSV.
+        def handler_304(req, timeout=60):
+            seen_headers.append(dict(req.header_items()))
+            raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", {"ETag": '"etag-v1"'}, None)
+
+        urllib.request.urlopen = handler_304
+        res2 = eci.fetch_if_changed(today=date(2026, 12, 15), snapshot_dir=self.dir, now_fn=lambda: 1500.0)
+        self.assertEqual(seen_headers[-1].get("If-none-match"), '"etag-v1"')
+        self.assertFalse(res2["changed"])
+        self.assertTrue(res2["not_modified"])
+        self.assertEqual(eci.load_freshness(self.dir)["checked_at"], 1500.0)
+
+        # UTC day rollover + 304 materializes today's dated snapshot from verified cached bytes.
+        res3 = eci.fetch_if_changed(today=date(2026, 12, 16), snapshot_dir=self.dir, now_fn=lambda: 2000.0)
+        self.assertFalse(res3["changed"])
+        self.assertTrue(res3["not_modified"])
+        self.assertEqual(res3["path"], self.dir / "epoch_capabilities_index_2026-12-16.csv")
+        self.assertEqual(res3["path"].read_bytes(), good.encode())
+        self.assertEqual(eci.load_freshness(self.dir)["snapshot_date"], "2026-12-16")
+
+        # Out-of-band edit to latest CSV invalidates cached ETag (If-None-Match not sent).
+        res3["path"].write_text(good + "# tamper\n", encoding="utf-8")
+        urllib.request.urlopen = handler_200
+        res4 = eci.fetch_if_changed(today=date(2026, 12, 16), snapshot_dir=self.dir, now_fn=lambda: 2500.0)
+        self.assertNotIn("If-none-match", seen_headers[-1])
+        self.assertTrue(res4["changed"])
 
 
 if __name__ == "__main__":

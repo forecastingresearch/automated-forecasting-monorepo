@@ -34,6 +34,7 @@ class TestForecastServiceOpsTemplates(unittest.TestCase):
         self.assertEqual(cfg["host"], "127.0.0.1")
         self.assertEqual(cfg["port"], 8787)
         self.assertEqual(cfg["max_concurrent_jobs"], 2)
+        self.assertEqual(cfg["panel_freshness_ttl_sec"], 300)
 
     def test_systemd_units_and_cloudflared_template(self):
         daemon_unit = (EXAMPLES / "fri-forecastd.service").read_text(encoding="utf-8")
@@ -42,6 +43,7 @@ class TestForecastServiceOpsTemplates(unittest.TestCase):
 
         self.assertIn("fri-forecastd", daemon_unit)
         self.assertIn("FRI_ALERTS_FILE=/srv/dashboards/airo/home/.config/fri-forecaster/alerts.json", daemon_unit)
+        self.assertIn("/srv/dashboards/airo/state", daemon_unit)
         self.assertIn("fri-forecast-worker", worker_unit)
         self.assertIn("http://127.0.0.1:8787", cf_cfg)
         self.assertIn("forecast.<utility-domain>", cf_cfg)

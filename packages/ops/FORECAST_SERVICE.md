@@ -22,6 +22,19 @@ service behind an outbound-only Cloudflare Tunnel and Cloudflare Access.
   1-minute scheduling window.
 - **No short model timeouts:** Per-call timeout defaults to 10800s (3 hours) and
   is overridable upward; all HTTP endpoints return immediately (`202 Accepted`).
+- **Pre-forecast Rule B ensemble freshness (decoupled from AIRO's Tue/Fri schedule):**
+  Before every Rule B `estimate` and `submit`, `fri-forecastd` checks Epoch ECI
+  freshness (`fri_forecaster.panel_refresh.ensure_fresh`) using a 5-minute TTL
+  (`panel_freshness_ttl_sec`, default `300`; set `0` to check on every forecast),
+  conditional GET (`If-None-Match` → `304 Not Modified`), a shared thread +
+  `fcntl.flock` single-flight lock (`<airo_root>/state/panel.lock`), atomic
+  snapshot writes, fail-open fallback to the last good snapshot on transient
+  Epoch outages, and PR #193's membership-change-only `panel` Slack notice.
+  Explicit-model / pinned-constellation requests (`ensemble.rule == "explicit"`)
+  and read-only `/v1/health` checks never trigger ECI refreshes.
+  Ensure `fri-forecastd.service` grants `ReadWritePaths` to `<airo_root>/state`
+  (while keeping `<airo_root>` read-only) so `fri-forecastd` can persist
+  refreshed snapshots, `.eci_freshness.json`, and `auto_models.json`.
 
 ---
 

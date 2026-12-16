@@ -34,12 +34,18 @@ registry: this module ranks the index and nothing more.
         # one per line (what a round's `eci_ranked` is expected to print)
 """
 import csv
+import gzip
+import hashlib
+import json
 import os
 import sys
-from datetime import date
+import tempfile
+import time
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 SNAPSHOT_PREFIX = "epoch_capabilities_index_"
+FRESHNESS_FILE = ".eci_freshness.json"
 SCORES_URL = "https://epoch.ai/data/eci_scores.csv"
 SCORES_COLUMNS = ("Model", "eci", "eci_ci_low", "eci_ci_high", "date",
                   "Country (of organization)")
@@ -148,16 +154,161 @@ def load(path):
     raise ValueError(f"{path}: not an ECI snapshot in any known format (columns {fields})")
 
 
-def fetch(today=None, url=SCORES_URL, timeout=60, snapshot_dir=None):
-    """Download Epoch's published scores as today's snapshot and return its
-    path. Raises (writing nothing) when the download fails or does not look
-    like the index -- missing columns, fewer than MIN_SCORED scored models --
-    so a bad day leaves the previous snapshot in charge."""
+def freshness_path(snapshot_dir=None):
+    """Sidecar metadata recording the last verified Epoch ECI freshness check."""
+    return _dir(snapshot_dir) / FRESHNESS_FILE
+
+
+def load_freshness(snapshot_dir=None):
+    """Read `.eci_freshness.json` from `snapshot_dir`, or None if missing/corrupt."""
+    path = freshness_path(snapshot_dir)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _write_bytes_atomic(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp.write(data)
+            tmp.flush()
+            tmp_path = Path(tmp.name)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
+
+
+def save_freshness(data, snapshot_dir=None):
+    """Atomically write `.eci_freshness.json` under `snapshot_dir`."""
+    payload = (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    _write_bytes_atomic(freshness_path(snapshot_dir), payload)
+
+
+def _sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256_file(path):
+    try:
+        return _sha256_bytes(Path(path).read_bytes())
+    except OSError:
+        return None
+
+
+def _utc_today():
+    return datetime.now(timezone.utc).date()
+
+
+def fetch_if_changed(today=None, url=SCORES_URL, timeout=60, snapshot_dir=None, *,
+                     etag=None, use_cached_etag=True, now_fn=None):
+    """Fetch Epoch's published ECI CSV with optional conditional-GET (`If-None-Match`).
+
+    Returns a dict with:
+      path          Path to today's snapshot file
+      day           date of the snapshot
+      changed       True iff snapshot bytes differ from the previous latest snapshot
+      not_modified  True iff the server returned HTTP 304 Not Modified
+      etag          ETag returned by the server (or carried forward on 304), if any
+      sha256        SHA-256 hex digest of the snapshot bytes
+      checked_at    POSIX timestamp (seconds) of this check
+
+    Raises (writing nothing) when the download fails or fails schema/count
+    validation (`SCORES_COLUMNS`, `>= MIN_SCORED`), leaving the previous
+    snapshot untouched.
+    """
+    import urllib.error
     import urllib.request
-    today = today or date.today()
-    req = urllib.request.Request(url, headers={"User-Agent": "fri-forecaster (fri_forecaster.eci)"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        text = resp.read().decode("utf-8-sig")
+
+    today = today or _utc_today()
+    now = float(now_fn()) if now_fn is not None else time.time()
+
+    existing = snapshots(snapshot_dir)
+    prev_day, prev_path = existing[-1] if existing else (None, None)
+    prev_sha256 = _sha256_file(prev_path) if prev_path is not None else None
+
+    send_etag = etag
+    if send_etag is None and use_cached_etag and prev_path is not None:
+        meta = load_freshness(snapshot_dir)
+        cached_etag = meta.get("etag") if isinstance(meta, dict) else None
+        cached_sha = meta.get("sha256") if isinstance(meta, dict) else None
+        cached_url = meta.get("url") if isinstance(meta, dict) else None
+        if (
+            isinstance(cached_etag, str)
+            and cached_etag.strip()
+            and (not cached_sha or cached_sha == prev_sha256)
+            and (not cached_url or cached_url == url)
+        ):
+            send_etag = cached_etag.strip()
+
+    def _do_request(cond_etag):
+        headers = {
+            "User-Agent": "fri-forecaster (fri_forecaster.eci)",
+            "Accept-Encoding": "gzip",
+        }
+        if cond_etag:
+            headers["If-None-Match"] = cond_etag
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+            resp_headers = getattr(resp, "headers", None)
+        return raw, resp_headers
+
+    try:
+        raw, resp_headers = _do_request(send_etag)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 304:
+            raise
+        if prev_path is None or prev_sha256 is None:
+            # Server answered 304 despite no local snapshot; retry unconditionally.
+            raw, resp_headers = _do_request(None)
+        else:
+            target = snapshot_path(today, snapshot_dir)
+            if not target.exists():
+                _write_bytes_atomic(target, prev_path.read_bytes())
+            resp_etag = (exc.headers.get("ETag") if getattr(exc, "headers", None) else None) or send_etag
+            save_freshness(
+                {
+                    "checked_at": now,
+                    "etag": resp_etag,
+                    "sha256": prev_sha256,
+                    "snapshot_date": today.isoformat(),
+                    "snapshot_file": target.name,
+                    "url": url,
+                    "not_modified": True,
+                },
+                snapshot_dir=snapshot_dir,
+            )
+            return {
+                "path": target,
+                "day": today,
+                "changed": False,
+                "not_modified": True,
+                "etag": resp_etag,
+                "sha256": prev_sha256,
+                "checked_at": now,
+            }
+
+    encoding = (resp_headers.get("Content-Encoding") if resp_headers else "") or ""
+    if encoding.strip().lower() == "gzip":
+        raw = gzip.decompress(raw)
+    text = raw.decode("utf-8-sig")
     reader = csv.DictReader(text.splitlines())
     missing = [c for c in SCORES_COLUMNS if c not in (reader.fieldnames or [])]
     if missing:
@@ -165,12 +316,52 @@ def fetch(today=None, url=SCORES_URL, timeout=60, snapshot_dir=None):
     scored = _published(list(reader))
     if len(scored) < MIN_SCORED:
         raise ValueError(f"{url}: only {len(scored)} scored models (< {MIN_SCORED})")
-    path = snapshot_path(today, snapshot_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
-    tmp.replace(path)
-    return path
+
+    normalized_text = text if text.endswith("\n") else text + "\n"
+    normalized_bytes = normalized_text.encode("utf-8")
+    new_sha256 = _sha256_bytes(normalized_bytes)
+    content_changed = (prev_sha256 is None) or (new_sha256 != prev_sha256)
+
+    target = snapshot_path(today, snapshot_dir)
+    if content_changed or not target.exists():
+        _write_bytes_atomic(target, normalized_bytes)
+
+    resp_etag = resp_headers.get("ETag") if resp_headers else None
+    save_freshness(
+        {
+            "checked_at": now,
+            "etag": resp_etag,
+            "sha256": new_sha256,
+            "snapshot_date": today.isoformat(),
+            "snapshot_file": target.name,
+            "url": url,
+            "not_modified": False,
+        },
+        snapshot_dir=snapshot_dir,
+    )
+    return {
+        "path": target,
+        "day": today,
+        "changed": content_changed,
+        "not_modified": False,
+        "etag": resp_etag,
+        "sha256": new_sha256,
+        "checked_at": now,
+    }
+
+
+def fetch(today=None, url=SCORES_URL, timeout=60, snapshot_dir=None):
+    """Download Epoch's published scores as today's snapshot and return its
+    path. Raises (writing nothing) when the download fails or does not look
+    like the index -- missing columns, fewer than MIN_SCORED scored models --
+    so a bad day leaves the previous snapshot in charge."""
+    return fetch_if_changed(
+        today=today,
+        url=url,
+        timeout=timeout,
+        snapshot_dir=snapshot_dir,
+        use_cached_etag=True,
+    )["path"]
 
 
 def latest_published(snapshot_dir=None):

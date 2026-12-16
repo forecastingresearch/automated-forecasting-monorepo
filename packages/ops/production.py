@@ -381,7 +381,7 @@ class Runtime:
         panel_dir = (self.panel_runtime or self).state / 'data'
         panel_lock = str(panel_dir.parent / 'panel.lock')
         env.update(FORECASTER_ECI_DIR=str(panel_dir), EEAI_ECI_DIR=str(panel_dir),
-                   FORECASTER_PANEL_LOCK=panel_lock, AIRO_PANEL_LOCK=panel_lock)
+                   FORECASTER_PANEL_LOCK=panel_lock)
         if self.name == 'eeai':
             env['EEAI_RESULTS'] = str(self.state / 'economic-data')
         elif self.name == 'rsi':

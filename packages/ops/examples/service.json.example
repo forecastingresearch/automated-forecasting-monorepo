@@ -12,5 +12,6 @@
   "max_concurrent_jobs": 2,
   "runtime_cost_cap_multiplier": 1.5,
   "results_bucket": "",
+  "panel_freshness_ttl_sec": 300,
   "alert_deployment": "forecast-service"
 }

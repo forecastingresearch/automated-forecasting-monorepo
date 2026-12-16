@@ -164,7 +164,6 @@ def build_isolated_env(
         if resolved_eci_dir is None:
             resolved_eci_dir = root / "state" / "data"
         env["FORECASTER_PANEL_LOCK"] = str(root / "state" / "panel.lock")
-        env["AIRO_PANEL_LOCK"] = str(root / "state" / "panel.lock")
         env.setdefault("FRI_ALERTS_FILE", str(home / ".config" / "fri-forecaster" / "alerts.json"))
     else:
         env.setdefault("PI_CODING_AGENT_DIR", os.path.join(tempfile.gettempdir(), "fri-forecast-worker-agent"))
