@@ -49,7 +49,7 @@ def _assert_prompt_is_pointer_only(prompt: str, *, expect_prior_dir: bool = Fals
     for forbidden in (
         "===== AI SCENARIOS =====",
         "===== ECONOMIC OUTCOMES =====",
-        "--- gdp (",
+        "--- gdp_growth (",
         "Real GDP Growth by Year",
         "2025-01-01: 2.39",
         "The most commonly selected option is the assumed scenario.",
@@ -169,11 +169,11 @@ class TestEEAIWorkspaceFilesAndValidator:
         bad["extra_top"] = True
         bad["part1"]["scenario_probabilities"] = {"slow": 0.3, "moderate": 0.5, "rapid": 0.2}
         bad["part1"]["reliability"] = 150
-        bad["questions"]["gdp"]["rationale"] = "   "
-        bad["questions"]["gdp"]["forecasts"]["2030"]["rapid"] = {"p10": 6.0, "p50": 4.0, "p90": 5.0}
-        bad["questions"]["gdp"]["forecasts"]["2030"]["slow"] = {"p50": True}
+        bad["questions"]["gdp_growth"]["rationale"] = "   "
+        bad["questions"]["gdp_growth"]["forecasts"]["2030"]["rapid"] = {"p10": 6.0, "p50": 4.0, "p90": 5.0}
+        bad["questions"]["labor_productivity"]["forecasts"]["2030"]["slow"] = {"p50": True}
         bad["questions"]["unemployment"]["forecasts"]["2030"]["moderate"] = {"p50": 250}
-        bad["questions"]["gdp"]["forecasts"]["2050"]["slow"] = {"p10": 1.0, "p50": 2.0, "p90": 3.0}
+        bad["questions"]["labor_productivity"]["forecasts"]["2050"]["slow"] = {"p10": 1.0, "p50": 2.0, "p90": 3.0}
         ws_mod.tool_write(
             {"path": "forecast.json", "content": json.dumps(bad, indent=2) + "\n"},
             workspace_dir=str(ws_dir),
@@ -191,9 +191,9 @@ class TestEEAIWorkspaceFilesAndValidator:
         assert "unexpected top-level key(s)" in joined
         assert "part1.scenario_probabilities: sums to 1" in joined
         assert "part1.reliability: must be a number in [0, 100]" in joined
-        assert "questions.gdp: requires a non-empty string rationale" in joined
+        assert "questions.gdp_growth: requires a non-empty string rationale" in joined
         assert "percentiles must be non-decreasing" in joined
-        assert "questions.gdp.2030.slow.p50: must be a finite number" in joined
+        assert "questions.labor_productivity.2030.slow.p50: must be a finite number" in joined
         assert "outside [0, 100]" in joined
         assert "requires exact keys ['p50']" in joined
 
