@@ -13,6 +13,7 @@ there for the forecasting server.
 | `dashboard-deploy` | Deploys one dashboard at a commit on `main`, then checks status and the public URL. | `production` environment |
 | `dashboard-rollback` | Selects one dashboard's previous release, then checks status and the public URL. | `production` environment |
 | `dashboard-probe` | Asks whether the next forecast run's model panel can be called, with the server's own provider keys: one short request to any model Epoch's index has newly ranked into it. Changes nothing. | `production` environment |
+| `forecast-operator` | Inspects and controls the forecast service units (`fri-forecastd.service`, `fri-forecast-worker.service`, `cloudflared-forecastd.service`) on `forecast-prod`. | no for `status` / `logs` (`production-status`); `production` environment for start/stop/verify and maintenance |
 
 Each workflow reaches forecast-prod with an SSH key that can do exactly one
 thing: run [`deploy_gate.py`](deploy_gate.py). The gate accepts six commands
@@ -256,6 +257,64 @@ The read-only status key (`--allow status`) cannot run a probe.
 - Full job logs (`home/logs/…`) stay on forecast-prod and need a shell there.
   The workflows deliberately cannot read them.
 
+### Forecast service recovery
+
+`dashboard-status` also monitors the `forecast-prod` forecast service layer
+(`fri-forecastd.service`, `fri-forecast-worker.service`,
+`cloudflared-forecastd.service`, the local `/v1/health` probe, and `queue.db`).
+When any component is unhealthy, the status run fails and posts
+`forecast-service:` alert lines.
+
+You can inspect and restart these units directly from GitHub Actions using the
+**`forecast-operator`** workflow (`.github/workflows/forecast-operator.yml`) on
+`main` — no SSH or server shell is required.
+
+1. **Inspect unit state and recent error counts** (read-only, uses
+   `production-status` with no approval required):
+
+   Web: **Actions → forecast-operator → Run workflow**, branch `main`, choose
+   `operation=status` or `operation=logs` (leave `target` blank). Or:
+
+   ```sh
+   gh workflow run forecast-operator.yml --ref main -f operation=status
+   gh workflow run forecast-operator.yml --ref main -f operation=logs
+   ```
+
+   Read the JSON summary in the run's **Summary** tab. `status` reports each
+   unit's `state`, `restarts`, and active task count; `logs` reports recent
+   counts of error categories (`malformed`, `locked`, `traceback`, `http500`,
+   etc.) over the last hour.
+
+   If `logs` reports `malformed` or `dashboard-status` reports a `queue`
+   integrity error (`db_corrupt`), **do not restart** — stop and escalate per
+   [operator/README.md](operator/README.md).
+
+2. **Restart a stopped unit** (uses the `production` environment; approve the
+   deployment in **Review deployments** on the run page — any authorized
+   reviewer may approve their own run):
+
+   | Unhealthy unit | `forecast-operator` operation | Command |
+   |---|---|---|
+   | `fri-forecastd.service` | `start-api` | `gh workflow run forecast-operator.yml --ref main -f operation=start-api` |
+   | `fri-forecast-worker.service` | `start-worker` | `gh workflow run forecast-operator.yml --ref main -f operation=start-worker` |
+   | `cloudflared-forecastd.service` | `start-tunnel` | `gh workflow run forecast-operator.yml --ref main -f operation=start-tunnel` |
+
+   Leave `target` blank for `start-api`, `start-worker`, and `start-tunnel`.
+   `start-tunnel` requires `fri-forecastd.service` to be active first.
+
+3. **Verify recovery:**
+
+   - Run `forecast-operator` with `operation=verify` (`production` approval) or
+     `operation=status` (read-only) to confirm all units report
+     `"state": "active"`.
+   - Run `dashboard-status` (`gh workflow run dashboard-status.yml`) and confirm
+     the **Forecast service health** table and overall run are green.
+
+For service architecture, configuration, and health-check details, see
+[FORECAST_SERVICE.md](FORECAST_SERVICE.md). For full operator controls
+(including `stop-*`, release switching, and offline SQLite recovery), see
+[operator/README.md](operator/README.md).
+
 ### When something fails
 
 | What you see | What to do |
@@ -264,6 +323,7 @@ The read-only status key (`--allow status`) cannot run a probe.
 | Deploy or rollback fails with "could not reach the server, or the connection dropped" | See "If the connection drops" above. Run `dashboard-status` before retrying. |
 | Deploy succeeds, `status` step fails with "selected release's code is X, expected Y" | The server is not on the commit you deployed. Run `dashboard-status`; if another deploy or a rollback ran in between, that explains it. Otherwise escalate. |
 | Deploy succeeds, `status` unreadable or `public URL` step fails | The new release is selected but did not verify. Run `dashboard-status`; if the site is wrong, run `dashboard-rollback`. For AIRO and RSI the public URL check is liveness only (200 or a redirect passes; 401 and 403 fail, because that is what a broken public site answers); for EEAI, which is access-protected, 401 and 403 pass too. Only EEAI's deploy verifies that the served site is the new release. |
+| Slack alert or red `dashboard-status`: `forecast-service:` unit inactive or `/v1/health` unreachable | See [Forecast service recovery](#forecast-service-recovery) above: inspect with `forecast-operator` (`status` / `logs`), then restart the stopped unit (`start-api`, `start-worker`, or `start-tunnel`) and re-run `dashboard-status`. If `logs` shows `malformed` or `queue` reports `db_corrupt`, do not restart; escalate. |
 | Slack alert or red `dashboard-status`: a scheduled run `failed` at `publish FAILED` | Forecasts are saved. Fix the build on `main`, then deploy with mode `publish-data`. Do **not** rerun the paid forecast. |
 | A scheduled run `missed`, `expired` or `interrupted` | Nothing is caught up automatically, by design. An interrupted paid run needs someone with server access to inspect it; do not start a replacement run. Record it and escalate (below). |
 | `status unavailable` for every dashboard, or the step `wait for the server` fails or warns | The server is down, `sshd` is not running, or the key was removed. On the Tailscale route also: its Tailscale node is offline or was removed from the tailnet, or the tailnet policy no longer lets `tag:ci-dashboard` reach it. On the IAP route also: the tunnel did not open (the service account lost its role on the instance, the firewall rule for the IAP range was removed, the instance was renamed or moved to another zone, or `sshd` no longer listens on the VM's internal address). A deploy or rollback that stops at the wait step has changed nothing. Nothing in the workflows can fix this; escalate to someone with server access and a tailnet or GCP project admin. |
