@@ -185,6 +185,16 @@ class TestRun(unittest.TestCase):
         with self.assertRaises(SystemExit):
             run.main(args)
 
+    def test_a_run_without_bwrap_stops_before_any_call(self):
+        args = SimpleNamespace(synthetic=False, out=str(self.tmp / "runs"), today=None, smoke=True, models=None)
+        with mock.patch("fri_forecaster.workspace.detect_sandbox_backend", return_value=None) as detect, \
+                mock.patch.object(run, "ask") as ask, self.assertRaises(SystemExit) as stop:
+            run.main(args)
+        detect.assert_called_once_with("bwrap")
+        ask.assert_not_called()
+        self.assertIn("bwrap", str(stop.exception))
+        self.assertFalse((self.tmp / "runs").exists())
+
     def test_one_model_outside_the_panel(self):
         members, provenance = run.off_panel("anthropic/claude-sonnet-5-5")
         self.assertEqual([(m["key"], m["label"], m["reasoning"]) for m in members],

@@ -62,6 +62,15 @@ def workspace_for(root, member, resume=False):
     return path
 
 
+def require_bwrap():
+    """Stop before any paid call unless bwrap works here. The models' code runs
+    in bwrap only (workspace.ask_workspace): it isolates the files as well as
+    the network, and the fallback, unshare, isolates only the network."""
+    from fri_forecaster.workspace import detect_sandbox_backend
+    if detect_sandbox_backend("bwrap") is None:
+        sys.exit("composed runs need bwrap, to run the models' code in a sandbox: install bubblewrap")
+
+
 def record_for(synthetic, spec):
     """The 2025 record: data/baselines.csv, or, for synthetic rows only, the placeholder economy."""
     record = clean.load_baselines()
@@ -92,6 +101,8 @@ def off_panel(model):
 
 def main(args):
     spec = M.load()
+    if not args.synthetic:
+        require_bwrap()
     today = date.fromisoformat(args.today) if args.today else datetime.now(timezone.utc).date()
     record = record_for(args.synthetic, spec)
     if not record:

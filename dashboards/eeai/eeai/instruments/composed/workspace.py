@@ -418,9 +418,10 @@ def ask_workspace(
     max_turns: int = config.COMPOSED_MAX_TURNS,
     timeout: float | None = None,
     python_timeout: float = WORKSPACE_PYTHON_TIMEOUT,
-    sandbox_backend: str | None = None,
+    sandbox_backend: str = "bwrap",
 ) -> list[dict[str, Any]]:
-    """Ask one model the composed instrument, in its workspace.
+    """Ask one model the composed instrument, in its workspace. The model's
+    code runs in `sandbox_backend`: bwrap, unless a test names another.
 
     Returns the run's rows, one per component (`rows[0]["call"]` carries metadata,
     rationales, scenario probabilities, evidence, usage, and workspace audit pointers).
