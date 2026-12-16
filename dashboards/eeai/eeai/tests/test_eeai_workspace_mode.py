@@ -30,9 +30,10 @@ GDP_ANNUAL = [("2024-01-01", 2.8), ("2025-01-01", 2.1)]
 
 @pytest.fixture(autouse=True)
 def gdp_annual(monkeypatch):
-    """A run that is not --synthetic needs gdp_growth's record, which only `eeai refresh` writes."""
+    """A run that is not --synthetic needs gdp_growth's record, which only `eeai refresh` writes.
+    These values replace any that refresh wrote, so the tests do not depend on it."""
     read = past_values.history
-    monkeypatch.setattr(past_values, "history", lambda path=None: {"gdp_annual": GDP_ANNUAL, **read(path)})
+    monkeypatch.setattr(past_values, "history", lambda path=None: {**read(path), "gdp_annual": GDP_ANNUAL})
 
 
 def run_rows(out_dir: Path) -> list[dict]:
