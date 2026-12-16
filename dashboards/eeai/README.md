@@ -150,7 +150,8 @@ reads them (`fri_forecaster/keys.py`).
 `python3 -m eeai build` writes `eeai/site/`: `index.html` (assembled from
 `eeai/web/` by the dashboard kit, `packages/dashboard`), `eeai-data.zip`, and the logo and fonts the
 page links to. The folder is self-contained; any static web server can serve
-it. The panel's number is the median across models of each value. The page
+it. The panel's number is the ECI-weighted mean across models of each value
+(the median, for runs made before ECI weighting). The page
 draws what is asked: points at each date, joined to the latest data by
 straight lines. A recorded outcome appears alongside the forecast. The table
 shows the signed error for unconditional forecasts and for the realized AI
@@ -176,7 +177,7 @@ interval where available. Open any forecast card for all forecast tables, the qu
 up from parts instead of asking for it directly: each model forecasts every
 industry's real output and prices, and the composed instrument (below) computes
 GDP growth from them. Its card carries a "Detailed forecast" tag and draws the
-built-up forecast. Its dialog has five views:
+built-up forecast. Its dialog has five views, and a sixth once an outcome is in:
 
 - **How it's built:** each industry's growth or contribution to GDP growth as
   bars, with each model's reasoning for the industry chosen, and a diagram of
@@ -187,6 +188,8 @@ built-up forecast. Its dialog has five views:
 - **Human forecasts:** the built-up forecast restated for the survey's
   five-year question, beside the experts' answers.
 - **Scenarios:** the three AI scenarios in full, and each model's probabilities.
+- **Outcomes:** once a date's outcome is recorded, the outcome beside the
+  detailed forecast.
 
 The data come from `instruments/composed/forecasts.py`, from the latest composed
 run that has been simulated. Until there is one, the card says "No model
@@ -202,6 +205,12 @@ forecasts conditional on AI progress (the three scenarios, with no
 unconditional line). `eeai-data.zip` (`eeai/export.py`) holds the forecasts, rationales and AI progress answers as CSV,
 the questions, the history and the run files. The page's "Download data"
 buttons serve it.
+
+**Deploying v0.2.** A standard deploy keeps the published page data and
+replaces only the page code. The v0.2 page code reads fields that older page
+data lacks, so deploy v0.2 the first time with `mode=publish-data`, which
+builds the page data again from the runs. The GDP growth card's past values
+appear after the next daily refresh (15:15 UTC), which reads them from FRED.
 
 ## The composed instrument
 
@@ -298,8 +307,9 @@ use a made-up placeholder economy.
 > permission but do not say whether totals count; IPUMS forum answers say they
 > may be published if cited. Until IPUMS (ipums@umn.edu) confirms it, the file
 > is not tracked in git and is left out of the public download
-> `eeai-data.zip`; each installation builds its own copy. The prompts still
-> quote its values, and the download includes them in each run file. Any
+> `eeai-data.zip`; each installation builds its own copy. The models read
+> it in their workspace, not in the prompt. Their 2025 answers restate many
+> of its values, and the download keeps those answers in each run file. Any
 > publication must cite IPUMS CPS (https://cps.ipums.org/cps/citation.shtml).
 
 **Still open.**

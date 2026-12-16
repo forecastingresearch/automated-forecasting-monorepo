@@ -6,9 +6,10 @@
 
 The site folder is self-contained: any static web server can serve it.
 
-Pure: reads eeai/data and the run files, calls nothing. The ensemble is the
-median across the panel of each value on its own -- of the medians, and of the
-10th and of the 90th percentiles -- within a run. A run's rows are the ones
+Pure: reads the questions, the past values and the run files, calls nothing.
+The ensemble is the ECI-weighted mean across the panel of each value on its
+own -- of the medians, and of the 10th and of the 90th percentiles -- within a
+run; runs made before ECI weighting keep the median. A run's rows are the ones
 under the current instrument or one it continues (survey.instruments).
 
 A question is asked at several dates. The page shows, for each date, the
