@@ -248,7 +248,13 @@ every top-line outcome is computed from them:
   imports nothing from `eeai`. The
   identities and the simulation are never in the folder, so their
   cross-checks stay an independent check of the model's answers.
-  `--workspace-dir DIR` keeps each model's folder in `DIR/<model key>`.
+  Each model's folder is `$EEAI_PI_DIR/<run id>/<model key>/workspace`, or
+  `DIR/<model key>` with `--workspace-dir DIR`.
+- **Incomplete models.** A model is incomplete when it still lacks values or
+  scenario probabilities, or `validate.py` still finds problems. The run
+  says INCOMPLETE and exits 1. `run --resume RUN_ID` asks it again in the
+  same folder: it keeps its files but not its earlier conversation. Its new
+  rows replace the old ones, which move to `answers.replaced.jsonl`.
 - **Simulation.** `simulate.py`: each quantile set is fitted with a
   five-term metalog (Keelin 2016) on a log or log-odds scale, falling back to
   straight lines in normal scores where the metalog is not increasing; 10,000
@@ -273,6 +279,7 @@ python3 -m eeai composed-baselines                     # CPS extract + published
 python3 -m eeai run --instrument composed --synthetic --out DIR    # made-up answers
 python3 -m eeai run --instrument composed --smoke      # PAID: the top model only
 python3 -m eeai run --instrument composed --model PROVIDER/ID --workspace-dir DIR   # PAID: a test of one model; keeps its files
+python3 -m eeai run --instrument composed --resume RUN_ID   # PAID: the models the run lacks, or that are incomplete
 python3 -m eeai simulate RUN_ID                        # -> the run's simulation.json (needs: pip install -e '.[composed]')
 python3 -m eeai build                                  # the page, with GDP growth's detailed forecast
 ```

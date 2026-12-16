@@ -5,16 +5,21 @@
     $eeai --smoke                  # the panel's top model only
     $eeai --model anthropic/claude-sonnet-5-5   # a test: one model outside the panel
     $eeai --workspace-dir DIR      # keep each model's workspace in DIR/<model key>
-    $eeai --resume RUN_ID          # the models that run does not have yet
+    $eeai --resume RUN_ID          # the models that run lacks, or that are incomplete
     $eeai --synthetic --out DIR    # no calls: made-up answers
 
 Each call runs in workspace mode (workspace.ask_workspace): the model
 reads the task from files, writes its forecasts to files, and checks them with
 validate.py in a networkless Python sandbox. A call whose files still fail
-validate.py is asked again to fix them.
+validate.py is asked again to fix them (--retries).
 
 Rows go to the run's folder (eeai/runs.py) as each model finishes. A model's first row carries `call`: the scenario
 probabilities, the rationales, the prompts, the research evidence, the cost.
+A model is incomplete when it still lacks values or scenario probabilities,
+or validate.py still finds problems (`incomplete` in its call). The run then
+exits 1. --resume asks it again in the same workspace, so it keeps its files
+but not its earlier conversation. Its new rows replace the old ones, which
+move to answers.replaced.jsonl; the call says what it `replaces`.
 A call the harness stops because it cannot go on (a full context, reply after
 reply failing) says so: `fatal` in its usage. The call gets the model's own
 turn limit (config.COMPOSED_MAX_TURNS) and no time limit; everything else is the
@@ -41,13 +46,14 @@ def _blocked(env):
 
 
 def ask(member, spec, record, today, run_id, *, panel=None, retries=1, harness_run=None, env=None,
-        synthetic=False, workspace_dir=None):
+        synthetic=False, workspace_dir=None, resume=False):
     """The call for one model, in workspace mode. `workspace_dir`: where to
-    keep the model's workspace (default: a new directory under EEAI_PI_DIR).
+    keep the model's workspace (default: EEAI_PI_DIR/<run id>/<model key>).
+    `resume`: finish the files a workspace already holds.
     -> rows, one per component, the first carrying `call`."""
     return workspace.ask_workspace(member, spec, record, today, run_id, panel=panel, retries=retries,
                             harness_run=harness_run, env=env, synthetic=synthetic, workspace_dir=workspace_dir,
-                            max_turns=config.COMPOSED_MAX_TURNS, timeout=None)
+                            max_turns=config.COMPOSED_MAX_TURNS, timeout=None, resume=resume)
 
 
 def workspace_for(root, member, resume=False):
@@ -131,10 +137,11 @@ def main(args):
         today = date.fromisoformat(have[0]["run_date"])
         # The models still to answer search where the first ones did.
         search = next(r["call"] for r in have if r.get("call")).get("search", "tavily")
-        done = {r["key"] for r in have}
-        members = [m for m in members if m["key"] not in done]
+        # An incomplete model is asked again, in its workspace; its new rows replace its old ones.
+        before = {r["key"]: r["call"] for r in have if r.get("call")}
+        members = [m for m in members if m["key"] not in before or before[m["key"]].get("incomplete")]
         if not members:
-            sys.exit(f"--resume {args.resume}: every selected model has already answered")
+            sys.exit(f"--resume {args.resume}: every selected model has already answered in full")
     if not args.synthetic:
         from fri_forecaster import keys
         key = SEARCH_KEYS.get(search)
@@ -146,14 +153,21 @@ def main(args):
     print(f"{config.COMPOSED_EXPERIMENT} / {config.CONDITION} [{spec['instrument']}]: {M.n_sets(spec)} quantile sets, "
           f"one workspace call per model, {len(members)} model(s): {', '.join(m['label'] for m in members)}"
           f"{' -- SYNTHETIC, no calls' if args.synthetic else ''}", flush=True)
-    lock, failed, spent = threading.Lock(), [], 0.0
+    lock, failed, unfinished, spent = threading.Lock(), [], [], 0.0
+    earlier = before if args.resume else {}
 
     def one(member):
         rows = ask(member, spec, record, today, run_id, panel=provenance, retries=args.retries,
                    harness_run=harness_run, env={SEARCH_ENV: search}, synthetic=args.synthetic,
-                   workspace_dir=workspaces[member["key"]])
+                   workspace_dir=workspaces[member["key"]], resume=bool(args.resume))
         with lock:
-            R.append(path, rows)
+            if member["key"] in earlier:
+                old = earlier[member["key"]]
+                rows[0]["call"]["replaces"] = {"elicited_at": next(r["elicited_at"] for r in have if r["key"] == member["key"]),
+                                               "incomplete": old.get("incomplete")}
+                R.replace(path, member["key"], rows)
+            else:
+                R.append(path, rows)
         return rows
 
     with cf.ThreadPoolExecutor(max_workers=args.workers) as pool:
@@ -167,8 +181,15 @@ def main(args):
                 print(f"  FAILED {m['label']:16} {type(exc).__name__}: {str(exc)[:300]}", flush=True)
                 continue
             spent += call["cost_usd"]
-            print(f"  done   {m['label']:16} {call['values']}/{call['values_asked']} sets, "
-                  f"{call['search_hits']} search hits, ${call['cost_usd']:.2f}", flush=True)
-    print(f"{path}: {len(members) - len(failed)} of {len(members)} models, ${spent:.2f}"
-          + (f"; FAILED: {', '.join(failed)}" if failed else ""), flush=True)
-    return 1 if failed else 0
+            status = "INCOMPLETE" if call["incomplete"] else "done"
+            if call["incomplete"]:
+                unfinished.append(m["label"])
+            print(f"  {status:6} {m['label']:16} {call['values']}/{call['values_asked']} sets, "
+                  f"{call['search_hits']} search hits, ${call['cost_usd']:.2f}"
+                  + (f"; {'; '.join(call['incomplete'])}" if call["incomplete"] else ""), flush=True)
+    print(f"{path}: {len(members) - len(failed) - len(unfinished)} of {len(members)} models in full, ${spent:.2f}"
+          + (f"; FAILED: {', '.join(failed)}" if failed else "")
+          + (f"; INCOMPLETE: {', '.join(unfinished)}" if unfinished else ""), flush=True)
+    if failed or unfinished:
+        print(f"Ask them again in their workspaces: --resume {run_id}", flush=True)
+    return 1 if failed or unfinished else 0

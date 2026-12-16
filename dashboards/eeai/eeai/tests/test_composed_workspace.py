@@ -345,6 +345,40 @@ class TestWorkspaceAdapterEndToEnd:
             assert set(diag["cross_checks"][scen]) == {"gdp_growth", "unemployment_rate", "lfpr", "lp_growth", "tfp_growth"}
 
 
+def test_an_incomplete_model_is_finished_in_its_own_workspace(tmp_path, monkeypatch):
+    """A model that leaves out its probabilities is incomplete. Asked again with
+    resume, it gets the continuation prompt and finds its files where it left them."""
+    monkeypatch.setenv("EEAI_PI_DIR", str(tmp_path / "pi"))
+    spec, today = M.load(), date(2026, 12, 10)
+    record = syn.placeholder_record(spec)
+    member = {"key": "m-a", "label": "Model A", "model": "anthropic/m-a", "reasoning": "max"}
+    seen = []
+
+    def harness(finish):
+        def run(*, submit_validator, **kwargs):
+            ws = Path(submit_validator["kwargs"]["workspace_dir"])
+            seen.append({"ws": ws, "had_output": (ws / "output" / "forecasts.csv").is_file(),
+                         "continuation": "continuation attempt" in json.dumps(kwargs)})
+            _populate_valid_workspace(ws, spec, record, today)
+            probs = json.loads((ws / "output" / "scenario_probabilities.json").read_text())
+            if not finish:
+                (ws / "output" / "scenario_probabilities.json").unlink()
+            return {"rc": 0, "evidence": [], "cells": {}, "usage": {"cost_usd": 0.1},
+                    "answer": {"rationale": "r", **({"scenario_probabilities": probs} if finish else {})}}
+        return run
+
+    ask = lambda finish, resume: WA.ask_workspace(member, spec, record, today, "the-run", harness_run=harness(finish),
+                                                 retries=0, resume=resume)
+    first = ask(False, False)[0]["call"]
+    assert "no scenario probabilities" in first["incomplete"]
+    assert seen[0]["ws"] == (tmp_path / "pi" / "the-run" / "m-a" / "workspace").resolve()
+    with pytest.raises(RuntimeError, match="already holds output"):
+        ask(True, False)                                            # not without --resume
+    second = ask(True, True)[0]["call"]
+    assert second["incomplete"] == []
+    assert seen[-1] == {"ws": seen[0]["ws"], "had_output": True, "continuation": True}
+
+
 def test_a_fourth_scenario_needs_only_the_definition_changed(tmp_path, monkeypatch):
     """From the files the model gets, through validate.py and the simulation, to the page's forecast."""
     spec = M.load()

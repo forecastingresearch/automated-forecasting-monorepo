@@ -6,6 +6,7 @@ named for the time it started and its instrument:
     results/runs/2026-12-14T0905Z-composed/
       answers.jsonl      one row per LLM and question
       simulation.json    composed runs only: what the page draws (instruments/composed/simulate.py)
+      answers.replaced.jsonl   composed runs only: the rows of an LLM that run --resume asked again
 
 Runs made before December 2026 are single files, results/runs/<run id>.jsonl.
 They are read the same way. The rows say which instrument a run belongs to, so
@@ -21,6 +22,7 @@ from . import config
 from fri_forecaster import panel as forecaster_panel
 
 ANSWERS = "answers.jsonl"
+REPLACED = "answers.replaced.jsonl"
 SIMULATION = "simulation.json"
 STAMP = "%Y-%m-%dT%H%MZ"
 
@@ -91,6 +93,20 @@ def append(path, rows):
     with open(path, "a", encoding="utf-8") as f:
         for r in rows:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+
+def replace(path, key, rows):
+    """Put `rows` in place of one LLM's rows (`key`), when run --resume asked it again.
+    The old rows move to answers.replaced.jsonl in the run's folder, so nothing is lost."""
+    path = Path(path)
+    if path.name != ANSWERS:
+        sys.exit(f"{path}: only a run in its own folder can have answers replaced")
+    old = read(path)
+    append(path.with_name(REPLACED), [r for r in old if r["key"] == key])
+    tmp = path.with_name(ANSWERS + ".tmp")
+    tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in old if r["key"] != key), encoding="utf-8")
+    append(tmp, rows)
+    tmp.replace(path)
 
 
 # ── complete runs ────────────────────────────────────────────────────────────

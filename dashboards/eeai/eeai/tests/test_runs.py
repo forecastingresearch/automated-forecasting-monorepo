@@ -2,6 +2,7 @@
 import json
 import subprocess
 from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -159,6 +160,40 @@ def test_one_command_asks_either_instrument(tmp_path, capsys):
     with pytest.raises(SystemExit):
         main([*common, "--model", "anthropic/claude-sonnet-5-5"])        # only the composed instrument has --model
     assert "need --instrument composed" in capsys.readouterr().err
+
+
+def test_resume_asks_an_incomplete_model_again_and_replaces_its_rows(tmp_path, monkeypatch, capsys):
+    made_up = composed_synthetic.harness_run
+    calls = []
+
+    def harness_run(spec, record, today):
+        run = made_up(spec, record, today)
+
+        def first_leaves_out_a_row(**kwargs):
+            out = run(**kwargs)
+            calls.append(1)
+            if len(calls) == 1:
+                f = Path(kwargs["submit_validator"]["kwargs"]["workspace_dir"]) / "output" / "forecasts.csv"
+                f.write_text("".join(f.read_text().splitlines(keepends=True)[:-1]))
+            return out
+        return first_leaves_out_a_row
+
+    monkeypatch.setattr(composed_synthetic, "harness_run", harness_run)
+    monkeypatch.setenv("EEAI_PI_DIR", str(tmp_path / "pi"))
+    common = ["run", "--instrument", "composed", "--synthetic", "--smoke", "--today", DAY.isoformat(), "--out", str(tmp_path)]
+    assert main(common) == 1
+    assert "INCOMPLETE" in capsys.readouterr().out
+    run_id = "2026-11-11T0000Z-composed"
+    first = R.read(R.answers_path(tmp_path, run_id))
+    assert first[0]["call"]["incomplete"] == ["1 of 21231 quantile sets missing"]
+
+    assert main([*common, "--resume", run_id]) == 0
+    now = R.read(R.answers_path(tmp_path, run_id))
+    assert len(now) == len(first)
+    assert now[0]["call"]["incomplete"] == [] and now[0]["call"]["replaces"]["incomplete"] == ["1 of 21231 quantile sets missing"]
+    assert R.read(tmp_path / run_id / R.REPLACED) == first
+    with pytest.raises(SystemExit, match="already answered in full"):
+        main([*common, "--resume", run_id])
 
 
 def test_the_private_files_are_ignored_by_git():

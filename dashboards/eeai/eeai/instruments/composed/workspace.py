@@ -407,6 +407,20 @@ def load_workspace_outputs(
     }
 
 
+def incomplete(call: dict[str, Any], synthetic: bool = False) -> list[str]:
+    """Why a model's answer is incomplete; [] when it is complete. `run --resume`
+    asks an incomplete model again, in its workspace. A synthetic answer's made-up
+    rationales always fail validate.py, so validate.py is not counted for one."""
+    why = []
+    if call["values"] < call["values_asked"]:
+        why.append(f"{call['values_asked'] - call['values']} of {call['values_asked']} quantile sets missing")
+    if not call.get("scenario_probabilities"):
+        why.append("no scenario probabilities")
+    if not synthetic and not call["validation"]["ok"]:
+        why.append(f"validate.py finds {call['validation']['problem_count']} problem(s)")
+    return why
+
+
 def ask_workspace(
     member: dict[str, Any],
     spec: dict[str, Any],
@@ -424,9 +438,15 @@ def ask_workspace(
     timeout: float | None = None,
     python_timeout: float = WORKSPACE_PYTHON_TIMEOUT,
     sandbox_backend: str = "bwrap",
+    resume: bool = False,
 ) -> list[dict[str, Any]]:
     """Ask one model the composed instrument, in its workspace. The model's
     code runs in `sandbox_backend`: bwrap, unless a test names another.
+
+    The workspace is `workspace_dir`, or by default EEAI_PI_DIR/<run id>/<model key>/workspace,
+    so a later `run --resume` finds it. With `resume`, a workspace that already holds
+    output is kept, and the model is asked to finish it (the continuation prompt).
+    Synthetic answers get a new folder each time.
 
     Returns the run's rows, one per component (`rows[0]["call"]` carries metadata,
     rationales, scenario probabilities, evidence, usage, and workspace audit pointers).
@@ -439,13 +459,23 @@ def ask_workspace(
     call_env, blocked = _blocked(dict(env or {}, **{SEARCH_ENV: search}))
 
     base_dir = os.environ.get("EEAI_PI_DIR") or os.path.join(tempfile.gettempdir(), "eeai-pi")
-    run_workdir = os.path.join(base_dir, f"{member['key']}-workspace-{run_id}-{time.time_ns()}")
+    run_workdir = (os.path.join(base_dir, f"{member['key']}-workspace-{run_id}-{time.time_ns()}") if synthetic
+                   else os.path.join(base_dir, run_id, member["key"]))
     ws_dir = os.path.realpath(
         os.fspath(workspace_dir) if workspace_dir else os.path.join(run_workdir, "workspace")
     )
+    out_dir = os.path.join(ws_dir, "output")
+    has_output = os.path.isdir(out_dir) and bool(os.listdir(out_dir))
+    if has_output and not resume and not workspace_dir:
+        raise RuntimeError(f"{ws_dir} already holds output: pass --resume {run_id} to finish it")
+    continuing = resume and has_output
 
-    seed_eeai_workspace(ws_dir, spec, record, today, preserve_existing=bool(workspace_dir))
+    seed_eeai_workspace(ws_dir, spec, record, today, preserve_existing=bool(workspace_dir) or continuing)
     prompt = build_minimal_prompt(spec, today)
+    continuation = prompt + (
+        "\n\nThis is a continuation attempt: inspect existing files in `output/`, "
+        "run `run_python(script=\"validate.py\")` to see remaining issues, fix them, and call `submit_forecast`."
+    )
 
     prompts_log: list[dict[str, Any]] = []
     usage_log: list[dict[str, Any]] = []
@@ -456,10 +486,7 @@ def ask_workspace(
     attempts = 0
     while True:
         attempts += 1
-        attempt_prompt = prompt if attempts == 1 else (
-            prompt + "\n\nThis is a continuation attempt: inspect existing files in `output/`, "
-            "run `run_python(script=\"validate.py\")` to see remaining issues, fix them, and call `submit_forecast`."
-        )
+        attempt_prompt = prompt if attempts == 1 and not continuing else continuation
         prompts_log.append({
             "call": "workspace",
             "attempt": attempts,
@@ -558,6 +585,7 @@ def ask_workspace(
         },
         "record": "placeholder" if any("PLACEHOLDER" in v["source"] for v in record.values()) else "baselines.csv",
     }
+    call["incomplete"] = incomplete(call, synthetic)
 
     every = M.by_id(spec)
     rows: list[dict[str, Any]] = []
