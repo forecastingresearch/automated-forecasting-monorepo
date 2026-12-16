@@ -155,7 +155,9 @@ def run(path, worlds=10000, seed=20261118, record=None):
             "off_panel": any((r.get("panel") or {}).get("off_panel") for r in rows), "seed": seed, "worlds": worlds,
             "years": [spec["base_year"]] + spec["years"], "percentiles": list(PCTS),
             "systems": [], "skipped": {}, "probabilities": {},
-            "summaries": {}, "diagnostics": {}, "official": official}
+            "summaries": {}, "diagnostics": {}, "official": official,
+            # A publication checks that the answers have not changed since (forecasts.check_publishable).
+            "answers_sha256": R.fingerprint(path)}
     # Each model is summarized as soon as it is simulated, and only its share of
     # the ensemble's worlds is kept, so memory holds one model's worlds at a time.
     # The ensemble takes worlds // (models in the run) from each simulated model.
@@ -166,6 +168,10 @@ def run(path, worlds=10000, seed=20261118, record=None):
     for label, rs in by.items():
         call = next((r["call"] for r in rs if r.get("call")), {}) or {}
         probs = call.get("scenario_probabilities")
+        if not probs:
+            # Without them there is no unconditional forecast for this model.
+            blob["skipped"][label] = "no scenario probabilities"
+            continue
         try:
             out, diag = simulate_system(spec, rs, worlds, rng, np)
         except ValueError as exc:

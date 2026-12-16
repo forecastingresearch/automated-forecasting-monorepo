@@ -49,9 +49,11 @@ def load_sims(root, runs):
     return out
 
 
-def check_publishable(sims):
+def check_publishable(sims, root=None, runs=()):
     """Raise ValueError unless every summary is real (not synthetic), from the panel (not a
-    `--model` test) and complete (no model skipped)."""
+    `--model` test), complete (no model skipped) and up to date: made from the run's
+    answers as they are now. runs: [(run_id, rows)], the composed runs under `root`."""
+    rows_of = dict(runs)
     for run_id, s in sims:
         if s.get("synthetic"):
             raise ValueError(f"EEAI publication: the simulation of {run_id} is synthetic")
@@ -61,6 +63,12 @@ def check_publishable(sims):
         if s.get("skipped") or not s.get("systems"):
             raise ValueError(f"EEAI publication: the simulation of {run_id} is incomplete "
                              f"(skipped: {', '.join(s.get('skipped') or {}) or 'every model'})")
+        # Simulations made before December 2026 have no fingerprint: only their models are compared.
+        again = f"simulate it again (python3 -m eeai simulate {run_id})"
+        if "answers_sha256" in s and s["answers_sha256"] != R.fingerprint(R.answers_path(root or config.RUNS, run_id)):
+            raise ValueError(f"EEAI publication: the answers of {run_id} changed after it was simulated: {again}")
+        if {r["label"] for r in rows_of.get(run_id, [])} != set(s["systems"]):
+            raise ValueError(f"EEAI publication: the simulation of {run_id} is not of the models that answered: {again}")
 
 
 def conditions(summary):

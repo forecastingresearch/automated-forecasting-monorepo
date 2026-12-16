@@ -11,6 +11,7 @@ Runs made before December 2026 are single files, results/runs/<run id>.jsonl.
 They are read the same way. The rows say which instrument a run belongs to, so
 the folder name is never parsed for it.
 """
+import hashlib
 import json
 import sys
 from datetime import datetime, timezone
@@ -33,6 +34,11 @@ def answers_path(root, run_id):
 
 def simulation_path(root, run_id):
     return Path(root) / run_id / SIMULATION
+
+
+def fingerprint(path):
+    """The SHA-256 of a file of answers. It changes whenever the file changes."""
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def find(root=None):

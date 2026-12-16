@@ -168,7 +168,7 @@ def main(args):
             raise ValueError("EEAI publication requires a completed run")
         for run_id, rows in runs + [run for run in composed if run[0] in dict(sims)]:
             R.check_publishable(run_id, rows)
-        composed_forecasts.check_publishable(sims)
+        composed_forecasts.check_publishable(sims, args.runs, composed)
     from dashboard import resolutions
     snapshot_id, histories = resolutions.history(config.RESULTS / "resolutions.sqlite")
     outcomes = resolutions.project(histories)

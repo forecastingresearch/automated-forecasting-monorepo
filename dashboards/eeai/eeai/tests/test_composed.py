@@ -450,7 +450,38 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
             forecasts.check_publishable([(s["run_id"], s)])
         with self.assertRaisesRegex(ValueError, "incomplete"):
             forecasts.check_publishable([(s["run_id"], {**s, "synthetic": False, "skipped": {"Model B": "incomplete"}})])
-        forecasts.check_publishable([(s["run_id"], {**s, "synthetic": False})])
+        forecasts.check_publishable([(s["run_id"], {**s, "synthetic": False})], self.dir / "runs",
+                                    [(s["run_id"], self.rows)])
+
+    def test_a_publication_refuses_a_simulation_older_than_its_answers(self):
+        from eeai.instruments.composed import simulate
+        runs = self.dir / "stale"
+        run_id = self.rows[0]["run_id"]
+        first = [r for r in self.rows if r["label"] == "Model A"]
+        R.append(R.answers_path(runs, run_id), first)
+        s = {**simulate.run(R.answers_path(runs, run_id), worlds=50), "synthetic": False}
+        forecasts.check_publishable([(run_id, s)], runs, [(run_id, first)])
+        # run --resume adds Model B; the run is not simulated again
+        R.append(R.answers_path(runs, run_id), [r for r in self.rows if r["label"] == "Model B"])
+        with self.assertRaisesRegex(ValueError, "changed after it was simulated"):
+            forecasts.check_publishable([(run_id, s)], runs, [(run_id, self.rows)])
+        # a simulation from before the fingerprint: its models are compared
+        old = {k: v for k, v in s.items() if k != "answers_sha256"}
+        with self.assertRaisesRegex(ValueError, "not of the models that answered"):
+            forecasts.check_publishable([(run_id, old)], runs, [(run_id, self.rows)])
+
+    def test_a_model_with_no_scenario_probabilities_is_skipped(self):
+        from eeai.instruments.composed import simulate
+        rows = copy.deepcopy(self.rows)
+        for r in rows:
+            if r["label"] == "Model B" and r.get("call"):
+                r["call"]["scenario_probabilities"] = None
+        broken = self.dir / "no-probabilities.jsonl"
+        broken.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        blob = simulate.run(broken, worlds=50)
+        self.assertEqual(blob["skipped"], {"Model B": "no scenario probabilities"})
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            forecasts.check_publishable([(blob["run_id"], {**blob, "synthetic": False})])
 
     def test_a_run_outside_the_panel_is_never_published(self):
         from eeai.instruments.composed import simulate
