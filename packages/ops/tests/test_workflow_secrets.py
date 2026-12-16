@@ -423,3 +423,81 @@ def test_dashboard_status_alert_fallback_tags_oncall_when_status_fails_without_a
     assert (tmp_path / 'calls').read_text().splitlines()[-2:] == ['@alert.json', webhook]
     payload = json.loads((tmp_path / 'alert.json').read_text())['text']
     assert ':rotating_light:' in payload and '<@U0BCNDLG9A7>' in payload and 'https://example.invalid/99' in payload
+
+
+@pytest.mark.parametrize('status, expected_code', [
+    ('{"airo":{"storage":{"healthy":false}}}', 1),
+    (
+        json.dumps({
+            'airo': {
+                'storage': {'healthy': True},
+                'recent_alerts': [{
+                    'at': '2099-01-01T00:00:00Z',
+                    'deployment': 'panel',
+                    'severity': 'notice',
+                    'title': 'ensemble changed',
+                }],
+            },
+        }),
+        0,
+    ),
+])
+def test_dashboard_status_workflow_deduplicates_slack_and_only_saves_after_post(tmp_path, status, expected_code):
+    text = (WORKFLOWS / 'dashboard-status.yml').read_text()
+    restore = re.findall(r'uses: actions/cache/restore@[0-9a-f]{40} # v\d+\.\d+\.\d+\n', text)
+    save = re.findall(r'uses: actions/cache/save@[0-9a-f]{40} # v\d+\.\d+\.\d+\n', text)
+    assert len(restore) == 1 and len(save) == 1
+    assert text.index(restore[0]) < text.index('- name: status') < text.index('- name: alert') < text.index(save[0])
+    assert "steps.alert.outcome == 'success' && steps.alert.outputs.save_state == 'true'" in text
+
+    ops = tmp_path / 'packages/ops'
+    ops.mkdir(parents=True)
+    (ops / 'status_report.py').symlink_to(OPS / 'status_report.py')
+    gate = ops / 'gate_ssh.sh'
+    gate.write_text('#!/bin/sh\nprintf %s "$STATUS"\n')
+    gate.chmod(0o755)
+    curl = tmp_path / 'curl'
+    curl.write_text('#!/bin/sh\n[ "${CURL_FAIL:-0}" = "1" ] && exit 22\nprintf "%s\\n" "$@" >> calls\n')
+    curl.chmod(0o755)
+    summary = tmp_path / 'summary'
+    gh_out = tmp_path / 'github_output'
+    webhook = 'https://example.invalid/slack'
+    env = {
+        'PATH': f'{tmp_path}:{os.environ["PATH"]}',
+        'STATUS': status,
+        'RUNNER_TEMP': str(tmp_path),
+        'GITHUB_STEP_SUMMARY': str(summary),
+        'GITHUB_OUTPUT': str(gh_out),
+        'SINCE_HOURS': '6',
+        'RUN_URL': 'https://example.invalid/42',
+        'SLACK_WEBHOOK': webhook,
+    }
+    outcome = 'failure' if expected_code else 'success'
+
+    def run(step, **extra):
+        return subprocess.run(['bash', '-e', '-c', status_script(step)], env={**env, **extra},
+                              cwd=tmp_path, capture_output=True, text=True)
+
+    # Run 1: Slack POST fails -> state is NOT promoted and save_state is NOT emitted (so next run retries).
+    assert run('status').returncode == expected_code
+    assert run('alert', STATUS_OUTCOME=outcome, CURL_FAIL='1').returncode != 0
+    assert not (tmp_path / 'alert-state.json').exists()
+    assert not gh_out.exists() or 'save_state=true' not in gh_out.read_text()
+
+    # Run 1 retry: Slack POST succeeds -> promotes alert-state.json and signals cache save.
+    assert run('alert', STATUS_OUTCOME=outcome).returncode == 0
+    assert (tmp_path / 'calls').read_text().splitlines() == ['-sS', '--fail', '--max-time', '20', '-X', 'POST',
+                                                            '-H', 'Content-Type: application/json', '--data',
+                                                            '@alert.json', webhook]
+    assert (tmp_path / 'alert-state.json').exists()
+    assert 'save_state=true' in gh_out.read_text()
+
+    # Run 2 (overlapping check with restored state): preserves exit code, suppresses Slack & crash fallback.
+    gh_out.write_text('')
+    (tmp_path / 'calls').unlink()
+    assert run('status').returncode == expected_code
+    assert not (tmp_path / 'alert.json').exists()
+    assert (tmp_path / 'alert-state.next.json').exists()
+    assert run('alert', STATUS_OUTCOME=outcome).returncode == 0
+    assert not (tmp_path / 'calls').exists()
+    assert 'save_state=true' not in gh_out.read_text()

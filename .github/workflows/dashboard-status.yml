@@ -20,7 +20,10 @@
 # exit code. An optional Slack webhook receives both actionable status failures
 # (`:rotating_light:`, red run) and warning-only notices such as ensemble
 # changes (`:warning:`, green run).
-# The six-hour window overlaps checks so a delay need not hide a failure.
+# The six-hour window overlaps checks so a delay need not hide a failure; a
+# cached digest/timestamp state file (`alert-state.json`, saved only after a
+# Slack post succeeds) deduplicates repeat Slack notifications across runs
+# without altering the job summary or exit code.
 #
 # This repository is public, and so are this log and summary: they show the
 # status table only (release and commits, jobs enabled, free disk, names and
@@ -92,6 +95,14 @@ jobs:
         if: steps.configured.outputs.ready == 'true'
         with:
           persist-credentials: false
+      - name: restore alert state
+        if: steps.configured.outputs.ready == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: alert-state.json
+          key: dashboard-status-alert-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            dashboard-status-alert-state-v1-
       # Route A (preferred on GCP): authenticate via GitHub OIDC and open a local IAP TCP tunnel.
       - name: authenticate to GCP
         if: steps.configured.outputs.ready == 'true' && steps.configured.outputs.transport == 'iap'
@@ -130,7 +141,11 @@ jobs:
           packages/ops/gate_ssh.sh status all > "$RUNNER_TEMP/status.json" 2> /dev/null \
             || echo "::warning::status command exited $?"
           set +e
-          python3 packages/ops/status_report.py --since-hours "$SINCE_HOURS" --alert alert.json --link "$RUN_URL" \
+          python3 packages/ops/status_report.py --since-hours "$SINCE_HOURS" \
+            --alert alert.json \
+            --alert-state alert-state.json \
+            --alert-state-out alert-state.next.json \
+            --link "$RUN_URL" \
             < "$RUNNER_TEMP/status.json" > status.md
           code=$?
           set -e
@@ -141,15 +156,30 @@ jobs:
         if: always() && steps.configured.outputs.ready == 'true' && steps.configured.outputs.transport == 'iap'
         run: packages/ops/gate_iap_tunnel.sh stop
       - name: alert
+        id: alert
         if: (success() || failure()) && steps.configured.outputs.ready == 'true' && (steps.status.outcome == 'failure' || steps.status.outcome == 'success')
         env:
           STATUS_OUTCOME: ${{ steps.status.outcome }}
         run: |
-          if [ "$STATUS_OUTCOME" != "failure" ] && [ ! -f alert.json ]; then
-            exit 0
+          if [ ! -f alert.json ]; then
+            if [ "$STATUS_OUTCOME" != "failure" ] || [ -f alert-state.next.json ]; then
+              exit 0
+            fi
+            printf '{"text":":rotating_light: Dashboard status check failed <@U0BCNDLG9A7>. <%s|Workflow run>"}' "$RUN_URL" > alert.json
           fi
           if [ -z "$SLACK_WEBHOOK" ]; then
             echo "::notice::DASHBOARD_OPS_SLACK_WEBHOOK is not set; no Slack alert sent."; exit 0
           fi
-          [ -f alert.json ] || printf '{"text":":rotating_light: Dashboard status check failed <@U0BCNDLG9A7>. <%s|Workflow run>"}' "$RUN_URL" > alert.json
           curl -sS --fail --max-time 20 -X POST -H 'Content-Type: application/json' --data @alert.json "$SLACK_WEBHOOK" > /dev/null
+          if [ -f alert-state.next.json ]; then
+            mv alert-state.next.json alert-state.json
+            if [ -n "${GITHUB_OUTPUT:-}" ]; then
+              echo "save_state=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - name: save alert state
+        if: (success() || failure()) && steps.configured.outputs.ready == 'true' && steps.alert.outcome == 'success' && steps.alert.outputs.save_state == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: alert-state.json
+          key: dashboard-status-alert-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
