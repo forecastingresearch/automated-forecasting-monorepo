@@ -15,12 +15,16 @@ there for the forecasting server.
 | `dashboard-probe` | Asks whether the next forecast run's model panel can be called, with the server's own provider keys: one short request to any model Epoch's index has newly ranked into it. Changes nothing. | `production` environment |
 | `forecast-operator` | Inspects and controls the forecast service units (`fri-forecastd.service`, `fri-forecast-worker.service`, `cloudflared-forecastd.service`) on `forecast-prod`. | no for `status` / `logs` (`production-status`); `production` environment for start/stop/verify and maintenance |
 
-Each workflow reaches forecast-prod with an SSH key that can do exactly one
-thing: run [`deploy_gate.py`](deploy_gate.py). The gate accepts six commands
-(`status`, `deploy`, `rollback`, `republish`, `smoke`, `probe`) for the three
-dashboards, with a fixed set of options, and passes them to `dashboardctl` as
-an argument list. Anything else is rejected and logged. Paid forecast runs,
-configuration changes and shell access are not reachable through it.
+Each dashboard workflow (`dashboard-*`) reaches forecast-prod with an SSH key
+that can do exactly one thing: run [`deploy_gate.py`](deploy_gate.py). The gate
+accepts six commands (`status`, `deploy`, `rollback`, `republish`, `smoke`,
+`probe`) for the three dashboards, with a fixed set of options, and passes them
+to `dashboardctl` as an argument list. Anything else is rejected and logged.
+Paid forecast runs, configuration changes and shell access are not reachable
+through it. `forecast-operator` instead uses its own restricted SSH keys
+(`FORECAST_OBSERVER_KEY` / `FORECAST_OPERATOR_KEY`) and the root-owned
+`/usr/local/sbin/forecast-operator` helper over GCP IAP only (see
+[operator/README.md](operator/README.md)).
 
 The server's `sshd` is not reachable from the internet. A job reaches it by
 one of two routes, chosen by which secrets the environment holds:
@@ -280,8 +284,12 @@ You can inspect and restart these units directly from GitHub Actions using the
    gh workflow run forecast-operator.yml --ref main -f operation=logs
    ```
 
-   Read the JSON summary in the run's **Summary** tab. `status` reports each
-   unit's `state`, `restarts`, and active task count; `logs` reports recent
+   Read the JSON summary in the run's **Summary** tab. `status` checks all
+   three units (`api`, `worker`, and `tunnel`, including
+   `cloudflared-forecastd.service`) and reports each unit's `state`,
+   `restarts`, active task count, `disabled`, and `reload_pending` flags.
+   `logs` covers `api` (`fri-forecastd.service`) and `worker`
+   (`fri-forecast-worker.service`) only (not the tunnel), reporting recent
    counts of error categories (`malformed`, `locked`, `traceback`, `http500`,
    etc.) over the last hour.
 
@@ -300,13 +308,19 @@ You can inspect and restart these units directly from GitHub Actions using the
    | `cloudflared-forecastd.service` | `start-tunnel` | `gh workflow run forecast-operator.yml --ref main -f operation=start-tunnel` |
 
    Leave `target` blank for `start-api`, `start-worker`, and `start-tunnel`.
-   `start-tunnel` requires `fri-forecastd.service` to be active first.
+   `start-tunnel` requires `fri-forecastd.service` to be `active` and
+   `cloudflared-forecastd.service` to be `inactive` (not `failed`), both with
+   `reload_pending: false`.
 
 3. **Verify recovery:**
 
-   - Run `forecast-operator` with `operation=verify` (`production` approval) or
-     `operation=status` (read-only) to confirm all units report
-     `"state": "active"`.
+   - Run `forecast-operator` with `operation=status` (`production-status`,
+     read-only, no approval required) to confirm all three units (`api`,
+     `worker`, and `tunnel` / `cloudflared-forecastd.service`) report
+     `"state": "active"`. Note that `operation=verify` (which requires
+     `production` approval) runs `status(inventory=False)` to perform a
+     read-only check of the `production` operator key and covers `api` and
+     `worker` only, omitting `cloudflared-forecastd.service`.
    - Run `dashboard-status` (`gh workflow run dashboard-status.yml`) and confirm
      the **Forecast service health** table and overall run are green.
 
