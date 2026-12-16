@@ -361,6 +361,30 @@ class TestSimulationAndDetailedForecast(unittest.TestCase):
         self.assertEqual(blob["systems"], ["Model A"])
         self.assertIn("Model B", blob["skipped"])
 
+    def test_the_ensemble_is_the_weighted_mean_of_the_models(self):
+        from eeai.instruments.composed import simulate
+        panel = {"k": 2, "members": [{"label": "Model A", "weight": 3}, {"label": "Model B", "weight": 1}]}
+        rows = [{**r, "panel": panel} for r in self.rows]
+        weighted = self.dir / "weighted.jsonl"
+        weighted.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        blob = simulate.run(weighted, worlds=100)
+        self.assertEqual(blob["weights"], {"Model A": 0.75, "Model B": 0.25})
+        a, b, ens = (blob["summaries"][k] for k in ("Model A", "Model B", "ensemble"))
+        for at in (lambda s: s["unconditional"]["gdp_growth"][3][3],       # 2028's median
+                   lambda s: s["rapid"]["sector_growth"][0][5][1]):          # the first industry, 2030's 10th
+            self.assertAlmostEqual(at(ens), 0.75 * at(a) + 0.25 * at(b), delta=abs(at(ens)) * 1e-4)
+        pa, pb = blob["probabilities"]["Model A"], blob["probabilities"]["Model B"]
+        self.assertEqual(blob["probabilities"]["ensemble"],
+                         {s: round(0.75 * pa[s] + 0.25 * pb[s], 2) for s in pa})
+        # A skipped model gets no weight: the ensemble is the other model.
+        for r in rows:
+            if r["label"] == "Model B" and r["question_id"] == "Q.retail":
+                r["forecasts"] = {}
+        weighted.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        blob = simulate.run(weighted, worlds=100)
+        self.assertEqual(blob["weights"], {"Model A": 1.0})
+        self.assertEqual(blob["summaries"]["ensemble"], blob["summaries"]["Model A"])
+
     def summary(self, worlds=200):
         from eeai.instruments.composed import simulate
         if not hasattr(type(self), "_summary"):

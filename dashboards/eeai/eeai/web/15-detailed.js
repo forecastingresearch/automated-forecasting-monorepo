@@ -230,7 +230,7 @@ function diagram(q, d, ds, box) {
     h("div", { class: "node-value mono" }, value), unit && h("div", { class: "node-unit" }, unit));
   const n = `${d.industries.length} industries`;
   box.replaceChildren(
-    h("p", { class: "note" }, `Real GDP grows as the industries' real output grows, each weighted by its share of the economy's value; the shares move with each industry's prices. Panel medians, ${conditionOf(ds.scen).label.toLowerCase()}, ${periodName(ds.year)}. Each box is a median across simulated economies, so the boxes need not combine exactly; the equations hold in each one.`),
+    h("p", { class: "note" }, `Real GDP grows as the industries' real output grows, each weighted by its share of the economy's value; the shares move with each industry's prices. Panel medians, ${conditionOf(ds.scen).label.toLowerCase()}, ${periodName(ds.year)}. Each box is a median, so the boxes need not combine exactly; the equations hold in each simulated economy.`),
     h("div", { class: "flow", role: "group", "aria-label": "How real GDP growth is computed" },
       h("div", { class: "flow-col" }, h("div", { class: "flow-head" }, "Forecast by each model"),
         node("Q", "input", "Q", "Real value added", n, "index, 2025 = 1"),

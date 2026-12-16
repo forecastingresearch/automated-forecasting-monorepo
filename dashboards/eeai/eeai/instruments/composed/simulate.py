@@ -6,11 +6,16 @@ Needs numpy (pip install -e 'dashboards/eeai[composed]'). For each model in the
 run and each scenario: fit every quantile set (metalog.Fit), draw `worlds`
 independent worlds, apply the identities (identities.compute). The
 unconditional forecast mixes a model's scenario worlds by its own scenario
-probabilities; the ensemble mixes the models' worlds with equal weight. Each
-outcome is summarized, per year, as its percentiles across worlds (PCTS: the
-5th, 10th, 25th, 50th, 75th, 90th and 95th; the summary lists them as
-`percentiles`): the median and the 50%, 80% and 90% intervals. The 80% one is
-the survey's, so the page can set the two side by side.
+probabilities. Each outcome is summarized, per year, as its percentiles across
+worlds (PCTS: the 5th, 10th, 25th, 50th, 75th, 90th and 95th; the summary lists
+them as `percentiles`): the median and the 50%, 80% and 90% intervals. The 80%
+one is the survey's, so the page can set the two side by side.
+
+The ensemble's percentile is the weighted mean of the models' own percentiles,
+and so are its scenario probabilities. The weights are the panel's ECI weights
+(fri_forecaster.panel.member_weights; equal when the run records none),
+over the models simulated. This is the rule of the direct instrument, AIRO and
+RSI. The summary keeps the weights as `weights`.
 
 Draws are independent across components and years, as the design note's v0
 agrees: levels' intervals understate uncertainty, and a year-on-year growth
@@ -20,6 +25,8 @@ assumed until the panel is asked for it; the page says so.
 import json
 import math
 import sys
+
+from fri_forecaster import panel as forecaster_panel
 
 from ... import config, runs as R
 from . import clean
@@ -158,13 +165,8 @@ def run(path, worlds=10000, seed=20261118, record=None):
             "summaries": {}, "diagnostics": {}, "official": official,
             # A publication checks that the answers have not changed since (forecasts.check_publishable).
             "answers_sha256": R.fingerprint(path)}
-    # Each model is summarized as soon as it is simulated, and only its share of
-    # the ensemble's worlds is kept, so memory holds one model's worlds at a time.
-    # The ensemble takes worlds // (models in the run) from each simulated model.
-    keep = {s: [] for s in scen}
-    keep_unc = []
-    systems = {}
-    k = max(len(by), 1)
+    # Each model is summarized as soon as it is simulated, so memory holds one
+    # model's worlds at a time. The ensemble is made from the summaries.
     for label, rs in by.items():
         call = next((r["call"] for r in rs if r.get("call")), {}) or {}
         probs = call.get("scenario_probabilities")
@@ -181,32 +183,44 @@ def run(path, worlds=10000, seed=20261118, record=None):
         diag["baseline_check"] = {k: {"computed": round(v, 3), "official": official.get(k),
                                       "diff": round(v - official[k], 3) if k in official else None}
                                   for k, v in diag.pop("baseline_totals").items()}
-        systems[label] = probs
         blob["systems"].append(label)
         blob["probabilities"][label] = probs
         blob["diagnostics"][label] = diag
         summ = {s: {name: summarize(np, arr) for name, arr in out[s].items()} for s in scen}
-        if probs:
-            take = {s: int(round(worlds * probs[s] / 100)) for s in scen}
-            unc = {name: np.concatenate([out[s][name][:take[s]] for s in scen]) for name in out[scen[0]]}
-            summ[M.UNCONDITIONAL] = {name: summarize(np, arr) for name, arr in unc.items()}
-            perm = rng.permutation(len(unc["gdp_growth"]))[: worlds // k]
-            keep_unc.append({name: arr[perm] for name, arr in unc.items()})
-            del unc
-        for s in scen:
-            # (copies: a slice would keep the whole model's array alive)
-            keep[s].append({name: arr[: worlds // k].copy() for name, arr in out[s].items()})
+        take = {s: int(round(worlds * probs[s] / 100)) for s in scen}
+        unc = {name: np.concatenate([out[s][name][:take[s]] for s in scen]) for name in out[scen[0]]}
+        summ[M.UNCONDITIONAL] = {name: summarize(np, arr) for name, arr in unc.items()}
         blob["summaries"][label] = summ
-        del out
-    if systems:
-        ens = {s: {name: summarize(np, np.concatenate([p[name] for p in keep[s]])) for name in keep[s][0]} for s in scen}
-        if keep_unc:
-            ens[M.UNCONDITIONAL] = {name: summarize(np, np.concatenate([p[name] for p in keep_unc])) for name in keep_unc[0]}
-        blob["summaries"]["ensemble"] = ens
-        mean_probs = [p for p in systems.values() if p]
-        if mean_probs:
-            blob["probabilities"]["ensemble"] = {s: round(sum(p[s] for p in mean_probs) / len(mean_probs), 2) for s in scen}
+        del out, unc
+    if blob["systems"]:
+        systems = blob["systems"]
+        panel_meta = next((r.get("panel") for r in rows if r.get("panel")), None)
+        weights = forecaster_panel.member_weights([{"label": label} for label in systems], panel_meta)
+        blob["weights"] = {label: round(w, 6) for label, w in zip(systems, weights)}
+        models = [blob["summaries"][label] for label in systems]
+        blob["summaries"]["ensemble"] = {
+            c: {name: weighted_summary(np, [m[c][name] for m in models], weights) for name in models[0][c]}
+            for c in [M.UNCONDITIONAL] + scen}
+        blob["probabilities"]["ensemble"] = {
+            s: round(forecaster_panel.weighted_mean([blob["probabilities"][label][s] for label in systems], weights), 2)
+            for s in scen}
     return blob
+
+
+def weighted_summary(np, summaries, weights):
+    """The models' summaries of one outcome -> the panel's. Each value is the
+    weighted mean of the models' values at that place: the same percentile,
+    year (and industry or occupation). A model with no value there (None) gets
+    no weight, as in fri_forecaster.panel.weighted_mean."""
+    a = np.array(summaries, dtype=float)                        # None -> NaN
+    w = np.asarray(weights, dtype=float).reshape((-1,) + (1,) * (a.ndim - 1))
+    have = ~np.isnan(a)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = (np.where(have, a, 0.0) * w).sum(axis=0) / (w * have).sum(axis=0)
+
+    def rows(x):
+        return [rows(y) for y in x] if x.ndim > 1 else [None if not math.isfinite(v) else float(f"{v:.5g}") for v in x]
+    return rows(mean)
 
 
 def main(args):

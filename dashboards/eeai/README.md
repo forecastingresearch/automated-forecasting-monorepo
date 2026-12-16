@@ -254,8 +254,10 @@ every top-line outcome is computed from them:
   straight lines in normal scores where the metalog is not increasing; 10,000
   independent worlds per scenario and model; the identities
   (`identities.py`); the unconditional forecast mixes a model's
-  scenarios by its probabilities; the ensemble mixes the models with equal
-  weight. Growth is the annual rate: year on year to 2030, then the average
+  scenarios by its probabilities. The ensemble's percentile is the
+  ECI-weighted mean of the models' own percentiles, the rule the direct
+  instrument uses; its scenario probabilities are weighted the same way.
+  Growth is the annual rate: year on year to 2030, then the average
   annual rate since the previous date shown.
 - **On the page.** For now, only GDP growth shows these results, as the
   detailed forecast on its card (see "The page"). The simulation summarizes
