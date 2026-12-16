@@ -37,13 +37,16 @@ function detailedDialog(q, opener) {
   // What "How it's built" shows. The date (and, by clicking its line, the scenario) is picked on the chart above.
   const ds = { scen: d?.sectors.ensemble.unconditional ? "unconditional" : "moderate", year: "2030",
                measure: "contribution", industry: null };
+  // Outcomes score the forecast the card shows: the detailed one.
+  const observed = outcomes(shown(q));
   forecastDialog.show(opener, q.category, q.short, [
     ["How it's built", body => d ? builtView(q, d, body, ds) : body.append(noModelRun())],
     ["Forecasts", body => d ? forecastTables(q, d, body) : body.append(noModelRun())],
     ["Direct forecast", body => directView(q, d, body)],
     ["Human forecasts", body => humanView(q, d, body)],
     ["Scenarios", body => scenarioText(d, body)],
-  ]);
+    observed && ["Outcomes", body => body.append(observed)],
+  ].filter(Boolean));
   document.getElementById("question-id").append(" ", detailedTag(q));
   if (!d) { dialogChart(shown(q)); return; }
   // The chart shows every date (not only the card's near or long term), the current forecast,
