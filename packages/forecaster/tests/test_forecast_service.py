@@ -2542,5 +2542,193 @@ with ThreadPoolExecutor(max_workers=4) as pool:
             self.assertEqual(succeeded_models, n_procs * jobs_per_proc * len(model_keys))
 
 
+class TestServiceEnsembleFreshness(unittest.TestCase):
+    """End-to-end tests for ForecastApp pre-forecast Rule B freshness checks."""
+
+    def _make_app(self, tmp: Path, *, panel_refresh_enabled: bool = True, ttl_sec: float = 300.0, freshness_fn=None):
+        eci_dir = tmp / "eci"
+        eci_dir.mkdir(exist_ok=True)
+        jobs_dir = tmp / "jobs"
+        jobs_dir.mkdir(exist_ok=True)
+        store = JobStore(jobs_dir / "queue.db")
+        callers = CallerRegistry(data=_sample_callers_config())
+        rsa = _RSATestKey(tmp)
+        jwks = JWKSProvider("fri-test.cloudflareaccess.com", fetcher=lambda _u: {"keys": [rsa.jwk]})
+        verifier = AccessJWTVerifier("fri-test.cloudflareaccess.com", "aud-test", jwks_provider=jwks)
+        full_env = {
+            "ANTHROPIC_API_KEY": "sk-ant",
+            "OPENAI_API_KEY": "sk-oai",
+            "GEMINI_API_KEY": "sk-gem",
+            "XAI_API_KEY": "sk-xai",
+            "EXA_API_KEY": "sk-exa",
+        }
+        app = ForecastApp(
+            store=store,
+            jobs_dir=jobs_dir,
+            callers=callers,
+            verifier=verifier,
+            eci_dir=eci_dir,
+            env_override=full_env,
+            panel_lock_path=tmp / "panel.lock",
+            panel_refresh_enabled=panel_refresh_enabled,
+            panel_freshness_ttl_sec=ttl_sec,
+            panel_freshness_fn=freshness_fn,
+            public_url="https://forecast.example.test",
+        )
+        caller = callers.authorize_payload({"common_name": "cos-main-svc-token-id"})
+        return app, caller, eci_dir
+
+    def test_submit_and_estimate_refresh_stale_rule_b_while_explicit_and_health_bypass(self):
+        from datetime import date as _date, datetime as _dt, timezone as _tz
+        from fri_forecaster import panel_refresh
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            calls = []
+            today_str = _dt.now(_tz.utc).date().isoformat()
+            new_rows = [
+                ("Claude Fable 5.1", 171.0, "Anthropic"),
+                ("GPT-6 Astra", 168.0, "OpenAI"),
+                ("Gemini 3.1 Pro", 166.0, "Google DeepMind"),
+                ("Grok 4.20", 164.0, "xAI"),
+            ]
+
+            def fake_ensure_fresh(**kw):
+                calls.append(dict(kw))
+                kw["autoreg_fn"] = lambda **_: ([], [])
+                return panel_refresh.ensure_fresh(
+                    **kw,
+                    today=_date.fromisoformat(today_str),
+                    fetch_fn=lambda snapshot_dir: _write_published_eci_snapshot(Path(snapshot_dir), day=today_str, rows=new_rows),
+                    notify_fn=lambda *a, **k: 1,
+                )
+
+            app, caller, eci_dir = self._make_app(tmp, panel_refresh_enabled=True, ttl_sec=300.0, freshness_fn=fake_ensure_fresh)
+            # Seed a stale snapshot from several days ago (Opus 5.5 instead of Fable 5.1).
+            _write_published_eci_snapshot(eci_dir, day="2026-12-07")
+
+            # 1. /v1/health is strictly read-only and NEVER triggers ECI refresh.
+            code_h, body_h = app.handle_health(caller)
+            self.assertEqual(code_h, 200)
+            self.assertEqual(calls, [])
+            self.assertEqual(body_h["panel"]["snapshot_date"], "2026-12-07")
+
+            # 2. Pinned / explicit-model constellation NEVER triggers ECI refresh on estimate or submit.
+            exp_spec = _sample_questions_spec(idempotency_key="exp-1")
+            exp_spec["ensemble"] = {
+                "rule": "explicit",
+                "models": ["anthropic/claude-opus-5-5", "openai/gpt-5.5"],
+                "require_all_keys": True,
+            }
+            code_ee, _ = app.handle_estimate(caller, exp_spec)
+            self.assertEqual(code_ee, 200)
+            code_es, _ = app.handle_submit(caller, exp_spec)
+            self.assertEqual(code_es, 202)
+            self.assertEqual(calls, [])
+
+            # 3. Rule B estimate triggers freshness check and picks up Fable 5.1 immediately!
+            rb_spec = _sample_questions_spec(idempotency_key="rb-1")
+            code_re, body_re = app.handle_estimate(caller, rb_spec)
+            self.assertEqual(code_re, 200)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(body_re["resolved_panel"]["snapshot"], f"epoch_capabilities_index_{today_str}.csv")
+            roster_models = [r["model"] for r in body_re["resolved_panel"]["roster"]]
+            self.assertIn("Claude Fable 5.1", roster_models)
+            self.assertNotIn("Claude Opus 5.5", roster_models)
+
+            # 4. Subsequent Rule B submit uses the freshly-updated snapshot & records Fable 5.1.
+            code_rs, body_rs = app.handle_submit(caller, rb_spec)
+            self.assertEqual(code_rs, 202)
+            submit_models = [m["model"] for m in body_rs["resolved_panel"]]
+            self.assertIn("Claude Fable 5.1", submit_models)
+
+            # 5. /v1/health now reflects the updated snapshot date and checked_at timestamp.
+            code_h2, body_h2 = app.handle_health(caller)
+            self.assertEqual(code_h2, 200)
+            self.assertEqual(body_h2["panel"]["snapshot_date"], today_str)
+            self.assertIsNotNone(body_h2["panel"]["snapshot_checked_at"])
+
+    def test_submit_fails_open_when_epoch_is_down(self):
+        from fri_forecaster import panel_refresh
+
+        panel_refresh._clear_failure_cooldown()
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+
+            def failing_ensure_fresh(**kw):
+                return panel_refresh.ensure_fresh(
+                    **kw,
+                    fetch_fn=lambda snapshot_dir: (_ for _ in ()).throw(OSError("Epoch unreachable")),
+                )
+
+            app, caller, eci_dir = self._make_app(tmp, panel_refresh_enabled=True, ttl_sec=300.0, freshness_fn=failing_ensure_fresh)
+            _write_published_eci_snapshot(eci_dir, day="2026-12-07")
+
+            spec = _sample_questions_spec(idempotency_key="fail-open-1")
+            code, body = app.handle_submit(caller, spec)
+            self.assertEqual(code, 202)
+            self.assertEqual(body["status"], "queued")
+            self.assertIn("Claude Opus 5.5", [m["model"] for m in body["resolved_panel"]])
+
+    def test_concurrent_rule_b_submits_single_flight_refresh(self):
+        from datetime import date as _date, datetime as _dt, timezone as _tz
+        from fri_forecaster import panel_refresh
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            today_str = _dt.now(_tz.utc).date().isoformat()
+            new_rows = [
+                ("Claude Fable 5.1", 171.0, "Anthropic"),
+                ("GPT-6 Astra", 168.0, "OpenAI"),
+                ("Gemini 3.1 Pro", 166.0, "Google DeepMind"),
+                ("Grok 4.20", 164.0, "xAI"),
+            ]
+            fetch_calls = []
+            fetch_lock = threading.Lock()
+            barrier = threading.Barrier(4)
+
+            def slow_fetch(snapshot_dir):
+                time.sleep(0.06)
+                with fetch_lock:
+                    fetch_calls.append(snapshot_dir)
+                return _write_published_eci_snapshot(Path(snapshot_dir), day=today_str, rows=new_rows)
+
+            def single_flight_fresh(**kw):
+                kw["autoreg_fn"] = lambda **_: ([], [])
+                return panel_refresh.ensure_fresh(
+                    **kw,
+                    today=_date.fromisoformat(today_str),
+                    fetch_fn=slow_fetch,
+                    notify_fn=lambda *a, **k: 1,
+                )
+
+            app, caller, eci_dir = self._make_app(tmp, panel_refresh_enabled=True, ttl_sec=300.0, freshness_fn=single_flight_fresh)
+            _write_published_eci_snapshot(eci_dir, day="2026-12-07")
+
+            results = []
+            errors = []
+
+            def submit_one(i: int):
+                try:
+                    barrier.wait(timeout=5)
+                    spec = _sample_questions_spec(idempotency_key=f"concurrent-rb-{i}")
+                    results.append(app.handle_submit(caller, spec))
+                except BaseException as exc:
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=submit_one, args=(i,)) for i in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10)
+
+            self.assertEqual(errors, [])
+            self.assertEqual(len(results), 4)
+            self.assertEqual(len(fetch_calls), 1)
+            for code, body in results:
+                self.assertEqual(code, 202)
+                self.assertIn("Claude Fable 5.1", [m["model"] for m in body["resolved_panel"]])
+
+
 if __name__ == "__main__":
     unittest.main()

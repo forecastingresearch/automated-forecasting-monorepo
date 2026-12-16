@@ -271,11 +271,28 @@ def load(path=None, *, snapshot_dir=None):
 def save(entries, path=None, *, snapshot_dir=None):
     target = Path(path) if path is not None else panel.auto_models_path(snapshot_dir)
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(".json.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(entries, f, indent=2)
-        f.write("\n")
-    os.replace(tmp, target)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as f:
+            json.dump(entries, f, indent=2)
+            f.write("\n")
+            f.flush()
+            tmp_path = Path(f.name)
+        os.replace(tmp_path, target)
+    except BaseException:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
 
 
 def _base_rows(base_models=None):

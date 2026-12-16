@@ -508,7 +508,8 @@ def select(ranked, table, k=PANEL_K, snapshot_name="the snapshot", stale=None, r
 
 def panel(k=PANEL_K, snapshot=None, snapshot_dir=None, auto=None, warn=True, require_today=False,
           *, rule=DEFAULT_RULE, half_life=ECI_WEIGHT_HALF_LIFE, require_keys=None,
-          require_all_keys=False, held=None, env=None, alert_deployment=None):
+          require_all_keys=False, held=None, env=None, alert_deployment=None,
+          refresh=False, freshness_ttl_sec=None, fail_open=True, lock_path=None):
     """The default panel (Rule B: top k by Epoch ECI, <=1 model per lab,
     ECI-weighted with half-life H=5).
 
@@ -521,11 +522,30 @@ def panel(k=PANEL_K, snapshot=None, snapshot_dir=None, auto=None, warn=True, req
     `require_all_keys=True` and any key is missing), and raises PanelError if
     a keyed top-k model is unrunnable.
 
+    When `refresh=True` and no explicit historical `snapshot` is passed,
+    ensures the shared ECI snapshot is fresh via `fri_forecaster.panel_refresh.ensure_fresh`
+    before reading the snapshot.
+
     -> (members, provenance). Each member carries `pi_model`, `reasoning`,
     `eci`, `rank`, `organization`, `lab`, and `weight`; `provenance` records
     the rule, weighting parameters, snapshot, member weights, warnings, and
     any `missing_keys`.
     """
+    freshness_info = None
+    if refresh and snapshot is None:
+        from . import panel_refresh
+        freshness_info = panel_refresh.ensure_fresh(
+            snapshot_dir=snapshot_dir,
+            lock_path=lock_path,
+            k=k,
+            rule=rule,
+            half_life=half_life,
+            auto_path=auto,
+            max_age_sec=freshness_ttl_sec,
+            fail_open=fail_open,
+            held=held,
+            env=env,
+        )
     day, path = snapshot or eci.latest(snapshot_dir)
     if require_today:
         today = datetime.now(timezone.utc).date()
@@ -604,6 +624,8 @@ def panel(k=PANEL_K, snapshot=None, snapshot_dir=None, auto=None, warn=True, req
                 else:
                     for item in key_check["unrunnable_with_key"]:
                         warnings.append(f"unrunnable model with key held: {item['message']}")
+    if freshness_info and freshness_info.get("warning"):
+        warnings = [freshness_info["warning"], *warnings]
     if warn:
         for w in warnings:
             print(f"WARN: {w}", file=sys.stderr)
@@ -627,6 +649,15 @@ def panel(k=PANEL_K, snapshot=None, snapshot_dir=None, auto=None, warn=True, req
     }
     if rule == RULE_LAB:
         provenance["weighting"] = {"method": "eci_gap_exp", "half_life": half_life}
+    if freshness_info is not None:
+        provenance["freshness"] = {
+            "status": freshness_info.get("status"),
+            "refreshed": bool(freshness_info.get("refreshed")),
+            "changed": bool(freshness_info.get("changed")),
+            "not_modified": bool(freshness_info.get("not_modified")),
+            "checked_at": freshness_info.get("checked_at"),
+            "age_sec": freshness_info.get("age_sec"),
+        }
     return members, provenance
 
 
@@ -647,6 +678,10 @@ def main(argv=None):
                     help="fail unless every top-k Rule B lab has its direct API key (no keyed-subset degradation)")
     ap.add_argument("--no-require-today", action="store_true",
                     help="allow a snapshot older than today UTC")
+    ap.add_argument("--refresh", action="store_true",
+                    help="check ECI snapshot freshness before resolving the panel")
+    ap.add_argument("--freshness-ttl", type=float, default=None,
+                    help="freshness TTL in seconds when --refresh is set (default: $FORECASTER_ECI_FRESHNESS_TTL_SEC or 300)")
     ap.add_argument("--alert-deployment", help="send a fri_forecaster.alert page under this deployment if keys are missing")
     ap.add_argument("k", nargs="?", type=int, default=PANEL_K, help="panel size (default: 4)")
     args = ap.parse_args(argv)
@@ -679,6 +714,8 @@ def main(argv=None):
             require_keys=not args.allow_missing_keys,
             require_all_keys=args.require_all_keys,
             alert_deployment=args.alert_deployment,
+            refresh=args.refresh,
+            freshness_ttl_sec=args.freshness_ttl,
         )
     except (FileNotFoundError, PanelError) as e:
         print(f"FATAL: {e}", file=sys.stderr)

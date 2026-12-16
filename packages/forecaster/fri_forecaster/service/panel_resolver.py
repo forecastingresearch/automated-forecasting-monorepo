@@ -14,7 +14,7 @@ import re
 import statistics
 from typing import Any
 
-from fri_forecaster import alert, eci, keys, panel
+from fri_forecaster import alert, eci, keys, panel, panel_refresh
 
 PANEL_K = getattr(panel, "PANEL_K", 4)
 PANEL_SET_RULE_B = getattr(panel, "PANEL_SET_RULE_B", "eci_top4_1perlab")
@@ -499,6 +499,12 @@ def resolve_rule_b_panel(
     require_all_keys: bool = False,
     research_backend: str | None = "exa",
     alert_deployment: str | None = None,
+    ensure_fresh: bool = False,
+    freshness_ttl_sec: float | None = None,
+    lock_path: str | Path | None = None,
+    fail_open: bool = True,
+    freshness_fn=None,
+    autoreg_fn=None,
 ) -> dict:
     """Resolve the active Rule B panel from the newest ECI snapshot and validate direct lab keys.
 
@@ -506,7 +512,28 @@ def resolve_rule_b_panel(
     and returns the available keyed labs from the top-k Rule B roster with
     renormalized H=5 ECI weights summing to 1.0 (never backfilling with a 5th
     lab). Pass `require_all_keys=True` to refuse any missing key.
+
+    When `ensure_fresh=True`, checks snapshot freshness (TTL + conditional GET +
+    single-flight lock + fail-open) before reading the snapshot.
     """
+    freshness_info: dict | None = None
+    if ensure_fresh:
+        check_fresh = freshness_fn or panel_refresh.ensure_fresh
+        freshness_info = check_fresh(
+            snapshot_dir=snapshot_dir,
+            lock_path=lock_path,
+            k=k,
+            rule=RULE_LAB,
+            half_life=half_life,
+            auto_path=auto,
+            max_age_sec=freshness_ttl_sec,
+            fail_open=fail_open,
+            alert_deployment=panel_refresh.DEFAULT_DEPLOYMENT,
+            autoreg_fn=autoreg_fn,
+            env=env,
+            env_file=env_file,
+        )
+
     day, snap_path = eci.latest(snapshot_dir)
     ranked = eci.ranked(snap_path)
     table = panel.models(auto, snapshot_dir)
@@ -523,7 +550,28 @@ def resolve_rule_b_panel(
     stale = eci.stale_message(snapshot_dir=snapshot_dir)
     check["snapshot_date"] = day.isoformat()
     check["snapshot_age_days"] = eci.age_days(snapshot_dir=snapshot_dir)
-    check["warnings"] = [stale] if stale else []
+    warnings: list[str] = []
+    if freshness_info and freshness_info.get("warning"):
+        warnings.append(freshness_info["warning"])
+    if stale:
+        warnings.append(stale)
+    check["warnings"] = warnings
+    meta = eci.load_freshness(snapshot_dir)
+    checked_at = (
+        freshness_info.get("checked_at")
+        if isinstance(freshness_info, dict) and freshness_info.get("checked_at") is not None
+        else (meta.get("checked_at") if isinstance(meta, dict) else None)
+    )
+    check["snapshot_checked_at"] = checked_at
+    if freshness_info is not None:
+        check["freshness"] = {
+            "status": freshness_info.get("status"),
+            "refreshed": bool(freshness_info.get("refreshed")),
+            "changed": bool(freshness_info.get("changed")),
+            "not_modified": bool(freshness_info.get("not_modified")),
+            "checked_at": checked_at,
+            "age_sec": freshness_info.get("age_sec"),
+        }
 
     if check["missing_keys"] and alert_deployment:
         notify_missing_keys(alert_deployment, check["missing_keys"], snap_path.name)

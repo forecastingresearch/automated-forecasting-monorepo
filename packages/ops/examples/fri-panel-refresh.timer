@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Rule B Epoch ECI panel freshness check (decoupled from AIRO schedule)
+
+[Timer]
+OnCalendar=*-*-* 11:30:00 UTC
+RandomizedDelaySec=120s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
