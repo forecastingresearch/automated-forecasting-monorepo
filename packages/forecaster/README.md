@@ -31,7 +31,7 @@ with the tools it is given, and the answers land in the same folder, which is th
  └───────────────────────────────┬────────────────────────────────┘
                                  │
                                  ▼
- ┌─ pi 1.7.0: the agent loop (model calls, retries, context) ────┐
+ ┌─ pi 1.10.0: the agent loop (model calls, retries, context) ───┐
  │ no built-in tools; its only tools come from pi_tools.ts:       │
  │   web_search, read_page ──> tool_cli.py ──> a search backend   │
  │   submit_forecast (and optionally submit_cells), locked        │
@@ -218,8 +218,9 @@ extra_tools = [{
   (reusing the same 1-turn-delayed pruning mechanism as `get_cells`).
 
 `usage["model_limits"]` is the model as pi resolved it (context window, output
-limit, reasoning). pi 1.7.0 knows the panel's models up to Fable 5.1, GPT-6.1
-Sol and Gemini 3.x; a newer id named without a `models.json` entry runs with
+limit, reasoning). pi 1.10.0 knows the panel's models including Fable 5.2,
+GPT-6.3 Astra, Gemini 4 Neon and Muse Wonder; a newer id named without a
+`models.json` entry runs with
 the limits of its provider's default model (1M context and 128k output for
 Anthropic, 272k and 128k for OpenAI, 1M and 65k for Google). An entry in a
 box's `models.json` replaces all of that: without `contextWindow`, `maxTokens`
@@ -341,7 +342,7 @@ What FRI's dashboards share when they ask a standing panel of models (AIRO, EEAI
 ## Requirements
 
 - Python ≥ 3.11, stdlib only.
-- Node and pi **1.7.0**, pinned in `package.json`: `npm ci` in the checkout puts it where
+- Node and pi **1.10.0**, pinned in `package.json`: `npm ci` in the checkout puts it where
   the harness looks (`harness.REPO_PI`). Override with `FORECASTER_PI` (a `pi` executable
   or its `cli.js`). pi owns model auth.
 - `EXA_API_KEY` for research with the default backend, and the providers' API keys, from the environment or an

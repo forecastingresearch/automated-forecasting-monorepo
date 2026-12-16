@@ -1,4 +1,4 @@
-"""Tests for fri_forecaster.workspace: path confinement, sandboxed Python, and pi 1.7.0 integration."""
+"""Tests for fri_forecaster.workspace: path confinement, sandboxed Python, and pi 1.10.0 integration."""
 from __future__ import annotations
 
 import errno
@@ -281,7 +281,7 @@ def test_parse_events_tracks_compactions():
     assert usage["compaction_failures"] == 1
 
 
-# ── Real pi 1.7.0 end-to-end workspace integration test ──────────────────────
+# ── Real pi 1.10.0 end-to-end workspace integration test ─────────────────────
 
 def _validator_check_result(answer, *, workspace_dir):
     p = Path(workspace_dir) / "output" / "result.json"
@@ -294,7 +294,7 @@ def _validator_check_result(answer, *, workspace_dir):
 
 
 def test_real_pi_workspace_end_to_end(tmp_path):
-    """Run real pi 1.7.0 in workspace mode against a local scripted model server:
+    """Run real pi 1.10.0 in workspace mode against a local scripted model server:
     - Verifies host `bash` is NOT offered (`--no-builtin-tools`).
     - Exercises `ls`, `read`, `write`, `run_python`, and `submit_validator` gating.
     - Verifies `evidence[]` excludes workspace tool calls.

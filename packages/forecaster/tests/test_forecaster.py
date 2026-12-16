@@ -118,6 +118,18 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(cmd[-2:], ["--system-prompt", "/w/system.txt"])
         self.assertTrue(harness.PROMPT_ON_STDIN)
 
+    def test_pinned_pi_version_matches_package_json(self):
+        pkg_dir = os.path.dirname(harness.HERE)
+        pkg = json.load(open(os.path.join(pkg_dir, "package.json"), encoding="utf-8"))
+        self.assertEqual(harness.PINNED_PI_VERSION, "1.10.0")
+        self.assertEqual(pkg["dependencies"]["@earendil-works/pi-coding-agent"], harness.PINNED_PI_VERSION)
+        lock = json.load(open(os.path.join(pkg_dir, "package-lock.json"), encoding="utf-8"))
+        self.assertEqual(lock["packages"][""]["dependencies"]["@earendil-works/pi-coding-agent"], harness.PINNED_PI_VERSION)
+        self.assertEqual(
+            lock["packages"]["node_modules/@earendil-works/pi-coding-agent"]["version"],
+            harness.PINNED_PI_VERSION,
+        )
+
 
     def test_a_provider_error_is_surfaced_and_retried_in_fresh_attempts(self):
         with tempfile.TemporaryDirectory() as d:

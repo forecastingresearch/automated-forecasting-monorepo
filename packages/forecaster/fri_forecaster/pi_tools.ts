@@ -94,7 +94,7 @@
 // owed. A reply that ends in a provider error is not counted as a turn.
 //
 // Imports match the pi the harness is pinned to (harness.py
-// PINNED_PI_VERSION; package.json: @earendil-works/pi-coding-agent 1.7.0).
+// PINNED_PI_VERSION; package.json: @earendil-works/pi-coding-agent 1.10.0).
 //
 // Tools: the research tools shell out to the Python implementations
 // (tools.py, via tool_cli.py) so every harness shares one search
