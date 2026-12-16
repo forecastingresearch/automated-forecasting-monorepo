@@ -113,3 +113,9 @@ def test_shared_autoreg_check_prints_json_and_leaves_dir_untouched(tmp_path, mon
     assert autoreg.main(["--dir", str(tmp_path), "--check"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 1 and json.loads(lines[0]) == {"probe": report}
+
+    # CLI --k and --rule forward cleanly to resolve().
+    seen = {}
+    monkeypatch.setattr(autoreg, "resolve", lambda **kw: seen.update(kw) or ([], []))
+    assert autoreg.main(["--dir", str(tmp_path), "--k", "6", "--rule", "one_per_family", "--dry-run"]) == 0
+    assert seen == {"dry_run": True, "snapshot_dir": str(tmp_path), "k": 6, "rule": "one_per_family"}

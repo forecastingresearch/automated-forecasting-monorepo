@@ -317,12 +317,13 @@ class ForecastApp:
         payload = active_verifier.verify(token)
         return self.callers.authorize_payload(payload)
 
-    def _run_isolated_autoreg(self, *, k: int = PANEL_K, snapshot_dir=None, path=None, rule=None):
+    def _run_isolated_autoreg(self, *, k: int = PANEL_K, snapshot_dir=None, path=None, rule=None, timeout: float = 300.0):
         """Run `fri_forecaster.autoreg` in an isolated subprocess when a brand-new keyed model appears.
 
-        Keeps `fri-forecastd`'s own `os.environ` strictly free of API keys and keeps
-        probe scratch files inside PrivateTmp (`tempfile.TemporaryDirectory`) so
-        `ProtectSystem=strict` remains intact.
+        Keeps `fri-forecastd`'s own `os.environ` strictly free of API keys, keeps
+        HOME and probe scratch files inside PrivateTmp (`tempfile.TemporaryDirectory`)
+        so `ProtectSystem=strict` remains intact, and terminates the child process
+        group cleanly on timeout so a hung probe cannot orphan processes.
         """
         from .worker import build_isolated_env
 
@@ -336,24 +337,55 @@ class ForecastApp:
                 eci_dir=target_dir,
             )
         )
+        eff_rule = rule or base_panel.DEFAULT_RULE
         with tempfile.TemporaryDirectory(prefix="fri-autoreg-") as tmp:
             tmp_path = Path(tmp)
+            tmp_home = tmp_path / "home"
+            tmp_home.mkdir()
+            env["HOME"] = str(tmp_home)
             env["TMPDIR"] = str(tmp_path)
             env["FORECASTER_PROBE_DIR"] = str(tmp_path / "probe")
             env["PI_CODING_AGENT_DIR"] = str(tmp_path / "agent")
             env["REDLINES_PI_CWD"] = str(tmp_path / "w")
             if path is not None:
                 env["FORECASTER_AUTO_MODELS"] = str(path)
-            proc = subprocess.run(
-                [sys.executable, "-m", "fri_forecaster.autoreg", "--dir", str(target_dir)],
+            cmd = [
+                sys.executable,
+                "-m",
+                "fri_forecaster.autoreg",
+                "--dir",
+                str(target_dir),
+                "--k",
+                str(int(k)),
+                "--rule",
+                str(eff_rule),
+            ]
+            proc = subprocess.Popen(
+                cmd,
                 env=env,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=300,
-                check=False,
+                start_new_session=True,
             )
+            try:
+                stdout, stderr = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    proc.communicate()
+                raise RuntimeError(f"isolated autoreg timed out after {timeout:g}s")
             if proc.returncode != 0:
-                detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+                detail = (stderr or stdout or f"exit {proc.returncode}").strip()
                 raise RuntimeError(f"isolated autoreg exited {proc.returncode}: {detail[:300]}")
         return [], []
 
@@ -620,7 +652,7 @@ class ForecastApp:
                 ensemble=spec["ensemble"],
                 refresh=True,
             )
-        except (FileNotFoundError, base_panel.PanelError) as exc:
+        except (FileNotFoundError, base_panel.PanelError, OSError, ValueError) as exc:
             return 503, {"error": "panel_unavailable", "message": str(exc)}
 
         hist = self.store.historical_cost_per_call()
@@ -744,7 +776,7 @@ class ForecastApp:
                 "message": str(exc),
                 "missing_keys": exc.missing_keys,
             }
-        except (FileNotFoundError, base_panel.PanelError) as exc:
+        except (FileNotFoundError, base_panel.PanelError, OSError, ValueError) as exc:
             return 503, {"error": "panel_unavailable", "message": str(exc)}
 
         if not panel_info.get("members"):
@@ -1802,7 +1834,6 @@ def main(argv=None) -> int:
     eci_dir = args.eci_dir or os.environ.get("FRI_FORECAST_ECI_DIR") or cfg.get("eci_dir") or airo_eci_dir
     panel_lock_path = (
         os.environ.get("FORECASTER_PANEL_LOCK")
-        or os.environ.get("AIRO_PANEL_LOCK")
         or cfg.get("panel_lock")
         or airo_panel_lock
         or (Path(eci_dir).expanduser().resolve().parent / "panel.lock" if eci_dir else None)

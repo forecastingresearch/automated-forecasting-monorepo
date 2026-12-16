@@ -2729,6 +2729,85 @@ class TestServiceEnsembleFreshness(unittest.TestCase):
                 self.assertEqual(code, 202)
                 self.assertIn("Claude Fable 5.1", [m["model"] for m in body["resolved_panel"]])
 
+    def test_empty_eci_dir_and_epoch_outage_returns_503_not_500(self):
+        from fri_forecaster import panel_refresh
+
+        panel_refresh._clear_failure_cooldown()
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+
+            def failing_fresh(**kw):
+                return panel_refresh.ensure_fresh(
+                    **kw,
+                    fetch_fn=lambda snapshot_dir: (_ for _ in ()).throw(OSError("Epoch DNS failure")),
+                )
+
+            # Empty eci_dir: no cached snapshot exists to fail open to.
+            app, caller, _ = self._make_app(tmp, panel_refresh_enabled=True, ttl_sec=300.0, freshness_fn=failing_fresh)
+            spec = _sample_questions_spec(idempotency_key="empty-dir-1")
+            code_est, body_est = app.handle_estimate(caller, spec)
+            self.assertEqual(code_est, 503)
+            self.assertEqual(body_est["error"], "panel_unavailable")
+
+            code_sub, body_sub = app.handle_submit(caller, spec)
+            self.assertEqual(code_sub, 503)
+            self.assertEqual(body_sub["error"], "panel_unavailable")
+
+    def test_isolated_autoreg_passes_k_and_rule_hardens_home_and_kills_pgid_on_timeout(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            app, _, eci_dir = self._make_app(tmp, panel_refresh_enabled=True)
+            recorded = {}
+
+            class _FakeProc:
+                def __init__(self, cmd, *, env, stdout, stderr, text, start_new_session):
+                    recorded["cmd"] = cmd
+                    recorded["env"] = env
+                    recorded["start_new_session"] = start_new_session
+                    self.pid = 424242
+                    self.returncode = 0
+
+                def communicate(self, timeout=None):
+                    recorded["timeout"] = timeout
+                    return "", ""
+
+            with mock.patch("fri_forecaster.service.server.subprocess.Popen", _FakeProc):
+                app._run_isolated_autoreg(k=6, snapshot_dir=eci_dir, rule="one_per_family", timeout=12.0)
+
+            self.assertEqual(recorded["start_new_session"], True)
+            self.assertIn("--k", recorded["cmd"])
+            self.assertEqual(recorded["cmd"][recorded["cmd"].index("--k") + 1], "6")
+            self.assertIn("--rule", recorded["cmd"])
+            self.assertEqual(recorded["cmd"][recorded["cmd"].index("--rule") + 1], "one_per_family")
+            # HOME is redirected inside the private temp directory, never the read-only runtime home.
+            self.assertTrue(recorded["env"]["HOME"].startswith(recorded["env"]["TMPDIR"]))
+
+            # Timeout path kills the entire child process group via os.killpg.
+            killed_pgids = []
+
+            class _HangingProc:
+                def __init__(self, *a, **kw):
+                    self.pid = 515151
+                    self.returncode = -15
+                    self._calls = 0
+
+                def communicate(self, timeout=None):
+                    self._calls += 1
+                    if self._calls == 1:
+                        raise subprocess.TimeoutExpired(cmd="autoreg", timeout=timeout)
+                    return "", ""
+
+            with (
+                mock.patch("fri_forecaster.service.server.subprocess.Popen", _HangingProc),
+                mock.patch("fri_forecaster.service.server.os.killpg", side_effect=lambda pgid, sig: killed_pgids.append((pgid, sig))),
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    app._run_isolated_autoreg(k=4, snapshot_dir=eci_dir, timeout=0.5)
+            self.assertIn("timed out", str(ctx.exception))
+            self.assertEqual(killed_pgids, [(515151, signal.SIGTERM)])
+
 
 if __name__ == "__main__":
     unittest.main()

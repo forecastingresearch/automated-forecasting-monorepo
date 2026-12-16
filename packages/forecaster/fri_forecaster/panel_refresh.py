@@ -5,21 +5,22 @@ RSI, EEAI, and ForecastBench so every job reads and refreshes the same Rule B
 panel through one mechanism:
 
   1. Acquire the shared single-flight lock (in-process thread lock + cross-process
-     `fcntl.flock` on `$FORECASTER_PANEL_LOCK` / `$AIRO_PANEL_LOCK` /
-     `<snapshot_dir>/.panel.lock`).
-  2. Record the current panel roster and H=5 ECI weights before fetching.
+     `fcntl.flock` on `$FORECASTER_PANEL_LOCK` or `<snapshot_dir>/.panel.lock`).
+  2. Record the current standard Rule B (`PANEL_K`) panel roster and H=5 ECI
+     weights before fetching.
   3. Check Epoch's ECI endpoint (`fri_forecaster.eci.fetch_if_changed`) using
      conditional GET (`If-None-Match` -> `304 Not Modified` when unchanged).
   4. Auto-register and probe any newly ranked un-registered keyed model
      (`fri_forecaster.autoreg.resolve`), doing zero provider calls or LLM probes
-     when ECI is unchanged and all keyed top-k models are already registered.
+     when all keyed top-k models are already registered (with retry cooldown if
+     registration still leaves a model unrunnable).
   5. Verify the panel can be seated (`fri_forecaster.panel.unseated`); alert on
      any missing direct lab keys and fail hard if a keyed top-k model cannot run.
-  6. If the ensemble membership changed (a model entered or left the panel,
-     ignoring rank-only or weight-only changes among the same models), emit ONE
-     shared `ensemble changed` notice under deployment `panel` with `Was:` /
-     `Now:` weighted summaries. Whichever job fetches the change first emits
-     it; subsequent jobs see the updated snapshot and emit nothing.
+  6. If the standard `PANEL_K` ensemble membership changed (a model entered or
+     left the panel, ignoring rank-only or weight-only changes among the same
+     models), emit ONE shared `ensemble changed` notice under deployment `panel`
+     with `Was:` / `Now:` weighted summaries. Whichever job fetches the change
+     first emits it; subsequent jobs see the updated snapshot and emit nothing.
 
     python3 -m fri_forecaster.panel_refresh [--dir DIR] [--lock PATH] [--deployment panel]
 """
@@ -42,11 +43,13 @@ DEFAULT_DEPLOYMENT = "panel"
 DEFAULT_FRESHNESS_TTL_SEC = 300.0
 DEFAULT_FRESHNESS_TIMEOUT_SEC = 15.0
 DEFAULT_FAILURE_COOLDOWN_SEC = 60.0
+DEFAULT_AUTOREG_COOLDOWN_SEC = 300.0
 
 _THREAD_LOCKS_GUARD = threading.Lock()
 _THREAD_LOCKS: dict[str, threading.Lock] = {}
-_FAILURE_COOLDOWN_GUARD = threading.Lock()
+_COOLDOWN_GUARD = threading.Lock()
 _LAST_FAILURE_BY_DIR: dict[str, tuple[float, str]] = {}
+_LAST_AUTOREG_FAILURE: dict[tuple[str, tuple[str, ...]], float] = {}
 
 
 def freshness_ttl_sec(default=DEFAULT_FRESHNESS_TTL_SEC):
@@ -62,7 +65,7 @@ def freshness_ttl_sec(default=DEFAULT_FRESHNESS_TTL_SEC):
 
 
 def _resolve_lock_path(lock_path=None, snapshot_dir=None):
-    raw = lock_path or os.environ.get("FORECASTER_PANEL_LOCK") or os.environ.get("AIRO_PANEL_LOCK")
+    raw = lock_path or os.environ.get("FORECASTER_PANEL_LOCK")
     if raw:
         return Path(raw).expanduser().resolve()
     return (eci._dir(snapshot_dir).expanduser().resolve()) / ".panel.lock"
@@ -78,22 +81,31 @@ def _thread_lock_for(key: str) -> threading.Lock:
 
 
 def _clear_failure_cooldown(dir_key: str | None = None) -> None:
-    with _FAILURE_COOLDOWN_GUARD:
+    with _COOLDOWN_GUARD:
         if dir_key is None:
             _LAST_FAILURE_BY_DIR.clear()
+            _LAST_AUTOREG_FAILURE.clear()
         else:
             _LAST_FAILURE_BY_DIR.pop(dir_key, None)
+            for k in [key for key in _LAST_AUTOREG_FAILURE if key[0] == dir_key]:
+                _LAST_AUTOREG_FAILURE.pop(k, None)
+
+
+def _clear_autoreg_cooldown(dir_key: str) -> None:
+    with _COOLDOWN_GUARD:
+        for k in [key for key in _LAST_AUTOREG_FAILURE if key[0] == dir_key]:
+            _LAST_AUTOREG_FAILURE.pop(k, None)
 
 
 def _record_failure_cooldown(dir_key: str, now: float, err: str) -> None:
-    with _FAILURE_COOLDOWN_GUARD:
+    with _COOLDOWN_GUARD:
         _LAST_FAILURE_BY_DIR[dir_key] = (now, err)
 
 
 def _active_failure_cooldown(dir_key: str, now: float, cooldown_sec: float) -> tuple[bool, str | None]:
     if cooldown_sec <= 0:
         return False, None
-    with _FAILURE_COOLDOWN_GUARD:
+    with _COOLDOWN_GUARD:
         entry = _LAST_FAILURE_BY_DIR.get(dir_key)
     if entry is None:
         return False, None
@@ -101,6 +113,23 @@ def _active_failure_cooldown(dir_key: str, now: float, cooldown_sec: float) -> t
     if 0.0 <= (now - failed_at) < cooldown_sec:
         return True, err
     return False, None
+
+
+def _record_autoreg_cooldown(dir_key: str, models: tuple[str, ...], now: float) -> None:
+    if not models:
+        return
+    with _COOLDOWN_GUARD:
+        _LAST_AUTOREG_FAILURE[(dir_key, models)] = now
+
+
+def _active_autoreg_cooldown(dir_key: str, models: tuple[str, ...], now: float, cooldown_sec: float) -> bool:
+    if not models or cooldown_sec <= 0:
+        return False
+    with _COOLDOWN_GUARD:
+        failed_at = _LAST_AUTOREG_FAILURE.get((dir_key, models))
+    if failed_at is None:
+        return False
+    return 0.0 <= (now - failed_at) < cooldown_sec
 
 
 @contextmanager
@@ -115,8 +144,6 @@ def _panel_lock(lock_path=None, *, snapshot_dir=None):
             handle = path.open("a", encoding="utf-8")
             fcntl.flock(handle, fcntl.LOCK_EX)
         except OSError:
-            # Read-only directory or unavailable flock: keep in-process single-flight lock
-            # and let the caller decide whether to fail open on writes.
             if handle is not None:
                 try:
                     handle.close()
@@ -148,7 +175,6 @@ def _effective_key_lookup(*, held=None, env=None, env_file=None):
         return eff_held, parsed
     if held is not None:
         return held, None
-    # Read key presence from $FORECASTER_ENV_FILE + os.environ without writing secrets into os.environ.
     parsed = {k: v for k, v in keys.parse_env(keys.path()).items() if v}
     for k in set(keys.KEYS) | set(keys.KEY_FOR.values()):
         val = os.environ.get(k)
@@ -269,17 +295,21 @@ def is_fresh(*, snapshot_dir=None, max_age_sec=None, today=None, now_fn=None):
     }
 
 
-def _has_unrunnable_keyed(k, snapshot_dir, auto_path, *, rule, half_life, held=None, env=None):
+def _unrunnable_keyed_models(k, snapshot_dir, auto_path, *, rule, half_life, held=None, env=None) -> tuple[str, ...]:
+    """Return sorted model names that have a key held but no runnable row (empty tuple if none)."""
     try:
         _, path = eci.latest(snapshot_dir)
     except FileNotFoundError:
-        return False
+        return ()
     ranked = eci.ranked(path, snapshot_dir)
     table = panel.models(auto_path, snapshot_dir)
+    if rule == panel.RULE_FAMILY:
+        problems, _ = panel.unseated(ranked, table, k, path.name, held=held, rule=rule)
+        return tuple(sorted(problems))
     check = panel.validate_ensemble_keys(
         ranked, table, k, path.name, rule=rule, half_life=half_life, held=held, env=env,
     )
-    return bool(check["unrunnable_with_key"])
+    return tuple(sorted(item["model"] for item in check["unrunnable_with_key"]))
 
 
 def _invoke_fetch(fetch_fn, *, snapshot_dir, today, timeout, now_fn):
@@ -328,6 +358,46 @@ def _invoke_fetch(fetch_fn, *, snapshot_dir, today, timeout, now_fn):
     }
 
 
+def _fresh_hit_response(info: dict) -> dict:
+    return {
+        "ok": True,
+        "status": "fresh",
+        "refreshed": False,
+        "changed": False,
+        "not_modified": False,
+        "membership_changed": False,
+        "snapshot": info["snapshot_date"],
+        "checked_at": info["checked_at"],
+        "age_sec": info["age_sec"],
+        "problems": [],
+        "omitted": [],
+        "added": [],
+        "skipped": [],
+        "warning": None,
+    }
+
+
+def _fail_open_response(snapshot_dir, warn_msg: str, err_str: str) -> dict:
+    last_day, _ = eci.latest(snapshot_dir)
+    return {
+        "ok": True,
+        "status": "fail_open",
+        "refreshed": False,
+        "changed": False,
+        "not_modified": False,
+        "membership_changed": False,
+        "snapshot": last_day.isoformat(),
+        "checked_at": None,
+        "age_sec": None,
+        "problems": [],
+        "omitted": [],
+        "added": [],
+        "skipped": [],
+        "warning": warn_msg,
+        "error": err_str,
+    }
+
+
 def ensure_fresh(
     *,
     snapshot_dir=None,
@@ -343,6 +413,7 @@ def ensure_fresh(
     allow_autoreg=True,
     alert_on_missing_keys=False,
     failure_cooldown_sec=DEFAULT_FAILURE_COOLDOWN_SEC,
+    autoreg_cooldown_sec=DEFAULT_AUTOREG_COOLDOWN_SEC,
     fetch_fn=None,
     autoreg_fn=None,
     notify_fn=None,
@@ -356,19 +427,20 @@ def ensure_fresh(
 
     - Fast path: returns immediately when the cached snapshot is from today UTC
       and `.eci_freshness.json` is within `max_age_sec` (default 300s, or
-      `$FORECASTER_ECI_FRESHNESS_TTL_SEC`), unless a keyed top-k model still
-      needs `autoreg`.
+      `$FORECASTER_ECI_FRESHNESS_TTL_SEC`), unless a keyed top-k model needs
+      `autoreg` and is not in autoreg retry cooldown.
     - Single-flight locked: concurrent threads and processes serialize on the
       shared panel lock and double-check freshness after acquiring it so bursts
       never stampede Epoch or duplicate probes.
-    - Conditional GET: sends `If-None-Match` (`304 Not Modified`) and runs ZERO
-      provider listings / LLM probes when ECI is unchanged and all keyed top-k
-      models are already registered.
+    - Conditional GET: sends `If-None-Match` (`304 Not Modified`) and invokes
+      `autoreg` ONLY when a keyed top-k model is actually unrunnable (zero
+      provider calls or LLM probes otherwise).
     - Fail-open: when `fail_open=True` and a valid cached snapshot exists, a
       transient Epoch or filesystem error logs a warning and returns the cached
       snapshot (with an in-process cooldown so consecutive requests don't stall).
-    - Preserves PR #193: emits ONE `panel` `ensemble changed` notice strictly
-      when the seated membership set changes (never on rank/weight-only shifts).
+    - Preserves PR #193: computes and emits ONE shared `panel` `ensemble changed`
+      notice strictly for the standard `PANEL_K` (k=4) Rule B panel when its
+      membership set changes (never distorted or dropped by a caller's custom k).
     """
     ttl = freshness_ttl_sec() if max_age_sec is None else max(0.0, float(max_age_sec))
     today = today or datetime.now(timezone.utc).date()
@@ -378,98 +450,61 @@ def ensure_fresh(
     eff_held, eff_env = _effective_key_lookup(held=held, env=env, env_file=env_file)
     send_alert = notify_fn or alert.send
 
+    # Always evaluate the shared `panel` membership-change notice against the
+    # canonical Rule B top-4 panel so an ad-hoc k=2 or k=6 request cannot drop
+    # or distort the shared Slack warning.
+    notice_k = panel.PANEL_K if alert_deployment == DEFAULT_DEPLOYMENT else k
+    notice_rule = panel.DEFAULT_RULE if alert_deployment == DEFAULT_DEPLOYMENT else rule
+
+    def _needs_retry_autoreg(ts: float) -> bool:
+        if not allow_autoreg:
+            return False
+        unrunnable = _unrunnable_keyed_models(
+            k, snapshot_dir, auto_path, rule=rule, half_life=half_life, held=eff_held, env=eff_env,
+        )
+        if not unrunnable:
+            return False
+        return not _active_autoreg_cooldown(dir_key, unrunnable, ts, autoreg_cooldown_sec)
+
     # 1. Lock-free fast path on fresh cache hit.
     fresh, info = is_fresh(snapshot_dir=snapshot_dir, max_age_sec=ttl, today=today, now_fn=lambda: now)
-    if fresh and not (
-        allow_autoreg
-        and _has_unrunnable_keyed(k, snapshot_dir, auto_path, rule=rule, half_life=half_life, held=eff_held, env=eff_env)
-    ):
-        return {
-            "ok": True,
-            "status": "fresh",
-            "refreshed": False,
-            "changed": False,
-            "not_modified": False,
-            "membership_changed": False,
-            "snapshot": info["snapshot_date"],
-            "checked_at": info["checked_at"],
-            "age_sec": info["age_sec"],
-            "warning": None,
-        }
+    if fresh and not _needs_retry_autoreg(now):
+        return _fresh_hit_response(info)
 
     # 2. Fast fail-open during transient Epoch outage cooldown (skip when ttl == 0).
-    if fail_open and ttl > 0.0:
+    if fail_open and ttl > 0.0 and not fresh:
         in_cooldown, last_err = _active_failure_cooldown(dir_key, now, failure_cooldown_sec)
         if in_cooldown and eci.snapshots(snapshot_dir):
-            last_day, last_path = eci.latest(snapshot_dir)
+            _, last_path = eci.latest(snapshot_dir)
             warn_msg = (
                 f"ECI freshness check recently failed ({last_err}); "
                 f"failing open to cached snapshot {last_path.name}"
             )
-            return {
-                "ok": True,
-                "status": "fail_open",
-                "refreshed": False,
-                "changed": False,
-                "not_modified": False,
-                "membership_changed": False,
-                "snapshot": last_day.isoformat(),
-                "checked_at": None,
-                "age_sec": None,
-                "warning": warn_msg,
-                "error": last_err,
-            }
+            return _fail_open_response(snapshot_dir, warn_msg, last_err or "unknown error")
 
     # 3. Single-flight refresh under thread + flock lock.
     with _panel_lock(lock_path, snapshot_dir=snapshot_dir):
         now = float(now_callable())
         fresh, info = is_fresh(snapshot_dir=snapshot_dir, max_age_sec=ttl, today=today, now_fn=lambda: now)
-        needs_retry_autoreg = bool(
-            fresh
-            and allow_autoreg
-            and _has_unrunnable_keyed(k, snapshot_dir, auto_path, rule=rule, half_life=half_life, held=eff_held, env=eff_env)
-        )
-        if fresh and not needs_retry_autoreg:
-            return {
-                "ok": True,
-                "status": "fresh",
-                "refreshed": False,
-                "changed": False,
-                "not_modified": False,
-                "membership_changed": False,
-                "snapshot": info["snapshot_date"],
-                "checked_at": info["checked_at"],
-                "age_sec": info["age_sec"],
-                "warning": None,
-            }
+        retry_autoreg = fresh and _needs_retry_autoreg(now)
+        if fresh and not retry_autoreg:
+            return _fresh_hit_response(info)
 
-        if fail_open and ttl > 0.0 and not needs_retry_autoreg:
+        if fail_open and ttl > 0.0 and not fresh:
             in_cooldown, last_err = _active_failure_cooldown(dir_key, now, failure_cooldown_sec)
             if in_cooldown and eci.snapshots(snapshot_dir):
-                last_day, last_path = eci.latest(snapshot_dir)
+                _, last_path = eci.latest(snapshot_dir)
                 warn_msg = (
                     f"ECI freshness check recently failed ({last_err}); "
                     f"failing open to cached snapshot {last_path.name}"
                 )
-                return {
-                    "ok": True,
-                    "status": "fail_open",
-                    "refreshed": False,
-                    "changed": False,
-                    "not_modified": False,
-                    "membership_changed": False,
-                    "snapshot": last_day.isoformat(),
-                    "checked_at": None,
-                    "age_sec": None,
-                    "warning": warn_msg,
-                    "error": last_err,
-                }
+                return _fail_open_response(snapshot_dir, warn_msg, last_err or "unknown error")
 
         prev_labels, prev_summary = _snapshot_panel(
-            k, snapshot_dir, auto_path, rule=rule, half_life=half_life, held=eff_held, env=eff_env,
+            notice_k, snapshot_dir, auto_path, rule=notice_rule, half_life=half_life, held=eff_held, env=eff_env,
         )
 
-        if needs_retry_autoreg:
+        if retry_autoreg:
             latest_day, latest_path = eci.latest(snapshot_dir)
             fetch_res = {
                 "path": latest_path,
@@ -491,40 +526,30 @@ def ensure_fresh(
                 err_str = f"{type(exc).__name__}: {exc}"
                 if fail_open and eci.snapshots(snapshot_dir):
                     _record_failure_cooldown(dir_key, now, err_str)
-                    last_day, last_path = eci.latest(snapshot_dir)
+                    _, last_path = eci.latest(snapshot_dir)
                     warn_msg = f"ECI freshness check failed ({err_str}); failing open to cached snapshot {last_path.name}"
                     print(f"WARN: {warn_msg}", file=sys.stderr)
-                    return {
-                        "ok": True,
-                        "status": "fail_open",
-                        "refreshed": False,
-                        "changed": False,
-                        "not_modified": False,
-                        "membership_changed": False,
-                        "snapshot": last_day.isoformat(),
-                        "checked_at": None,
-                        "age_sec": None,
-                        "warning": warn_msg,
-                        "error": err_str,
-                    }
+                    return _fail_open_response(snapshot_dir, warn_msg, err_str)
                 raise
-            _clear_failure_cooldown(dir_key)
-
-        latest_day, latest_path = eci.latest(snapshot_dir)
-        ranked = eci.ranked(latest_path, snapshot_dir)
-        table = panel.models(auto_path, snapshot_dir)
-        key_check = panel.validate_ensemble_keys(
-            ranked, table, k, latest_path.name, rule=rule, half_life=half_life, held=eff_held, env=eff_env,
-        )
+            with _COOLDOWN_GUARD:
+                _LAST_FAILURE_BY_DIR.pop(dir_key, None)
 
         content_changed = bool(fetch_res.get("changed"))
         not_modified = bool(fetch_res.get("not_modified"))
-        added, skipped = [], []
-        needs_autoreg = bool(
-            allow_autoreg
-            and (key_check["unrunnable_with_key"] or (autoreg_fn is not None and content_changed))
+        if content_changed:
+            _clear_autoreg_cooldown(dir_key)
+
+        latest_day, latest_path = eci.latest(snapshot_dir)
+        unrunnable_before = _unrunnable_keyed_models(
+            k, snapshot_dir, auto_path, rule=rule, half_life=half_life, held=eff_held, env=eff_env,
         )
-        if needs_autoreg:
+        added, skipped = [], []
+        should_run_autoreg = bool(
+            allow_autoreg
+            and unrunnable_before
+            and (content_changed or not _active_autoreg_cooldown(dir_key, unrunnable_before, now, autoreg_cooldown_sec))
+        )
+        if should_run_autoreg:
             try:
                 if autoreg_fn is not None:
                     added, skipped = autoreg_fn(k=k, snapshot_dir=snapshot_dir, path=auto_path, rule=rule)
@@ -533,20 +558,34 @@ def ensure_fresh(
             except Exception as exc:
                 print(f"WARN: fri_forecaster.autoreg failed ({type(exc).__name__}: {exc})", file=sys.stderr)
                 added, skipped = [], []
-            table = panel.models(auto_path, snapshot_dir)
+            unrunnable_after = _unrunnable_keyed_models(
+                k, snapshot_dir, auto_path, rule=rule, half_life=half_life, held=eff_held, env=eff_env,
+            )
+            if unrunnable_after:
+                _record_autoreg_cooldown(dir_key, unrunnable_after, now)
+            else:
+                _clear_autoreg_cooldown(dir_key)
+
+        ranked = eci.ranked(latest_path, snapshot_dir)
+        table = panel.models(auto_path, snapshot_dir)
+        problems, omitted = panel.unseated(ranked, table, k, latest_path.name, held=eff_held, rule=rule)
+        if alert_on_missing_keys and omitted:
             key_check = panel.validate_ensemble_keys(
                 ranked, table, k, latest_path.name, rule=rule, half_life=half_life, held=eff_held, env=eff_env,
             )
+            if key_check["missing_keys"]:
+                body = panel.format_missing_keys(key_check["missing_keys"], latest_path.name)
+                send_alert(alert_deployment, "missing API key for ensemble", body, severity="page")
 
-        problems, omitted = panel.unseated(ranked, table, k, latest_path.name, held=eff_held, rule=rule)
-        if alert_on_missing_keys and omitted and key_check["missing_keys"]:
-            body = panel.format_missing_keys(key_check["missing_keys"], latest_path.name)
-            send_alert(alert_deployment, "missing API key for ensemble", body, severity="page")
-
+        notice_problems = (
+            problems
+            if (notice_k == k and notice_rule == rule)
+            else panel.unseated(ranked, table, notice_k, latest_path.name, held=eff_held, rule=notice_rule)[0]
+        )
         membership_changed = False
-        if not problems:
+        if not notice_problems:
             curr_labels, curr_summary = _snapshot_panel(
-                k, snapshot_dir, auto_path, rule=rule, half_life=half_life, held=eff_held, env=eff_env,
+                notice_k, snapshot_dir, auto_path, rule=notice_rule, half_life=half_life, held=eff_held, env=eff_env,
             )
             if prev_labels and curr_labels and set(curr_labels) != set(prev_labels):
                 membership_changed = True
@@ -581,7 +620,7 @@ def ensure_fresh(
 def refresh(*, snapshot_dir=None, lock_path=None, k=panel.PANEL_K, rule=panel.DEFAULT_RULE,
             half_life=panel.ECI_WEIGHT_HALF_LIFE, alert_deployment=DEFAULT_DEPLOYMENT,
             auto_path=None, fetch_fn=None, autoreg_fn=None, notify_fn=None,
-            held=None, env=None, max_age_sec=0.0):
+            held=None, env=None):
     """Refresh the shared ECI snapshot, auto-register new models, and emit a change notice.
 
     Returns 0 when the panel is seated and ready, or 1 when fetching failed or
@@ -591,106 +630,57 @@ def refresh(*, snapshot_dir=None, lock_path=None, k=panel.PANEL_K, rule=panel.DE
         keys.load_keys()
 
     send_alert = notify_fn or alert.send
-
-    with _panel_lock(lock_path, snapshot_dir=snapshot_dir):
-        if max_age_sec and max_age_sec > 0.0:
-            fresh, _ = is_fresh(snapshot_dir=snapshot_dir, max_age_sec=max_age_sec)
-            effective_held = held
-            if effective_held is None and env is not None:
-                effective_held = lambda provider: bool(env.get(keys.KEY_FOR.get(provider, "")))
-            if fresh and not _has_unrunnable_keyed(
-                k, snapshot_dir, auto_path, rule=rule, half_life=half_life, held=effective_held, env=env,
-            ):
-                curr_labels, _ = _snapshot_panel(
-                    k, snapshot_dir, auto_path, rule=rule, half_life=half_life, held=effective_held, env=env,
-                )
-                print(f"panel: {', '.join(curr_labels or ())}")
-                return 0
-
-        prev_labels, prev_summary = _snapshot_panel(
-            k, snapshot_dir, auto_path, rule=rule, half_life=half_life, held=held, env=env,
+    try:
+        res = ensure_fresh(
+            snapshot_dir=snapshot_dir,
+            lock_path=lock_path,
+            k=k,
+            rule=rule,
+            half_life=half_life,
+            alert_deployment=alert_deployment,
+            auto_path=auto_path,
+            max_age_sec=0.0,
+            timeout=60.0,
+            fail_open=False,
+            allow_autoreg=True,
+            alert_on_missing_keys=True,
+            failure_cooldown_sec=0.0,
+            autoreg_cooldown_sec=0.0,
+            fetch_fn=fetch_fn,
+            autoreg_fn=autoreg_fn,
+            notify_fn=send_alert,
+            held=held,
+            env=env,
         )
-
-        try:
-            fetch_res = _invoke_fetch(
-                fetch_fn,
-                snapshot_dir=snapshot_dir,
-                today=None,
-                timeout=60,
-                now_fn=time.time,
-            )
-        except Exception as exc:
-            print(f"ECI fetch failed: {type(exc).__name__}: {exc}", file=sys.stderr)
-            send_alert(
-                alert_deployment,
-                "ECI fetch failed",
-                "The forecast job has stopped. Check https://epoch.ai/data/eci_scores.csv",
-                severity="notice",
-            )
-            return 1
-
-        _, path = eci.latest(snapshot_dir)
-        ranked = eci.ranked(path, snapshot_dir)
-        table = panel.models(auto_path, snapshot_dir)
-        effective_held = held
-        if effective_held is None and env is not None:
-            effective_held = lambda provider: bool(env.get(keys.KEY_FOR.get(provider, "")))
-        pre_check = panel.validate_ensemble_keys(
-            ranked, table, k, path.name, rule=rule, half_life=half_life, held=effective_held, env=env,
+    except Exception as exc:
+        print(f"ECI fetch failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        send_alert(
+            alert_deployment,
+            "ECI fetch failed",
+            "The forecast job has stopped. Check https://epoch.ai/data/eci_scores.csv",
+            severity="notice",
         )
-        added, skipped = [], []
-        if pre_check["unrunnable_with_key"] or fetch_res.get("changed") or autoreg_fn is not None:
-            try:
-                if autoreg_fn is not None:
-                    added, skipped = autoreg_fn(k=k, snapshot_dir=snapshot_dir, path=auto_path, rule=rule)
-                else:
-                    added, skipped = autoreg.resolve(k=k, snapshot_dir=snapshot_dir, path=auto_path, rule=rule)
-            except Exception as exc:
-                print(f"WARN: fri_forecaster.autoreg failed ({type(exc).__name__}: {exc})", file=sys.stderr)
-                added, skipped = [], []
+        return 1
 
-        for m in added:
-            route = m.get("model") or m.get("litellm_id")
-            print(f"added {m['epoch_name']} as {route} (family {m.get('family')}, color {m.get('color')})")
-        for name, why in skipped:
-            print(f"skipped {name}: {why}", file=sys.stderr)
+    for m in res.get("added") or ():
+        route = m.get("model") or m.get("litellm_id")
+        print(f"added {m['epoch_name']} as {route} (family {m.get('family')}, color {m.get('color')})")
+    for name, why in res.get("skipped") or ():
+        print(f"skipped {name}: {why}", file=sys.stderr)
+    for note in res.get("omitted") or ():
+        print(f"NOTE: {note}", file=sys.stderr)
 
-        _, path = eci.latest(snapshot_dir)
-        ranked = eci.ranked(path, snapshot_dir)
-        table = panel.models(auto_path, snapshot_dir)
-        problems, omitted = panel.unseated(ranked, table, k, path.name, held=effective_held, rule=rule)
-        for note in omitted:
-            print(f"NOTE: {note}", file=sys.stderr)
-        if omitted:
-            check = panel.validate_ensemble_keys(
-                ranked, table, k, path.name, rule=rule, half_life=half_life, held=held, env=env,
-            )
-            if check["missing_keys"]:
-                body = panel.format_missing_keys(check["missing_keys"], path.name)
-                send_alert(alert_deployment, "missing API key for ensemble", body, severity="page")
+    problems = res.get("problems") or []
+    if problems:
+        print("FATAL: the ensemble cannot be seated, and no other model stands in: " + "\n".join(problems))
+        return 1
 
-        if problems:
-            print("FATAL: the ensemble cannot be seated, and no other model stands in: "
-                  + "\n".join(problems))
-            return 1
-
-        curr_labels, curr_summary = _snapshot_panel(
-            k, snapshot_dir, auto_path, rule=rule, half_life=half_life, held=held, env=env,
-        )
-        panel_text = ", ".join(curr_labels or ())
-        print(f"panel: {panel_text}")
-
-        if prev_labels and curr_labels and set(curr_labels) != set(prev_labels):
-            was_text = prev_summary or ", ".join(prev_labels)
-            now_text = curr_summary or panel_text
-            send_alert(
-                alert_deployment,
-                "ensemble changed",
-                f"Was: {was_text}\nNow: {now_text}",
-                severity="notice",
-            )
-
-        return 0
+    eff_held, eff_env = _effective_key_lookup(held=held, env=env)
+    curr_labels, _ = _snapshot_panel(
+        k, snapshot_dir, auto_path, rule=rule, half_life=half_life, held=eff_held, env=eff_env,
+    )
+    print(f"panel: {', '.join(curr_labels or ())}")
+    return 0
 
 
 def main(argv=None):
@@ -706,8 +696,6 @@ def main(argv=None):
                     help="Panel selection rule (default: one_per_lab / Rule B)")
     ap.add_argument("--half-life", type=float, default=panel.ECI_WEIGHT_HALF_LIFE,
                     help="ECI-gap weight half-life H (default: 5.0)")
-    ap.add_argument("--if-stale", dest="max_age_sec", type=float, default=0.0,
-                    help="Skip remote check if snapshot was verified within this many seconds (default: 0 = always check)")
     ap.add_argument("k", nargs="?", type=int, default=panel.PANEL_K, help="Panel size (default: 4)")
     args = ap.parse_args(argv)
     return refresh(
@@ -717,7 +705,6 @@ def main(argv=None):
         rule=args.rule,
         half_life=args.half_life,
         alert_deployment=args.deployment,
-        max_age_sec=max(0.0, args.max_age_sec),
     )
 
 

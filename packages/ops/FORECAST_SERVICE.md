@@ -35,10 +35,6 @@ service behind an outbound-only Cloudflare Tunnel and Cloudflare Access.
   Ensure `fri-forecastd.service` grants `ReadWritePaths` to `<airo_root>/state`
   (while keeping `<airo_root>` read-only) so `fri-forecastd` can persist
   refreshed snapshots, `.eci_freshness.json`, and `auto_models.json`.
-  Optionally install [`examples/fri-panel-refresh.service`](examples/fri-panel-refresh.service)
-  and [`examples/fri-panel-refresh.timer`](examples/fri-panel-refresh.timer) for
-  a lightweight daily refresh so roster-change and missing-key alerts surface
-  even on quiet days with no ad-hoc or dashboard runs.
 
 ---
 

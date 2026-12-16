@@ -599,3 +599,148 @@ def test_panel_refresh_true_updates_snapshot_and_records_freshness_provenance(tm
     assert prov["freshness"]["refreshed"] is True
     assert prov["freshness"]["changed"] is True
     assert "Fable 5.1" in [m["label"] for m in members]
+
+
+def test_ensure_fresh_autoreg_cooldown_prevents_unbounded_retries(tmp_path):
+    """When autoreg leaves a keyed top-k model unrunnable, cooldown prevents re-running autoreg on every request."""
+    panel_refresh._clear_failure_cooldown()
+    today = date(2026, 12, 16)
+    with_unknown = [
+        ("Claude Opus 5.5", 170.0, "Anthropic"),
+        ("GPT-6 Astra", 168.0, "OpenAI"),
+        ("Gemini 9 Unregistered", 167.0, "Google DeepMind"),
+        ("Grok 4.20", 164.0, "xAI"),
+    ]
+    _write_snapshot(tmp_path, date(2026, 12, 15), SNAP_DAY1)
+
+    autoreg_calls = []
+
+    def failing_autoreg(**kw):
+        autoreg_calls.append(kw)
+        return [], [("Gemini 9 Unregistered", "no match")]
+
+    # First call fetches new snapshot and tries autoreg once (leaves model unrunnable).
+    res1 = panel_refresh.ensure_fresh(
+        snapshot_dir=tmp_path,
+        lock_path=tmp_path / "panel.lock",
+        env=ALL_KEYS,
+        max_age_sec=300.0,
+        autoreg_cooldown_sec=300.0,
+        today=today,
+        now_fn=lambda: 1000.0,
+        fetch_fn=lambda snapshot_dir: _write_snapshot(snapshot_dir, today, with_unknown),
+        autoreg_fn=failing_autoreg,
+    )
+    assert res1["ok"] is False
+    assert len(autoreg_calls) == 1
+
+    # Repeated calls within cooldown MUST NOT re-spawn autoreg or probes.
+    for ts in (1005.0, 1050.0, 1250.0):
+        res_repeat = panel_refresh.ensure_fresh(
+            snapshot_dir=tmp_path,
+            lock_path=tmp_path / "panel.lock",
+            env=ALL_KEYS,
+            max_age_sec=300.0,
+            autoreg_cooldown_sec=300.0,
+            today=today,
+            now_fn=lambda t=ts: t,
+            fetch_fn=lambda snapshot_dir: (_ for _ in ()).throw(AssertionError("should not refetch within TTL")),
+            autoreg_fn=failing_autoreg,
+        )
+        assert res_repeat["status"] == "fresh"
+    assert len(autoreg_calls) == 1
+
+    # Once autoreg cooldown expires (while still within a longer TTL), autoreg retries once.
+    res_retry = panel_refresh.ensure_fresh(
+        snapshot_dir=tmp_path,
+        lock_path=tmp_path / "panel.lock",
+        env=ALL_KEYS,
+        max_age_sec=600.0,
+        autoreg_cooldown_sec=300.0,
+        today=today,
+        now_fn=lambda: 1350.0,
+        fetch_fn=lambda snapshot_dir: (_ for _ in ()).throw(AssertionError("should not refetch within TTL")),
+        autoreg_fn=failing_autoreg,
+    )
+    assert res_retry["ok"] is False
+    assert len(autoreg_calls) == 2
+
+
+def test_ensure_fresh_skips_autoreg_on_changed_csv_when_all_keyed_models_registered(tmp_path):
+    """A changed ECI CSV whose top-k keyed models are already registered must NOT spawn autoreg_fn."""
+    panel_refresh._clear_failure_cooldown()
+    today = date(2026, 12, 16)
+    _write_snapshot(tmp_path, date(2026, 12, 15), SNAP_DAY1)
+
+    autoreg_calls = []
+    res = panel_refresh.ensure_fresh(
+        snapshot_dir=tmp_path,
+        lock_path=tmp_path / "panel.lock",
+        env=ALL_KEYS,
+        max_age_sec=300.0,
+        today=today,
+        now_fn=lambda: 2000.0,
+        fetch_fn=lambda snapshot_dir: _write_snapshot(snapshot_dir, today, SNAP_DAY2_WEIGHT_DRIFT_ONLY),
+        autoreg_fn=lambda **kw: autoreg_calls.append(kw) or ([], []),
+    )
+    assert res["ok"] is True
+    assert res["changed"] is True
+    assert autoreg_calls == []
+
+
+def test_ensure_fresh_shared_panel_notice_uses_standard_panel_k(tmp_path):
+    """Shared 'panel' change notice always tracks canonical PANEL_K (k=4), regardless of caller k."""
+    panel_refresh._clear_failure_cooldown()
+    today = date(2026, 12, 16)
+    _write_snapshot(tmp_path, date(2026, 12, 15), SNAP_DAY1)
+
+    # Seat #4 changes from Grok 4.20 to Muse Wonder (with META_API_KEY held), while seats #1-#2 stay identical.
+    all_five_keys = {**ALL_KEYS, "META_API_KEY": "sk-meta"}
+    sent = []
+
+    def notify(dep, title, msg, severity="page"):
+        sent.append((dep, title, msg, severity))
+        return 1
+
+    # Caller asks for k=2, yet the shared 'panel' notice MUST still report the top-4 membership change!
+    res_k2 = panel_refresh.ensure_fresh(
+        snapshot_dir=tmp_path,
+        lock_path=tmp_path / "panel.lock",
+        k=2,
+        env=all_five_keys,
+        max_age_sec=0.0,
+        today=today,
+        fetch_fn=lambda snapshot_dir: _write_snapshot(snapshot_dir, today, SNAP_DAY2_MEMBER_LEFT),
+        notify_fn=notify,
+    )
+    assert res_k2["ok"] is True
+    assert res_k2["membership_changed"] is True
+    assert len(sent) == 1
+    dep, title, msg, severity = sent[0]
+    assert (dep, title, severity) == ("panel", "ensemble changed", "notice")
+    was_line, now_line = msg.splitlines()
+    assert "Grok 4.20 (" in was_line
+    assert "Muse Wonder (" in now_line and "Grok 4.20" not in now_line
+
+    # Caller asks for k=5 when only seat #5 changes (top-4 unchanged): shared 'panel' emits NOTHING.
+    sent.clear()
+    snap_seat5_changed = [
+        ("Claude Opus 5.5", 170.0, "Anthropic"),
+        ("GPT-6 Astra", 168.0, "OpenAI"),
+        ("Gemini 3.1 Pro", 166.0, "Google DeepMind"),
+        ("Muse Wonder", 165.0, "Meta"),
+        ("DeepSeek-V3", 164.5, "DeepSeek"),
+    ]
+    res_k5 = panel_refresh.ensure_fresh(
+        snapshot_dir=tmp_path,
+        lock_path=tmp_path / "panel.lock",
+        k=5,
+        env={**all_five_keys, "DEEPSEEK_API_KEY": "sk-ds"},
+        max_age_sec=0.0,
+        today=today,
+        fetch_fn=lambda snapshot_dir: _write_snapshot(snapshot_dir, today, snap_seat5_changed),
+        notify_fn=notify,
+    )
+    assert res_k5["ok"] is True
+    assert res_k5["membership_changed"] is False
+    assert sent == []

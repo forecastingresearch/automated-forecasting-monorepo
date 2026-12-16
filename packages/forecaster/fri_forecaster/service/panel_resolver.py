@@ -1,39 +1,28 @@
 """Rule B panel resolution, H=5 ECI-gap weighting, and direct-lab key validation.
 
-Standing invariants:
+Standing invariant:
 - Direct lab APIs ONLY: never uses or recommends OpenRouter or consumer CLI logins.
-- Aligns cleanly with PR #137 (`fri_forecaster.panel` Rule B / `MissingKeyError` /
-  `validate_ensemble_keys` / `notify_missing_keys`) while remaining 100% self-contained
-  against `main` whether merged before or after PR #137.
 """
 from __future__ import annotations
 
 import os
 from pathlib import Path
 import re
-import statistics
 from typing import Any
 
 from fri_forecaster import alert, eci, keys, panel, panel_refresh
-
-PANEL_K = getattr(panel, "PANEL_K", 4)
-PANEL_SET_RULE_B = getattr(panel, "PANEL_SET_RULE_B", "eci_top4_1perlab")
-RULE_LAB = getattr(panel, "RULE_LAB", "one_per_lab")
-ECI_WEIGHT_HALF_LIFE = getattr(panel, "ECI_WEIGHT_HALF_LIFE", 5.0)
-
-# Reuse PR #137's MissingKeyError class when present so callers catching
-# panel.MissingKeyError catch ours seamlessly.
-_BaseMissingKeyError = getattr(panel, "MissingKeyError", None)
-if _BaseMissingKeyError is not None:
-    MissingKeyError = _BaseMissingKeyError
-else:
-    class MissingKeyError(panel.PanelError):
-        """One or more models selected by the ECI rule lack a required direct lab API key."""
-
-        def __init__(self, message, missing_keys, check_result=None):
-            super().__init__(message)
-            self.missing_keys = list(missing_keys)
-            self.check_result = check_result
+from fri_forecaster.keys import canonical_lab
+from fri_forecaster.panel import (
+    ECI_WEIGHT_HALF_LIFE,
+    MissingKeyError,
+    PANEL_K,
+    PANEL_SET_RULE_B,
+    RULE_LAB,
+    aggregate,
+    eci_weights,
+    rule_b_roster,
+    weighted_mean,
+)
 
 
 # Direct developer-lab API key env vars ONLY (never OpenRouter).
@@ -173,145 +162,6 @@ def validate_explicit_model_spec(raw_model: Any) -> str:
     raise ValueError(
         f"invalid explicit model {raw_model!r}: expected 'provider/model' without extra '/' segments"
     )
-
-
-def _lab_from_token(text: str | None) -> str | None:
-    low = (text or "").strip().lower()
-    if not low:
-        return None
-    if "anthropic" in low or low.startswith("claude"):
-        return "Anthropic"
-    if "openai" in low or low.startswith(("gpt", "o1-", "o3-", "o4-")) or low in ("o1", "o3", "o4"):
-        return "OpenAI"
-    if "google" in low or low.startswith(("gemini", "gemma")):
-        return "Google DeepMind"
-    if low == "xai" or low.startswith(("xai", "x-ai", "x.ai", "grok")) or "x.ai" in low:
-        return "xAI"
-    if "meta" in low or low.startswith(("llama", "muse")):
-        return "Meta"
-    if "deepseek" in low:
-        return "DeepSeek"
-    if "moonshot" in low or low.startswith("kimi"):
-        return "Moonshot"
-    if "alibaba" in low or low.startswith("qwen"):
-        return "Alibaba"
-    if "z.ai" in low or "zhipu" in low or low.startswith(("z-ai", "glm")):
-        return "Z.ai"
-    if "mistral" in low or low.startswith(("mixtral", "magistral")):
-        return "Mistral AI"
-    if "minimax" in low:
-        return "MiniMax"
-    if "microsoft" in low:
-        return "Microsoft"
-    if "cohere" in low:
-        return "Cohere"
-    return None
-
-
-def canonical_lab(organization=None, *, model=None, family=None, model_name=None) -> str | None:
-    """Canonical developer lab for the Rule B 1-model-per-lab cap."""
-    fn = getattr(keys, "canonical_lab", None)
-    if fn is not None:
-        return fn(organization, model=model, family=family, model_name=model_name)
-    org = (organization or "").strip()
-    if org:
-        matched = _lab_from_token(org)
-        return matched or org.split(",", 1)[0].strip()
-    if model:
-        prov, _, rest = model.partition("/")
-        if prov.lower() in ("openrouter", "deepinfra") and "/" in rest:
-            matched = _lab_from_token(rest.split("/", 1)[0])
-            if matched:
-                return matched
-        matched = _lab_from_token(prov)
-        if matched:
-            return matched
-    for candidate in (family, model_name):
-        matched = _lab_from_token(candidate)
-        if matched:
-            return matched
-    return None
-
-
-def eci_weights(scores, half_life: float = ECI_WEIGHT_HALF_LIFE) -> list[float]:
-    """Normalized ECI-gap exponential weights: w_i = 2^(-(ECI_max - ECI_i) / H)."""
-    if half_life <= 0:
-        raise ValueError(f"half_life must be positive, got {half_life}")
-    values = [float(s) for s in scores]
-    if not values:
-        return []
-    e_max = max(values)
-    raw = [2.0 ** (-(e_max - e) / half_life) for e in values]
-    total = sum(raw)
-    return [w / total for w in raw]
-
-
-def weighted_mean(values, weights=None, *, eci_scores=None, half_life: float = ECI_WEIGHT_HALF_LIFE) -> float | None:
-    """Weighted mean over non-None numeric values, renormalizing weights over present entries."""
-    vals = list(values)
-    if weights is not None:
-        ws = [float(w) for w in weights]
-        if len(ws) != len(vals):
-            raise ValueError(f"values ({len(vals)}) and weights ({len(ws)}) must have the same length")
-        pairs = [(float(v), w) for v, w in zip(vals, ws) if v is not None]
-    elif eci_scores is not None:
-        ecis = list(eci_scores)
-        if len(ecis) != len(vals):
-            raise ValueError(f"values ({len(vals)}) and eci_scores ({len(ecis)}) must have the same length")
-        present = [(float(v), e) for v, e in zip(vals, ecis) if v is not None]
-        if not present:
-            return None
-        ws = eci_weights([e for _, e in present], half_life=half_life)
-        pairs = [(v, w) for (v, _), w in zip(present, ws)]
-    else:
-        present_vals = [float(v) for v in vals if v is not None]
-        if not present_vals:
-            return None
-        pairs = [(v, 1.0) for v in present_vals]
-    if not pairs:
-        return None
-    total_w = sum(w for _, w in pairs)
-    if total_w <= 0:
-        raise ValueError("total weight must be positive")
-    return sum(v * w for v, w in pairs) / total_w
-
-
-def aggregate(values, weights=None, *, eci_scores=None, half_life: float = ECI_WEIGHT_HALF_LIFE, method: str = "eci_weighted_mean"):
-    if method == "median":
-        present = [float(v) for v in values if v is not None]
-        return statistics.median(present) if present else None
-    if method == "eci_weighted_mean":
-        return weighted_mean(values, weights=weights, eci_scores=eci_scores, half_life=half_life)
-    raise ValueError(f"unknown aggregation method {method!r}")
-
-
-def _record_lab(record: dict, row: dict | None = None) -> str:
-    return (
-        canonical_lab(
-            record.get("organization"),
-            model=row["model"] if row else None,
-            family=row.get("family") if row else None,
-            model_name=record["model"],
-        )
-        or (row.get("family") if row else None)
-        or record["model"]
-    )
-
-
-def rule_b_roster(ranked: list[dict], k: int = PANEL_K, table: list[dict] | None = None) -> list[tuple[dict, str]]:
-    """Ideal Rule B top-k roster directly from the ECI ranking (<=1 model per lab)."""
-    by_epoch = {m["epoch_name"]: m for m in (table or ())}
-    chosen: list[tuple[dict, str]] = []
-    seen_labs: set[str] = set()
-    for r in ranked:
-        lab = _record_lab(r, by_epoch.get(r["model"]))
-        if lab in seen_labs:
-            continue
-        chosen.append((r, lab))
-        seen_labs.add(lab)
-        if len(chosen) == k:
-            break
-    return chosen
 
 
 def direct_env_var_for(organization=None, *, model: str | None = None, lab: str | None = None, model_name: str | None = None) -> tuple[str | None, str]:

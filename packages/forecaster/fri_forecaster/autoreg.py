@@ -472,19 +472,27 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m fri_forecaster.autoreg",
                                  description="Auto-register or probe newly ranked Rule B models.")
     ap.add_argument("--dir", dest="snapshot_dir", help="ECI snapshot directory")
+    ap.add_argument("--k", type=int, default=None, help="Panel size (default: 4)")
+    ap.add_argument("--rule", choices=(panel.RULE_LAB, panel.RULE_FAMILY), default=None,
+                    help="Panel selection rule (default: one_per_lab / Rule B)")
     ap.add_argument("--dry-run", action="store_true", help="match API ids only; no probe, no write")
     ap.add_argument("--check", action="store_true", help="probe today's index in a temp dir and print JSON")
     args = ap.parse_args(argv)
     keys.load_keys()
+    extra = {}
+    if args.k is not None:
+        extra["k"] = args.k
+    if args.rule is not None:
+        extra["rule"] = args.rule
     if args.check:
-        report, skipped, problems = check(dry_run=args.dry_run, snapshot_dir=args.snapshot_dir)
+        report, skipped, problems = check(dry_run=args.dry_run, snapshot_dir=args.snapshot_dir, **extra)
         for name, why in skipped:
             print(f"skipped {name}: {why}", file=sys.stderr)
         for problem in problems:
             print(f"the run would stop: {problem}", file=sys.stderr)
         print(json.dumps({"probe": report}))
         return 0 if report["ok"] else 1
-    added, skipped = resolve(dry_run=args.dry_run, snapshot_dir=args.snapshot_dir)
+    added, skipped = resolve(dry_run=args.dry_run, snapshot_dir=args.snapshot_dir, **extra)
     for m in added:
         suffix = "  [dry run: not probed, not written]" if args.dry_run else ""
         print(f"added {m['epoch_name']} as {_route_of(m)} (family {m['family']}, color {m['color']}){suffix}")
