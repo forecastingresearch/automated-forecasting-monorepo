@@ -1796,5 +1796,166 @@ class ProviderStreamDiagnosticsTest(PiCase):
         self.assertEqual(res["usage"]["input_transformations"][0]["transformations"][0]["type"], "drop_block")
 
 
+class OpenAIResponsesScriptedModel:
+    """Minimal OpenAI Responses SSE endpoint for testing built-in OpenAI models
+    (such as gpt-6.3-astra with --thinking xhigh) through the real pi binary."""
+
+    def __init__(self, turns):
+        self.turns = list(turns)
+        self.requests = []
+        parent = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                parent.requests.append(body)
+                idx = len(parent.requests) - 1
+                events = parent.turns[idx] if idx < len(parent.turns) else []
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for ev in events:
+                    self.wfile.write(f"event: {ev['type']}\ndata: {json.dumps(ev)}\n\n".encode())
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+
+    def close(self):
+        self.server.shutdown()
+
+
+@NEEDS_PI
+class Astra63XhighTest(PiCase):
+    def test_gpt_6_3_astra_native_registration_and_xhigh_reasoning(self):
+        """pi 1.10.0 registers openai/gpt-6.3-astra natively (272k/128k, reasoning=True,
+        pricing) and sends xhigh reasoning effort on the OpenAI Responses API."""
+        self.assertEqual(harness.pi_version(), harness.PINNED_PI_VERSION)
+        submit_args = json.dumps({
+            "forecasts": [{"k": "a", "probability": 0.45}, {"k": "b", "probability": 0.55}],
+            "rationale": "native astra 6.3 xhigh test",
+        })
+        turn1_submit = [
+            {"type": "response.created", "response": {"id": "resp_astra_01", "status": "in_progress"}},
+            {
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": {"id": "fc_1", "type": "function_call", "call_id": "call_1", "name": "submit_forecast", "arguments": ""},
+            },
+            {"type": "response.function_call_arguments.delta", "output_index": 0, "delta": submit_args},
+            {
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": {"id": "fc_1", "type": "function_call", "call_id": "call_1", "name": "submit_forecast", "arguments": submit_args},
+            },
+            {
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_astra_01",
+                    "status": "completed",
+                    "usage": {
+                        "input_tokens": 1000,
+                        "output_tokens": 200,
+                        "total_tokens": 1200,
+                        "input_tokens_details": {"cached_tokens": 0},
+                    },
+                },
+            },
+        ]
+        turn2_done = [
+            {"type": "response.created", "response": {"id": "resp_astra_02", "status": "in_progress"}},
+            {
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": {"id": "msg_1", "type": "message", "role": "assistant", "content": []},
+            },
+            {"type": "response.output_text.delta", "output_index": 0, "delta": "done"},
+            {
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": {
+                    "id": "msg_1",
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "done"}],
+                },
+            },
+            {
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_astra_02",
+                    "status": "completed",
+                    "usage": {
+                        "input_tokens": 1200,
+                        "output_tokens": 20,
+                        "total_tokens": 1220,
+                        "input_tokens_details": {"cached_tokens": 0},
+                    },
+                },
+            },
+        ]
+        server = OpenAIResponsesScriptedModel([turn1_submit, turn2_done])
+        self.addCleanup(server.close)
+        agent = os.path.join(self.tmp.name, "agent-astra63")
+        os.makedirs(agent, exist_ok=True)
+        # Override only baseUrl on the built-in openai provider so pi resolves the
+        # native built-in gpt-6.3-astra catalog definition unmodified.
+        json.dump(
+            {"providers": {"openai": {"baseUrl": server.url}}},
+            open(os.path.join(agent, "models.json"), "w"),
+        )
+        res = harness.run(
+            model="openai/gpt-6.3-astra",
+            system="S",
+            prompt="P",
+            workdir=os.path.join(self.tmp.name, "w-astra63"),
+            cell_schema=SCHEMA,
+            key_fields=["k"],
+            allowed_keys=["a", "b"],
+            tool_descriptions=DESC,
+            min_research=0,
+            thinking="xhigh",
+            timeout=120,
+            env={
+                "PI_CODING_AGENT_DIR": agent,
+                "PI_OFFLINE": "1",
+                "PI_TELEMETRY": "0",
+                "OPENAI_API_KEY": "sk-test-astra63",
+            },
+        )
+        stderr = open(os.path.join(res["workdir"], "stderr.txt"), encoding="utf-8").read()
+        self.assertEqual(res["rc"], 0, stderr)
+        self.assertNotIn("not found for provider", stderr)
+        self.assertEqual(len(res["cells"]), 2)
+        self.assertEqual(res["usage"]["model_limits"], {
+            "provider": "openai",
+            "id": "gpt-6.3-astra",
+            "api": "openai-responses",
+            "context_window": 272000,
+            "max_tokens": 128000,
+            "reasoning": True,
+        })
+        self.assertFalse(res["usage"]["limits_fallback"])
+        self.assertGreater(res["usage"]["cost_usd"], 0.0)
+        self.assertGreaterEqual(len(server.requests), 1)
+        req0 = server.requests[0]
+        self.assertEqual(req0["model"], "gpt-6.3-astra")
+        # pi-ai sends xhigh either via a configuration_update item (supportsMidConvoEffort)
+        # or directly in top-level reasoning.effort.
+        config_efforts = [
+            item.get("reasoning", {}).get("effort")
+            for item in (req0.get("input") or [])
+            if isinstance(item, dict) and item.get("type") == "configuration_update"
+        ]
+        top_effort = (req0.get("reasoning") or {}).get("effort")
+        self.assertTrue(
+            "xhigh" in config_efforts or top_effort == "xhigh",
+            f"expected xhigh reasoning effort on wire, got reasoning={req0.get('reasoning')!r}, config_efforts={config_efforts!r}",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

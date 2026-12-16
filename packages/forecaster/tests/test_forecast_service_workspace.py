@@ -237,7 +237,7 @@ def test_health_capabilities_and_scope_gating(tmp_path, monkeypatch):
         health = cos_client.health()
         caps = health.get("capabilities") or {}
         assert "workspace" in caps["modes"]
-        assert caps["pinned_pi_version"] == harness.PINNED_PI_VERSION == "1.7.0"
+        assert caps["pinned_pi_version"] == harness.PINNED_PI_VERSION == "1.10.0"
         assert caps["workspace_sandbox"] in ("bwrap", "unshare")
         assert caps["workspace_ready"] is True
 

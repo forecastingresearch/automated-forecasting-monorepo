@@ -30,13 +30,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 EXT = os.path.join(HERE, "pi_tools.ts")
 TOOL_CLI = os.path.join(HERE, "tool_cli.py")
 RESEARCH_TOOLS = ("web_search", "read_page")
-# PINNED: pi 1.7.0, which knows the panel models, fixes the 0.99.2 13k
+# PINNED: pi 1.10.0, which knows the panel models (including native
+# gpt-6.3-astra with xhigh reasoning support), fixes the 0.99.2 13k
 # compaction-summary cap bug, and whose extension API pi_tools.ts is written
 # against; older pis know none of the panel models and load a different
 # typebox. package.json pins it: `npm ci` in a checkout puts it where REPO_PI
 # looks. Override with FORECASTER_PI (a `pi` executable or a cli.js run under
 # node). Never a `pi` from PATH: it is rarely this version.
-PINNED_PI_VERSION = "1.7.0"
+PINNED_PI_VERSION = "1.10.0"
 REPO_PI = os.path.join(os.path.dirname(HERE), "node_modules", "@earendil-works", "pi-coding-agent",
                        "dist", "bundle", "cli.js")
 DEFAULT_PI = os.environ.get("FORECASTER_PI") or (REPO_PI if os.path.exists(REPO_PI) else None)

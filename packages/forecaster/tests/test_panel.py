@@ -143,7 +143,11 @@ class TestPanel(unittest.TestCase):
 
     def test_ids_and_reasoning(self):
         self.assertEqual(panel.pi_model("openai/responses/gpt-6-astra"), "openai/gpt-6-astra")
+        self.assertEqual(panel.pi_model("openai/responses/gpt-6.3-astra"), "openai/gpt-6.3-astra")
+        self.assertEqual(panel.pi_model("openai/gpt-6.3-astra"), "openai/gpt-6.3-astra")
         self.assertEqual(panel.pi_model("anthropic/claude-opus-5-5"), "anthropic/claude-opus-5-5")
+        self.assertEqual(panel.reasoning_for("openai/responses/gpt-6.3-astra"), "xhigh")
+        self.assertEqual(panel.reasoning_for("openai/gpt-6.3-astra"), "xhigh")
         self.assertEqual(panel.reasoning_for("anthropic/claude-opus-5-5"), "max")
         self.assertEqual(panel.reasoning_for("gemini/gemini-3.1-pro-preview"), "high")
 
