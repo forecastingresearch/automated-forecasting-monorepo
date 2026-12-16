@@ -110,10 +110,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "estimate_forecast",
-        "description": "FREE preflight check: validates your canonical questions, resolves the active frontier ensemble, estimates USD cost, and checks remaining monthly budget. Always call this before submit_forecast.",
+        "description": "FREE preflight check: validates your canonical questions OR a Quorum survey URL (Playwright browser+vision mode, dry-run by default), resolves the active frontier ensemble, estimates USD cost, and checks remaining monthly budget. Always call this before submit_forecast.",
         "inputSchema": {
             "type": "object",
-            "required": ["project", "title", "questions"],
+            "required": ["project", "title"],
             "properties": {
                 "project": {
                     "type": "string",
@@ -128,7 +128,27 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "minItems": 1,
                     "maxItems": 200,
                     "items": _QUESTION_ITEM_SCHEMA,
-                    "description": "Canonical list of forecasting questions (1..200).",
+                    "description": "Canonical list of forecasting questions (1..200). Mutually exclusive with quorum_url.",
+                },
+                "quorum_url": {
+                    "type": "string",
+                    "description": "Optional https://quorumapp.com/... study URL to take directly in headless Chromium (browser+vision mode). Mutually exclusive with questions.",
+                },
+                "quorum_dry_run": {
+                    "type": "boolean",
+                    "description": "Safe dry-run guard for quorum_url (default true: intercepts all writes so no real responses are persisted to Quorum). Set false only when explicitly submitting live.",
+                },
+                "quorum_instructions": {
+                    "type": "string",
+                    "description": "Optional extra instructions for Quorum browser mode (e.g., how to fill About You fields).",
+                },
+                "quorum_participant_prefix": {
+                    "type": "string",
+                    "description": "Optional participant ID prefix used in live Quorum mode (default 'fri-forecaster').",
+                },
+                "quorum_include_screenshots": {
+                    "type": "boolean",
+                    "description": "Attach Chromium PNG screenshots for vision inspection on every Quorum page (default true).",
                 },
                 "block_domains": {
                     "type": "array",
@@ -146,10 +166,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "submit_forecast",
-        "description": "Submit an asynchronous frontier ensemble forecast job on forecast-prod. Always run estimate_forecast and get explicit user confirmation first. Jobs estimated at or under your auto-approve limit (default $50) queue immediately; jobs above it are held in pending_approval and return an approve_url (valid 15 minutes) for browser approval under your FRI login. Report job_id (and approve_url if held) to the user and stop instead of sleeping/polling unless they asked you to wait.",
+        "description": "Submit an asynchronous frontier ensemble forecast job on forecast-prod (either canonical questions or a Quorum survey URL in Playwright browser+vision mode, dry-run by default). Always run estimate_forecast and get explicit user confirmation first. Jobs estimated at or under your auto-approve limit (default $50) queue immediately; jobs above it are held in pending_approval and return an approve_url (valid 15 minutes) for browser approval under your FRI login. Report job_id (and approve_url if held) to the user and stop instead of sleeping/polling unless they asked you to wait.",
         "inputSchema": {
             "type": "object",
-            "required": ["project", "title", "questions"],
+            "required": ["project", "title"],
             "properties": {
                 "project": {
                     "type": "string",
@@ -164,6 +184,26 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "minItems": 1,
                     "maxItems": 200,
                     "items": _QUESTION_ITEM_SCHEMA,
+                },
+                "quorum_url": {
+                    "type": "string",
+                    "description": "Optional https://quorumapp.com/... study URL to take in headless Chromium (browser+vision mode). Mutually exclusive with questions.",
+                },
+                "quorum_dry_run": {
+                    "type": "boolean",
+                    "description": "Safe dry-run guard for quorum_url (default true). Set false only when explicitly submitting live.",
+                },
+                "quorum_instructions": {
+                    "type": "string",
+                    "description": "Optional extra instructions for Quorum browser mode.",
+                },
+                "quorum_participant_prefix": {
+                    "type": "string",
+                    "description": "Optional participant ID prefix used in live Quorum mode (default 'fri-forecaster').",
+                },
+                "quorum_include_screenshots": {
+                    "type": "boolean",
+                    "description": "Attach Chromium PNG screenshots for vision inspection on every Quorum page (default true).",
                 },
                 "idempotency_key": {
                     "type": "string",
@@ -272,19 +312,34 @@ def _jsonrpc_error(req_id: Any, code: int, message: str, data: Any = None) -> di
     return {"jsonrpc": "2.0", "id": req_id, "error": err}
 
 
-_ESTIMATE_ALLOWED_ARGS = frozenset({"project", "title", "questions", "block_domains", "block_url_patterns"})
-_SUBMIT_ALLOWED_ARGS = frozenset({"project", "title", "questions", "idempotency_key", "block_domains", "block_url_patterns"})
+_QUORUM_MCP_ARGS = frozenset({
+    "quorum_url",
+    "quorum_dry_run",
+    "quorum_instructions",
+    "quorum_participant_prefix",
+    "quorum_include_screenshots",
+})
+_ESTIMATE_ALLOWED_ARGS = frozenset({"project", "title", "questions", "block_domains", "block_url_patterns"}) | _QUORUM_MCP_ARGS
+_SUBMIT_ALLOWED_ARGS = (
+    frozenset({"project", "title", "questions", "idempotency_key", "block_domains", "block_url_patterns"})
+    | _QUORUM_MCP_ARGS
+)
 
 
-def _build_questions_spec(args: dict) -> dict:
+def _build_mcp_spec(args: dict) -> tuple[dict | None, str | None]:
     if not isinstance(args, dict):
-        return {}
+        return {}, None
+    has_questions = args.get("questions") is not None
+    has_quorum = args.get("quorum_url") is not None or any(args.get(k) is not None for k in _QUORUM_MCP_ARGS)
+    if has_questions and has_quorum:
+        return None, "Provide either 'questions' or 'quorum_url' (not both)."
+    if not has_questions and not has_quorum:
+        return None, "Provide either 'questions' or 'quorum_url'."
+
     spec: dict[str, Any] = {
         "schema_version": "1",
         "project": args.get("project"),
         "title": args.get("title"),
-        "mode": "questions",
-        "questions": args.get("questions"),
         "ensemble": {
             "rule": "rule_b",
             "require_all_keys": False,
@@ -299,9 +354,25 @@ def _build_questions_spec(args: dict) -> dict:
             "batch_mode": "batched",
         },
     }
+    if has_quorum:
+        q_cfg: dict[str, Any] = {
+            "url": args.get("quorum_url"),
+            "dry_run": True if args.get("quorum_dry_run") is None else args.get("quorum_dry_run"),
+        }
+        if args.get("quorum_instructions") is not None:
+            q_cfg["instructions"] = args.get("quorum_instructions")
+        if args.get("quorum_participant_prefix") is not None:
+            q_cfg["participant_prefix"] = args.get("quorum_participant_prefix")
+        if args.get("quorum_include_screenshots") is not None:
+            q_cfg["include_screenshots"] = args.get("quorum_include_screenshots")
+        spec["mode"] = "quorum"
+        spec["quorum"] = q_cfg
+    else:
+        spec["mode"] = "questions"
+        spec["questions"] = args.get("questions")
     if args.get("idempotency_key"):
         spec["idempotency_key"] = args["idempotency_key"]
-    return spec
+    return spec, None
 
 
 def _attach_download_urls(app, caller: AuthenticatedCaller, job_id: str, artifacts: list[str]) -> dict[str, str]:
@@ -480,7 +551,9 @@ def _dispatch_tool(app, caller: AuthenticatedCaller, name: str, args: dict) -> t
                 "error": "invalid_arguments",
                 "message": f"Unsupported argument(s) for estimate_forecast: {', '.join(extra)}",
             }
-        spec = _build_questions_spec(args)
+        spec, err_msg = _build_mcp_spec(args)
+        if err_msg is not None or spec is None:
+            return 400, {"error": "invalid_arguments", "message": err_msg or "Invalid arguments"}
         return app.handle_estimate(caller, spec)
 
     if name == "submit_forecast":
@@ -498,7 +571,9 @@ def _dispatch_tool(app, caller: AuthenticatedCaller, name: str, args: dict) -> t
                 "error": "invalid_arguments",
                 "message": f"Unsupported argument(s) for submit_forecast: {', '.join(extra)}",
             }
-        spec = _build_questions_spec(args)
+        spec, err_msg = _build_mcp_spec(args)
+        if err_msg is not None or spec is None:
+            return 400, {"error": "invalid_arguments", "message": err_msg or "Invalid arguments"}
         code, data = app.handle_submit(caller, spec)
         if code == 202 and isinstance(data, dict):
             data = dict(data)

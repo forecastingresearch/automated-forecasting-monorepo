@@ -32,11 +32,11 @@ DASHBOARDS = {
                       rebuilt=AIRO_REBUILT, questions=AIRO_QUESTIONS),
     'eeai': Dashboard('dashboards/eeai', 'eeai/web',
                       ('-m', 'eeai', 'build', '--publication', '--runs', '{results}', '--site', '{site}'),
-                      ('-m', 'eeai', 'run', '--out', '{results}'),
+                      ('-m', 'eeai', 'run', '--workspace', '--out', '{results}'),
                       ('eeai-data.zip',), ('eeai-data.zip',),
                       (('eeai/web/img', 'web/img'), ('eeai/web/fonts', 'web/fonts')), block='EEAI',
                       refresh=('-m', 'eeai', 'refresh')),
     'rsi': Dashboard('dashboards/rsi', 'rsi_dashboard/web',
                      ('-m', 'rsi_dashboard', '--publication', '--results', '{results}', '--site', '{site}'),
-                     ('-m', 'rsi_dashboard.run', '--condition', 'sees-last-forecast', '--out', '{results}'), block='SURVEY'),
+                     ('-m', 'rsi_dashboard.run', '--condition', 'sees-last-forecast', '--workspace', '--out', '{results}'), block='SURVEY'),
 }

@@ -142,3 +142,74 @@ fri-forecast status <job_id>
 fri-forecast artifact <job_id> bundle.zip --out bundle.zip
 fri-forecast cancel <job_id>
 ```
+
+---
+
+## 4. 4-Hourly Status Check & Slack Alerting
+
+The scheduled `dashboard-status.yml` workflow (every 4 hours, alerting
+`DASHBOARD_OPS_SLACK_WEBHOOK` in the `production-status` GitHub environment)
+also checks the `forecast-prod` service layer on AIRO (set
+`"forecast_service_config": false` in `airo.json` or
+`FRI_FORECAST_SERVICE_CONFIG=disabled` to opt out on installations without the
+forecast service; if `/etc/fri-forecaster/service.json` is missing or
+unreadable on an opted-in host, the check alerts with a sanitized config error):
+
+- **Systemd units** (`packages/ops/service_health.py`): verifies
+  `fri-forecastd.service`, `fri-forecast-worker.service`, and
+  `cloudflared-forecastd.service` (falling back to `cloudflared.service` if
+  only the generic unit is installed) are `loaded`, `active`, and `running`.
+- **Local loopback `/v1/health` probe:** sends a direct, proxy-free,
+  no-redirect `GET` to a literal loopback address (`127.0.0.1` / `::1`) on
+  `/v1/health` and verifies `fri-forecastd` answers (HTTP `401` with
+  `missing_token` / `missing_jwt` in production behind Cloudflare Access, or
+  HTTP `200` with `status: "ok"`).
+- **Read-only queue check (`queue.db`):** inspects `queue.db` without creating
+  `-wal`/`-shm` sidecars in the live directory, pins all queries in a single
+  read transaction (`PRAGMA query_only = ON`, `BEGIN DEFERRED`), runs
+  `PRAGMA quick_check(1)`, and checks for dead-worker `running` jobs, stalled
+  `queued` jobs while idle (0 running for ≥ 30 min), and stalled `running` jobs
+  (≥ 12 h).
+
+Only allow-listed, public-safe fields (unit states, HTTP status/reason code,
+integrity boolean, and integer queue counts) are emitted to GitHub Actions
+summaries, logs, and Slack alerts — never secrets, emails, job IDs, prompts,
+file paths, or raw stderr.
+
+After merging changes to `service_health.py` or `production.py`, deploy `airo`
+(`gh workflow run dashboard-deploy.yml -f dashboard=airo -f mode=keep-publication`
+or `mode=standard`) so the live `airo` release on `forecast-prod` picks up the
+updated `status` collector; no changes to `deploy_gate.py`, `dashboard-status.yml`,
+or `DASHBOARD_OPS_SLACK_WEBHOOK` are required.
+
+---
+
+## 5. Optional Playwright Browser+Vision Runtime (`mode="quorum"`)
+
+Quorum browser+vision mode lets `fri_forecaster` take Quorum survey URLs directly in
+headless Chromium (vision screenshots + full DOM text + all hyperlinks + Google Doc
+figures, ignoring `#quorum-agent-instructions`, with safe `dry_run=true` by default).
+Core `fri-forecaster` stays stdlib-only; Playwright is an optional runtime extra on
+`forecast-prod`.
+
+Install once on `forecast-prod` inside the forecast venv (as the `forecast` service
+user, with OS libraries installed via `sudo`):
+
+```sh
+# 1. Install Python Playwright into the release venv (or shared venv)
+/srv/forecasts/service/current/code/.venv/bin/pip install 'playwright>=1.45'
+
+# 2. Install Chromium OS dependencies (root) and Chromium binary (shared path readable by `forecast`)
+sudo /srv/forecasts/service/current/code/.venv/bin/playwright install-deps chromium
+sudo install -d -m 755 -o forecast -g forecast /usr/local/share/ms-playwright
+sudo -u forecast PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright \
+  /srv/forecasts/service/current/code/.venv/bin/playwright install chromium
+```
+
+Set `Environment=PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright` in
+`fri-forecastd.service` and `fri-forecast-worker.service` (or rely on `~forecast/.cache/ms-playwright`),
+then verify `capabilities.quorum_browser_ready == true` in `fri-forecast health`.
+
+See [`packages/forecaster/QUORUM_BROWSER.md`](../forecaster/QUORUM_BROWSER.md) for
+memory/timeout sizing, cost/budget guidance, dry-run safety invariants, and the
+companion `fri-skills` `/fri-forecaster` skill documentation checklist.

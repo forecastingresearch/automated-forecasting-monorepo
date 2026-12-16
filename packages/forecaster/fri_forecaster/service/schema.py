@@ -14,7 +14,7 @@ import threading
 from typing import Any
 import zipfile
 
-from fri_forecaster import workspace as ws_mod
+from fri_forecaster import prior_history as prior_history_mod, quorum_browser as quorum_mod, workspace as ws_mod
 
 from .panel_resolver import (
     ECI_WEIGHT_HALF_LIFE,
@@ -25,21 +25,30 @@ from .panel_resolver import (
 )
 
 SCHEMA_VERSION = "1"
-ALLOWED_MODES = frozenset({"questions", "raw_prompt", "workspace"})
+ALLOWED_MODES = frozenset({"questions", "raw_prompt", "workspace", "quorum"})
 ALLOWED_ANSWER_TYPES = frozenset({"binary", "percentile", "numeric", "categorical"})
-ALLOWED_RESEARCH_BACKENDS = frozenset({"exa", "tavily", "keenable"})
+ALLOWED_RESEARCH_BACKENDS = frozenset({"exa", "exa-lite", "tavily", "keenable", "perplexity-fast"})
 ALLOWED_BATCH_MODES = frozenset({"batched", "per_question"})
 ALLOWED_ENSEMBLE_RULES = frozenset({"rule_b", "explicit"})
 
 DEFAULT_QUANTILES = (0.1, 0.25, 0.5, 0.75, 0.9)
 DEFAULT_MAX_TURNS = 100
 DEFAULT_WORKSPACE_MAX_TURNS = 150
+DEFAULT_QUORUM_MAX_TURNS = 120
 DEFAULT_PER_CALL_TIMEOUT_SEC = 10800  # 3 hours (never impose short arbitrary timeouts)
 DEFAULT_MAX_RETRIES = 2
 
 MAX_WORKSPACE_SEED_FILES = 200
 MAX_WORKSPACE_SEED_BYTES = 6 * 1024 * 1024  # 6 MiB decoded seed payload (fits within 10 MiB request limit even base64-encoded)
 MAX_WORKSPACE_VALIDATE_ARGS = 32
+_QUORUM_ALLOWED_KEYS = frozenset({
+    "url",
+    "dry_run",
+    "participant_prefix",
+    "instructions",
+    "include_screenshots",
+    "max_pages",
+})
 _WORKSPACE_ALLOWED_KEYS = frozenset({
     "files",
     "readonly",
@@ -48,6 +57,7 @@ _WORKSPACE_ALLOWED_KEYS = frozenset({
     "python_timeout_sec",
     "validate_script",
     "validate_args",
+    "prior_history",
 })
 _ATTEMPT_ARCHIVE_ALLOWLIST = frozenset({
     "events.jsonl",
@@ -72,6 +82,8 @@ DEFAULT_COST_PER_ITEM_PER_MODEL_USD = 0.20
 DEFAULT_EXA_COST_PER_MODEL_CALL_USD = 0.15
 DEFAULT_WORKSPACE_COST_PER_MODEL_USD = 8.00
 DEFAULT_WORKSPACE_RESEARCH_COST_USD = 0.30
+DEFAULT_QUORUM_COST_PER_MODEL_USD = 6.00
+DEFAULT_QUORUM_RESEARCH_COST_USD = 0.75
 
 
 class SpecValidationError(ValueError):
@@ -225,7 +237,11 @@ def validate_job_spec(raw: Any) -> dict:
     batch_mode = exec_raw.get("batch_mode", "batched")
     if batch_mode not in ALLOWED_BATCH_MODES:
         errors.append(f"execution.batch_mode must be one of {sorted(ALLOWED_BATCH_MODES)}")
-    default_max_turns = DEFAULT_WORKSPACE_MAX_TURNS if mode == "workspace" else DEFAULT_MAX_TURNS
+    default_max_turns = (
+        DEFAULT_WORKSPACE_MAX_TURNS
+        if mode == "workspace"
+        else (DEFAULT_QUORUM_MAX_TURNS if mode == "quorum" else DEFAULT_MAX_TURNS)
+    )
     max_turns = exec_raw.get("max_turns", default_max_turns)
     if not _is_int(max_turns) or max_turns < 1 or max_turns > 500:
         errors.append("execution.max_turns must be an integer between 1 and 500")
@@ -552,10 +568,33 @@ def validate_job_spec(raw: Any) -> dict:
                 else:
                     validate_args.append(arg)
 
+        prior_history_raw = ws_raw.get("prior_history")
+        norm_prior_history: dict[str, Any] | None = None
+        if prior_history_raw is not None:
+            try:
+                norm_prior_history = prior_history_mod.validate_config(prior_history_raw)
+            except (ValueError, PermissionError) as exc:
+                errors.append(f"workspace.{exc}")
+            else:
+                if norm_prior_history["scope"] != "none":
+                    try:
+                        prior_history_mod.check_no_path_collisions(norm_files, norm_prior_history["dir"])
+                    except (ValueError, PermissionError) as exc:
+                        errors.append(f"workspace.{exc}")
+                    else:
+                        ph_bytes = len(json.dumps(norm_prior_history, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+                        if total_seed_bytes + ph_bytes > MAX_WORKSPACE_SEED_BYTES:
+                            errors.append(
+                                f"workspace.files + workspace.prior_history total size "
+                                f"({total_seed_bytes + ph_bytes} bytes) exceeds limit ({MAX_WORKSPACE_SEED_BYTES} bytes)"
+                            )
+                        if norm_prior_history["dir"] not in norm_readonly:
+                            norm_readonly.append(norm_prior_history["dir"])
+
         normalized["prompt"] = prompt if isinstance(prompt, str) else ""
         if submit_forecast is not None:
             normalized["submit_forecast"] = submit_forecast
-        normalized["workspace"] = {
+        ws_norm_obj: dict[str, Any] = {
             "files": norm_files,
             "readonly": norm_readonly,
             "ensure_dirs": norm_ensure_dirs,
@@ -563,6 +602,66 @@ def validate_job_spec(raw: Any) -> dict:
             "python_timeout_sec": float(python_timeout_sec),
             "validate_script": validate_script,
             "validate_args": validate_args,
+        }
+        if norm_prior_history is not None:
+            ws_norm_obj["prior_history"] = norm_prior_history
+        normalized["workspace"] = ws_norm_obj
+
+    elif mode == "quorum":
+        q_raw = raw.get("quorum")
+        if not isinstance(q_raw, dict):
+            errors.append("quorum must be an object when mode='quorum'")
+            q_raw = {}
+        unknown_q = sorted(set(q_raw) - _QUORUM_ALLOWED_KEYS)
+        if unknown_q:
+            errors.append(f"quorum contains unsupported key(s): {unknown_q}")
+
+        raw_url = q_raw.get("url")
+        norm_url = ""
+        try:
+            norm_url = quorum_mod.validate_quorum_url(raw_url)
+        except ValueError as exc:
+            errors.append(f"quorum.url: {exc}")
+
+        dry_run = q_raw.get("dry_run", True)
+        if not isinstance(dry_run, bool):
+            errors.append("quorum.dry_run must be a boolean (defaults to true)")
+            dry_run = True
+
+        include_screenshots = q_raw.get("include_screenshots", True)
+        if not isinstance(include_screenshots, bool):
+            errors.append("quorum.include_screenshots must be a boolean")
+            include_screenshots = True
+
+        participant_prefix = q_raw.get("participant_prefix", "fri-forecaster")
+        if not isinstance(participant_prefix, str) or not participant_prefix.strip():
+            errors.append("quorum.participant_prefix must be a non-empty string")
+            participant_prefix = "fri-forecaster"
+        else:
+            participant_prefix = re.sub(r"[^A-Za-z0-9._-]", "-", participant_prefix.strip())[:48]
+            if not participant_prefix:
+                errors.append("quorum.participant_prefix must contain alphanumeric characters")
+                participant_prefix = "fri-forecaster"
+
+        instructions = q_raw.get("instructions", "")
+        if not isinstance(instructions, str):
+            errors.append("quorum.instructions must be a string")
+            instructions = ""
+        elif len(instructions) > 20_000:
+            errors.append("quorum.instructions exceeds 20,000 characters")
+
+        max_pages = q_raw.get("max_pages", 25)
+        if not _is_int(max_pages) or max_pages < 1 or max_pages > 100:
+            errors.append("quorum.max_pages must be an integer between 1 and 100")
+            max_pages = 25
+
+        normalized["quorum"] = {
+            "url": norm_url,
+            "dry_run": bool(dry_run),
+            "participant_prefix": participant_prefix,
+            "instructions": instructions.strip(),
+            "include_screenshots": bool(include_screenshots),
+            "max_pages": int(max_pages),
         }
 
     if errors:
@@ -585,7 +684,7 @@ def decode_workspace_files(ws_cfg: dict) -> dict[str, bytes]:
 
 def count_job_items(spec: dict) -> tuple[int, int]:
     """Return (calls_per_model, total_cells) for cost estimation."""
-    if spec["mode"] == "workspace":
+    if spec["mode"] in ("workspace", "quorum"):
         return 1, 0
     if spec["mode"] == "raw_prompt":
         return 1, len(spec["allowed_keys"])
@@ -609,6 +708,9 @@ def _workspace_seed_total_bytes(spec: dict) -> int:
                 total += (len(content) * 3) // 4
             else:
                 total += len(str(content).encode("utf-8"))
+    ph = ws.get("prior_history")
+    if isinstance(ph, dict) and ph.get("scope") != "none":
+        total += len(json.dumps(ph, ensure_ascii=False).encode("utf-8"))
     return total
 
 
@@ -627,7 +729,11 @@ def estimate_job_cost(
     calls_per_model, total_cells = count_job_items(spec)
     n_models = max(1, int(panel_size))
     exec_cfg = spec.get("execution") or {}
-    default_turns = DEFAULT_WORKSPACE_MAX_TURNS if spec["mode"] == "workspace" else DEFAULT_MAX_TURNS
+    default_turns = (
+        DEFAULT_WORKSPACE_MAX_TURNS
+        if spec["mode"] == "workspace"
+        else (DEFAULT_QUORUM_MAX_TURNS if spec["mode"] == "quorum" else DEFAULT_MAX_TURNS)
+    )
     max_turns = int(exec_cfg.get("max_turns", default_turns))
     max_retries = int(exec_cfg.get("max_retries", DEFAULT_MAX_RETRIES))
     turn_scale = max(1.0, float(max_turns) / float(default_turns))
@@ -639,6 +745,12 @@ def estimate_job_cost(
         seed_extra = max(0.0, (seed_bytes - 100_000) / 100_000.0) * 0.50
         model_cost_each = (DEFAULT_WORKSPACE_COST_PER_MODEL_USD + seed_extra) * effort_scale
         research_per_model = DEFAULT_WORKSPACE_RESEARCH_COST_USD * effort_scale
+        calibrated = False
+    elif spec["mode"] == "quorum":
+        q_cfg = spec.get("quorum") or {}
+        vision_mult = 1.0 if q_cfg.get("include_screenshots", True) else 0.6
+        model_cost_each = DEFAULT_QUORUM_COST_PER_MODEL_USD * vision_mult * effort_scale
+        research_per_model = DEFAULT_QUORUM_RESEARCH_COST_USD * effort_scale
         calibrated = False
     else:
         base_per_call = (
@@ -680,6 +792,25 @@ def estimate_job_cost(
 
 def compile_job_call(spec: dict, *, question_subset: list[dict] | None = None) -> dict:
     """Compile a validated ForecastJobSpec into arguments for `fri_forecaster.baseline.run()`."""
+    if spec["mode"] == "quorum":
+        q_cfg = spec["quorum"]
+        prompt = quorum_mod.build_quorum_prompt(
+            title=spec["title"],
+            study_url=q_cfg["url"],
+            dry_run=bool(q_cfg.get("dry_run", True)),
+            instructions=q_cfg.get("instructions") or "",
+        )
+        return {
+            "prompt": prompt,
+            "cell_schema": {"type": "object"},
+            "key_fields": ["question_id"],
+            "allowed_keys": [],
+            "submit_forecast": quorum_mod.QUORUM_SUBMIT_FORECAST_SPEC,
+            "submit_cells": None,
+            "flat_context": {"keep_last": 1},
+            "quorum": q_cfg,
+        }
+
     if spec["mode"] == "workspace":
         submit_forecast = spec.get("submit_forecast") or {
             "description": (
@@ -887,6 +1018,89 @@ def aggregate_job_results(spec: dict, panel_info: dict, model_receipts: list[dic
                     entry["aggregate"] = {"probabilities": agg_probs}
 
                 aggregated_items.append(entry)
+    elif spec["mode"] == "quorum":
+        # Collect structured answers across models by question_id and compute ECI-weighted
+        # ensemble aggregates for numeric/binary/percentile items.
+        ordered_qids: list[str] = []
+        q_meta: dict[str, dict[str, Any]] = {}
+        by_qid_model: dict[str, dict[str, dict[str, Any]]] = {}
+        for r in succeeded:
+            ans_obj = r.get("answer") or {}
+            answers_list = ans_obj.get("answers") if isinstance(ans_obj, dict) else None
+            if not isinstance(answers_list, list):
+                continue
+            for a in answers_list:
+                if not isinstance(a, dict):
+                    continue
+                qid = str(a.get("question_id") or "").strip()
+                if not qid:
+                    continue
+                if qid not in by_qid_model:
+                    ordered_qids.append(qid)
+                    by_qid_model[qid] = {}
+                    q_meta[qid] = {
+                        "page": a.get("page") or "",
+                        "question": a.get("question") or "",
+                        "answer_type": a.get("answer_type") or "open_response",
+                        "optional": bool(a.get("optional", False)),
+                    }
+                by_qid_model[qid][r["model_key"]] = a
+
+        for qid in ordered_qids:
+            pm = by_qid_model[qid]
+            meta = q_meta[qid]
+            atype = meta["answer_type"]
+            entry: dict[str, Any] = {
+                "question_id": qid,
+                "page": meta["page"],
+                "question": meta["question"],
+                "answer_type": atype,
+                "optional": meta["optional"],
+                "models_reporting": sorted(pm),
+                "per_model": pm,
+            }
+            if atype == "binary":
+                vals = [
+                    float(pm[m["key"]]["probability"])
+                    if m["key"] in pm and _is_num(pm[m["key"]].get("probability"))
+                    else None
+                    for m in ordered_members
+                ]
+                agg = weighted_mean(vals, weights=norm_weights)
+                entry["aggregate"] = {"probability": round(agg, 6) if agg is not None else None}
+            elif atype == "numeric":
+                vals = [
+                    float(pm[m["key"]]["value"])
+                    if m["key"] in pm and _is_num(pm[m["key"]].get("value"))
+                    else None
+                    for m in ordered_members
+                ]
+                agg = weighted_mean(vals, weights=norm_weights)
+                entry["aggregate"] = {"value": round(agg, 6) if agg is not None else None}
+            elif atype == "percentile":
+                all_qs: list[str] = []
+                for a in pm.values():
+                    pcts = a.get("percentiles")
+                    if isinstance(pcts, dict):
+                        for qk in pcts:
+                            if str(qk) not in all_qs:
+                                all_qs.append(str(qk))
+                agg_pcts: dict[str, float | None] = {}
+                for qstr in sorted(all_qs, key=lambda x: float(x) if re.fullmatch(r"-?\d+(?:\.\d+)?", x) else 999.0):
+                    vals = [
+                        float((pm[m["key"]].get("percentiles") or {})[qstr])
+                        if m["key"] in pm
+                        and isinstance(pm[m["key"]].get("percentiles"), dict)
+                        and _is_num(pm[m["key"]]["percentiles"].get(qstr))
+                        else None
+                        for m in ordered_members
+                    ]
+                    agg = weighted_mean(vals, weights=norm_weights)
+                    agg_pcts[qstr] = round(agg, 6) if agg is not None else None
+                entry["aggregate"] = {"percentiles": agg_pcts}
+            else:
+                entry["aggregate"] = None
+            aggregated_items.append(entry)
     elif spec["mode"] == "workspace":
         for r in model_receipts:
             u = r.get("usage") or {}
@@ -964,9 +1178,19 @@ def aggregate_job_results(spec: dict, panel_info: dict, model_receipts: list[dic
                         "workspace_artifacts": r.get("workspace_artifacts") or [],
                         "validation_ok": r.get("validation_ok"),
                         "validation_problems": r.get("validation_problems") or [],
+                        **({"prior_history": r["prior_history"]} if r.get("prior_history") is not None else {}),
                     }
                     if spec["mode"] == "workspace"
-                    else {}
+                    else (
+                        {
+                            "quorum_dry_run": r.get("quorum_dry_run"),
+                            "quorum_dry_run_blocked_requests": r.get("quorum_dry_run_blocked_requests", 0),
+                            "quorum_screenshots_count": r.get("quorum_screenshots_count", 0),
+                            "quorum_recorded_answers_count": r.get("quorum_recorded_answers_count", 0),
+                        }
+                        if spec["mode"] == "quorum"
+                        else {}
+                    )
                 ),
                 "error": r.get("error"),
             }
@@ -996,6 +1220,18 @@ def render_result_csv(result: dict) -> str:
                 item.get("question_id", ""),
                 item.get("horizon", ""),
                 item.get("answer_type", ""),
+                json.dumps(item.get("aggregate"), sort_keys=True),
+                ",".join(item.get("models_reporting") or []),
+            ])
+    elif result.get("mode") == "quorum":
+        writer = csv.writer(buf)
+        writer.writerow(["question_id", "page", "answer_type", "optional", "aggregate_json", "models_reporting"])
+        for item in result.get("items") or []:
+            writer.writerow([
+                item.get("question_id", ""),
+                item.get("page", ""),
+                item.get("answer_type", ""),
+                bool(item.get("optional", False)),
                 json.dumps(item.get("aggregate"), sort_keys=True),
                 ",".join(item.get("models_reporting") or []),
             ])
@@ -1077,6 +1313,15 @@ def write_job_artifacts(job_dir: Path, result: dict, all_evidence: list[dict], t
         if models_dir.is_dir():
             for mp in sorted(models_dir.glob("*.json")):
                 zf.write(mp, arcname=f"models/{mp.name}")
+        if result.get("mode") == "quorum":
+            attempts_dir = job_dir / "attempts"
+            if attempts_dir.is_dir():
+                for qp in sorted(attempts_dir.rglob("*")):
+                    if qp.is_symlink() or not qp.is_file():
+                        continue
+                    if qp.name in ("quorum_answers.json", "quorum_dry_run_blocked.jsonl"):
+                        rel = qp.relative_to(job_dir).as_posix()
+                        zf.write(qp, arcname=rel)
     tmp_zip.replace(job_dir / "bundle.zip")
 
     # For workspace jobs (or whenever per-model workspaces exist), package a complete

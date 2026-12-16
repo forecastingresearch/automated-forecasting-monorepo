@@ -159,7 +159,7 @@ def test_one_command_asks_either_instrument(tmp_path, capsys):
     assert [run_id for run_id, _ in R.find(tmp_path)] == ["2026-11-11T0000Z-composed", "2026-11-11T0000Z-direct"]
     with pytest.raises(SystemExit):
         main([*common, "--model", "anthropic/claude-sonnet-5-5"])        # only the composed instrument has --model
-    assert "need --instrument composed" in capsys.readouterr().err
+    assert "--model needs --instrument composed" in capsys.readouterr().err
 
 
 def test_resume_asks_an_incomplete_model_again_and_replaces_its_rows(tmp_path, monkeypatch, capsys):

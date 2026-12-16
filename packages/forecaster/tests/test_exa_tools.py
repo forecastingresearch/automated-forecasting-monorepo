@@ -25,6 +25,22 @@ class SearchBody(unittest.TestCase):
         self.assertEqual(b["excludeDomains"], ["kalshi.com"])
         self.assertNotIn("outputSchema", b)                        # as Tavily: no summary here
 
+    def test_lite_omits_output_schema_and_keeps_filters(self):
+        plain = exa_tools.search_body("q", 4, search_type="lite")
+        self.assertEqual((plain["numResults"], plain["type"]), (4, "lite"))
+        self.assertEqual(plain["contents"], {"highlights": {"maxCharacters": exa_tools.SNIPPET_CHARS}})
+        self.assertNotIn("outputSchema", plain)                    # Exa lite does not support outputSchema
+
+        filtered = exa_tools.search_body("q", 20, recent_days=5, today=date(2026, 12, 15),
+                                         exclude=["polymarket.com"], search_type="lite")
+        self.assertEqual(filtered["type"], "lite")
+        self.assertEqual(filtered["numResults"], 10)
+        self.assertEqual(filtered["category"], "news")
+        self.assertEqual(filtered["startPublishedDate"], "2026-12-10T00:00:00.000Z")
+        self.assertEqual(filtered["endPublishedDate"], "2026-12-15T23:59:59.999Z")
+        self.assertEqual(filtered["excludeDomains"], ["polymarket.com"])
+        self.assertNotIn("outputSchema", filtered)
+
 
 SEARCH_REPLY = {"results": [
     {"title": "A", "url": "https://a.org/1", "highlights": ["one", "two"], "publishedDate": "2026-11-16T00:00:00.000Z"},
@@ -80,6 +96,29 @@ class WebSearch(unittest.TestCase):
         self.assertEqual(out["results"], [])
         self.assertIn("EXA_API_KEY", out["error"])
 
+    def test_lite_web_search_cost_and_no_answer(self):
+        reply_with_cost = {
+            "results": [{"title": "A", "url": "https://a.org/1", "highlights": ["snippet"]}],
+            "output": {"content": "Should be ignored for lite"},
+            "costDollars": {"total": 0.004},
+        }
+        with mock.patch.dict(os.environ, {"EXA_API_KEY": "k"}), \
+                mock.patch.object(exa_tools, "_post", return_value=reply_with_cost) as post:
+            out = exa_tools.web_search_lite("q", max_results=3)
+        body = post.call_args[0][1]
+        self.assertEqual(body["type"], "lite")
+        self.assertNotIn("outputSchema", body)
+        self.assertIsNone(out["answer"])
+        self.assertEqual(out["cost_usd"], 0.004)
+        self.assertEqual(out["results"][0]["content"], "snippet")
+
+        # When Exa omits costDollars on a successful reply, fall back to published tier price.
+        reply_no_cost = {"results": [{"title": "A", "url": "https://a.org/1", "highlights": ["snippet"]}]}
+        with mock.patch.dict(os.environ, {"EXA_API_KEY": "k"}), \
+                mock.patch.object(exa_tools, "_post", return_value=reply_no_cost):
+            self.assertEqual(exa_tools.web_search_lite("q")["cost_usd"], 0.004)
+            self.assertEqual(exa_tools.web_search("q")["cost_usd"], 0.012)
+
 
 class ReadPage(unittest.TestCase):
     def test_windows(self):
@@ -127,6 +166,17 @@ class Backend(unittest.TestCase):
                 mock.patch.object(exa_tools, "read_page", return_value="p"):
             self.assertEqual(tool_cli.FN["web_search"](query="q"), "s")       # the two tools go to Exa
             self.assertEqual(tool_cli.FN["read_page"]("https://a.org/1"), "p")
+        with mock.patch.dict(os.environ, {tool_cli.SEARCH_ENV: "exa-lite"}):
+            self.assertIs(tool_cli.backend(), exa_tools.LITE_BACKEND)
+            self.assertEqual(tool_cli.required_search_keys(), ("EXA_API_KEY",))
+            with mock.patch.object(exa_tools, "_post", return_value={"results": [], "costDollars": {"total": 0.004}}) as post:
+                out = tool_cli.FN["web_search"](query="q")
+            self.assertEqual(post.call_args[0][1]["type"], "lite")
+            self.assertNotIn("outputSchema", post.call_args[0][1])
+            self.assertEqual(out["cost_usd"], 0.004)
+            with mock.patch.object(exa_tools, "read_page", return_value="p") as rp:
+                self.assertEqual(tool_cli.FN["read_page"]("https://a.org/1"), "p")
+            rp.assert_called_once_with("https://a.org/1", offset=0)
         with mock.patch.dict(os.environ, {tool_cli.SEARCH_ENV: "bing"}), self.assertRaises(SystemExit):
             tool_cli.backend()
 

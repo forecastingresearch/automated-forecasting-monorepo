@@ -948,7 +948,7 @@ class TestCombinedSet(unittest.TestCase):
         out, side = Path(tmp) / "runs" / "day.jsonl", Path(tmp) / "conditional_runs_combined.jsonl"
         args = types.SimpleNamespace(out=str(out), conditional_out=str(side), smoke=False, dry_run=dry_run,
                                      models=None, allow_ungrounded=True, news_snapshot=None, prior_publication=None,
-                                     seed_prior_baseline=False, retries=0, workers=2)
+                                     seed_prior_baseline=False, retries=0, workers=2, inline=True)
         seen = []
         env = {"DASHBOARD_RESOLUTIONS_DB": db, **({"DASHBOARD_SCHEDULED_FORECAST": "1"} if scheduled else {})}
         models = [("A", "x/a"), ("B", "x/b")]

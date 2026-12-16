@@ -11,5 +11,11 @@ cadence = "manual"
 [conditions.exa]
 search = "exa"
 
+[conditions.exa-lite]
+search = "exa-lite"
+
 [conditions.keenable]
 search = "keenable"
+
+[conditions.perplexity-fast]
+search = "perplexity-fast"

@@ -409,7 +409,7 @@ def test_summary_rejects_openrouter_and_degrades_gracefully_in_scheduled_run(tmp
         return {"answer": synthetic(sections), "usage": {}, "evidence": []}
 
     monkeypatch.setattr(harness, "run", fail_only_summary)
-    monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--out", str(tmp_path), "--allow-no-prior"])
+    monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--inline", "--out", str(tmp_path), "--allow-no-prior"])
     run.main()
 
     out, = tmp_path.iterdir()

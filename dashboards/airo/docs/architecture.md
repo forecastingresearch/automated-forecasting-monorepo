@@ -381,7 +381,8 @@ A failed debrief is a
 validator warning, never a reason to withhold publication. The unconditional
 slice lands in the dated output file; the whole instrument is appended to
 `results/conditional_runs_combined.jsonl`. Before the run, `code/cron_run.sh`
-refreshes the panel (`code/refresh_panel.sh`): it fetches Epoch's published ECI
+refreshes the panel (`python -m fri_forecaster.panel_refresh`, shared across
+AIRO, RSI, and EEAI): it fetches Epoch's published ECI
 scores (`python3 -m redlines.eci --fetch`, a dated
 `data/epoch_capabilities_index_*.csv`), adds rows for new models
 (`redlines.autoreg`) and rebuilds the capability scenarios from it

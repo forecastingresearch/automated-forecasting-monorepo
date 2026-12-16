@@ -93,12 +93,13 @@ publication. A publish-only retry never calls the forecasting models.
 Add `results_bucket` to copy the dashboard's raw results, data and questions to
 a bucket after each forecast job (see `packages/ops/README.md`).
 
-`panel_runtime_config` shares AIRO's private forecast home, worker capacity,
+`panel_runtime_config` shares the private forecast home, worker capacity,
 Epoch snapshots and automatic model registrations. In queue mode each dashboard
-has its own lock for selecting a release or publication. A survey forecast refreshes
-the panel through the primary release before starting paid calls. The
-date check in the runner also applies to manual calls. Each survey writes
-its own results, attempts, sites and receipts under its own root.
+has its own lock for selecting a release or publication. Before starting paid
+calls, every dashboard forecast (AIRO, RSI, and EEAI symmetrically) refreshes
+the shared Rule B panel through `fri_forecaster.panel_refresh` from its own
+release. The date check in the runner also applies to manual calls. Each survey
+writes its own results, attempts, sites and receipts under its own root.
 
 4. Install the example systemd units in `/etc/systemd/system`. Set
    `User` and `Group` to the existing forecasting account and socket group.

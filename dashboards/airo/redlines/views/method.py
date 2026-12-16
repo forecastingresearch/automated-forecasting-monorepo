@@ -80,12 +80,19 @@ def build(today=None):
     minimal = base["instrument"] == "minimal"
     prompt = ru.condition_prompt(prompt, base)
     if recorded:
-        prompt = recorded["prompt"]
+        prompt = recorded.get("survey_md") or recorded["prompt"]
+    prompt_sha = None
+    if recorded:
+        prompt_sha = (
+            (recorded.get("survey_sha256") or recorded.get("prompt_sha256"))
+            if recorded.get("survey_md")
+            else recorded.get("prompt_sha256")
+        )
     prov = panel_provenance()
     return {
         "today": today.isoformat(),
         "promptRecorded": bool(recorded),
-        "promptSha256": recorded.get("prompt_sha256") if recorded else None,
+        "promptSha256": prompt_sha,
         "system": (recorded.get("system_prompt") if recorded and recorded.get("system_prompt") is not None
                    else (ru.MINIMAL_SYSTEM if minimal else ru.SYSTEM)),
         "prompt": prompt,

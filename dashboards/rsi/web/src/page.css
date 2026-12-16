@@ -2,6 +2,16 @@
  * The RSI page's own layout, on the serif theme (theme.css) and the shared
  * components (components.css). Colours and fonts come from the tokens.
  */
+:root {
+  --delta-up-ink: #115633;
+  --delta-up-bg: #e4f0e8;
+  --delta-up-bar: #1f7a4c;
+  --delta-down-ink: #a64317;
+  --delta-down-bg: #faeae2;
+  --delta-down-bar: #cf5d28;
+  --delta-flat-ink: var(--ink-soft);
+  --delta-flat-bg: #edf1ec;
+}
 * {
   box-sizing: border-box;
 }
@@ -19,6 +29,7 @@ main {
   margin: auto;
   padding: 40px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 48px;
 }
 h2,
@@ -74,10 +85,101 @@ footer {
 }
 .metric {
   display: grid;
-  grid-template-columns: 42px auto 1fr;
-  gap: 8px;
-  align-items: baseline;
+  grid-template-columns: 38px auto minmax(0, 1fr);
+  gap: 6px 8px;
+  align-items: center;
   margin: 6px 0;
+}
+.metric-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+.metric-meta small {
+  font-size: 11.5px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.delta-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font: 500 12px/1.25 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.delta-badge.delta-compact {
+  padding: 1.5px 5.5px;
+  font-size: 11px;
+}
+.delta-badge.delta-up {
+  background: var(--delta-up-bg);
+  color: var(--delta-up-ink);
+}
+.delta-badge.delta-down {
+  background: var(--delta-down-bg);
+  color: var(--delta-down-ink);
+}
+.delta-badge.delta-flat {
+  background: var(--delta-flat-bg);
+  color: var(--delta-flat-ink);
+}
+.delta-arrow {
+  flex-shrink: 0;
+}
+.change-cell {
+  white-space: nowrap;
+  min-width: 112px;
+}
+.change-stack {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.delta-bar {
+  position: relative;
+  display: block;
+  width: 84px;
+  height: 6px;
+  border-radius: 3px;
+  background: #e6ece8;
+}
+.delta-bar-axis {
+  position: absolute;
+  left: 50%;
+  top: -1px;
+  bottom: -1px;
+  width: 1px;
+  background: var(--ink-faint);
+  transform: translateX(-0.5px);
+}
+.delta-bar-fill {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+}
+.delta-bar-fill.delta-up {
+  background: var(--delta-up-bar);
+  border-radius: 0 2px 2px 0;
+}
+.delta-bar-fill.delta-down {
+  background: var(--delta-down-bar);
+  border-radius: 2px 0 0 2px;
+}
+.delta-bar-flat-dot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--ink-faint);
+  transform: translate(-50%, -50%);
 }
 small {
   color: var(--ink-soft);
@@ -143,6 +245,11 @@ details p {
   border-radius: var(--radius-small);
   font: 400 13.5px/1.4 var(--font-ui);
 }
+.summary-qid-tooltip {
+  z-index: 10;
+  pointer-events: none;
+  max-width: min(36ch, calc(100vw - 16px));
+}
 #history .chart-legend span[style*="#cf222e"]::before {
   width: 0;
   height: 0.85rem;
@@ -197,6 +304,8 @@ footer a {
 }
 @media (prefers-reduced-motion: no-preference) {
   .metric,
+  .mover-card,
+  .summary-qid,
   #questions tbody tr {
     transition:
       background-color 120ms ease,
@@ -214,14 +323,14 @@ button.metric {
 }
 .card .metric {
   width: 100%;
-  padding: 4px 6px;
+  padding: 4px 4px;
   border-radius: 6px;
 }
 button.metric:is(:hover, :focus-visible) {
   background: var(--hover);
 }
 .metric .number {
-  font: 400 32px/1.15 var(--font-heading);
+  font: 400 clamp(24px, 2.25vw, 29px) / 1.15 var(--font-heading);
 }
 .question-trigger:focus-visible,
 .metric:focus-visible {
@@ -292,6 +401,7 @@ button.metric:is(:hover, :focus-visible) {
   background: var(--hover);
 }
 .weekly-summary-toggle:focus-visible,
+.mover-card:focus-visible,
 .summary-qid:focus-visible,
 .weekly-summary-picker select:focus-visible {
   outline: 2px solid var(--focus);
@@ -303,12 +413,173 @@ button.metric:is(:hover, :focus-visible) {
   gap: 6px;
   min-width: 0;
 }
+.weekly-summary-eyebrow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
 .weekly-summary-lead .label {
   color: var(--ink-soft);
+}
+.weekly-summary-tally {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font: 500 11.5px/1.2 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+.tally-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.tally-item::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.tally-up {
+  color: var(--delta-up-ink);
+}
+.tally-up::before {
+  background: var(--delta-up-bar);
+}
+.tally-down {
+  color: var(--delta-down-ink);
+}
+.tally-down::before {
+  background: var(--delta-down-bar);
+}
+.tally-flat {
+  color: var(--ink-soft);
+}
+.tally-flat::before {
+  background: var(--ink-faint);
 }
 .weekly-summary-headline {
   font: 400 20px/1.3 var(--font-heading);
   color: var(--ink);
+}
+.weekly-summary-movers {
+  padding: 14px 22px 18px;
+  border-top: 1px solid var(--line);
+}
+.weekly-summary-movers-head {
+  margin-bottom: 10px;
+  color: var(--ink-soft);
+}
+.weekly-summary-movers-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 12px;
+}
+.mover-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  background: var(--bg);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  font: inherit;
+  text-align: left;
+  min-width: 0;
+}
+.mover-card:is(:hover, :focus-visible) {
+  background: var(--hover);
+  border-color: var(--ink-faint);
+}
+.mover-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mover-id {
+  font: 500 12px/1.2 var(--font-mono);
+  color: var(--ink-soft);
+}
+.mover-label {
+  font: 400 13.5px/1.35 var(--font-body);
+  color: var(--ink);
+  min-height: 2.7em;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.mover-values {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: auto;
+}
+.mover-current {
+  font: 400 24px/1.1 var(--font-heading);
+  color: var(--ink);
+}
+.mover-prior {
+  font: 400 12px/1.2 var(--font-mono);
+  color: var(--ink-soft);
+}
+.shift-track {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 12px;
+  margin-top: 2px;
+}
+.shift-rail {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--line);
+  transform: translateY(-50%);
+}
+.shift-segment {
+  position: absolute;
+  top: 50%;
+  height: 3px;
+  border-radius: 1.5px;
+  transform: translateY(-50%);
+}
+.shift-segment.delta-up {
+  background: var(--delta-up-bar);
+}
+.shift-segment.delta-down {
+  background: var(--delta-down-bar);
+}
+.shift-dot {
+  position: absolute;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+.shift-dot-prior {
+  background: var(--bg);
+  border: 1.5px solid var(--ink-soft);
+}
+.shift-dot-current {
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--bg);
+}
+.shift-dot-current.delta-up {
+  background: var(--delta-up-bar);
+}
+.shift-dot-current.delta-down {
+  background: var(--delta-down-bar);
 }
 .weekly-summary-action {
   display: inline-flex;
@@ -390,12 +661,30 @@ button.metric:is(:hover, :focus-visible) {
   gap: 6px;
 }
 .summary-qid {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
   background: var(--bg);
-  color: var(--link);
+  color: var(--ink);
   border: 1px solid var(--line);
-  border-radius: var(--radius-small);
+  border-radius: 4px;
   padding: 2px 7px;
   font: 500 12px/1.3 var(--font-mono);
+}
+.summary-qid-code {
+  color: var(--link);
+}
+.summary-qid-val {
+  color: var(--ink);
+}
+.summary-qid-delta.delta-up {
+  color: var(--delta-up-ink);
+}
+.summary-qid-delta.delta-down {
+  color: var(--delta-down-ink);
+}
+.summary-qid-delta.delta-flat {
+  color: var(--ink-soft);
 }
 .summary-qid:is(:hover, :focus-visible) {
   background: var(--hover);
@@ -416,7 +705,33 @@ button.metric:is(:hover, :focus-visible) {
   .weekly-summary-headline {
     font-size: 18px;
   }
+  .weekly-summary-movers {
+    padding: 12px 16px 16px;
+  }
+  .weekly-summary-movers-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .mover-card {
+    padding: 10px 10px;
+    gap: 4px;
+  }
+  .mover-label {
+    font-size: 12.5px;
+    min-height: 0;
+  }
+  .mover-current {
+    font-size: 20px;
+  }
+  .mover-prior {
+    font-size: 11px;
+  }
   .weekly-summary-body {
     padding: 0 16px 18px;
+  }
+}
+@media (max-width: 340px) {
+  .weekly-summary-movers-grid {
+    grid-template-columns: 1fr;
   }
 }

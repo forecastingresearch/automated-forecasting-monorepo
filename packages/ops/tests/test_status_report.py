@@ -302,12 +302,16 @@ def test_soft_alerts_surface_in_report_and_slack_payload(tmp_path):
     assert '- airo: alert [page] backup FAILED at 2026-12-01 14:30 UTC' in text
     assert '- airo: alert [page] publish FAILED at 2026-12-01 14:20 UTC' in text
     assert '- airo: alert [notice] ECI trend needs attention at 2026-12-01 14:10 UTC' in text
-    assert '- airo: alert [notice] ensemble changed at 2026-12-01 14:05 UTC' in text
+    assert '- airo: warning ensemble changed at 2026-12-01 14:05 UTC' in text
+    assert 'alert [notice] ensemble changed' not in text
+    assert text.index('#### Warnings') < text.index('**Needs attention.**')
     assert '- airo: alert [page] missing API key at 2026-12-01 14:00 UTC' in text
     assert '- airo: alert [page] forecastbench upload FAILED at 2026-12-01 13:50 UTC' in text
     assert 'stale page' not in text
     payload = json.loads(alert.read_text())['text']
+    assert payload.startswith(f':rotating_light: Dashboard status check {report.SLACK_ALERT_MENTION}\n')
     assert 'backup FAILED' in payload and 'ECI trend needs attention' in payload
+    assert 'warning ensemble changed' in payload
 
     # --verify-only lists soft alerts without failing deploy verification when commit matches.
     vcode, vtext = run(status, '--dashboard', 'airo', '--verify-only', '--expect-commit', 'a' * 40)
@@ -378,3 +382,541 @@ def test_missing_ensemble_api_keys_alert_and_sanitize(tmp_path):
     # Deploy --verify-only lists missing keys without blocking release commit verification.
     code_verify, _ = run(rsi, '--dashboard', 'rsi', '--verify-only', '--expect-commit', 'a' * 40)
     assert code_verify == 0
+
+
+def healthy_service(**overrides):
+    base = {
+        'ok': True,
+        'units': {
+            'fri-forecastd': {
+                'unit': 'fri-forecastd.service', 'load_state': 'loaded',
+                'active_state': 'active', 'sub_state': 'running', 'restarts': 0, 'ok': True,
+            },
+            'fri-forecast-worker': {
+                'unit': 'fri-forecast-worker.service', 'load_state': 'loaded',
+                'active_state': 'active', 'sub_state': 'running', 'restarts': 0, 'ok': True,
+            },
+            'cloudflared': {
+                'unit': 'cloudflared-forecastd.service', 'load_state': 'loaded',
+                'active_state': 'active', 'sub_state': 'running', 'restarts': 0, 'ok': True,
+            },
+        },
+        'health_endpoint': {'ok': True, 'http_status': 401, 'reason': 'auth_required'},
+        'queue': {
+            'ok': True, 'integrity_ok': True, 'reason': 'ok',
+            'queued': 0, 'running': 0, 'pending_approval': 0,
+            'stalled_queued': 0, 'stalled_running': 0, 'dead_worker_running': 0,
+        },
+    }
+    base.update(overrides)
+    return base
+
+
+def test_healthy_forecast_service_passes_nested_and_top_level(tmp_path):
+    alert = tmp_path / 'alert.json'
+    code, text = run(
+        {'airo': healthy(forecast_service=healthy_service()), 'eeai': healthy(), 'rsi': healthy()},
+        '--alert', str(alert),
+    )
+    assert code == 0
+    assert '#### Forecast service health' in text
+    assert '| fri-forecastd.service | ok | active (running) |' in text
+    assert '| fri-forecast-worker.service | ok | active (running) |' in text
+    assert '| cloudflared-forecastd.service | ok | active (running) |' in text
+    assert '| local /v1/health | ok | HTTP 401 (auth_required) |' in text
+    assert '| queue | ok | integrity ok; queued=0, running=0, pending_approval=0 |' in text
+    assert 'Forecast service healthy.' in text
+    assert not alert.exists()
+
+    # Top-level forecast_service key is also accepted and never rendered as a dashboard row.
+    code_top, text_top = run({'airo': healthy(), 'forecast_service': healthy_service()})
+    assert code_top == 0
+    assert '| forecast_service |' not in text_top
+    assert '#### Forecast service health' in text_top
+
+
+def test_unhealthy_service_units_health_endpoint_and_queue_alert_to_slack(tmp_path):
+    alert = tmp_path / 'alert.json'
+    bad_service = healthy_service(
+        ok=False,
+        units={
+            'fri-forecastd': {
+                'unit': 'fri-forecastd.service', 'load_state': 'loaded',
+                'active_state': 'failed', 'sub_state': 'failed', 'restarts': 4, 'ok': False,
+            },
+            'fri-forecast-worker': {
+                'unit': 'fri-forecast-worker.service', 'load_state': 'loaded',
+                'active_state': 'inactive', 'sub_state': 'dead', 'restarts': 0, 'ok': False,
+            },
+            'cloudflared': {
+                'unit': 'cloudflared-forecastd.service', 'load_state': 'loaded',
+                'active_state': 'inactive', 'sub_state': 'dead', 'restarts': 0, 'ok': False,
+            },
+        },
+        health_endpoint={'ok': False, 'http_status': None, 'reason': 'connection_failed'},
+        queue={
+            'ok': False, 'integrity_ok': True, 'reason': 'dead_worker_running',
+            'queued': 2, 'running': 1, 'pending_approval': 0,
+            'stalled_queued': 0, 'stalled_running': 0, 'dead_worker_running': 1,
+        },
+    )
+    code, text = run(
+        {'airo': healthy(forecast_service=bad_service), 'eeai': healthy()},
+        '--alert', str(alert), '--link', 'https://example.invalid/run/77',
+    )
+    assert code == 1 and '**Needs attention.**' in text
+    assert '- forecast-service: alert [page] fri-forecastd.service failed (load=loaded, sub=failed)' in text
+    assert '- forecast-service: alert [page] fri-forecast-worker.service inactive (load=loaded, sub=dead)' in text
+    assert '- forecast-service: alert [page] cloudflared-forecastd.service inactive (load=loaded, sub=dead)' in text
+    assert '- forecast-service: alert [page] local /v1/health unreachable (connection_failed)' in text
+    assert '- forecast-service: alert [page] queue unhealthy (dead_worker_running; dead_worker=1; queued=2, running=1)' in text
+
+    payload = json.loads(alert.read_text())['text']
+    assert ':rotating_light: Forecast-prod status check' in payload
+    assert 'fri-forecastd.service failed' in payload
+    assert 'fri-forecast-worker.service inactive' in payload
+    assert 'cloudflared-forecastd.service inactive' in payload
+    assert 'local /v1/health unreachable (connection_failed)' in payload
+    assert 'queue unhealthy' in payload
+    assert 'https://example.invalid/run/77' in payload
+
+    # --verify-only still lists service problems without blocking dashboard deploy/rollback commit checks.
+    vcode, vtext = run(
+        healthy(forecast_service=bad_service),
+        '--dashboard', 'airo', '--verify-only', '--expect-commit', 'a' * 40,
+    )
+    assert vcode == 0 and 'fri-forecastd.service failed' in vtext
+
+
+def test_health_endpoint_http_error_and_corrupt_queue_alert():
+    bad = healthy_service(
+        ok=False,
+        health_endpoint={'ok': False, 'http_status': 500, 'reason': 'unexpected_status'},
+        queue={
+            'ok': False, 'integrity_ok': False, 'reason': 'db_corrupt',
+            'queued': 0, 'running': 0, 'pending_approval': 0,
+            'stalled_queued': 0, 'stalled_running': 0, 'dead_worker_running': 0,
+        },
+    )
+    code, text = run({'airo': healthy(forecast_service=bad)})
+    assert code == 1
+    assert '- forecast-service: alert [page] local /v1/health unhealthy (HTTP 500, unexpected_status)' in text
+    assert '- forecast-service: alert [page] queue unhealthy (db_corrupt; queued=0, running=0)' in text
+
+
+def test_forecast_service_sanitizes_untrusted_and_leaky_fields(tmp_path):
+    alert = tmp_path / 'alert.json'
+    hostile = {
+        'ok': True,  # lied about ok while states/reasons are invalid/unhealthy
+        'extra_secret': 'sk-ant-supersecret-key',
+        'units': {
+            'fri-forecastd': {
+                'unit': '/etc/shadow | injected',
+                'load_state': 'alice@example.invalid',
+                'active_state': 'failed',
+                'sub_state': 'bad\nsecret|pipe',
+                'restarts': 'not-an-int',
+                'ok': True,
+                'stderr': 'ssh: root@10.0.0.5 permission denied',
+            },
+            # fri-forecast-worker and cloudflared omitted -> must flag missing
+        },
+        'health_endpoint': {
+            'ok': True,
+            'http_status': 9999,
+            'reason': 'Traceback /srv/private/server.py prompt="secret"',
+            'body': 'user@example.com',
+        },
+        'queue': {
+            'ok': True,
+            'integrity_ok': False,
+            'reason': 'sqlite3 /srv/forecasts/jobs/queue.db malformed',
+            'queued': True,
+            'running': -5,
+            'job_ids': ['job-secret-99'],
+        },
+    }
+    code, text = run({'airo': healthy(forecast_service=hostile)}, '--alert', str(alert))
+    assert code == 1
+    payload = json.loads(alert.read_text())['text']
+    combined = text + '\n' + payload
+    for secret in (
+        'sk-ant-supersecret', '/etc/shadow', 'alice@', 'root@10.0.0.5',
+        '/srv/private', 'Traceback', 'user@example.com', '/srv/forecasts',
+        'job-secret-99', 'injected', 'prompt=',
+    ):
+        assert secret not in combined
+    assert 'fri-forecastd.service failed (load=unknown, sub=unknown)' in combined
+    assert 'fri-forecast-worker.service status missing' in combined
+    assert 'cloudflared-forecastd.service status missing' in combined
+    assert 'local /v1/health unreachable (unknown)' in combined
+    assert 'queue unhealthy (unknown; queued=0, running=0)' in combined
+
+
+def test_forecast_service_config_error_alerts_public_safely():
+    code, text = run({'airo': healthy(forecast_service={'ok': False, 'config_error': '/etc/fri-forecaster/secret'})})
+    assert code == 1
+    assert '/etc/fri-forecaster' not in text
+    assert '- forecast-service: alert [page] service health config error (invalid_config)' in text
+
+
+def test_forecast_service_rejects_secret_shaped_substate_non_running_and_huge_restarts(tmp_path):
+    alert = tmp_path / 'alert.json'
+    bad = healthy_service(
+        ok=True,
+        units={
+            'fri-forecastd': {
+                'unit': 'fri-forecastd.service', 'load_state': 'loaded',
+                'active_state': 'active', 'sub_state': 'secret-token-abc123',
+                'restarts': 10 ** 12, 'ok': True,
+            },
+            'fri-forecast-worker': {
+                'unit': 'fri-forecast-worker.service', 'load_state': 'loaded',
+                'active_state': 'active', 'sub_state': 'exited',
+                'restarts': -4, 'ok': True,
+            },
+            'cloudflared': {
+                'unit': 'cloudflared-forecastd.service', 'load_state': 'loaded',
+                'active_state': 'active', 'sub_state': 'running',
+                'restarts': 10 ** 12, 'ok': True,
+            },
+        },
+    )
+    code, text = run({'airo': healthy(forecast_service=bad)}, '--alert', str(alert))
+    assert code == 1
+    payload = json.loads(alert.read_text())['text']
+    combined = text + '\n' + payload
+    assert 'secret-token-abc123' not in combined
+    assert str(10 ** 12) not in combined
+    assert 'fri-forecastd.service active (load=loaded, sub=unknown)' in combined
+    assert 'fri-forecast-worker.service active (load=loaded, sub=exited)' in combined
+    assert '| cloudflared-forecastd.service | ok | active (running) |' in text
+
+
+def test_slack_payload_preserves_forecast_service_alerts_when_many_dashboard_failures_exist(tmp_path):
+    alert = tmp_path / 'alert.json'
+    many_runs = [
+        {
+            'key': f'job-{i}', 'job': f'job-{i}', 'status': 'failed',
+            'stage': 'run FAILED', 'started': f'2026-12-01T12:{i:02d}:00+00:00',
+            'finished': f'2026-12-01T13:{i:02d}:00+00:00',
+        }
+        for i in range(16)
+    ]
+    airo_status = healthy(
+        recent_runs=many_runs,
+        forecast_service={'ok': False, 'config_error': 'missing_config'},
+    )
+    code, _ = run({'airo': airo_status}, '--alert', str(alert), '--link', 'https://example.invalid/run/99')
+    assert code == 1
+    payload = json.loads(alert.read_text())['text']
+    lines = payload.splitlines()
+    assert lines[0] == f':rotating_light: Forecast-prod status check {report.SLACK_ALERT_MENTION}'
+    # Service failure must appear at the top (never truncated away by the 16 dashboard failures).
+    assert lines[1] == '• forecast-service: alert [page] service health config error (missing_config)'
+    bullets = [ln for ln in lines if ln.startswith('• ') and not ln.startswith('• …')]
+    assert len(bullets) == 15
+    assert '• … and 2 more' in payload
+
+    # --verify-only exit behavior stays unchanged even with 16 dashboard failures + service failure.
+    vcode, _ = run(airo_status, '--dashboard', 'airo', '--verify-only', '--expect-commit', 'a' * 40)
+    assert vcode == 0
+
+
+def test_queue_counts_at_boundary_and_above_never_collapse_to_zero_in_markdown_and_slack(tmp_path):
+    """Defect 3 (renderer): 1,000,000 renders exact; >1,000,000 renders 1000000+ in Markdown and Slack."""
+    # 1. Exactly at boundary (1,000,000), healthy queue -> exact count, no '+' suffix.
+    at_boundary = healthy_service(queue={
+        'ok': True, 'integrity_ok': True, 'reason': 'ok',
+        'queued': 1_000_000, 'running': 1_000_000, 'pending_approval': 1_000_000,
+        'stalled_queued': 0, 'stalled_running': 0, 'dead_worker_running': 0,
+    })
+    code, text = run({'airo': healthy(forecast_service=at_boundary)})
+    assert code == 0
+    assert '| queue | ok | integrity ok; queued=1000000, running=1000000, pending_approval=1000000 |' in text
+
+    # 2. Above boundary (1,000,001), healthy queue -> both collector-capped and raw oversized inputs
+    #    render 1000000+ (never 0, never leaking raw oversized value).
+    for over_queue in (
+        {
+            'ok': True, 'integrity_ok': True, 'reason': 'ok',
+            'queued': 0, 'running': 0, 'pending_approval': 1_000_000,
+            'stalled_queued': 0, 'stalled_running': 0, 'dead_worker_running': 0,
+            'capped_counts': ['pending_approval'],
+        },
+        {
+            'ok': True, 'integrity_ok': True, 'reason': 'ok',
+            'queued': 0, 'running': 0, 'pending_approval': 1_000_001,
+            'stalled_queued': 0, 'stalled_running': 0, 'dead_worker_running': 0,
+        },
+    ):
+        code, text = run({'airo': healthy(forecast_service=healthy_service(queue=over_queue))})
+        assert code == 0
+        assert '| queue | ok | integrity ok; queued=0, running=0, pending_approval=1000000+ |' in text
+        assert 'pending_approval=0' not in text
+        assert '1000001' not in text
+
+    # 3. Unhealthy queue at boundary (1,000,000) -> exact counts in Markdown and Slack.
+    alert_at = tmp_path / 'alert_at.json'
+    unhealthy_at = healthy_service(
+        ok=False,
+        queue={
+            'ok': False, 'integrity_ok': True, 'reason': 'stalled_queued',
+            'queued': 1_000_000, 'running': 0, 'pending_approval': 1_000_000,
+            'stalled_queued': 1_000_000, 'stalled_running': 0, 'dead_worker_running': 0,
+        },
+    )
+    code, text = run({'airo': healthy(forecast_service=unhealthy_at)}, '--alert', str(alert_at))
+    assert code == 1
+    slack_at = json.loads(alert_at.read_text())['text']
+    expected_at = 'stalled_queued; stalled_queued=1000000; queued=1000000, running=0'
+    assert f'| queue | **unhealthy** | {expected_at} |' in text
+    assert f'queue unhealthy ({expected_at})' in slack_at
+
+    # 4. Unhealthy queue above boundary (1,000,001 / 10**12) -> 1000000+ in BOTH Markdown and Slack.
+    for idx, over_bad_queue in enumerate((
+        {
+            'ok': False, 'integrity_ok': True, 'reason': 'dead_worker_running',
+            'queued': 1_000_000, 'running': 1_000_000, 'pending_approval': 1_000_000,
+            'stalled_queued': 1_000_000, 'stalled_running': 1_000_000, 'dead_worker_running': 1_000_000,
+            'capped_counts': [
+                'queued', 'running', 'pending_approval',
+                'stalled_queued', 'stalled_running', 'dead_worker_running',
+            ],
+        },
+        {
+            'ok': False, 'integrity_ok': True, 'reason': 'dead_worker_running',
+            'queued': 1_000_001, 'running': 10 ** 12, 'pending_approval': 1_000_001,
+            'stalled_queued': 1_000_001, 'stalled_running': 1_000_001, 'dead_worker_running': 1_000_001,
+        },
+    )):
+        alert_over = tmp_path / f'alert_over_{idx}.json'
+        code, text = run(
+            {'airo': healthy(forecast_service=healthy_service(ok=False, queue=over_bad_queue))},
+            '--alert', str(alert_over),
+        )
+        assert code == 1
+        slack_over = json.loads(alert_over.read_text())['text']
+        expected_over = (
+            'dead_worker_running; dead_worker=1000000+; stalled_queued=1000000+; '
+            'stalled_running=1000000+; queued=1000000+, running=1000000+, pending_approval=1000000+'
+        )
+        assert f'| queue | **unhealthy** | {expected_over} |' in text
+        assert f'queue unhealthy ({expected_over})' in slack_over
+        combined = text + '\n' + slack_over
+        assert '1000001' not in combined
+        assert str(10 ** 12) not in combined
+
+    # 5. Oversized fault count with lying ok=True still triggers unhealthy alert (never collapsed to 0).
+    alert_lie = tmp_path / 'alert_lie.json'
+    lying = healthy_service(
+        ok=True,
+        queue={
+            'ok': True, 'integrity_ok': True, 'reason': 'ok',
+            'queued': 0, 'running': 1_000_001, 'pending_approval': 0,
+            'stalled_queued': 0, 'stalled_running': 0, 'dead_worker_running': 1_000_001,
+        },
+    )
+    code, text = run({'airo': healthy(forecast_service=lying)}, '--alert', str(alert_lie))
+    assert code == 1
+    slack_lie = json.loads(alert_lie.read_text())['text']
+    assert 'dead_worker=1000000+' in text and 'dead_worker=1000000+' in slack_lie
+    assert 'running=1000000+' in text and 'running=1000000+' in slack_lie
+
+    # 6. Hostile spoofed capped_counts with value 0 or untrusted strings is ignored cleanly.
+    spoof = healthy_service(queue={
+        'ok': True, 'integrity_ok': True, 'reason': 'ok',
+        'queued': 0, 'running': 0, 'pending_approval': 0,
+        'stalled_queued': 0, 'stalled_running': 0, 'dead_worker_running': 0,
+        'capped_counts': ['pending_approval', '/etc/secret'],
+    })
+    code, text = run({'airo': healthy(forecast_service=spoof)})
+    assert code == 0
+    assert '| queue | ok | integrity ok; queued=0, running=0, pending_approval=0 |' in text
+    assert '/etc/secret' not in text
+
+
+def test_ensemble_change_is_warning_only_with_before_after_diff_and_no_mention(tmp_path):
+    alert = tmp_path / 'alert.json'
+    status = healthy(recent_alerts=[
+        {
+            'at': '2026-12-01T12:00:00Z',
+            'deployment': 'airo',
+            'severity': 'notice',
+            'title': 'ensemble changed',
+            'was': [
+                'Fable 5.2 (35.0%)',
+                'Gemini 4 Neon (29.2%)',
+                'GPT-6.2 Astra (28.4%)',
+                'Muse Wonder (7.4%)',
+            ],
+            'now': [
+                'Fable 5.2 (35.3%)',
+                'GPT-6.2 Astra (28.4%)',
+                'Gemini 4 Neon (28.3%)',
+                'Muse Wonder (8.0%)',
+            ],
+        },
+    ])
+    code, text = run({'airo': status, 'eeai': healthy()}, '--alert', str(alert), '--link', 'https://example.invalid/run/55')
+    # Warning-only run keeps exit code 0 (green) so watchers/fixers are not woken up.
+    assert code == 0
+    assert '**Needs attention.**' not in text
+    assert 'All dashboards readable; no failed, missed, interrupted or expired runs. Warnings noted above.' in text
+    assert '**warning** ensemble changed 12-01 12:00' in text
+    assert '#### Warnings' in text
+    assert (
+        '- airo: warning ensemble changed at 2026-12-01 12:00 UTC '
+        '(Was: Fable 5.2 (35.0%), Gemini 4 Neon (29.2%), GPT-6.2 Astra (28.4%), Muse Wonder (7.4%) '
+        '-> Now: Fable 5.2 (35.3%), GPT-6.2 Astra (28.4%), Gemini 4 Neon (28.3%), Muse Wonder (8.0%))'
+    ) in text
+
+    payload = json.loads(alert.read_text())['text']
+    assert payload == (
+        ':warning: Dashboard status warning\n'
+        '• airo: warning ensemble changed at 2026-12-01 12:00 UTC\n'
+        '  Was: Fable 5.2 (35.0%), Gemini 4 Neon (29.2%), GPT-6.2 Astra (28.4%), Muse Wonder (7.4%)\n'
+        '  Now: Fable 5.2 (35.3%), GPT-6.2 Astra (28.4%), Gemini 4 Neon (28.3%), Muse Wonder (8.0%)\n'
+        '<https://example.invalid/run/55|Workflow run> · runbook: packages/ops/HANDOFF.md'
+    )
+    assert ':rotating_light:' not in payload
+    assert report.SLACK_ALERT_MENTION not in payload
+
+
+def test_ensemble_change_without_diff_or_with_hostile_diff_stays_warning_and_sanitized(tmp_path):
+    # Missing was/now (e.g. older server release) still warns cleanly with exit 0 and no mention.
+    alert_plain = tmp_path / 'plain.json'
+    plain = healthy(recent_alerts=[
+        {'at': '2026-12-01T12:00:00Z', 'deployment': 'airo', 'severity': 'notice', 'title': 'ensemble changed'},
+    ])
+    code, text = run({'airo': plain}, '--alert', str(alert_plain))
+    assert code == 0
+    assert '**Needs attention.**' not in text
+    payload = json.loads(alert_plain.read_text())['text']
+    assert payload == (
+        ':warning: Dashboard status warning\n'
+        '• airo: warning ensemble changed at 2026-12-01 12:00 UTC'
+    )
+    assert report.SLACK_ALERT_MENTION not in payload
+
+    # Hostile was/now values (paths, mentions, pipes) are dropped fail-closed.
+    alert_hostile = tmp_path / 'hostile.json'
+    hostile = healthy(recent_alerts=[
+        {
+            'at': '2026-12-01T12:00:00Z',
+            'deployment': 'airo',
+            'severity': 'notice',
+            'title': 'ensemble changed',
+            'was': ['/srv/private/secret', '<@U99999>'],
+            'now': ['Model A | injected'],
+            'message': 'Was: /etc/passwd\nNow: sk-secret',
+        },
+        {
+            'at': '2026-12-01T12:05:00Z',
+            'deployment': 'airo',
+            'severity': 'page',
+            'title': 'backup FAILED',
+            'was': ['should-not-appear'],
+            'now': ['should-not-appear'],
+        },
+    ])
+    code_h, text_h = run({'airo': hostile}, '--alert', str(alert_hostile))
+    assert code_h == 1
+    combined = text_h + '\n' + json.loads(alert_hostile.read_text())['text']
+    for bad in ('/srv/private', '<@U99999>', 'injected', '/etc/passwd', 'sk-secret', 'should-not-appear'):
+        assert bad not in combined
+
+
+def test_real_alert_tags_jordan_and_keeps_warnings_before_needs_attention(tmp_path):
+    alert = tmp_path / 'alert.json'
+    status = healthy(
+        recent_runs=[
+            {'key': 'airo-2', 'job': 'airo', 'status': 'failed', 'stage': 'publish FAILED',
+             'started': '2026-12-01T12:00:00+00:00', 'finished': '2026-12-01T13:30:00+00:00'},
+        ],
+        recent_alerts=[
+            {'at': '2026-12-01T12:00:00Z', 'deployment': 'airo', 'severity': 'notice',
+             'title': 'ensemble changed', 'was': ['Model A', 'Model B'], 'now': ['Model B', 'Model A']},
+        ],
+    )
+    code, text = run({'airo': status}, '--alert', str(alert), '--link', 'https://example.invalid/run/88')
+    assert code == 1
+    # Warnings appear before **Needs attention.** so pollers parsing lines after Needs attention only see real alerts.
+    needs_idx = text.index('**Needs attention.**')
+    assert text.index('#### Warnings') < needs_idx
+    after_needs = text[needs_idx:]
+    assert '- airo: airo failed at 2026-12-01 13:30 UTC (publish FAILED)' in after_needs
+    assert 'ensemble changed' not in after_needs
+
+    payload = json.loads(alert.read_text())['text']
+    assert payload == (
+        ':rotating_light: Dashboard status check <@U0BCNDLG9A7>\n'
+        '• airo: airo failed at 2026-12-01 13:30 UTC (publish FAILED)\n'
+        '• airo: warning ensemble changed at 2026-12-01 12:00 UTC\n'
+        '  Was: Model A, Model B\n'
+        '  Now: Model B, Model A\n'
+        '<https://example.invalid/run/88|Workflow run> · runbook: packages/ops/HANDOFF.md'
+    )
+
+
+
+def test_shared_panel_ensemble_warning_deduplicates_across_all_dashboards(tmp_path):
+    """Shared `deployment: 'panel'` ensemble changes emit ONCE with `panel:` label (no `airo:` or 3x spam)."""
+    alert = tmp_path / 'alert.json'
+    shared_notice = {
+        'at': '2026-12-01T12:00:00Z',
+        'deployment': 'panel',
+        'severity': 'notice',
+        'title': 'ensemble changed',
+        'was': ['Fable 5.2 (44.2%)', 'GPT-6.2 Astra (33.1%)', 'Gemini 4 Neon (22.7%)'],
+        'now': ['Fable 5.2 (44.2%)', 'Gemini 4 Neon (33.5%)', 'GPT-6.2 Astra (22.3%)'],
+    }
+    statuses = {
+        'airo': healthy(recent_alerts=[shared_notice]),
+        'eeai': healthy(recent_alerts=[shared_notice]),
+        'rsi': healthy(recent_alerts=[shared_notice]),
+    }
+    code, text = run(statuses, '--alert', str(alert), '--link', 'https://example.invalid/run/99')
+    assert code == 0
+    assert text.count('panel: warning ensemble changed') == 1
+    assert 'airo: warning' not in text
+    assert 'eeai: warning' not in text
+    assert 'rsi: warning' not in text
+    assert '#### Warnings' in text
+    assert (
+        '- panel: warning ensemble changed at 2026-12-01 12:00 UTC '
+        '(Was: Fable 5.2 (44.2%), GPT-6.2 Astra (33.1%), Gemini 4 Neon (22.7%) -> '
+        'Now: Fable 5.2 (44.2%), Gemini 4 Neon (33.5%), GPT-6.2 Astra (22.3%))'
+    ) in text
+
+    payload = json.loads(alert.read_text())['text']
+    assert payload == (
+        ':warning: Dashboard status warning\n'
+        '• panel: warning ensemble changed at 2026-12-01 12:00 UTC\n'
+        '  Was: Fable 5.2 (44.2%), GPT-6.2 Astra (33.1%), Gemini 4 Neon (22.7%)\n'
+        '  Now: Fable 5.2 (44.2%), Gemini 4 Neon (33.5%), GPT-6.2 Astra (22.3%)\n'
+        '<https://example.invalid/run/99|Workflow run> · runbook: packages/ops/HANDOFF.md'
+    )
+    assert report.SLACK_ALERT_MENTION not in payload
+
+
+def test_shared_panel_real_alert_deduplicates_once_and_tags_oncall(tmp_path):
+    """Actionable shared `deployment: 'panel'` alerts (e.g. ECI fetch failed) page ONCE and tag on-call."""
+    alert = tmp_path / 'alert.json'
+    fetch_failed = {
+        'at': '2026-12-01T12:00:00Z',
+        'deployment': 'panel',
+        'severity': 'notice',
+        'title': 'ECI fetch failed',
+    }
+    statuses = {
+        'airo': healthy(recent_alerts=[fetch_failed]),
+        'eeai': healthy(recent_alerts=[fetch_failed]),
+        'rsi': healthy(recent_alerts=[fetch_failed]),
+    }
+    code, text = run(statuses, '--alert', str(alert), '--link', 'https://example.invalid/run/100')
+    assert code == 1
+    assert text.count('panel: alert [notice] ECI fetch failed at 2026-12-01 12:00 UTC') == 1
+    payload = json.loads(alert.read_text())['text']
+    assert payload.startswith(f':rotating_light: Dashboard status check {report.SLACK_ALERT_MENTION}\n')
+    assert payload.count('• panel: alert [notice] ECI fetch failed at 2026-12-01 12:00 UTC') == 1

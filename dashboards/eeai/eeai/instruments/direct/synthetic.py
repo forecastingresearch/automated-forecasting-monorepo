@@ -61,3 +61,54 @@ def harness_run(survey, history, today):
                 "delivery": {"cells_calls": 1, "cells_in_pieces": len(cells), "cells_in_final": 0},
                 "forced": False, "debrief": None, "trace": None, "workdir": workdir}
     return run
+
+
+def forecast_payload(survey, history, today, model, *, survey_spec=None):
+    """Build a synthetic `forecast.json` payload matching EEAI workspace validation."""
+    cells, final = answer(survey, history, today, model)
+    if survey_spec is not None:
+        want_part1 = [p["id"] for p in (survey_spec.get("part1") or [])]
+        want_questions = {q["id"]: list(q.get("horizons") or []) for q in (survey_spec.get("questions") or [])}
+    else:
+        want_part1 = [p["id"] for p in survey["part1"]]
+        want_questions = {q["id"]: [h["id"] for h in S.horizons(q, today)] for q in survey["questions"]}
+
+    part1 = {pid: final[pid] for pid in want_part1 if pid in final}
+    questions = {}
+    for qid, horizons in want_questions.items():
+        cell = cells.get(qid) or {}
+        raw_forecasts = cell.get("forecasts") or {}
+        questions[qid] = {
+            "forecasts": {h: raw_forecasts[h] for h in horizons if h in raw_forecasts},
+            "rationale": cell.get("rationale") or NOTE,
+        }
+    return {"part1": part1, "questions": questions}
+
+
+def workspace_harness_run(survey, history, today):
+    """A stand-in for fri_forecaster.harness.run in workspace mode that writes `forecast.json`."""
+    import json
+    from pathlib import Path
+    from fri_forecaster import workspace as ws_mod
+
+    def run(*, model, workdir, extra_tools=None, **_):
+        tools_by_name = {t["name"]: t for t in (extra_tools or ())}
+        write_tool = tools_by_name.get("write")
+        if not write_tool:
+            raise RuntimeError("workspace_harness_run expected workspace 'write' tool in extra_tools")
+        ws_dir = write_tool["handler"]["kwargs"]["workspace_dir"]
+        readonly = write_tool["handler"]["kwargs"].get("readonly", ())
+        survey_spec_path = Path(ws_dir) / "survey.json"
+        survey_spec = json.loads(survey_spec_path.read_text(encoding="utf-8")) if survey_spec_path.is_file() else None
+        payload = forecast_payload(survey, history, today, model, survey_spec=survey_spec)
+        ws_mod.tool_write(
+            {"path": "forecast.json", "content": json.dumps(payload, indent=2, ensure_ascii=False) + "\n"},
+            workspace_dir=ws_dir,
+            readonly=readonly,
+        )
+        return {"rc": 0, "seconds": 0.0, "evidence": [], "cells": {},
+                "answer": {"rationale": NOTE, "key_sources": []},
+                "usage": {"turns": 0, "cost_usd": 0.0, "harness": "synthetic-workspace"},
+                "delivery": {"mode": "workspace", "forecast_file": "forecast.json"},
+                "forced": False, "debrief": None, "trace": None, "workdir": workdir}
+    return run

@@ -32,7 +32,7 @@ NBF_SKEW_SECONDS = 30
 DEFAULT_JWKS_TTL_SECONDS = 300.0
 DEFAULT_JWKS_MIN_REFRESH_INTERVAL = 10.0
 
-VALID_SCOPES = frozenset({"submit", "read_own", "cancel_own", "raw_prompt", "workspace", "health"})
+VALID_SCOPES = frozenset({"submit", "read_own", "cancel_own", "raw_prompt", "workspace", "quorum", "health"})
 
 
 class AuthError(Exception):

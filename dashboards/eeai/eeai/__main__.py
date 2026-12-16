@@ -20,14 +20,30 @@ def prompt_direct(args):
     from fri_forecaster import baseline, panel
     survey = S.load()
     today = _today(args)
-    prompt, qids = instrument.build_prompt(survey, past_values.history(past_values.current(today)), today)
+    history = past_values.history(past_values.current(today))
     members, _ = panel.panel(snapshot_dir=config.ECI_DIR)
-    print(f"##### {config.EXPERIMENT} / {config.CONDITION} [{survey['instrument']}]: {len(qids)} questions, "
-          f"{S.n_values(survey, today)} values + Part 1, {len(prompt)} chars #####")
-    print(prompt)
-    print("##### TOOLS: " + ", ".join(t["name"] for t in baseline.research_tools())
-          + ", submit_cells, submit_forecast; no system prompt; turn limit "
-          + f"{baseline.MAX_TURNS} #####")
+    if getattr(args, "workspace", False):
+        from .instruments.direct import workspace as workspace_mode
+        scope = getattr(args, "history_scope", None) or "none"
+        prompt = workspace_mode.build_workspace_prompt(survey, today, history_scope=scope)
+        files = workspace_mode.build_workspace_files(survey, history, today, history_scope=scope)
+        print(f"##### {config.EXPERIMENT} / {config.CONDITION} [{survey['instrument']}] (workspace, history={scope}): "
+              f"{len(survey['questions'])} questions, {S.n_values(survey, today)} values + Part 1, {len(prompt)} chars #####")
+        print(prompt)
+        print("##### WORKSPACE FILES: " + ", ".join(
+            f"{name} ({len(content.encode('utf-8')):,} bytes)" for name, content in files.items()
+        ) + " #####")
+        print("##### TOOLS: " + ", ".join(t["name"] for t in baseline.research_tools())
+              + ", read, write, edit, ls, grep, run_python, submit_forecast; no system prompt; turn limit "
+              + f"{workspace_mode.DEFAULT_MAX_TURNS} #####")
+    else:
+        prompt, qids = instrument.build_prompt(survey, history, today)
+        print(f"##### {config.EXPERIMENT} / {config.CONDITION} [{survey['instrument']}]: {len(qids)} questions, "
+              f"{S.n_values(survey, today)} values + Part 1, {len(prompt)} chars #####")
+        print(prompt)
+        print("##### TOOLS: " + ", ".join(t["name"] for t in baseline.research_tools())
+              + ", submit_cells, submit_forecast; no system prompt; turn limit "
+              + f"{baseline.MAX_TURNS} #####")
     print("##### PANEL: " + ", ".join(
         f"{m['label']} ({m['pi_model']}, lab {m.get('lab') or '?'}, ECI {m['eci']:.1f}, "
         f"w={m['weight']:.1%}, thinking {m['reasoning']})" for m in members
@@ -63,6 +79,10 @@ def main(argv=None):
     for x in (p, r):
         x.add_argument("--instrument", choices=("direct", "composed"), default="direct")
     p.add_argument("--today")
+    p.add_argument("--workspace", action="store_true",
+                   help="direct only: print the Forecast-in-Environment workspace prompt and files")
+    p.add_argument("--history-scope", choices=["none", "ensemble", "self"], default=None,
+                   help="direct only: optional prior history scope in --workspace mode (default: none)")
     r.add_argument("--smoke", action="store_true", help="the panel's top model only")
     r.add_argument("--models", help="panel members by key or label, comma-separated")
     r.add_argument("--resume", metavar="RUN_ID", help="add the models an earlier run file lacks, under its run id and date")
@@ -75,7 +95,17 @@ def main(argv=None):
     r.add_argument("--model", metavar="PROVIDER/ID",
                    help="composed only: a test of one model outside the panel (e.g. anthropic/claude-sonnet-5-5); never published")
     r.add_argument("--workspace-dir", metavar="DIR",
-                   help="composed only: keep each model's workspace (its scripts and output files) in DIR/<model key>")
+                   help="keep each model's workspace (its scripts and output files) in DIR/<model key>")
+    r.add_argument("--workspace", action="store_true",
+                   help="direct only: run in Forecast-in-Environment workspace mode (read-only survey + history.csv + forecast.json + validate.py)")
+    r.add_argument("--inline", action="store_true",
+                   help="direct only: explicitly run in legacy inline prompt mode (overrides scheduled workspace default)")
+    r.add_argument("--history-scope", choices=["none", "ensemble", "self"], default=None,
+                   help="direct only: optional prior history scope in --workspace mode (default: none, blind)")
+    r.add_argument("--max-history-rounds", type=int, default=None,
+                   help="direct only: optional max prior rounds exposed when --history-scope is ensemble or self")
+    r.add_argument("--prior-runs", metavar="DIR",
+                   help="direct only: directory of prior runs for --history-scope (default: --out or EEAI_RESULTS/runs)")
     s = sub.add_parser("simulate", help="a composed run's answers -> its simulation.json, which the page draws (needs numpy)")
     s.add_argument("run_id")
     s.add_argument("--runs", help="directory of runs (default eeai/results/runs)")
@@ -144,14 +174,37 @@ def main(argv=None):
         print(f"{refresh()} resolved target(s)")
         return 0
     if args.cmd == "prompt":
-        return prompt_composed(args) if args.instrument == "composed" else prompt_direct(args)
-    if args.cmd == "run":
         if args.instrument == "composed":
+            if args.workspace or args.history_scope is not None:
+                ap.error("--workspace and --history-scope are for the direct instrument (composed always uses a workspace)")
+            return prompt_composed(args)
+        if args.history_scope is not None and not args.workspace:
+            ap.error("--history-scope requires --workspace")
+        return prompt_direct(args)
+    if args.cmd == "run":
+        direct_only = [flag for flag, on in (("--workspace", args.workspace), ("--inline", args.inline),
+                                             ("--history-scope", args.history_scope is not None),
+                                             ("--max-history-rounds", args.max_history_rounds is not None),
+                                             ("--prior-runs", args.prior_runs)) if on]
+        if args.instrument == "composed":
+            if direct_only:
+                ap.error(f"{', '.join(direct_only)}: for the direct instrument only (composed always uses a workspace)")
             from .instruments.composed import run
         else:
+            import os
+            if args.model:
+                ap.error("--model needs --instrument composed")
+            if args.workspace and args.inline:
+                ap.error("--workspace and --inline are mutually exclusive")
+            if args.resume and (args.workspace or args.inline or args.history_scope is not None or args.max_history_rounds is not None):
+                ap.error("a resumed run uses its frozen execution mode")
+            scheduled = bool(os.environ.get("DASHBOARD_SCHEDULED_FORECAST", "").strip())
+            use_ws = args.workspace or (not args.inline and scheduled)
+            if not use_ws and not args.resume and (args.history_scope is not None or args.max_history_rounds is not None):
+                ap.error("--history-scope and --max-history-rounds require --workspace")
+            if args.max_history_rounds is not None and args.max_history_rounds < 1:
+                ap.error("--max-history-rounds must be >= 1")
             from .instruments.direct import run
-            if args.model or args.workspace_dir:
-                ap.error("--model and --workspace-dir need --instrument composed")
         return run.main(args)
     if args.cmd == "simulate":
         from .instruments.composed import simulate

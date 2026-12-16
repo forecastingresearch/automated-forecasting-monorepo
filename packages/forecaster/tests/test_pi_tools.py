@@ -1543,6 +1543,67 @@ class ExtraToolsTest(PiCase):
         self.assertNotIn("extra_tools", spec)
         self.assertEqual(model.tools(1), {"web_search", "read_page", "submit_cells", "submit_forecast"})
 
+    def test_extra_tool_multimodal_images_and_pruning(self):
+        """extra_tools returning `_pi_images` attach real ImageContent blocks (confined to workdir),
+        strip `_pi_images` from JSON text, and prune image blocks after 1 turn under flat_context."""
+        import base64
+        handler_file = os.path.join(self.tmp.name, "img_handler.py")
+        tiny_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+        with open(handler_file, "w") as f:
+            f.write(textwrap.dedent(f"""\
+                import base64, os
+                def snap(params, workdir):
+                    shots = os.path.join(workdir, "shots")
+                    os.makedirs(shots, exist_ok=True)
+                    p = os.path.join(shots, "p1.png")
+                    with open(p, "wb") as out:
+                        out.write(base64.b64decode({tiny_png_b64!r}))
+                    return {{
+                        "page": "Welcome",
+                        "_pi_images": [
+                            {{"path": "shots/p1.png", "mimeType": "image/png"}},
+                            {{"path": "/etc/passwd", "mimeType": "image/png"}},
+                        ],
+                    }}
+            """))
+        extra = [{
+            "name": "snap_view",
+            "description": "Take a screenshot",
+            "parameters": {"type": "object", "properties": {}},
+            "handler": {"file": handler_file, "function": "snap"},
+            "prune_result": True,
+        }]
+        res, model = self.run_pi([
+            ("snap_view", {}),
+            ("web_search", {"query": "test"}),
+            ("submit_forecast", {"forecasts": [{"k": "a", "probability": 0.5}, {"k": "b", "probability": 0.5}],
+                                 "rationale": "r"}),
+            "done",
+        ], min_research=0, flat_context=True, extra_tools=extra)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        # Inspect Pi trace events for the snap_view tool_execution_end result:
+        # must contain 1 text block (without _pi_images) + 1 image block (ignoring /etc/passwd)
+        events = [json.loads(ln) for ln in open(res["trace"], encoding="utf-8") if ln.strip()]
+        snap_ends = [
+            e for e in events
+            if e.get("type") == "tool_execution_end" and e.get("toolName") == "snap_view"
+        ]
+        self.assertEqual(len(snap_ends), 1)
+        content = snap_ends[0]["result"]["content"]
+        text_blocks = [c for c in content if c.get("type") == "text"]
+        img_blocks = [c for c in content if c.get("type") == "image"]
+        self.assertEqual(len(text_blocks), 1)
+        self.assertNotIn("_pi_images", text_blocks[0]["text"])
+        self.assertIn("Welcome", text_blocks[0]["text"])
+        self.assertEqual(len(img_blocks), 1)
+        self.assertEqual(img_blocks[0]["mimeType"], "image/png")
+        self.assertEqual(img_blocks[0]["data"], tiny_png_b64)
+        # On request 3 (after web_search), snap_view result should be pruned to compact text placeholder
+        req3_msgs = model.requests[2]["messages"]
+        snap_tool_msgs = [m for m in req3_msgs if m.get("role") == "tool" and "snap_view result" in str(m.get("content", ""))]
+        self.assertEqual(len(snap_tool_msgs), 1)
+        self.assertIn("1 image(s)", str(snap_tool_msgs[0]["content"]))
+
 
 @NEEDS_PI
 class UrlGuardPassthroughTest(PiCase):

@@ -180,7 +180,7 @@ CONFOUNDED_ARCHITECTURES = frozenset({"moe", "distilled"})
 _FIELDS = ("key", "family", "label", "litellm_id", "fb_name", "epoch_name", "color", "architecture", "roles")
 
 
-def _build_models(auto_path: Path = _autoreg.AUTO_MODELS) -> list[dict]:
+def _build_models(auto_path: Path | None = None) -> list[dict]:
     idx = load_epoch_index()
     out = []
     for row in _ROWS:
@@ -213,15 +213,20 @@ def _build_models(auto_path: Path = _autoreg.AUTO_MODELS) -> list[dict]:
         }
         out.append(d)
         hand.update((d["epoch_name"], d["key"]))
-    # The rows the box added on its own (redlines.autoreg, 2026-10-07) for
-    # models the index ranked into the panel with no row here. A hand row
-    # for the same model wins; an entry whose model no snapshot in data/
-    # scores (a checkout without the box's newest fetch) is left out.
+    # The rows added automatically (fri_forecaster.autoreg) for models the
+    # index ranked into the panel with no row here. A hand row for the same
+    # model wins; an entry whose model no snapshot in data/ scores (a checkout
+    # without the box's newest fetch) is left out.
+    taken_colors = [d["color"] for d in out if d.get("color")]
     for e in _autoreg.load(auto_path):
         rec = idx.get(e["epoch_name"])
         if rec is None or e["epoch_name"] in hand or e["key"] in hand:
             continue
         d = {f: e.get(f) for f in _FIELDS}
+        d["litellm_id"] = d["litellm_id"] or e.get("model")
+        if not d["color"]:
+            d["color"] = _autoreg.pick_color(taken_colors, taken_colors)
+        taken_colors.append(d["color"])
         d["roles"] = list(d["roles"] or [])
         d["eci"], d["ci_low"], d["ci_high"] = int(rec["eci"]), rec["ci_low"], rec["ci_high"]
         d["auto"] = True

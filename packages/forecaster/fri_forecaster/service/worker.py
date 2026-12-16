@@ -32,7 +32,7 @@ import tempfile
 import threading
 import time
 
-from fri_forecaster import baseline, harness, keys, tools, workspace
+from fri_forecaster import baseline, harness, keys, prior_history, quorum_browser, tools, workspace
 
 from .auth import AuthError, CallerRegistry
 from .panel_resolver import is_safe_model_segment
@@ -58,6 +58,53 @@ DEFAULT_RUNTIME_COST_CAP_MULTIPLIER = 1.5
 FORECASTER_REL = Path("packages/forecaster")
 DISALLOWED_ENV_FILE_KEYS = frozenset({"OPENROUTER_API_KEY", "OPENAI_AUTH_TOKEN", *harness.LOGIN_TOKENS})
 AMBIENT_SECRET_EXACT_KEYS = frozenset({"OPENAI_AUTH_TOKEN", *harness.LOGIN_TOKENS})
+
+
+def _quorum_attempt_dirs(call_workdir: Path) -> list[Path]:
+    """Return `attempt-*` subdirectories under `call_workdir` (plus `call_workdir` fallback).
+
+    `harness.run_with_retries` executes each attempt inside `call_workdir/attempt-N/`
+    and points `$FORECASTER_OUT` there, so Quorum browser daemons, screenshots,
+    answer ledgers, and dry-run logs live under `attempt-*` rather than directly in
+    `call_workdir`. Including `call_workdir` as a fallback also covers direct calls.
+    """
+    dirs: list[Path] = []
+    if call_workdir.is_dir():
+        attempt_dirs = sorted(
+            (p for p in call_workdir.iterdir() if p.is_dir() and p.name.startswith("attempt-")),
+            key=lambda p: p.name,
+        )
+        dirs.extend(attempt_dirs)
+        dirs.append(call_workdir)
+    return dirs
+
+
+def _collect_quorum_metrics(quorum_dirs: list[Path]) -> tuple[int, int, int]:
+    """Count `(screenshots, recorded_answers, dry_run_blocked_requests)` across Quorum attempt dirs."""
+    screenshots = 0
+    recorded_answers = 0
+    blocked_requests = 0
+    for qdir in quorum_dirs:
+        shots_dir = qdir / "quorum_screenshots"
+        if shots_dir.is_dir():
+            screenshots += sum(1 for p in shots_dir.glob("*.png") if p.is_file())
+        ans_file = qdir / "quorum_answers.json"
+        if ans_file.is_file():
+            try:
+                loaded_ans = json.loads(ans_file.read_text(encoding="utf-8"))
+                if isinstance(loaded_ans, list):
+                    recorded_answers += len(loaded_ans)
+            except (OSError, ValueError):
+                pass
+        blk_file = qdir / "quorum_dry_run_blocked.jsonl"
+        if blk_file.is_file():
+            try:
+                blocked_requests += sum(
+                    1 for ln in blk_file.read_text(encoding="utf-8").splitlines() if ln.strip()
+                )
+            except OSError:
+                pass
+    return screenshots, recorded_answers, blocked_requests
 
 
 def _strip_ambient_secrets(env: dict[str, str]) -> dict[str, str]:
@@ -116,6 +163,7 @@ def build_isolated_env(
             resolved_env_file = home / ".config" / "fri-forecaster" / "env"
         if resolved_eci_dir is None:
             resolved_eci_dir = root / "state" / "data"
+        env["FORECASTER_PANEL_LOCK"] = str(root / "state" / "panel.lock")
         env["AIRO_PANEL_LOCK"] = str(root / "state" / "panel.lock")
         env.setdefault("FRI_ALERTS_FILE", str(home / ".config" / "fri-forecaster" / "alerts.json"))
     else:
@@ -517,19 +565,38 @@ def execute_job(
         workspace_artifacts: list[str] = []
         validation_ok: bool | None = None
         validation_problems: list[str] = []
+        quorum_dry_run_blocked_requests = 0
+        quorum_screenshots_count = 0
+        quorum_recorded_answers_count = 0
         error_msg: str | None = None
 
         ws_real: str | None = None
         ws_cfg: dict | None = None
+        ws_ro_list: list[str] = []
+        history_bundle = None
         seeded_files: set[str] = set()
         if spec["mode"] == "workspace":
             ws_cfg = spec.get("workspace") or {}
-            seeded_files = set((ws_cfg.get("files") or {}).keys())
+            ws_files = decode_workspace_files(ws_cfg)
+            ws_ro_list = list(ws_cfg.get("readonly") or ())
+            if ws_cfg.get("prior_history") is not None:
+                history_bundle = prior_history.materialize_config(
+                    ws_cfg["prior_history"],
+                    target_model=member,
+                )
+                if history_bundle.history_dir is not None:
+                    prior_history.check_no_path_collisions(ws_files, history_bundle.history_dir)
+                    for rel_p, content_text in history_bundle.files.items():
+                        ws_files[rel_p] = content_text.encode("utf-8")
+                    for ro_item in history_bundle.readonly:
+                        if ro_item not in ws_ro_list:
+                            ws_ro_list.append(ro_item)
+            seeded_files = set(ws_files.keys())
             ws_dir = job_dir / "workspaces" / mk
             ws_real = workspace.prepare_workspace(
                 ws_dir,
-                files=decode_workspace_files(ws_cfg),
-                readonly=ws_cfg.get("readonly") or (),
+                files=ws_files,
+                readonly=ws_ro_list,
                 ensure_dirs=ws_cfg.get("ensure_dirs") or (),
                 preserve_existing=True,
             )
@@ -551,7 +618,7 @@ def execute_job(
                 call_workdir.mkdir(parents=True, exist_ok=True)
                 extra_kwargs: dict = {}
                 if spec["mode"] == "workspace" and ws_real is not None and ws_cfg is not None:
-                    ro_list = list(ws_cfg.get("readonly") or ())
+                    ro_list = list(ws_ro_list)
                     py_timeout = float(ws_cfg.get("python_timeout_sec") or workspace.DEFAULT_PYTHON_TIMEOUT)
                     extra_kwargs["extra_tools"] = workspace.workspace_tools(
                         ws_real,
@@ -573,6 +640,23 @@ def execute_job(
                                 "sandbox_backend": "bwrap",
                             },
                         }
+                elif spec["mode"] == "quorum":
+                    q_cfg = spec.get("quorum") or {}
+                    q_prefix = str(q_cfg.get("participant_prefix") or "fri-forecaster")
+                    q_participant = f"{q_prefix}-{mk}-{job_id[-8:]}"
+                    extra_kwargs["extra_tools"] = quorum_browser.quorum_browser_tools(
+                        q_cfg["url"],
+                        dry_run=bool(q_cfg.get("dry_run", True)),
+                        participant_id=q_participant,
+                        include_screenshots=bool(q_cfg.get("include_screenshots", True)),
+                        block_domains=spec["research"].get("block_domains") or (),
+                        block_url_patterns=spec["research"].get("block_url_patterns") or (),
+                    )
+                call_prompt = (
+                    prior_history.apply_prompt_instruction(cspec["prompt"], history_bundle)
+                    if history_bundle is not None
+                    else cspec["prompt"]
+                )
                 call_llm_cost = 0.0
                 call_research_cost = 0.0
                 call_failed = False
@@ -583,7 +667,7 @@ def execute_job(
                 try:
                     res = run_fn(
                         member["model"],
-                        cspec["prompt"],
+                        call_prompt,
                         workdir=str(call_workdir),
                         cell_schema=cspec["cell_schema"],
                         key_fields=cspec["key_fields"],
@@ -634,7 +718,11 @@ def execute_job(
                             output_tokens=call_out_tok,
                         )
                     if res.get("fatal") or usage.get("api_error") or (res.get("rc") not in (0, None)):
-                        has_output = bool(res.get("cells") or {}) if spec["mode"] != "workspace" else bool(res.get("answer"))
+                        has_output = (
+                            bool(res.get("answer"))
+                            if spec["mode"] in ("workspace", "quorum")
+                            else bool(res.get("cells") or {})
+                        )
                         if not has_output:
                             call_failed = True
                             error_msg = str(res.get("fatal") or usage.get("api_error") or f"exit rc={res.get('rc')}")
@@ -642,6 +730,18 @@ def execute_job(
                     unaccounted_calls = max(0, unaccounted_calls - finished_now)
                     call_finished = True
                 finally:
+                    if spec["mode"] == "quorum":
+                        quorum_dirs = _quorum_attempt_dirs(call_workdir)
+                        for qdir in quorum_dirs:
+                            try:
+                                quorum_browser.shutdown_browser(qdir)
+                            except Exception:
+                                pass
+                        # Collect Quorum audit metrics across attempt-* directories (and call_workdir fallback).
+                        q_shots, q_ans, q_blk = _collect_quorum_metrics(quorum_dirs)
+                        quorum_screenshots_count += q_shots
+                        quorum_recorded_answers_count += q_ans
+                        quorum_dry_run_blocked_requests += q_blk
                     cap_err = _record_call_cost(
                         call_llm_cost + call_research_cost,
                         finished_calls=finished_now,
@@ -678,7 +778,7 @@ def execute_job(
                         workspace_dir=ws_real,
                         script=ws_cfg["validate_script"],
                         args=list(ws_cfg.get("validate_args") or ()),
-                        readonly=list(ws_cfg.get("readonly") or ()),
+                        readonly=list(ws_ro_list),
                         timeout_seconds=float(ws_cfg.get("python_timeout_sec") or workspace.DEFAULT_PYTHON_TIMEOUT),
                         sandbox_backend="bwrap",
                     )
@@ -748,9 +848,19 @@ def execute_job(
                     "workspace_artifacts": workspace_artifacts,
                     "validation_ok": validation_ok,
                     "validation_problems": validation_problems[:50],
+                    **({"prior_history": history_bundle.metadata} if history_bundle is not None else {}),
                 }
                 if spec["mode"] == "workspace"
-                else {}
+                else (
+                    {
+                        "quorum_dry_run": bool((spec.get("quorum") or {}).get("dry_run", True)),
+                        "quorum_dry_run_blocked_requests": quorum_dry_run_blocked_requests,
+                        "quorum_screenshots_count": quorum_screenshots_count,
+                        "quorum_recorded_answers_count": quorum_recorded_answers_count,
+                    }
+                    if spec["mode"] == "quorum"
+                    else {}
+                )
             ),
             "evidence": merged_evidence,
             "trace_files": trace_paths,

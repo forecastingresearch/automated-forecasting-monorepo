@@ -752,9 +752,9 @@ def test_due_forecast_prunes_before_storage_preflight(runtime, monkeypatch):
     order = []
     monkeypatch.setattr(runtime, 'prune_locked', lambda: order.append('prune'))
     monkeypatch.setattr(runtime, 'require_space', lambda **kw: order.append(('storage', kw)))
-    monkeypatch.setattr(p, 'run', lambda *a, **kw: order.append('run'))
+    monkeypatch.setattr(p, 'run', lambda argv, **kw: order.append('panel_refresh' if 'fri_forecaster.panel_refresh' in argv else 'run'))
     runtime.execute_job('due', {'id': 'airo', 'kind': 'forecast'})
-    assert order == ['prune', ('storage', {'publish_data': False, 'job_kind': 'forecast'}), 'run']
+    assert order == ['prune', ('storage', {'publish_data': False, 'job_kind': 'forecast'}), 'panel_refresh', 'run']
 
 
 @pytest.mark.parametrize('schedule_fails', [False, True])
@@ -807,12 +807,20 @@ def test_no_open_targets_skips_without_publishing(tmp_path, monkeypatch, runtime
     runtime = p.Runtime({"dashboard": "eeai", "root": str(tmp_path), "path": "/usr/bin", "socket": str(tmp_path / "site.sock")})
     active = release(runtime, "active")
     p.link(active, runtime.current)
+    refreshed = []
 
     def empty(argv, **kwargs):
+        if "fri_forecaster.panel_refresh" in argv:
+            refreshed.append(argv)
+            return
         assert kwargs["env"]["DASHBOARD_SCHEDULED_FORECAST"] == "1"
+        assert kwargs["env"]["FRI_PANEL_REFRESHED"] == "1"
+        assert "--workspace" in argv
+        assert argv[argv.index("-m") + 1:argv.index("-m") + 4] == ["eeai", "run", "--workspace"]
         raise p.subprocess.CalledProcessError(p.resolutions.NO_OPEN_TARGETS, argv)
     monkeypatch.setattr(p, "run", empty)
     assert runtime.execute_job("all-settled", {"id": "eeai", "kind": "forecast"})
+    assert len(refreshed) == 1
     receipt = json.loads((runtime.root / "runs/all-settled.json").read_text())
     assert receipt["status"] == "skipped"
     assert not (runtime.state / "results").exists()
@@ -825,6 +833,8 @@ def test_survey_job_failure_does_not_publish_partial_models(tmp_path, monkeypatc
     calls = []
 
     def fail_after_one_model(argv, **kwargs):
+        if "fri_forecaster.panel_refresh" in argv:
+            return
         calls.append(argv)
         (Path(argv[-1]) / "partial.jsonl").write_text("partial row")
         raise RuntimeError("model failure")
@@ -845,6 +855,9 @@ def test_survey_forecast_switches_site_and_keeps_results(tmp_path, monkeypatch, 
     p.link(active, runtime.current)
     seen = {}
     def scripted(argv, **kw):
+        if "fri_forecaster.panel_refresh" in argv:
+            seen["refresh"] = argv
+            return
         if "rsi_dashboard.run" in argv:
             seen["argv"] = argv
             seen["rsi_results"] = kw["env"].get("RSI_RESULTS")
@@ -855,7 +868,9 @@ def test_survey_forecast_switches_site_and_keeps_results(tmp_path, monkeypatch, 
             (Path(argv[-1]) / "index.html").write_bytes(dashboard("survey", 42, "SURVEY"))
     monkeypatch.setattr(p, "run", scripted)
     assert runtime.execute_job("rsi-example", {"id": "rsi", "kind": "forecast"})
+    assert seen["refresh"] == [active / "code/.venv/bin/python", "-m", "fri_forecaster.panel_refresh"]
     assert "--condition" in seen["argv"] and seen["argv"][seen["argv"].index("--condition") + 1] == "sees-last-forecast"
+    assert "--workspace" in seen["argv"]
     assert "fri-blocked" not in seen["argv"] and "both" not in seen["argv"]
     assert seen["rsi_results"] == str(runtime.state / "results")
     assert (active / "site").resolve() == runtime.root / "sites/job-rsi-example"
@@ -902,6 +917,8 @@ def test_remote_publish_failure_pages_separately_from_survey_failure(runtime, mo
     assert sent[-1][1] == 'run FAILED'
     assert 'failed to produce forecast' in sent[-1][2]
     def finish(argv, **kw):
+        if 'fri_forecaster.panel_refresh' in argv:
+            return
         out = runtime.state / 'attempts/completed'
         (out / 'result').write_text('completed')
     monkeypatch.setattr(p, 'run', finish)
@@ -1158,8 +1175,8 @@ def test_probe_runs_the_panel_check_in_the_live_release_without_locks_receipts_o
         holder.kill()
         holder.wait()
     code = live / 'code'
-    assert seen['argv'] == [str(code / '.venv/bin/python'), '-m', 'redlines.autoreg', '--check', *(['--dry-run'] if dry_run else [])]
-    assert seen['cwd'] == code / p.AIRO and seen['env']['FORECASTER_ENV_FILE'] == str(runtime.home / '.config/fri-forecaster/env')
+    assert seen['argv'] == [str(code / '.venv/bin/python'), '-m', 'fri_forecaster.autoreg', '--check', *(['--dry-run'] if dry_run else [])]
+    assert seen['cwd'] == code and seen['env']['FORECASTER_ENV_FILE'] == str(runtime.home / '.config/fri-forecaster/env')
     assert len(seen['pass_fds']) == 1 and not runtime.pinned(live)   # pinned while it ran, released after
     assert 'stdout' not in seen and 'check' not in seen              # the JSON line goes straight to the caller
     assert tree(runtime.root) == before and not list((runtime.root / 'runs').iterdir())
@@ -1172,17 +1189,22 @@ def test_probe_reports_an_unseatable_panel_by_exit_status_and_never_pages(runtim
     assert runtime.probe_panel() is False
 
 
-def test_probe_from_another_dashboard_checks_the_primary_installations_panel(runtime, tmp_path, monkeypatch):
+def test_probe_from_another_dashboard_runs_shared_autoreg_against_shared_eci_dir(runtime, tmp_path, monkeypatch):
     live = release(runtime, 'live')
     runtime.current.symlink_to(live)
     config = tmp_path / 'airo.json'
     p.write_json(config, runtime.config)
     rsi = p.Runtime({'root': str(tmp_path / 'rsi'), 'path': '/usr/bin:/bin', 'socket': str(tmp_path / 'rsi.sock'),
                      'dashboard': 'rsi', 'panel_runtime_config': str(config)})
+    rsi_live = release(rsi, 'rsi-live')
+    rsi.current.symlink_to(rsi_live)
     seen = {}
     monkeypatch.setattr(p.subprocess, 'run', lambda argv, **kw: seen.update(argv=argv, **kw) or subprocess.CompletedProcess(argv, 0))
     assert rsi.probe_panel() is True
-    assert seen['cwd'] == live / 'code' / p.AIRO and seen['env']['HOME'] == str(runtime.home)
+    assert seen['argv'] == [str(rsi_live / 'code/.venv/bin/python'), '-m', 'fri_forecaster.autoreg', '--check']
+    assert seen['cwd'] == rsi_live / 'code'
+    assert seen['env']['HOME'] == str(runtime.home)
+    assert seen['env']['FORECASTER_ECI_DIR'] == str(runtime.state / 'data')
 
 
 def test_probe_is_a_launcher_command_and_dry_run_belongs_to_it_alone(runtime, monkeypatch, tmp_path, capsys):
@@ -1495,9 +1517,25 @@ def test_status_reads_configured_file_alerts_and_filters_recovered_retries(runti
         ('airo', 'page', 'missing API key'),
         ('forecastbench', 'page', 'upload FAILED'),
     }
+    # Ensemble change carries sanitized before/after members (and nothing else carries message fields).
+    ens = next(item for item in got if item['title'] == 'ensemble changed')
+    assert ens['was'] == ['A'] and ens['now'] == ['B']
+    for item in got:
+        assert 'message' not in item
+        if item['title'] != 'ensemble changed':
+            assert 'was' not in item and 'now' not in item
     # Never leak private log paths or raw message bodies in status JSON.
     dumped = json.dumps(got)
     assert '/srv/private' not in dumped and 'private secret path' not in dumped
+
+    # Weighted before/after lists are preserved; hostile/path-like Was/Now lines are dropped fail-closed.
+    assert p.parse_ensemble_change(
+        'Was: Fable 5.2 (35.0%), Gemini 4 Neon (29.2%)\nNow: Fable 5.2 (35.3%), GPT-6.2 Astra (28.4%)'
+    ) == {
+        'was': ['Fable 5.2 (35.0%)', 'Gemini 4 Neon (29.2%)'],
+        'now': ['Fable 5.2 (35.3%)', 'GPT-6.2 Astra (28.4%)'],
+    }
+    assert p.parse_ensemble_change('Was: /srv/private/secret\nNow: <@U12345>') is None
 
 
 def test_read_only_secondary_dashboard_status_reads_primary_alert_log(tmp_path, capsys, monkeypatch):
@@ -1590,3 +1628,85 @@ def test_status_reports_missing_rule_b_keys_for_airo_and_rsi(runtime, tmp_path, 
     env_file.write_text(env_file.read_text() + 'META_API_KEY=sk-meta-secret\n')
     assert runtime.ensemble_key_status()['ok'] is True
     assert rsi.ensemble_key_status()['ok'] is True
+
+
+@pytest.mark.parametrize('name', ['airo', 'eeai', 'rsi'])
+def test_all_dashboards_refresh_panel_symmetrically_via_shared_cli(runtime, tmp_path, monkeypatch, name):
+    """AIRO, EEAI, and RSI all run `fri_forecaster.panel_refresh` from their own release against the shared ECI dir."""
+    airo_live = release(runtime, 'airo-live')
+    runtime.current.symlink_to(airo_live)
+    if name == 'airo':
+        target = runtime
+        active = airo_live
+    else:
+        airo_cfg = tmp_path / 'airo.json'
+        p.write_json(airo_cfg, runtime.config)
+        target = p.Runtime({
+            'dashboard': name, 'root': str(tmp_path / name),
+            'path': '/usr/bin:/bin', 'socket': str(tmp_path / f'{name}.sock'),
+            'panel_runtime_config': str(airo_cfg),
+        })
+        active = release(target, f'{name}-live')
+        target.current.symlink_to(active)
+
+    calls = []
+
+    def scripted(argv, **kw):
+        calls.append((argv, dict(kw.get('env') or {}), kw.get('cwd')))
+        if 'fri_forecaster.panel_refresh' in argv:
+            return
+        if name == 'eeai':
+            (Path(argv[-1]) / 'run.jsonl').write_text('{}\n')
+        elif name == 'rsi':
+            (Path(argv[-1]) / 'dated-run').mkdir()
+        elif name != 'airo':
+            raise AssertionError(name)
+
+    monkeypatch.setattr(p, 'run', scripted)
+    if name == 'airo':
+        monkeypatch.setattr(p, 'output', lambda *a, **kw: 'airo aside shadow')
+    else:
+        monkeypatch.setattr(target, 'build_data', lambda code, site, env, **kw: (site / 'index.html').write_text('site'))
+        monkeypatch.setattr(target, 'verify_site', lambda site: None)
+        monkeypatch.setattr(p, 'data_snapshot', lambda *args: {'sha256': '0' * 64})
+
+    assert target.execute_job(f'{name}-sym', {'id': name, 'kind': 'forecast'})
+    assert len(calls) == 2
+    refresh_argv, refresh_env, refresh_cwd = calls[0]
+    run_argv, run_env, _ = calls[1]
+    assert refresh_argv == [active / 'code/.venv/bin/python', '-m', 'fri_forecaster.panel_refresh']
+    assert refresh_cwd == active / 'code'
+    assert refresh_env['FORECASTER_ECI_DIR'] == str(runtime.state / 'data')
+    assert refresh_env['FORECASTER_PANEL_LOCK'] == str(runtime.state / 'panel.lock')
+    assert 'refresh_panel.sh' not in ' '.join(str(x) for x in refresh_argv)
+    assert run_env['FRI_PANEL_REFRESHED'] == '1'
+    assert run_env['DASHBOARD_SCHEDULED_FORECAST'] == '1'
+
+
+def test_recent_alerts_includes_shared_panel_alerts_for_all_dashboards(runtime, tmp_path):
+    """Shared `deployment: 'panel'` notices appear symmetrically on AIRO, EEAI, and RSI."""
+    alerts_log = runtime.home / 'alerts.jsonl'
+    cfg = runtime.home / '.config/fri-forecaster/alerts.json'
+    p.write_json(cfg, {'channels': [{'kind': 'file', 'path': str(alerts_log)}]})
+    recent = (datetime.now(timezone.utc) - p.timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    alerts_log.write_text(
+        json.dumps({
+            'at': recent, 'deployment': 'panel', 'severity': 'notice',
+            'title': 'ensemble changed',
+            'message': 'Was: Opus 5.5 (50.0%), GPT-6 Astra (50.0%)\nNow: GPT-6 Astra (52.0%), Opus 5.5 (48.0%)',
+        }) + '\n',
+        encoding='utf-8',
+    )
+    airo_cfg = tmp_path / 'airo.json'
+    p.write_json(airo_cfg, runtime.config)
+    eeai = p.Runtime({'root': str(tmp_path / 'eeai'), 'path': '/usr/bin', 'socket': str(tmp_path / 'eeai.sock'),
+                      'dashboard': 'eeai', 'panel_runtime_config': str(airo_cfg)})
+    rsi = p.Runtime({'root': str(tmp_path / 'rsi'), 'path': '/usr/bin', 'socket': str(tmp_path / 'rsi.sock'),
+                     'dashboard': 'rsi', 'panel_runtime_config': str(airo_cfg)})
+    for rt in (runtime, eeai, rsi):
+        items = rt.recent_alerts()
+        assert len(items) == 1
+        assert items[0]['deployment'] == 'panel'
+        assert items[0]['title'] == 'ensemble changed'
+        assert items[0]['was'] == ['Opus 5.5 (50.0%)', 'GPT-6 Astra (50.0%)']
+        assert items[0]['now'] == ['GPT-6 Astra (52.0%)', 'Opus 5.5 (48.0%)']

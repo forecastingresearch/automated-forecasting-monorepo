@@ -29,7 +29,7 @@ import threading
 import time
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from fri_forecaster import harness, panel as base_panel, workspace as ws_mod
+from fri_forecaster import harness, panel as base_panel, quorum_browser as quorum_mod, workspace as ws_mod
 
 from .approval import (
     render_already_decided_page,
@@ -407,6 +407,7 @@ class ForecastApp:
         # Require bwrap (mount + network namespace isolation) for the shared multi-key service;
         # never silently degrade to unshare -Urn, which lacks mount-namespace filesystem isolation.
         sandbox = ws_mod.detect_sandbox_backend("bwrap")
+        pw = quorum_mod.detect_playwright()
         return {
             "modes": sorted(ALLOWED_MODES),
             "pinned_pi_version": harness.PINNED_PI_VERSION,
@@ -415,6 +416,9 @@ class ForecastApp:
             "bwrap_available": bool(shutil.which("bwrap")),
             "unshare_available": bool(shutil.which("unshare")),
             "workspace_ready": sandbox == "bwrap",
+            "playwright_installed": bool(pw.get("playwright_installed")),
+            "chromium_installed": bool(pw.get("chromium_installed")),
+            "quorum_browser_ready": bool(pw.get("quorum_browser_ready")),
         }
 
     def handle_health(self, caller: AuthenticatedCaller) -> tuple[int, dict]:
@@ -612,6 +616,16 @@ class ForecastApp:
                 return 503, {
                     "error": "sandbox_unavailable",
                     "message": "Workspace Python sandbox requires working unprivileged bwrap (mount + network isolation).",
+                }
+        elif spec["mode"] == "quorum":
+            pw = quorum_mod.detect_playwright()
+            if not pw.get("quorum_browser_ready"):
+                return 503, {
+                    "error": "quorum_browser_unavailable",
+                    "message": (
+                        "Quorum browser+vision mode requires Playwright + headless Chromium on forecast-prod: "
+                        f"{pw.get('error') or 'unavailable'}"
+                    ),
                 }
 
         # Fast path: check idempotency key via indexed lookup before key/budget checks on client retry.

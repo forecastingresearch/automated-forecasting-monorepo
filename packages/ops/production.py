@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dashboard_projects import AIRO_FILES, DASHBOARDS  # noqa: E402
 import eeai_operator  # noqa: E402
 from job_queue import Queue, TERMINAL_STATES, lane_for  # noqa: E402
+import service_health  # noqa: E402
 
 # Where things are in a release: the repository's layout.
 AIRO = 'dashboards/airo'                    # its index.html, web/, data/, results/ and code/
@@ -57,6 +58,7 @@ DEPLOYMENT = {'forecast': 'airo', 'news-poll': 'airo', 'forecastbench': 'forecas
 RETIRED_KINDS = ('eci-upstream',)
 ALERT_RETRY_SUFFIX = re.compile(r'-retry-\d+$')
 ALERT_KEY_PREFIX = re.compile(r'^([A-Za-z0-9][A-Za-z0-9_-]*)(?::|\s)')
+ENSEMBLE_MEMBER = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,63}(?: \(\d{1,3}(?:\.\d)?%\))?')
 SOFT_ALERT_TITLES = frozenset({
     'backup FAILED',
     'ECI trend needs attention',
@@ -65,6 +67,45 @@ SOFT_ALERT_TITLES = frozenset({
 })
 ALERT_STATUS_WINDOW_HOURS = 168
 ALERT_STATUS_LIMIT = 50
+
+
+def sanitize_ensemble_members(raw):
+    """Sanitize a comma-separated string or list of public ensemble member labels/weights."""
+    if isinstance(raw, str):
+        parts = raw.split(',')
+    elif isinstance(raw, list):
+        parts = raw
+    else:
+        return None
+    items = []
+    for part in parts:
+        if not isinstance(part, str):
+            return None
+        token = ' '.join(part.split())
+        if not token:
+            continue
+        if not ENSEMBLE_MEMBER.fullmatch(token):
+            return None
+        items.append(token)
+        if len(items) > 8:
+            return None
+    return items or None
+
+
+def parse_ensemble_change(message):
+    """Extract strictly sanitized `was`/`now` member lists from an `ensemble changed` message."""
+    if not isinstance(message, str) or not message.strip():
+        return None
+    was, now = None, None
+    for raw_line in message.splitlines():
+        line = raw_line.strip()
+        if line.startswith('Was:'):
+            was = sanitize_ensemble_members(line[4:])
+        elif line.startswith('Now:'):
+            now = sanitize_ensemble_members(line[4:])
+    if was and now:
+        return {'was': was, 'now': now}
+    return None
 
 DATA_FILES = AIRO_FILES
 
@@ -338,8 +379,9 @@ class Runtime:
                    TMPDIR=str(self.root / 'tmp'), TZ='UTC', NODE_USE_ENV_PROXY='1',
                    NO_PROXY='localhost,127.0.0.1,::1', no_proxy='localhost,127.0.0.1,::1')
         panel_dir = (self.panel_runtime or self).state / 'data'
+        panel_lock = str(panel_dir.parent / 'panel.lock')
         env.update(FORECASTER_ECI_DIR=str(panel_dir), EEAI_ECI_DIR=str(panel_dir),
-                   AIRO_PANEL_LOCK=str(panel_dir.parent / 'panel.lock'))
+                   FORECASTER_PANEL_LOCK=panel_lock, AIRO_PANEL_LOCK=panel_lock)
         if self.name == 'eeai':
             env['EEAI_RESULTS'] = str(self.state / 'economic-data')
         elif self.name == 'rsi':
@@ -674,20 +716,20 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
 
 
     def probe_panel(self, dry_run=False):
-        """Can the next run's panel be called? One JSON line on stdout (redlines.autoreg --check).
+        """Can the next run's panel be called? One JSON line on stdout (fri_forecaster.autoreg --check).
 
-        The panel is AIRO's, whichever dashboard asks. Takes no lock and writes
-        no receipt, data or site, so it may run beside a forecast; a model the
-        index has newly ranked into the panel gets one short paid call unless
-        `dry_run`. Never pages: the caller reads the result.
+        Runs from this dashboard's release against the shared ECI snapshot
+        directory and keys. Takes no lock and writes no receipt, data or site,
+        so it may run beside a forecast; a model the index has newly ranked
+        into the panel gets one short paid call unless `dry_run`. Never pages:
+        the caller reads the result.
         """
-        primary = self.panel_runtime or self
-        release = primary.current.resolve(strict=True)
+        release = self.current.resolve(strict=True)
         code = release / 'code'
-        with primary.pin(release) as pin:
-            done = subprocess.run([str(code / '.venv/bin/python'), '-m', 'redlines.autoreg', '--check',
-                                   *(['--dry-run'] if dry_run else [])], cwd=code / AIRO,
-                                  env=primary.environment(code, primary.root / 'tmp'), pass_fds=[pin])
+        with self.pin(release) as pin:
+            done = subprocess.run([str(code / '.venv/bin/python'), '-m', 'fri_forecaster.autoreg', '--check',
+                                   *(['--dry-run'] if dry_run else [])], cwd=code,
+                                  env=self.environment(code, self.root / 'tmp'), pass_fds=[pin])
         return done.returncode == 0
 
     def probe(self, release):
@@ -1177,13 +1219,7 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         if retry and (job['kind'] != 'refresh' or not re.fullmatch(r'[a-zA-Z0-9_-]+', retry) or retry == key):
             raise ValueError('Invalid refresh retry ID')
         with ExitStack() as pins:
-            with ExitStack() as start_locks:
-                # Legacy lock already covers the primary. With the queue enabled,
-                # acquire the primary before our own lock to pin its panel code.
-                use_panel = self.panel_runtime and job['kind'] == 'forecast' and self.name != 'airo'
-                if use_panel and self.queue_enabled():
-                    start_locks.enter_context(self.panel_runtime.lock())
-                start_locks.enter_context(self.lock())
+            with self.lock():
                 receipt = self.root / 'runs' / (key + '.json')
                 now = datetime.now(timezone.utc)
                 if (latest_start is not None and now >= latest_start
@@ -1210,11 +1246,6 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                 pass_fds = [pins.enter_context(self.pin(path)) for path in pin_paths]
                 env = self.environment(code, site)
                 survey_job = job['kind'] == 'forecast' and self.name != 'airo'
-                panel_release = None
-                if use_panel:
-                    primary = self.panel_runtime
-                    panel_release = primary.current.resolve(strict=True)
-                    pass_fds.append(pins.enter_context(primary.pin(panel_release)))
                 started = {'key': key, 'job': job['id'], 'release': release.name,
                            'status': 'running', 'started': now.isoformat()}
                 refresh = self.name == 'eeai' and job['kind'] == 'refresh'
@@ -1265,22 +1296,14 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                     return True
                 stage = 'run FAILED'
                 with (self.root / 'logs' / (key + '.log')).open('a') as log:
+                    if job['kind'] == 'forecast':
+                        run([code / '.venv/bin/python', '-m', 'fri_forecaster.panel_refresh'],
+                            cwd=code, env=env, stdout=log, stderr=subprocess.STDOUT, pass_fds=pass_fds)
+                        env['FRI_PANEL_REFRESHED'] = '1'
+                        env['DASHBOARD_SCHEDULED_FORECAST'] = '1'
                     if survey_job:
-                        if panel_release:
-                            primary = self.panel_runtime
-                            primary_code = panel_release / 'code'
-                            panel_refresh = primary_code / AIRO / 'code/refresh_panel.sh'
-                            try:
-                                run(['bash', panel_refresh], cwd=panel_refresh.parent.parent,
-                                    env=primary.environment(primary_code, primary.root / 'tmp'),
-                                    stdout=log, stderr=subprocess.STDOUT, pass_fds=pass_fds)
-                            finally:
-                                with primary.lock():
-                                    primary.save_generated_data(primary_code)
                         incoming = self.state / 'attempts' / key
                         argv = self.project_command(code, self.dashboard.forecast, site, incoming)
-                    if job['kind'] == 'forecast':
-                        env['DASHBOARD_SCHEDULED_FORECAST'] = '1'
                     launched = True
                     try:
                         run(argv, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, pass_fds=pass_fds)
@@ -1946,7 +1969,7 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         def matches_dashboard(entry):
             deployment = entry.get('deployment')
             severity = entry.get('severity')
-            if deployment == self.name:
+            if deployment == self.name or deployment == 'panel':
                 return True
             if self.name == 'airo' and deployment == 'forecastbench' and severity == 'page':
                 return True
@@ -1989,6 +2012,11 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                     'severity': severity,
                     'title': title,
                 }
+                if title == 'ensemble changed':
+                    change = parse_ensemble_change(entry.get('message'))
+                    if change:
+                        item['was'] = change['was']
+                        item['now'] = change['now']
                 if run_key:
                     item['run_key'] = run_key
                 collected.append((at, item))
@@ -2049,6 +2077,40 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
             ],
         }
 
+    def forecast_service_status(self, *, now=None):
+        """Read-only, public-safe health check for forecast-prod's shared job service.
+
+        Runs on AIRO (where the shared forecast service is expected in production)
+        or any dashboard whose runtime config explicitly sets
+        `forecast_service_config`. Set `forecast_service_config` to `false` (or
+        `FRI_FORECAST_SERVICE_CONFIG=disabled`) to opt out on installations
+        without the forecast service.
+        """
+        try:
+            configured = self.config.get('forecast_service_config')
+            if configured is False:
+                return None
+            if configured is not None:
+                if not isinstance(configured, str) or not configured.strip():
+                    return {'ok': False, 'config_error': 'invalid_config'}
+                cfg_path = Path(configured.strip())
+            elif self.name == 'airo':
+                env_val = os.environ.get('FRI_FORECAST_SERVICE_CONFIG')
+                if env_val is not None:
+                    stripped = env_val.strip()
+                    if stripped.lower() in ('0', 'false', 'off', 'none', 'disabled'):
+                        return None
+                    cfg_path = Path(stripped) if stripped else service_health.DEFAULT_SERVICE_CONFIG
+                else:
+                    cfg_path = service_health.DEFAULT_SERVICE_CONFIG
+            else:
+                return None
+            return service_health.collect_service_health(config_path=cfg_path, now=now)
+        except OSError:
+            return {'ok': False, 'config_error': 'unreadable_config'}
+        except Exception:  # noqa: BLE001 - never break dashboard status; surface public-safe failure
+            return {'ok': False, 'config_error': 'check_failed'}
+
     def status(self):
         active = self.current.resolve() if self.current.exists() else None
         site = (active / 'site').resolve() if active else None
@@ -2079,6 +2141,9 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         ensemble_keys = self.ensemble_key_status()
         if ensemble_keys is not None:
             status['ensemble_keys'] = ensemble_keys
+        forecast_service = self.forecast_service_status(now=now)
+        if forecast_service is not None:
+            status['forecast_service'] = forecast_service
         if self.name == 'eeai':
             status.update(self.economic_status(release, site, jobs, enabled, receipts, now))
         print(json.dumps(status, indent=2))

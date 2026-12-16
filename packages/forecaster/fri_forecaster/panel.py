@@ -1,6 +1,6 @@
 """The model panel: Rule B (top k by Epoch ECI, <=1 model per lab, ECI-weighted H=5).
 
-By default, every new FRI dashboard (RSI, EEAI) and ad-hoc forecast runner asks
+By default, every FRI dashboard (AIRO, RSI, EEAI) and ad-hoc forecast runner asks
 THIS panel under Rule B:
 
   k = 4            the top 4 scored models in Epoch's Capabilities Index
@@ -18,9 +18,9 @@ THIS panel under Rule B:
                    weights summing to 1.0, failing hard only if 0 keyed labs
                    remain or a keyed top-k model is unrunnable.
 
-AIRO retains its legacy one-seat-per-family rule (`RULE_FAMILY`, `PANEL_SET =
-"eci_topk"`) explicitly through redlines.registry; passing `rule=RULE_FAMILY`
-preserves that exact behavior unchanged.
+Historical pre-Rule-B AIRO runs (`PANEL_SET = "eci_topk"`, before 2026-12-08)
+retain their one-seat-per-family selection (`RULE_FAMILY`) when re-derived by
+passing `rule=RULE_FAMILY`.
 
     python -m fri_forecaster.panel [--dir DIR] [--check-keys] [--json] [K]
         # the panel's top K (default PANEL_K), best first, one per line as
