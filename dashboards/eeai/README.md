@@ -393,8 +393,9 @@ for separate reviewed releases on the same date. Corrections use the explicit
 `decide` command and retain the prior evidence.
 
 The schedule in `packages/ops/jobs.json` requests a daily 15:15 UTC economic
-refresh and verified site rebuild. It is the automatic ingestion and
-resolution trigger for EEAI. Each question's rule controls evidence selection
+refresh and verified site rebuild (`eeai-economic-data`), followed on Thursdays
+by the weekly 16:00 UTC workspace-mode forecast run (`eeai-weekly`). The
+refresh job is the automatic ingestion and resolution trigger for EEAI. Each question's rule controls evidence selection
 within that job. The forecast runner reads the last completed local baseline
 and makes no FRED requests. The refresh uses existing forecast runs and
 makes no model calls. If an upstream resolution check fails, the dated

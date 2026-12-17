@@ -203,6 +203,12 @@ RSI runs both Baseline research-access conditions every Friday at 02:00 UTC, ahe
 {"id":"rsi-weekly","dashboard":"rsi","kind":"forecast","weekly_utc":"Fri 02:00"}
 ```
 
+EEAI runs its weekly workspace-mode direct forecast every Thursday at 16:00 UTC, 45 minutes after the daily 15:15 UTC FRED economic-data refresh:
+
+```json
+{"id":"eeai-weekly","dashboard":"eeai","kind":"forecast","weekly_utc":"Thu 16:00"}
+```
+
 Use `daily_utc` for `HH:MM`, `weekly_utc` for `Mon` through `Sun` and
 `HH:MM`, or `at` for an exact UTC timestamp. Changes take effect when the
 owning dashboard deploys. Stagger jobs that share the forecast lock.

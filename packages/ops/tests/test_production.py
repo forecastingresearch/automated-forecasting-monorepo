@@ -1127,6 +1127,64 @@ def test_upstream_eci_check_is_retired_from_the_schedule():
         p.validate_jobs([{'id': 'eci-upstream', 'kind': 'eci-upstream', 'daily_utc': '11:30'}])
 
 
+def test_eeai_weekly_schedule_in_shipped_jobs():
+    shipped = json.loads((Path(__file__).parents[1] / 'jobs.json').read_text())
+    p.validate_jobs(shipped)
+    eeai_jobs = [job for job in shipped if job.get('dashboard') == 'eeai']
+    weekly = [job for job in eeai_jobs if job['id'] == 'eeai-weekly']
+    assert weekly == [{'id': 'eeai-weekly', 'dashboard': 'eeai', 'kind': 'forecast', 'weekly_utc': 'Thu 16:00'}]
+    assert p.lane_for(weekly[0]) == 'forecast'
+    week_start = datetime(2026, 12, 21, 0, 0, tzinfo=timezone.utc)
+    week_end = datetime(2026, 12, 28, 0, 0, tzinfo=timezone.utc)
+    occurrences = list(p.scheduled_between(shipped, week_start, week_end))
+    # Every scheduled slot across the week has a distinct UTC minute, and Thu EEAI forecast follows Thu FRED refresh.
+    times = [at for _, _, at in occurrences]
+    assert len(times) == len(set(times))
+    thu_refresh = [at for _, job, at in occurrences if job['id'] == 'eeai-economic-data' and at.weekday() == 3]
+    thu_forecast = [at for _, job, at in occurrences if job['id'] == 'eeai-weekly']
+    assert thu_refresh == [datetime(2026, 12, 24, 15, 15, tzinfo=timezone.utc)]
+    assert thu_forecast == [datetime(2026, 12, 24, 16, 0, tzinfo=timezone.utc)]
+
+
+def test_eeai_weekly_forecast_publishes_v02_run_directory(tmp_path, monkeypatch):
+    runtime = p.Runtime({"dashboard": "eeai", "root": str(tmp_path), "path": "/usr/bin", "socket": str(tmp_path / "eeai.sock")})
+    active = release(runtime, "active")
+    p.link(active, runtime.current)
+    seen = {}
+
+    def scripted(argv, **kw):
+        if "fri_forecaster.panel_refresh" in argv:
+            seen["refresh"] = argv
+            return
+        if "run" in argv:
+            seen["run_argv"] = argv
+            seen["run_env"] = kw["env"]
+            run_dir = Path(argv[argv.index("--out") + 1]) / "2026-12-24T1600Z-direct"
+            run_dir.mkdir(parents=True)
+            (run_dir / "answers.jsonl").write_text('{"run_id": "2026-12-24T1600Z-direct"}\n')
+        else:
+            seen["build_argv"] = argv
+            runs_dir = Path(argv[argv.index("--runs") + 1])
+            assert (runs_dir / "2026-12-24T1600Z-direct" / "answers.jsonl").is_file()
+            site = Path(argv[argv.index("--site") + 1])
+            (site / "index.html").write_bytes(dashboard("eeai v0.2", 42, "EEAI"))
+            (site / "eeai-data.zip").write_bytes(b"zip-bytes")
+
+    monkeypatch.setattr(p, "run", scripted)
+    job = {"id": "eeai-weekly", "dashboard": "eeai", "kind": "forecast", "weekly_utc": "Thu 16:00"}
+    assert runtime.execute_job("eeai-weekly-20261224", job)
+    assert seen["refresh"] == [active / "code/.venv/bin/python", "-m", "fri_forecaster.panel_refresh"]
+    assert seen["run_argv"][seen["run_argv"].index("-m") + 1:seen["run_argv"].index("-m") + 4] == ["eeai", "run", "--workspace"]
+    assert seen["run_env"]["DASHBOARD_SCHEDULED_FORECAST"] == "1"
+    assert seen["run_env"]["FRI_PANEL_REFRESHED"] == "1"
+    assert seen["run_env"]["EEAI_RESULTS"] == str(runtime.state / "economic-data")
+    assert (runtime.state / "results/2026-12-24T1600Z-direct/answers.jsonl").is_file()
+    assert (active / "site").resolve() == runtime.root / "sites/job-eeai-weekly-20261224"
+    receipt = json.loads((runtime.root / "runs/eeai-weekly-20261224.json").read_text())
+    assert receipt["status"] == "succeeded"
+    assert receipt["job"] == "eeai-weekly"
+
+
 def test_eci_refresh_cache_survives_data_deployment(runtime, monkeypatch):
     published_release(runtime)
     runtime.state.joinpath('data').mkdir(parents=True)
