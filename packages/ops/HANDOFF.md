@@ -329,6 +329,66 @@ For service architecture, configuration, and health-check details, see
 (including `stop-*`, release switching, and offline SQLite recovery), see
 [operator/README.md](operator/README.md).
 
+### Break-glass SSH access and triage
+
+Use direct SSH to `forecast-prod` only when the GitHub Actions workflows
+cannot resolve an issue — for example, when `forecast-operator` `start-*`
+fails, a systemd unit stays `failed`, disk space is low, or you need to
+inspect raw logs or host configuration.
+
+1. **Connect over GCP IAP** (requires an authorized Google account and SSH key
+   on `forecast-prod`; substitute `<gcp-project>`, `<gcp-zone>`, and `<user>`
+   from private ops configuration):
+
+   ```sh
+   gcloud auth login
+   ```
+
+   Add an IAP host entry to `~/.ssh/config` and connect with `ssh forecast-prod`:
+
+   ```
+   Host forecast-prod
+     User <user>
+     ProxyCommand gcloud compute start-iap-tunnel forecast-prod 22 --listen-on-stdin --project=<gcp-project> --zone=<gcp-zone> --quiet
+   ```
+
+   Or connect directly with `gcloud compute ssh`:
+
+   ```sh
+   gcloud compute ssh <user>@forecast-prod --project=<gcp-project> --zone=<gcp-zone> --tunnel-through-iap
+   ```
+
+2. **Run read-only triage commands first:**
+
+   ```sh
+   systemctl status fri-forecastd.service fri-forecast-worker.service cloudflared-forecastd.service --no-pager
+   systemctl cat <unit>
+   journalctl -u <unit> -n 80 --no-pager
+   journalctl -t dashboard-gate -n 50 --no-pager
+   df -h / /srv
+   ```
+
+   Preserve the SQLite safety guardrail: if `queue.db` reports `malformed` or
+   `db_corrupt`, **do not restart** the service — stop and follow offline
+   recovery in [operator/README.md](operator/README.md).
+
+3. **Standard unit or configuration recovery:**
+
+   After fixing or removing a broken drop-in or configuration file:
+
+   ```sh
+   sudo systemctl daemon-reload
+   sudo systemctl reset-failed <unit>
+   sudo systemctl start <unit>
+   systemctl status <unit> --no-pager
+   ```
+
+   Then verify end-to-end health from GitHub Actions:
+
+   ```sh
+   gh workflow run dashboard-status.yml
+   ```
+
 ### When something fails
 
 | What you see | What to do |
