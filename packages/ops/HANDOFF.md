@@ -352,7 +352,8 @@ inspect raw logs or host configuration.
      ProxyCommand gcloud compute start-iap-tunnel forecast-prod 22 --listen-on-stdin --project=<gcp-project> --zone=<gcp-zone> --quiet
    ```
 
-   Or connect directly with `gcloud compute ssh`:
+   Or, if your Google account has GCE instance-admin or OS Login permissions
+   (not granted to IAP-only accounts), connect directly with `gcloud compute ssh`:
 
    ```sh
    gcloud compute ssh <user>@forecast-prod --project=<gcp-project> --zone=<gcp-zone> --tunnel-through-iap
