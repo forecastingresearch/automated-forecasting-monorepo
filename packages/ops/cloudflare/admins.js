@@ -17,7 +17,9 @@ export const DASHBOARD_ADMINS = {
     eeai: [
       "otto@forecastingresearch.org",
     ],
-    rsi: [],
+    rsi: [
+      "simas@forecastingresearch.org",
+    ],
   },
 };
 
