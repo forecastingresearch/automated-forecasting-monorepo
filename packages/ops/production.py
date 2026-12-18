@@ -840,6 +840,53 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
             argv += ['--keep-releases', str(keep_releases)]
         return argv
 
+    def r2_publish_stats_command(self):
+        """Build the `publish_r2.py publish-stats` argv when R2 publishing is configured, or None."""
+        pub = self.r2_publish_command()
+        if pub is None:
+            return None
+        script = Path(__file__).resolve().parent / 'publish_r2.py'
+        argv = [sys.executable, str(script), 'publish-stats', '--dashboard', self.name]
+        for flag in ('--env-file', '--bucket'):
+            if flag in pub:
+                idx = pub.index(flag)
+                if idx + 1 < len(pub):
+                    argv += [flag, pub[idx + 1]]
+        return argv
+
+    def publish_stats(self, *, quiet=False, strict=False):
+        """Build sanitized dashboard stats and upload to R2 at <dashboard>/stats.json.
+
+        Best-effort when strict=False so a stats upload error never blocks a deploy
+        or masks a forecast job exception.
+        """
+        cmd = self.r2_publish_stats_command()
+        if cmd is None:
+            return False
+        try:
+            import stats_builder
+            stats = stats_builder.build_stats(
+                self.name,
+                self.root,
+                public_url=self.config.get('public_url') if isinstance(self.config.get('public_url'), str) else None,
+            )
+            stats_dir = self.root / 'tmp'
+            stats_dir.mkdir(parents=True, exist_ok=True)
+            stats_path = stats_dir / f'stats-{self.name}-{os.getpid()}.json'
+            try:
+                stats_path.write_text(json.dumps(stats, indent=2) + '\n', encoding='utf-8')
+                streams = {'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL} if quiet else {}
+                run([*cmd, stats_path], timeout=120, **streams)
+            finally:
+                stats_path.unlink(missing_ok=True)
+            return True
+        except Exception as exc:
+            if strict:
+                raise
+            if not quiet:
+                print(f'WARN: publish_stats failed for {self.name}: {type(exc).__name__}: {exc}', file=sys.stderr)
+            return False
+
     def has_public_publisher(self):
         return bool(self.config.get('public_publisher') or self.r2_publish_command())
 
@@ -888,6 +935,7 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
             if metadata['data_snapshot']['sha256'] != data_snapshot(site, self.dashboard.downloads)['sha256']:
                 raise RuntimeError('Selected site differs from its recorded snapshot')
             self.publish_public(site)
+            self.publish_stats(quiet=True)
 
     def activate(self, release, *, verify=False):
         receipt = {}
@@ -914,6 +962,7 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         if previous and previous != release:
             link(previous, self.root / 'previous')
         write_json(self.root / 'last-deploy.json', {**receipt, 'release': release.name, 'previous': previous.name if previous else None, 'at': datetime.now(timezone.utc).isoformat()})
+        self.publish_stats(quiet=True)
 
         return receipt
 
@@ -1378,6 +1427,7 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                 finally:
                     started['finished'] = datetime.now(timezone.utc).isoformat()
                     write_json(receipt, started)
+                    self.publish_stats(quiet=True)
             return True
 
     def report_unrun(self, jobs, now):
@@ -2187,7 +2237,7 @@ def main():
     parser.add_argument('--config', default=os.environ.get('AIRO_RUNTIME_CONFIG', str(Path.home() / '.config/airo/runtime.json')))
     parser.add_argument('command', choices=['deploy', 'rollback', 'status', 'tick', 'worker', 'serve', 'smoke', 'probe', 'prune', 'storage', 'build-release',
                                             'configure-forecastbench', 'forecastbench-status', 'check-forecastbench-upload', 'run-dashboard', 'republish',
-                                            'doctor', 'refresh', 'backup', 'sync-secrets'])
+                                            'publish-stats', 'doctor', 'refresh', 'backup', 'sync-secrets'])
     parser.add_argument('--upload-prefix', help='configure-forecastbench: gs://bucket/team-prefix/binary; key JSON on stdin')
     parser.add_argument('--once', action='store_true', help='worker: make one pass without waiting')
     parser.add_argument('--lane', choices=('forecast', 'refresh'), help='worker: select a scheduled job lane')
@@ -2253,6 +2303,11 @@ def main():
     elif args.command == 'configure-forecastbench': runtime.configure_forecastbench(args.upload_prefix, json.load(sys.stdin))
     elif args.command == 'check-forecastbench-upload': runtime.check_forecastbench_upload(args.due)
     elif args.command == 'forecastbench-status': runtime.forecastbench_status(args.due, args.history)
+    elif args.command == 'publish-stats':
+        ok = runtime.publish_stats(strict=True)
+        if not ok:
+            print('r2_publish not configured; stats not uploaded', file=sys.stderr)
+            raise SystemExit(1)
     elif args.command == 'doctor': raise SystemExit(0 if runtime.doctor() else 1)
     elif args.command == 'probe': raise SystemExit(0 if runtime.probe_panel(args.dry_run) else 1)
     elif args.command == 'sync-secrets':

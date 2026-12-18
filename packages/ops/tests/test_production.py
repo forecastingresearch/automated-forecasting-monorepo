@@ -1423,13 +1423,17 @@ def test_activate_rollback_and_republish_invoke_r2_publish(runtime, tmp_path, mo
     runtime.activate(new)
     runtime.rollback()
     runtime.republish()
-    assert [argv[-1] for argv in published] == [
+    site_publishes = [argv for argv in published if argv[2] == 'publish']
+    stats_publishes = [argv for argv in published if argv[2] == 'publish-stats']
+    assert [argv[-1] for argv in site_publishes] == [
         (old / 'site').resolve(),
         (new / 'site').resolve(),
         (old / 'site').resolve(),
         (old / 'site').resolve(),
     ]
-    assert all(Path(argv[1]).name == 'publish_r2.py' and argv[2:5] == ['publish', '--dashboard', 'airo'] for argv in published)
+    assert all(Path(argv[1]).name == 'publish_r2.py' and argv[2:5] == ['publish', '--dashboard', 'airo'] for argv in site_publishes)
+    assert len(stats_publishes) == 4
+    assert all(Path(argv[1]).name == 'publish_r2.py' and argv[2:5] == ['publish-stats', '--dashboard', 'airo'] for argv in stats_publishes)
 
 
 def test_eeai_verified_refresh_accepts_r2_publish_without_legacy_public_publisher(tmp_path, monkeypatch):
@@ -1500,14 +1504,23 @@ def test_scheduled_forecast_job_publishes_to_r2_when_configured(tmp_path, monkey
     monkeypatch.setattr(rt, 'verify_site', lambda site: None)
     monkeypatch.setattr(p, 'data_snapshot', lambda *args: {'sha256': '3' * 64})
     assert rt.execute_job('rsi-sched-r2', {'id': 'rsi-weekly', 'kind': 'forecast'})
-    assert len(r2_calls) == 1
-    assert r2_calls[0] == [
+    site_calls = [c for c in r2_calls if c[2] == 'publish']
+    stats_calls = [c for c in r2_calls if c[2] == 'publish-stats']
+    assert len(site_calls) == 1
+    assert site_calls[0] == [
         sys.executable,
         str(Path(p.__file__).resolve().parent / 'publish_r2.py'),
         'publish', '--dashboard', 'rsi',
         '--env-file', str(env_file),
         '--verify-url', 'https://rsi.forecastingresearch.org',
         (rt.root / 'sites/job-rsi-sched-r2').resolve(),
+    ]
+    assert len(stats_calls) == 1
+    assert stats_calls[0][:7] == [
+        sys.executable,
+        str(Path(p.__file__).resolve().parent / 'publish_r2.py'),
+        'publish-stats', '--dashboard', 'rsi',
+        '--env-file', str(env_file),
     ]
     assert (active / 'site').resolve() == (rt.root / 'sites/job-rsi-sched-r2').resolve()
 

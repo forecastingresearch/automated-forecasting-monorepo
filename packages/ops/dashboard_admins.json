@@ -1,0 +1,13 @@
+{
+  "core": [
+    "nick@forecastingresearch.org",
+    "ezra@forecastingresearch.org"
+  ],
+  "dashboards": {
+    "airo": [],
+    "eeai": [
+      "otto@forecastingresearch.org"
+    ],
+    "rsi": []
+  }
+}
