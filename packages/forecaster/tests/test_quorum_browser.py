@@ -558,6 +558,51 @@ class TestQuorumServiceIntegration:
         rows = list(csv.DictReader(io.StringIO(csv_out)))
         assert [r["question_id"] for r in rows] == ["Q1.1", "Q3.2", "OPT_FB"]
 
+    def test_aggregation_normalizes_quoted_percentile_keys_in_quorum_mode(self):
+        spec = validate_job_spec(_sample_quorum_spec())
+        panel_info = {
+            "rule": "explicit",
+            "set": "explicit",
+            "half_life": 5.0,
+            "members": [
+                {"key": "m1", "label": "M1", "epoch_name": "M1", "lab": "Anthropic", "pi_model": "a/m1", "eci": 170.0, "weight": 0.5},
+                {"key": "m2", "label": "M2", "epoch_name": "M2", "lab": "Google DeepMind", "pi_model": "g/m2", "eci": 170.0, "weight": 0.5},
+            ],
+        }
+        m2_raw_pcts = {'"0.1"': 20, "'0.5'": 50, ' "0.9" ': 80}
+        receipts = [
+            {
+                "model_key": "m1",
+                "status": "succeeded",
+                "answer": {
+                    "answers": [
+                        {"question_id": "Q1.1", "page": "1. Automation", "question": "Share?", "answer_type": "percentile", "percentiles": {"0.1": 10, "0.5": 30, "0.9": 60}},
+                        {"question_id": "Q1.2", "page": "1. Automation", "question": "Bad key?", "answer_type": "percentile", "percentiles": {"0.5": 30}},
+                    ]
+                },
+            },
+            {
+                "model_key": "m2",
+                "status": "succeeded",
+                "answer": {
+                    "answers": [
+                        {"question_id": "Q1.1", "page": "1. Automation", "question": "Share?", "answer_type": "percentile", "percentiles": m2_raw_pcts},
+                        {"question_id": "Q1.2", "page": "1. Automation", "question": "Bad key?", "answer_type": "percentile", "percentiles": {'"0.5': 90}},
+                    ]
+                },
+            },
+        ]
+        res = aggregate_job_results(spec, panel_info, receipts)
+        by_id = {it["question_id"]: it for it in res["items"]}
+        # Quoted keys merge cleanly with unquoted keys into a single canonical percentile map
+        assert by_id["Q1.1"]["aggregate"] == {"percentiles": {"0.1": 15.0, "0.5": 40.0, "0.9": 70.0}}
+        assert by_id["Q1.1"]["per_model"]["m2"]["percentiles"] == {"0.1": 20, "0.5": 50, "0.9": 80}
+        # Mismatched quote key is NOT coerced into "0.5"
+        assert by_id["Q1.2"]["aggregate"]["percentiles"]["0.5"] == 30.0
+        assert '"0.5' in by_id["Q1.2"]["per_model"]["m2"]["percentiles"]
+        # Input receipts are not mutated
+        assert m2_raw_pcts == {'"0.1"': 20, "'0.5'": 50, ' "0.9" ': 80}
+
     def test_server_health_submit_guard_mcp_and_worker_end_to_end(self, tmp_path: Path, monkeypatch):
         eci_dir = tmp_path / "eci"
         eci_dir.mkdir()

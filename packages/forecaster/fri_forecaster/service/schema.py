@@ -75,6 +75,7 @@ _PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _IDEMPOTENCY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _QID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _DOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$")
+_QUANTILE_NUM_RE = re.compile(r"^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
 
 # Conservative preflight cost heuristic (USD) when no calibrated history is supplied.
 DEFAULT_BASE_COST_PER_MODEL_CALL_USD = 0.85
@@ -100,6 +101,133 @@ def _is_int(v: Any) -> bool:
 
 def _is_num(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _is_finite_num(v: Any) -> bool:
+    return _is_num(v) and math.isfinite(float(v))
+
+
+def parse_quantile_key(raw_key: Any) -> float | None:
+    """Parse a percentile/quantile map key into a canonical float strictly in (0, 1).
+
+    Defensively strips surrounding whitespace and matching outer single/double quote pairs
+    (e.g. ``'"0.5"'``, ``"'0.9'"``, ``' "0.25" '``) before float parsing so models that emit
+    quoted JSON object keys are handled cleanly, while rejecting mismatched quotes,
+    non-numeric labels, booleans, underscores, NaN/Inf, and values outside ``(0, 1)``.
+    """
+    if isinstance(raw_key, bool):
+        return None
+    if isinstance(raw_key, (int, float)):
+        val = float(raw_key)
+    elif isinstance(raw_key, str):
+        s = raw_key.strip()
+        while len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+            s = s[1:-1].strip()
+        if not s or not _QUANTILE_NUM_RE.fullmatch(s):
+            return None
+        try:
+            val = float(s)
+        except ValueError:
+            return None
+    else:
+        return None
+    if not math.isfinite(val) or not (0.0 < val < 1.0):
+        return None
+    rounded = round(val, 6)
+    if not (0.0 < rounded < 1.0):
+        return None
+    return rounded
+
+
+def normalize_quantile_key(raw_key: Any) -> str | None:
+    """Return the canonical string form (e.g. ``'0.5'``) of a valid quantile key, else ``None``."""
+    qv = parse_quantile_key(raw_key)
+    return str(qv) if qv is not None else None
+
+
+def normalize_percentile_map(raw_pcts: Any, *, keep_invalid: bool = True) -> dict[str, Any]:
+    """Normalize quoted/padded/equivalent quantile keys in a ``percentiles`` mapping.
+
+    - Exact canonical keys (e.g. ``'0.5'``) take precedence over quoted or non-canonical
+      variants (e.g. ``'"0.5"'``, ``"'0.50'"``) regardless of insertion order.
+    - Non-canonical valid quantile keys are normalized to ``str(round(q, 6))``.
+    - When ``keep_invalid=True`` (default), keys that fail ``parse_quantile_key`` are
+      preserved verbatim rather than silently dropped or coerced.
+      When ``keep_invalid=False``, only valid quantile keys are included.
+    """
+    if not isinstance(raw_pcts, dict):
+        return {}
+    exact_keys = {
+        k
+        for k in raw_pcts
+        if isinstance(k, str) and normalize_quantile_key(k) == k
+    }
+    normalized: dict[str, Any] = {}
+    for raw_k, raw_v in raw_pcts.items():
+        canon = normalize_quantile_key(raw_k)
+        if canon is not None:
+            if isinstance(raw_k, str) and raw_k == canon:
+                normalized[canon] = raw_v
+            elif canon not in exact_keys and canon not in normalized:
+                normalized[canon] = raw_v
+        elif keep_invalid:
+            key_str = raw_k if isinstance(raw_k, str) else str(raw_k)
+            if key_str not in exact_keys and key_str not in normalized:
+                normalized[key_str] = raw_v
+    return normalized
+
+
+def normalize_question_cells(spec: dict, cells: Any) -> dict:
+    """Return a copy of ``cells`` with percentile map keys normalized for percentile questions."""
+    if not isinstance(cells, dict):
+        return {}
+    if spec.get("mode") != "questions":
+        return dict(cells)
+    pct_qids = {
+        q["id"]
+        for q in (spec.get("questions") or [])
+        if isinstance(q, dict) and q.get("answer_type") == "percentile" and q.get("id")
+    }
+    if not pct_qids:
+        return dict(cells)
+    out: dict = {}
+    for cell_key, cell in cells.items():
+        if isinstance(cell, dict):
+            qid = cell.get("question_id") or (
+                cell_key.split("|", 1)[0] if isinstance(cell_key, str) and "|" in cell_key else cell_key
+            )
+            raw_pcts = cell.get("percentiles")
+            if qid in pct_qids and isinstance(raw_pcts, dict):
+                norm_pcts = normalize_percentile_map(raw_pcts, keep_invalid=True)
+                out[cell_key] = {**cell, "percentiles": norm_pcts} if norm_pcts != raw_pcts else cell
+                continue
+        out[cell_key] = cell
+    return out
+
+
+def normalize_quorum_answer(answer: Any) -> dict:
+    """Return a copy of a Quorum ``answer`` dict with percentile map keys normalized."""
+    if not isinstance(answer, dict):
+        return {}
+    answers_list = answer.get("answers")
+    if not isinstance(answers_list, list):
+        return dict(answer)
+    changed = False
+    norm_answers: list[Any] = []
+    for item in answers_list:
+        if (
+            isinstance(item, dict)
+            and item.get("answer_type") == "percentile"
+            and isinstance(item.get("percentiles"), dict)
+        ):
+            raw_pcts = item["percentiles"]
+            norm_pcts = normalize_percentile_map(raw_pcts, keep_invalid=True)
+            if norm_pcts != raw_pcts:
+                norm_answers.append({**item, "percentiles": norm_pcts})
+                changed = True
+                continue
+        norm_answers.append(item)
+    return {**answer, "answers": norm_answers} if changed else dict(answer)
 
 
 def validate_job_spec(raw: Any) -> dict:
@@ -988,14 +1116,25 @@ def aggregate_job_results(spec: dict, panel_info: dict, model_receipts: list[dic
                     entry["aggregate"] = {"value": round(agg, 6) if agg is not None else None}
 
                 elif atype == "percentile":
+                    norm_pcts_by_model: dict[str, dict[str, Any]] = {}
+                    for mk, cell in list(per_model_cells.items()):
+                        raw_pcts = cell.get("percentiles")
+                        if isinstance(raw_pcts, dict):
+                            norm_pcts = normalize_percentile_map(raw_pcts, keep_invalid=True)
+                            if norm_pcts != raw_pcts:
+                                per_model_cells[mk] = {**cell, "percentiles": norm_pcts}
+                            norm_pcts_by_model[mk] = normalize_percentile_map(raw_pcts, keep_invalid=False)
+                        else:
+                            norm_pcts_by_model[mk] = {}
                     agg_pcts: dict[str, float | None] = {}
                     for qv in q["quantiles"]:
                         qstr = str(qv)
+                        qkey = normalize_quantile_key(qv) or qstr
                         vals = []
                         for m in ordered_members:
-                            pcts = (per_model_cells.get(m["key"]) or {}).get("percentiles") or {}
-                            raw_v = pcts.get(qstr) if qstr in pcts else pcts.get(f"{qv:g}")
-                            vals.append(float(raw_v) if _is_num(raw_v) else None)
+                            pcts = norm_pcts_by_model.get(m["key"]) or {}
+                            raw_v = pcts.get(qkey)
+                            vals.append(float(raw_v) if _is_finite_num(raw_v) else None)
                         agg = weighted_mean(vals, weights=norm_weights)
                         agg_pcts[qstr] = round(agg, 6) if agg is not None else None
                     entry["aggregate"] = {"percentiles": agg_pcts}
@@ -1078,20 +1217,29 @@ def aggregate_job_results(spec: dict, panel_info: dict, model_receipts: list[dic
                 agg = weighted_mean(vals, weights=norm_weights)
                 entry["aggregate"] = {"value": round(agg, 6) if agg is not None else None}
             elif atype == "percentile":
+                norm_pcts_by_model: dict[str, dict[str, Any]] = {}
                 all_qs: list[str] = []
-                for a in pm.values():
-                    pcts = a.get("percentiles")
-                    if isinstance(pcts, dict):
-                        for qk in pcts:
-                            if str(qk) not in all_qs:
-                                all_qs.append(str(qk))
+                for mk, a in list(pm.items()):
+                    raw_pcts = a.get("percentiles")
+                    if isinstance(raw_pcts, dict):
+                        norm_pcts = normalize_percentile_map(raw_pcts, keep_invalid=True)
+                        if norm_pcts != raw_pcts:
+                            pm[mk] = {**a, "percentiles": norm_pcts}
+                        norm_pcts_by_model[mk] = norm_pcts
+                        for qk in norm_pcts:
+                            if qk not in all_qs:
+                                all_qs.append(qk)
+                    else:
+                        norm_pcts_by_model[mk] = {}
                 agg_pcts: dict[str, float | None] = {}
-                for qstr in sorted(all_qs, key=lambda x: float(x) if re.fullmatch(r"-?\d+(?:\.\d+)?", x) else 999.0):
+                for qstr in sorted(
+                    all_qs,
+                    key=lambda x: (0, parsed) if (parsed := parse_quantile_key(x)) is not None else (1, x),
+                ):
                     vals = [
-                        float((pm[m["key"]].get("percentiles") or {})[qstr])
-                        if m["key"] in pm
-                        and isinstance(pm[m["key"]].get("percentiles"), dict)
-                        and _is_num(pm[m["key"]]["percentiles"].get(qstr))
+                        float(norm_pcts_by_model[m["key"]][qstr])
+                        if m["key"] in norm_pcts_by_model
+                        and _is_finite_num(norm_pcts_by_model[m["key"]].get(qstr))
                         else None
                         for m in ordered_members
                     ]
@@ -1171,8 +1319,16 @@ def aggregate_job_results(spec: dict, panel_info: dict, model_receipts: list[dic
                 "cost_usd": r.get("cost_usd", 0.0),
                 "research_cost_usd": r.get("research_cost_usd", 0.0),
                 "usage": r.get("usage") or {},
-                "answer": r.get("answer") or {},
-                "cells": r.get("cells") or {},
+                "answer": (
+                    normalize_quorum_answer(r.get("answer") or {})
+                    if spec["mode"] == "quorum"
+                    else (r.get("answer") or {})
+                ),
+                "cells": (
+                    normalize_question_cells(spec, r.get("cells") or {})
+                    if spec["mode"] == "questions"
+                    else (r.get("cells") or {})
+                ),
                 **(
                     {
                         "workspace_artifacts": r.get("workspace_artifacts") or [],

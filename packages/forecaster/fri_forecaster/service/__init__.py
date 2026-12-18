@@ -31,7 +31,18 @@ from .panel_resolver import (
     validate_explicit_model_spec,
     weighted_mean,
 )
-from .schema import SpecValidationError, aggregate_job_results, compile_job_call, estimate_job_cost, validate_job_spec
+from .schema import (
+    SpecValidationError,
+    aggregate_job_results,
+    compile_job_call,
+    estimate_job_cost,
+    normalize_percentile_map,
+    normalize_quantile_key,
+    normalize_question_cells,
+    normalize_quorum_answer,
+    parse_quantile_key,
+    validate_job_spec,
+)
 from .store import APPROVAL_TTL_SEC, JobStore, PENDING_APPROVAL_STATUS, TERMINAL_STATUSES
 
 __all__ = [
@@ -62,7 +73,12 @@ __all__ = [
     "estimate_job_cost",
     "handle_mcp_request",
     "is_safe_model_segment",
+    "normalize_percentile_map",
+    "normalize_quantile_key",
+    "normalize_question_cells",
+    "normalize_quorum_answer",
     "notify_missing_keys",
+    "parse_quantile_key",
     "resolve_explicit_models",
     "resolve_rule_b_panel",
     "validate_ensemble_keys",

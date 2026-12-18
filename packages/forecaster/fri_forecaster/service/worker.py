@@ -40,6 +40,8 @@ from .schema import (
     aggregate_job_results,
     compile_job_call,
     decode_workspace_files,
+    normalize_question_cells,
+    normalize_quorum_answer,
     write_job_artifacts,
     write_json_atomic,
 )
@@ -785,6 +787,11 @@ def execute_job(
                 except Exception as exc:
                     validation_ok = False
                     validation_problems = [f"{type(exc).__name__}: {exc}"]
+
+        if spec["mode"] == "questions":
+            merged_cells = normalize_question_cells(spec, merged_cells)
+        elif spec["mode"] == "quorum":
+            merged_answer = normalize_quorum_answer(merged_answer)
 
         expected_cells = any(bool(cs.get("allowed_keys")) for cs in call_specs)
         elapsed = round(time.monotonic() - t0, 3)

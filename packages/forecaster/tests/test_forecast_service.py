@@ -33,6 +33,11 @@ from fri_forecaster.service import (
     aggregate_job_results,
     eci_weights,
     estimate_job_cost,
+    normalize_percentile_map,
+    normalize_quantile_key,
+    normalize_question_cells,
+    normalize_quorum_answer,
+    parse_quantile_key,
     resolve_explicit_models,
     resolve_rule_b_panel,
     validate_explicit_model_spec,
@@ -2807,6 +2812,358 @@ class TestServiceEnsembleFreshness(unittest.TestCase):
                     app._run_isolated_autoreg(k=4, snapshot_dir=eci_dir, timeout=0.5)
             self.assertIn("timed out", str(ctx.exception))
             self.assertEqual(killed_pgids, [(515151, signal.SIGTERM)])
+
+
+class TestPercentileKeyNormalization(unittest.TestCase):
+    """Verify quoted/padded quantile key normalization across parser, worker, and aggregator."""
+
+    def test_parse_and_normalize_quantile_key_valid_and_invalid(self):
+        # Standard, double-quoted (Gemini 4 Neon), single-quoted, padded, and numeric keys
+        valid_cases = [
+            ("0.05", 0.05, "0.05"),
+            ("0.1", 0.1, "0.1"),
+            ("0.5", 0.5, "0.5"),
+            ("0.50", 0.5, "0.5"),
+            (".25", 0.25, "0.25"),
+            ('"0.1"', 0.1, "0.1"),
+            ('"0.5"', 0.5, "0.5"),
+            ("'0.9'", 0.9, "0.9"),
+            (' "0.25" ', 0.25, "0.25"),
+            ('" 0.75 "', 0.75, "0.75"),
+            ("' 0.95 '", 0.95, "0.95"),
+            ("'\"0.5\"'", 0.5, "0.5"),
+            (0.5, 0.5, "0.5"),
+            ("1e-5", 1e-5, "1e-05"),
+        ]
+        for raw, expected_f, expected_s in valid_cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(parse_quantile_key(raw), expected_f)
+                self.assertEqual(normalize_quantile_key(raw), expected_s)
+
+        # Genuinely invalid keys must NOT be coerced or masked
+        invalid_cases = [
+            "",
+            "   ",
+            '""',
+            "''",
+            '"0.5',       # mismatched leading double quote
+            '0.5"',       # mismatched trailing double quote
+            '"0.5\'',     # mismatched double + single quote
+            "'0.5\"",     # mismatched single + double quote
+            "p50",
+            '"p50"',
+            "50%",
+            '"50%"',
+            "median",
+            "0",
+            "0.0",
+            '"0.0"',
+            "1",
+            "1.0",
+            '"1.0"',
+            "-0.1",
+            '"-0.5"',
+            "1.5",
+            '"50"',
+            "nan",
+            '"NaN"',
+            "inf",
+            '"-inf"',
+            "0.5_0",
+            '"0.5_0"',
+            "0.0000001",  # rounds to 0.0
+            "0.9999999",  # rounds to 1.0
+            True,
+            False,
+            None,
+        ]
+        for raw in invalid_cases:
+            with self.subTest(raw=raw):
+                self.assertIsNone(parse_quantile_key(raw))
+                self.assertIsNone(normalize_quantile_key(raw))
+
+    def test_normalize_percentile_map_precedence_and_invalid_preservation(self):
+        # Exact canonical key wins over quoted/variant duplicates regardless of order
+        self.assertEqual(
+            normalize_percentile_map({'"0.5"': 999.0, "0.5": 20.0, "'0.9'": 30.0}),
+            {"0.5": 20.0, "0.9": 30.0},
+        )
+        self.assertEqual(
+            normalize_percentile_map({"0.5": 20.0, '"0.5"': 999.0}),
+            {"0.5": 20.0},
+        )
+        # Original insertion order is preserved when mixing clean and quoted keys
+        self.assertEqual(
+            list(normalize_percentile_map({"0.1": 10.0, '"0.5"': 20.0, "0.9": 30.0}).keys()),
+            ["0.1", "0.5", "0.9"],
+        )
+
+        # Invalid keys are preserved verbatim when keep_invalid=True, excluded when keep_invalid=False
+        raw = {'"0.1"': 10, '"0.5': 20, "bogus": 99, "1.5": 40, "'0.9'": 30}
+        self.assertEqual(
+            normalize_percentile_map(raw, keep_invalid=True),
+            {"0.1": 10, '"0.5': 20, "bogus": 99, "1.5": 40, "0.9": 30},
+        )
+        self.assertEqual(
+            normalize_percentile_map(raw, keep_invalid=False),
+            {"0.1": 10, "0.9": 30},
+        )
+
+        # Non-dict inputs fail safely to {}
+        self.assertEqual(normalize_percentile_map(None), {})
+        self.assertEqual(normalize_percentile_map([10, 20, 30]), {})
+
+    def test_aggregate_questions_normalizes_quoted_percentile_keys_without_mutating_inputs(self):
+        spec = validate_job_spec(_sample_questions_spec())
+        panel_info = {
+            "rule": "one_per_lab",
+            "set": "eci_top4_1perlab",
+            "half_life": 5.0,
+            "members": [
+                {"key": "claude", "label": "Claude", "epoch_name": "Claude", "lab": "Anthropic", "pi_model": "a/c", "eci": 170.0},
+                {"key": "gemini", "label": "Gemini", "epoch_name": "Gemini", "lab": "Google DeepMind", "pi_model": "g/g", "eci": 170.0},
+                {"key": "gpt", "label": "GPT", "epoch_name": "GPT", "lab": "OpenAI", "pi_model": "o/g", "eci": 170.0},
+            ],
+        }
+        gemini_raw_pcts = {'"0.1"': 16.0, '"0.5"': 26.0, '"0.9"': 36.0}
+        gpt_raw_pcts = {"'0.10'": 14.0, ' "0.5" ': 24.0, "' 0.9 '": 34.0}
+        receipts = [
+            {
+                "model_key": "claude",
+                "status": "succeeded",
+                "cells": {
+                    "q_pct|2027-12-31": {
+                        "question_id": "q_pct",
+                        "horizon": "2027-12-31",
+                        "percentiles": {"0.1": 10.0, "0.5": 20.0, "0.9": 30.0},
+                        "rationale": "Claude verbatim rationale.",
+                    },
+                },
+            },
+            {
+                "model_key": "gemini",
+                "status": "succeeded",
+                "cells": {
+                    "q_pct|2027-12-31": {
+                        "question_id": "q_pct",
+                        "horizon": "2027-12-31",
+                        "percentiles": gemini_raw_pcts,
+                        "rationale": "Gemini verbatim rationale.",
+                    },
+                },
+            },
+            {
+                "model_key": "gpt",
+                "status": "succeeded",
+                "cells": {
+                    "q_pct|2027-12-31": {
+                        "question_id": "q_pct",
+                        "horizon": "2027-12-31",
+                        "percentiles": gpt_raw_pcts,
+                        "rationale": "GPT verbatim rationale.",
+                    },
+                },
+            },
+        ]
+
+        res = aggregate_job_results(spec, panel_info, receipts)
+        pct_item = next(it for it in res["items"] if it["question_id"] == "q_pct")
+
+        # Equal weights (all ECI=170): mean([10, 16, 14])=13.333333, [20, 26, 24]=23.333333, [30, 36, 34]=33.333333
+        self.assertEqual(
+            pct_item["aggregate"],
+            {"percentiles": {"0.1": 13.333333, "0.5": 23.333333, "0.9": 33.333333}},
+        )
+        # Per-model item entries and models[].cells have normalized keys and untouched rationales
+        self.assertEqual(pct_item["per_model"]["gemini"]["percentiles"], {"0.1": 16.0, "0.5": 26.0, "0.9": 36.0})
+        self.assertEqual(pct_item["per_model"]["gemini"]["rationale"], "Gemini verbatim rationale.")
+        self.assertEqual(pct_item["per_model"]["gpt"]["percentiles"], {"0.1": 14.0, "0.5": 24.0, "0.9": 34.0})
+        models_by_key = {m["model_key"]: m for m in res["models"]}
+        self.assertEqual(
+            models_by_key["gemini"]["cells"]["q_pct|2027-12-31"]["percentiles"],
+            {"0.1": 16.0, "0.5": 26.0, "0.9": 36.0},
+        )
+        # Caller-owned input dicts are never mutated
+        self.assertEqual(gemini_raw_pcts, {'"0.1"': 16.0, '"0.5"': 26.0, '"0.9"': 36.0})
+        self.assertEqual(gpt_raw_pcts, {"'0.10'": 14.0, ' "0.5" ': 24.0, "' 0.9 '": 34.0})
+
+    def test_aggregate_questions_does_not_mask_invalid_keys_or_non_finite_values(self):
+        spec = validate_job_spec(_sample_questions_spec())
+        panel_info = {
+            "rule": "one_per_lab",
+            "set": "eci_top4_1perlab",
+            "half_life": 5.0,
+            "members": [
+                {"key": "clean", "label": "Clean", "epoch_name": "Clean", "lab": "Anthropic", "pi_model": "a/c", "eci": 170.0},
+                {"key": "broken", "label": "Broken", "epoch_name": "Broken", "lab": "Google DeepMind", "pi_model": "g/g", "eci": 170.0},
+                {"key": "non_dict", "label": "NonDict", "epoch_name": "NonDict", "lab": "OpenAI", "pi_model": "o/g", "eci": 170.0},
+            ],
+        }
+        receipts = [
+            {
+                "model_key": "clean",
+                "status": "succeeded",
+                "cells": {
+                    "q_pct|2027-12-31": {
+                        "question_id": "q_pct",
+                        "horizon": "2027-12-31",
+                        "percentiles": {"0.1": 10.0, "0.5": 20.0, "0.9": 30.0},
+                    },
+                },
+            },
+            {
+                "model_key": "broken",
+                "status": "succeeded",
+                "cells": {
+                    "q_pct|2027-12-31": {
+                        "question_id": "q_pct",
+                        "horizon": "2027-12-31",
+                        "percentiles": {
+                            '"0.1"': 20.0,
+                            '"0.5': 999.0,       # mismatched quote -> must NOT match 0.5
+                            "p50": 888.0,        # non-quantile label -> must NOT match 0.5
+                            "'0.9'": float("nan"),  # non-finite -> skipped safely
+                            "1.5": 777.0,
+                        },
+                    },
+                },
+            },
+            {
+                "model_key": "non_dict",
+                "status": "succeeded",
+                "cells": {
+                    "q_pct|2027-12-31": {
+                        "question_id": "q_pct",
+                        "horizon": "2027-12-31",
+                        "percentiles": [10.0, 20.0, 30.0],  # malformed non-dict
+                    },
+                },
+            },
+        ]
+
+        res = aggregate_job_results(spec, panel_info, receipts)
+        pct_item = next(it for it in res["items"] if it["question_id"] == "q_pct")
+        # 0.1 averages clean(10) and broken(20) -> 15.0; 0.5 & 0.9 use clean only (20.0, 30.0)
+        self.assertEqual(pct_item["aggregate"], {"percentiles": {"0.1": 15.0, "0.5": 20.0, "0.9": 30.0}})
+        # Invalid keys stay visible in per_model rather than silently erased
+        self.assertIn('"0.5', pct_item["per_model"]["broken"]["percentiles"])
+        self.assertIn("p50", pct_item["per_model"]["broken"]["percentiles"])
+        self.assertIn("1.5", pct_item["per_model"]["broken"]["percentiles"])
+
+    def test_worker_normalizes_quoted_percentile_keys_at_parse_time_and_checkpoint(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            jobs_dir = tmp / "jobs"
+            store = JobStore(jobs_dir / "queue.db")
+            spec = validate_job_spec(_sample_questions_spec(idempotency_key="quoted-pct-worker-1"))
+            panel_info = {
+                "rule": "explicit",
+                "set": "explicit",
+                "half_life": 5.0,
+                "members": [
+                    {
+                        "key": "claude",
+                        "label": "Claude",
+                        "epoch_name": "Claude",
+                        "lab": "Anthropic",
+                        "model": "anthropic/claude-test",
+                        "pi_model": "anthropic/claude-test",
+                        "eci": 170.0,
+                        "weight": 0.5,
+                    },
+                    {
+                        "key": "gemini",
+                        "label": "Gemini",
+                        "epoch_name": "Gemini",
+                        "lab": "Google DeepMind",
+                        "model": "google/gemini-test",
+                        "pi_model": "google/gemini-test",
+                        "eci": 170.0,
+                        "weight": 0.5,
+                    },
+                ],
+            }
+            created, _ = store.create_job(
+                caller_id="cos-main-svc-token-id",
+                caller_name="cos-main",
+                spec=spec,
+                panel_info=panel_info,
+                estimated_cost_usd=2.0,
+                monthly_budget_usd=500.0,
+                initial_status="queued",
+            )
+            job_id = created["job_id"]
+            claimed = store.claim_next_job(
+                global_max_concurrent=2,
+                caller_max_concurrent_fn=lambda _: 2,
+                worker_pid=os.getpid(),
+            )
+            self.assertIsNotNone(claimed)
+
+            def _fake_baseline(model, prompt, **kw):
+                trace = Path(kw["workdir"]) / "events.jsonl"
+                trace.write_text(json.dumps({"type": "done", "model": model}) + "\n", encoding="utf-8")
+                if "gemini" in model:
+                    pcts = {'"0.1"': 20.0, '"0.5"': 40.0, "'0.9'": 60.0}
+                else:
+                    pcts = {"0.1": 10.0, "0.5": 20.0, "0.9": 30.0}
+                return {
+                    "rc": 0,
+                    "seconds": 0.05,
+                    "usage": {"turns": 1, "input_tokens": 50, "output_tokens": 25, "cost_usd": 0.1},
+                    "evidence": [],
+                    "cells": {
+                        "q_bin|2028-12-31": {"question_id": "q_bin", "horizon": "2028-12-31", "probability": 0.5},
+                        "q_num|2027-12-31": {"question_id": "q_num", "horizon": "2027-12-31", "value": 2.0},
+                        "q_pct|2027-12-31": {"question_id": "q_pct", "horizon": "2027-12-31", "percentiles": pcts},
+                        "q_cat|2027-12-31": {
+                            "question_id": "q_cat",
+                            "horizon": "2027-12-31",
+                            "probabilities": {"LabA": 0.5, "LabB": 0.3, "Other": 0.2},
+                        },
+                    },
+                    "answer": {"rationale": f"done {model}"},
+                    "trace": str(trace),
+                }
+
+            status = execute_job(
+                job_id,
+                store=store,
+                jobs_dir=jobs_dir,
+                baseline_runner=_fake_baseline,
+            )
+            self.assertEqual(status, "succeeded")
+
+            # Verify parse-time normalization persisted into models/gemini.json checkpoint
+            gemini_ckpt = json.loads((jobs_dir / job_id / "models" / "gemini.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                gemini_ckpt["cells"]["q_pct|2027-12-31"]["percentiles"],
+                {"0.1": 20.0, "0.5": 40.0, "0.9": 60.0},
+            )
+
+            # Verify final result.json aggregate includes both models cleanly
+            result = json.loads((jobs_dir / job_id / "result.json").read_text(encoding="utf-8"))
+            pct_item = next(it for it in result["items"] if it["question_id"] == "q_pct")
+            self.assertEqual(pct_item["aggregate"], {"percentiles": {"0.1": 15.0, "0.5": 30.0, "0.9": 45.0}})
+
+            # Verify normalize_question_cells and normalize_quorum_answer leave non-percentile cells untouched
+            sample_cells = {
+                "q_bin|2028-12-31": {"question_id": "q_bin", "horizon": "2028-12-31", "probability": 0.5},
+                "q_pct|2027-12-31": {"question_id": "q_pct", "horizon": "2027-12-31", "percentiles": {'"0.5"': 12.0}},
+            }
+            norm_cells = normalize_question_cells(spec, sample_cells)
+            self.assertEqual(norm_cells["q_pct|2027-12-31"]["percentiles"], {"0.5": 12.0})
+            self.assertEqual(sample_cells["q_pct|2027-12-31"]["percentiles"], {'"0.5"': 12.0})
+
+            raw_quorum = {
+                "answers": [
+                    {"question_id": "Q1", "answer_type": "percentile", "percentiles": {'"0.1"': 1, "'0.9'": 9}},
+                    {"question_id": "Q2", "answer_type": "binary", "probability": 0.4},
+                ]
+            }
+            norm_quorum = normalize_quorum_answer(raw_quorum)
+            self.assertEqual(norm_quorum["answers"][0]["percentiles"], {"0.1": 1, "0.9": 9})
+            self.assertEqual(raw_quorum["answers"][0]["percentiles"], {'"0.1"': 1, "'0.9'": 9})
 
 
 if __name__ == "__main__":
