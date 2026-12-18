@@ -111,9 +111,9 @@ def test_a_failed_probe_takes_no_seat(tmp_path):
 
 
 def test_the_probe_is_one_cell_through_pi(tmp_path, monkeypatch):
-    """The probe runs the panel's own loop (redlines.pi_loop -> agent-box's
-    harness.run), asks for one cell, and takes a seat only when it arrives."""
-    from redlines import pi_loop
+    """The probe runs the shared fri_forecaster harness loop, asks for one cell,
+    and takes a seat only when it arrives."""
+    from fri_forecaster import harness
     monkeypatch.delenv("REDLINES_REASONING", raising=False)
     monkeypatch.setenv("REDLINES_PI_DIR", str(tmp_path))
     monkeypatch.setenv("REDLINES_PI_CWD", str(tmp_path / "w"))
@@ -125,12 +125,11 @@ def test_the_probe_is_one_cell_through_pi(tmp_path, monkeypatch):
         return {"rc": 0, "seconds": 3.0, "answer": answer, "forced": False, "workdir": str(tmp_path),
                 "evidence": [], "usage": {"turns": 1, "cost_usd": 0.01}, "debrief": None, "trace": None}
 
-    def call(*a, **kw):
-        return pi_loop.call_tools(*a, run=run, **kw)
-    assert autoreg.probe("openai/responses/gpt-6.1-sol", call=call) == {"ok": True, "effort": "xhigh"}
+    monkeypatch.setattr(harness, "run", run)
+    assert autoreg.probe("openai/responses/gpt-6.1-sol") == {"ok": True, "effort": "xhigh"}
     assert seen["model"] == "openai/gpt-6.1-sol" and seen["allowed_keys"] == ["ping|0"]
     assert seen["max_turns"] == 2 and seen["timeout"] == autoreg.PROBE_TIMEOUT and seen["research_tools"] == ()
-    out = autoreg.probe("openai/broken", call=call)
+    out = autoreg.probe("openai/broken")
     assert out["ok"] is False and "submit_forecast not called" in out["error"]
 
 

@@ -815,8 +815,8 @@ def test_no_open_targets_skips_without_publishing(tmp_path, monkeypatch, runtime
             return
         assert kwargs["env"]["DASHBOARD_SCHEDULED_FORECAST"] == "1"
         assert kwargs["env"]["FRI_PANEL_REFRESHED"] == "1"
-        assert "--workspace" in argv
-        assert argv[argv.index("-m") + 1:argv.index("-m") + 4] == ["eeai", "run", "--workspace"]
+        assert "--inline" not in argv and "--workspace" not in argv
+        assert argv[argv.index("-m") + 1:argv.index("-m") + 4] == ["eeai", "run", "--out"]
         raise p.subprocess.CalledProcessError(p.resolutions.NO_OPEN_TARGETS, argv)
     monkeypatch.setattr(p, "run", empty)
     assert runtime.execute_job("all-settled", {"id": "eeai", "kind": "forecast"})
@@ -870,7 +870,7 @@ def test_survey_forecast_switches_site_and_keeps_results(tmp_path, monkeypatch, 
     assert runtime.execute_job("rsi-example", {"id": "rsi", "kind": "forecast"})
     assert seen["refresh"] == [active / "code/.venv/bin/python", "-m", "fri_forecaster.panel_refresh"]
     assert "--condition" in seen["argv"] and seen["argv"][seen["argv"].index("--condition") + 1] == "sees-last-forecast"
-    assert "--workspace" in seen["argv"]
+    assert "--inline" not in seen["argv"] and "--workspace" not in seen["argv"]
     assert "fri-blocked" not in seen["argv"] and "both" not in seen["argv"]
     assert seen["rsi_results"] == str(runtime.state / "results")
     assert (active / "site").resolve() == runtime.root / "sites/job-rsi-example"
@@ -1174,7 +1174,8 @@ def test_eeai_weekly_forecast_publishes_v02_run_directory(tmp_path, monkeypatch)
     job = {"id": "eeai-weekly", "dashboard": "eeai", "kind": "forecast", "weekly_utc": "Thu 16:00"}
     assert runtime.execute_job("eeai-weekly-20261224", job)
     assert seen["refresh"] == [active / "code/.venv/bin/python", "-m", "fri_forecaster.panel_refresh"]
-    assert seen["run_argv"][seen["run_argv"].index("-m") + 1:seen["run_argv"].index("-m") + 4] == ["eeai", "run", "--workspace"]
+    assert seen["run_argv"][seen["run_argv"].index("-m") + 1:seen["run_argv"].index("-m") + 4] == ["eeai", "run", "--out"]
+    assert "--inline" not in seen["run_argv"] and "--workspace" not in seen["run_argv"]
     assert seen["run_env"]["DASHBOARD_SCHEDULED_FORECAST"] == "1"
     assert seen["run_env"]["FRI_PANEL_REFRESHED"] == "1"
     assert seen["run_env"]["EEAI_RESULTS"] == str(runtime.state / "economic-data")

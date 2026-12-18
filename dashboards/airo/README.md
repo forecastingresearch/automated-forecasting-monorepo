@@ -384,7 +384,7 @@ redlines/                   the pipeline package (stdlib only)
   hydrate.py, pages.py      window.__NAME__ blob injection; manifest-driven page assembly
   export.py                 forecasts.csv, rationales.csv, the download bundle, the ForecastBench export
   llm.py, tools.py          ACQUISITION ONLY: key loading + the agentic tool-use loop; the Tavily tools
-  pi_loop.py                call_tools through FRI's agent-box (pi): the published loop since combined-v9
+  pi_loop.py                call_workspace through FRI's agent-box (pi): the blind workspace loop
   views/                    one pure build() per panel: graph1..graph4, observational, causal,
                             databank, timeline, conditional, capability, axes, method
   paper/                    the paper's figures (graph1, graph3, graph4, incident_ladders,

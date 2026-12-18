@@ -729,8 +729,8 @@ class TestRSIWorkspaceRunnerEndToEnd:
         assert "Q1.1" not in loaded["answers"]
         assert "Q1.2" in loaded["answers"]
 
-    def test_scheduled_forecast_defaults_to_workspace_and_inline_override(self, tmp_path, monkeypatch):
-        """Scheduled RSI runs enter workspace mode even when invoked without --workspace (e.g. from an older worker)."""
+    def test_workspace_mode_always_active_and_inline_rejected(self, tmp_path, monkeypatch):
+        """RSI runs workspace mode unconditionally, rejects --inline, and refuses resuming legacy inline plans."""
         survey = run.SOURCE.read_text(encoding="utf-8")
         sections = parse(survey)
         day = datetime.now(timezone.utc).date().isoformat()
@@ -746,12 +746,12 @@ class TestRSIWorkspaceRunnerEndToEnd:
             overrides={"m1": {"rationales": {"3": "SENTINEL_DEC11_PRIOR"}}},
         )
         monkeypatch.setenv("RSI_RESULTS", str(state_results))
-        monkeypatch.setenv("DASHBOARD_SCHEDULED_FORECAST", "1")
+        monkeypatch.delenv("DASHBOARD_SCHEDULED_FORECAST", raising=False)
         monkeypatch.setattr(run.panel, "panel", lambda **kw: (members, provenance))
         monkeypatch.setattr(run.keys, "load_keys", lambda: ["EXA_API_KEY"])
 
-        # 1) Exact legacy worker argv without --workspace still runs workspace mode with ensemble history.
-        ws_out = tmp_path / "scheduled-ws"
+        # 1) Plain invocation without --workspace or DASHBOARD_SCHEDULED_FORECAST runs workspace mode with ensemble history.
+        ws_out = tmp_path / "ws-default"
         ws_out.mkdir()
         ws_calls = []
 
@@ -785,30 +785,14 @@ class TestRSIWorkspaceRunnerEndToEnd:
         assert plan["prior_history"]["scope"] == "ensemble"
         assert "prior_snapshot" not in plan
 
-        # 2) Explicit --inline opts out back to legacy inline mode even when DASHBOARD_SCHEDULED_FORECAST=1.
-        inline_out = tmp_path / "scheduled-inline"
-        inline_out.mkdir()
-
-        def inline_harness(**kw):
-            assert "extra_tools" not in kw or not kw["extra_tools"]
-            assert prior.PRIOR_SENTENCE in kw["prompt"]
-            return {"answer": synthetic(sections), "usage": {}, "evidence": []}
-
-        monkeypatch.setattr(harness, "run", inline_harness)
-        monkeypatch.setattr(
-            sys,
-            "argv",
-            ["rsi_dashboard.run", "--condition", "sees-last-forecast", "--inline", "--out", str(inline_out), "--no-summary"],
-        )
-        run.main()
-        inline_dir, = inline_out.iterdir()
-        inline_plan = json.loads((inline_dir / "plan.json").read_text(encoding="utf-8"))
-        assert inline_plan.get("execution_mode", "inline") == "inline"
-        assert "prior_snapshot" in inline_plan
-        assert "prior_history" not in inline_plan
-
-        # 3) --workspace and --inline together are rejected.
-        monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--workspace", "--inline"])
+        # 2) --inline is removed and rejected with exit 2.
+        monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--inline"])
         with pytest.raises(SystemExit) as exc:
             run.main()
         assert exc.value.code == 2
+
+        # 3) Resuming a legacy inline plan raises a clear error.
+        legacy_dir = state_results / "20261211T020003.351510Z"
+        legacy_plan = json.loads((legacy_dir / "plan.json").read_text(encoding="utf-8"))
+        with pytest.raises(ValueError, match="Legacy inline RSI runs are no longer supported"):
+            run.execute(legacy_dir, legacy_plan)

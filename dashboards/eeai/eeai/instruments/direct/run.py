@@ -1,8 +1,7 @@
-"""Ask the panel: one Baseline call per panel member, one row per (model, question).
+"""Ask the panel: one Forecast-in-Environment workspace call per panel member, one row per (model, question).
 
     python3 -m eeai run                 # the panel; PAID: model and search calls
     python3 -m eeai run --smoke         # the panel's top model only
-    python3 -m eeai run --workspace     # each model in a workspace (workspace.py); production's command
     python3 -m eeai run --resume RUN_ID # the models that run does not have yet
     python3 -m eeai run --synthetic --out DIR   # no calls: made-up answers, for the page and tests
 
@@ -40,14 +39,11 @@ def _prior_history_sha256(cfg):
 
 
 def ask(member, survey, history, today, run_id, *, panel=None, retries=1, harness_run=None, env=None,
-        synthetic=False, execution_mode="inline", history_scope="none", prior_history_cfg=None,
+        synthetic=False, history_scope="none", prior_history_cfg=None,
         workspace_dir=None, sandbox_backend="bwrap", max_turns=None):
-    """One call. -> rows, one per question, the first carrying `call`."""
+    """One workspace call. -> rows, one per question, the first carrying `call`."""
     from fri_forecaster import baseline, workspace as ws_mod
     from fri_forecaster.tool_cli import SEARCH_ENV, search_name
-
-    if execution_mode not in ("inline", "workspace"):
-        raise ValueError(f"execution_mode must be 'inline' or 'workspace', got {execution_mode!r}")
 
     search = (env or {}).get(SEARCH_ENV) or search_name()
     env = dict(env or {}, **{SEARCH_ENV: search})
@@ -58,78 +54,62 @@ def ask(member, survey, history, today, run_id, *, panel=None, retries=1, harnes
     blocked += [p for p in config.BLOCKED_URLS if p not in blocked]
     env = dict(env or {}, **{BLOCK_ENV: "\n".join(blocked)})
 
-    ws_root = None
-    if execution_mode == "workspace":
-        if workspace_dir is not None:
-            ws_root = str((Path(workspace_dir) / member["key"]).resolve())
-        else:
-            ws_root = os.path.join(base, f"ws-{run_id}-{member['key']}-{time.time_ns()}")
+    if workspace_dir is not None:
+        ws_root = str((Path(workspace_dir) / member["key"]).resolve())
+    else:
+        ws_root = os.path.join(base, f"ws-{run_id}-{member['key']}-{time.time_ns()}")
 
     attempts, usage = 0, []
     ws_files = None
-    ws_effective_scope = history_scope if (execution_mode == "workspace" and prior_history_cfg is not None) else "none"
+    ws_effective_scope = history_scope if prior_history_cfg is not None else "none"
     while True:
         survey = S.open_survey(original, today, resolutions.resolved_targets(config.RESULTS / "resolutions.sqlite"))
         want = S.n_values(survey, today)
         if not want and not survey["part1"]:
             return []
         attempts += 1
-        if execution_mode == "workspace":
-            ws_files = workspace_mode.build_workspace_files(
-                survey,
-                history,
-                today,
-                history_scope=ws_effective_scope,
-            )
-            prompt = workspace_mode.build_workspace_prompt(
-                survey,
-                today,
-                history_scope=ws_effective_scope,
-            )
-            ro_paths = workspace_mode.workspace_readonly(history_scope=ws_effective_scope)
-            submit_validator = workspace_mode.build_submit_validator(
-                ws_root,
-                readonly=ro_paths,
-                sandbox_backend=sandbox_backend,
-            )
-            res = ws_mod.run(
-                member["model"],
-                prompt,
-                workdir=os.path.join(base, f"{member['key']}-{time.time_ns()}"),
-                workspace_dir=ws_root,
-                files=ws_files,
-                readonly=workspace_mode.BASE_READONLY,
-                preserve_existing=True,
-                prior_history=prior_history_cfg if ws_effective_scope != "none" else None,
-                history_model=member,
-                submit_forecast=workspace_mode.workspace_submission_tool(),
-                submit_validator=submit_validator,
-                sandbox_backend=sandbox_backend,
-                max_turns=max_turns or workspace_mode.DEFAULT_MAX_TURNS,
-                env=env,
-                harness_run=harness_run,
-            )
-            usage.append(res.get("usage") or {})
-            raw_part1, raw_questions, parse_errors = workspace_mode.read_workspace_forecast(ws_root)
-            cleaned = {q["id"]: instrument.clean_cell(survey, q, raw_questions.get(q["id"]) or {}, today)
-                       for q in survey["questions"]}
-            got = sum(len(ps) for f, _, _ in cleaned.values() for scen in f.values() for ps in scen.values())
-            part1, part1_problems = instrument.clean_part1(survey, raw_part1)
-            if parse_errors:
-                part1_problems = list(parse_errors) + list(part1_problems)
-        else:
-            prompt, qids = instrument.build_prompt(survey, history, today)
-            submit_cells, submit_forecast = instrument.tools(survey)
-            res = baseline.run(member["model"], prompt,
-                               workdir=os.path.join(base, f"{member['key']}-{time.time_ns()}"),
-                               cell_schema=instrument.cell_schema(survey) if qids else {"type": "object"}, key_fields=["question_id"],
-                               allowed_keys=qids, submit_cells=submit_cells, submit_forecast=submit_forecast,
-                               env=env, harness_run=harness_run)
-            usage.append(res.get("usage") or {})
-            cleaned = {q["id"]: instrument.clean_cell(survey, q, res["cells"].get(q["id"]) or {}, today)
-                       for q in survey["questions"]}
-            got = sum(len(ps) for f, _, _ in cleaned.values() for scen in f.values() for ps in scen.values())
-            part1, part1_problems = instrument.clean_part1(survey, res.get("answer"))
+        ws_files = workspace_mode.build_workspace_files(
+            survey,
+            history,
+            today,
+            history_scope=ws_effective_scope,
+        )
+        prompt = workspace_mode.build_workspace_prompt(
+            survey,
+            today,
+            history_scope=ws_effective_scope,
+        )
+        ro_paths = workspace_mode.workspace_readonly(history_scope=ws_effective_scope)
+        submit_validator = workspace_mode.build_submit_validator(
+            ws_root,
+            readonly=ro_paths,
+            sandbox_backend=sandbox_backend,
+        )
+        res = ws_mod.run(
+            member["model"],
+            prompt,
+            workdir=os.path.join(base, f"{member['key']}-{time.time_ns()}"),
+            workspace_dir=ws_root,
+            files=ws_files,
+            readonly=workspace_mode.BASE_READONLY,
+            preserve_existing=True,
+            prior_history=prior_history_cfg if ws_effective_scope != "none" else None,
+            history_model=member,
+            submit_forecast=workspace_mode.workspace_submission_tool(),
+            submit_validator=submit_validator,
+            sandbox_backend=sandbox_backend,
+            max_turns=max_turns or workspace_mode.DEFAULT_MAX_TURNS,
+            env=env,
+            harness_run=harness_run,
+        )
+        usage.append(res.get("usage") or {})
+        raw_part1, raw_questions, parse_errors = workspace_mode.read_workspace_forecast(ws_root)
+        cleaned = {q["id"]: instrument.clean_cell(survey, q, raw_questions.get(q["id"]) or {}, today)
+                   for q in survey["questions"]}
+        got = sum(len(ps) for f, _, _ in cleaned.values() for scen in f.values() for ps in scen.values())
+        part1, part1_problems = instrument.clean_part1(survey, raw_part1)
+        if parse_errors:
+            part1_problems = list(parse_errors) + list(part1_problems)
         need_scenario = any(p["id"] == "scenario_probabilities" for p in survey["part1"])
         if (got >= COMPLETE * want and (not need_scenario or "scenario_probabilities" in part1)) or attempts > retries:
             break
@@ -146,18 +126,16 @@ def ask(member, survey, history, today, run_id, *, panel=None, retries=1, harnes
             "grounded": hits > 0, "usage": usage, "cost_usd": round(sum(u.get("cost_usd") or 0 for u in usage), 6),
             "delivery": res.get("delivery"), "attempts": attempts, "values": got, "values_asked": want,
             "prompt": prompt, "system_prompt": baseline.SYSTEM, "reasoning": member.get("reasoning"),
-            "history": history, "question_set": survey, "blocked_urls": blocked}
-    if execution_mode == "workspace":
-        call["execution_mode"] = "workspace"
-        call["history_scope"] = ws_effective_scope
-        call["workspace_files_sha256"] = workspace_mode.readonly_files_sha256(ws_files)
-        if prior_history_cfg is not None and ws_effective_scope != "none":
-            call["prior_history"] = {
-                **(res.get("prior_history") or {}),
-                "scope": ws_effective_scope,
-                "sha256": _prior_history_sha256(prior_history_cfg),
-                "source_runs": [r["run_id"] for r in prior_history_cfg.get("rounds") or ()],
-            }
+            "history": history, "question_set": survey, "blocked_urls": blocked,
+            "execution_mode": "workspace", "history_scope": ws_effective_scope,
+            "workspace_files_sha256": workspace_mode.readonly_files_sha256(ws_files)}
+    if prior_history_cfg is not None and ws_effective_scope != "none":
+        call["prior_history"] = {
+            **(res.get("prior_history") or {}),
+            "scope": ws_effective_scope,
+            "sha256": _prior_history_sha256(prior_history_cfg),
+            "source_runs": [r["run_id"] for r in prior_history_cfg.get("rounds") or ()],
+        }
     if survey != original:
         call["original_question_set"] = original
     rows = []
@@ -224,26 +202,16 @@ def _build_prior_history_cfg(runs_dir, survey, history, today, *, scope, exclude
 
 
 def main(args):
-    flag_workspace = bool(getattr(args, "workspace", False))
-    flag_inline = bool(getattr(args, "inline", False))
     flag_history_scope = getattr(args, "history_scope", None)
     flag_max_history_rounds = getattr(args, "max_history_rounds", None)
     flag_prior_runs = getattr(args, "prior_runs", None)
     flag_workspace_dir = getattr(args, "workspace_dir", None)
 
-    if flag_workspace and flag_inline:
-        sys.exit("--workspace and --inline are mutually exclusive")
-    if args.resume and (flag_workspace or flag_inline or flag_history_scope is not None or flag_max_history_rounds is not None):
-        sys.exit("a resumed run uses its frozen execution mode")
-
-    scheduled_forecast = bool(os.environ.get("DASHBOARD_SCHEDULED_FORECAST", "").strip())
-    use_workspace = flag_workspace or (not flag_inline and scheduled_forecast)
-    if not use_workspace and not args.resume and (flag_history_scope is not None or flag_max_history_rounds is not None):
-        sys.exit("--history-scope and --max-history-rounds require --workspace")
+    if args.resume and (flag_history_scope is not None or flag_max_history_rounds is not None):
+        sys.exit("a resumed run uses its frozen history settings")
     if flag_max_history_rounds is not None and flag_max_history_rounds < 1:
         sys.exit("--max-history-rounds must be >= 1")
 
-    execution_mode = "workspace" if use_workspace else "inline"
     history_scope = flag_history_scope if flag_history_scope is not None else "none"
 
     survey = S.load()
@@ -266,57 +234,53 @@ def main(args):
         # A series FRI added (gdp_growth's annual growth) exists only once `eeai refresh` has read it from FRED.
         empty = [q["id"] for q in survey["questions"] if not history.get(q["history"])]
         if empty:
-            sys.exit(f"no history for {', '.join(empty)}: run `python3 -m eeai refresh` first, so the prompt has the record")
+            sys.exit(f"no history for {', '.join(empty)}: run `python3 -m eeai refresh` first, so the workspace has the record")
     runs = args.out or config.RUNS
     prior_history_cfg = None
     prior_runs_dir = flag_prior_runs or runs
     if not args.resume:
         run_id, path = R.start(runs, "direct", today, args.synthetic)
     else:
-        # Finish an earlier run: same run id, same run date (so the same
-        # prompt and execution mode), and only the models it does not have yet.
+        # Finish an earlier workspace run: same run id, same run date (so the same
+        # prompt and workspace files), and only the models it does not have yet.
         run_id = args.resume
         path, have = R.reopen(runs, run_id, S.instruments(survey))
         today = date.fromisoformat(have[0]["run_date"])
         original_call = next(r["call"] for r in have if r.get("call"))
         search = original_call.get("search", "tavily")
-        execution_mode = original_call.get("execution_mode", "inline")
+        if original_call.get("execution_mode", "inline") != "workspace":
+            sys.exit("Cannot resume a legacy inline EEAI run; start a fresh workspace run")
         history_scope = original_call.get("history_scope", "none")
         input_snapshot = have[0].get("input_snapshot")
         survey = original_call.get("question_set") or dict(survey, instrument=have[0]["instrument"])
         history = original_call.get("history") or past_values.history(config.HISTORY)
-        if execution_mode == "workspace":
-            restored = workspace_mode.build_workspace_prompt(survey, today, history_scope=history_scope)
-            if hashlib.sha256(restored.encode()).hexdigest() != have[0]["prompt_sha256"]:
-                sys.exit("Cannot reproduce the original workspace prompt for this run")
-            expected_ws_sha = original_call.get("workspace_files_sha256")
-            if expected_ws_sha is not None:
-                ws_files = workspace_mode.build_workspace_files(survey, history, today, history_scope=history_scope)
-                if workspace_mode.readonly_files_sha256(ws_files) != expected_ws_sha:
-                    sys.exit("Cannot reproduce the original workspace files for this run")
-            if history_scope != "none":
-                ph_meta = original_call.get("prior_history") or {}
-                prior_history_cfg = _build_prior_history_cfg(
-                    prior_runs_dir,
-                    survey,
-                    history,
-                    today,
-                    scope=history_scope,
-                    exclude_run_id=run_id,
-                    source_runs=ph_meta.get("source_runs"),
-                )
-                if prior_history_cfg is None or _prior_history_sha256(prior_history_cfg) != ph_meta.get("sha256"):
-                    sys.exit("Cannot reproduce the original prior history for this run")
-        else:
-            restored, _ = instrument.build_prompt(survey, history, today)
-            if hashlib.sha256(restored.encode()).hexdigest() != have[0]["prompt_sha256"]:
-                sys.exit("Cannot reproduce the original prompt for this run")
+        restored = workspace_mode.build_workspace_prompt(survey, today, history_scope=history_scope)
+        if hashlib.sha256(restored.encode()).hexdigest() != have[0]["prompt_sha256"]:
+            sys.exit("Cannot reproduce the original workspace prompt for this run")
+        expected_ws_sha = original_call.get("workspace_files_sha256")
+        if expected_ws_sha is not None:
+            ws_files = workspace_mode.build_workspace_files(survey, history, today, history_scope=history_scope)
+            if workspace_mode.readonly_files_sha256(ws_files) != expected_ws_sha:
+                sys.exit("Cannot reproduce the original workspace files for this run")
+        if history_scope != "none":
+            ph_meta = original_call.get("prior_history") or {}
+            prior_history_cfg = _build_prior_history_cfg(
+                prior_runs_dir,
+                survey,
+                history,
+                today,
+                scope=history_scope,
+                exclude_run_id=run_id,
+                source_runs=ph_meta.get("source_runs"),
+            )
+            if prior_history_cfg is None or _prior_history_sha256(prior_history_cfg) != ph_meta.get("sha256"):
+                sys.exit("Cannot reproduce the original prior history for this run")
         survey = original_call.get("original_question_set", survey)
         done = {r["key"] for r in have}
         members = [m for m in members if m["key"] not in done]
         if not members:
             sys.exit(f"--resume {args.resume}: every selected model has already answered")
-    if not args.resume and execution_mode == "workspace" and history_scope != "none":
+    if not args.resume and history_scope != "none":
         open_s = S.open_survey(survey, today, resolutions.resolved_targets(config.RESULTS / "resolutions.sqlite"))
         prior_history_cfg = _build_prior_history_cfg(
             prior_runs_dir,
@@ -333,16 +297,13 @@ def main(args):
     harness_run = None
     if args.synthetic:
         from . import synthetic
-        if execution_mode == "workspace":
-            harness_run = synthetic.workspace_harness_run(survey, history, today)
-        else:
-            harness_run = synthetic.harness_run(survey, history, today)
+        harness_run = synthetic.harness_run(survey, history, today)
 
     key = SEARCH_KEYS.get(search)
     have_keys = keys.load_keys() if not args.synthetic else ()
     if not args.synthetic and key and key not in have_keys and not args.allow_ungrounded:
         sys.exit(f"{key} is not set. Set it or pass --allow-ungrounded.")
-    mode_tag = f" [workspace, history={history_scope}]" if execution_mode == "workspace" else ""
+    mode_tag = f" [workspace, history={history_scope}]"
     print(f"{config.EXPERIMENT} / {config.CONDITION} [{survey['instrument']}]{mode_tag}: {len(survey['questions'])} questions, "
           f"{S.n_values(survey, today)} values + Part 1, {len(members)} model(s): {', '.join(m['label'] for m in members)}"
           f"{' -- SYNTHETIC, no calls' if args.synthetic else ''}", flush=True)
@@ -352,8 +313,8 @@ def main(args):
     def one(member):
         rows = ask(member, survey, history, today, run_id, panel=provenance, retries=args.retries,
                    harness_run=harness_run, env={SEARCH_ENV: search}, synthetic=args.synthetic,
-                   execution_mode=execution_mode, history_scope=history_scope,
-                   prior_history_cfg=prior_history_cfg, workspace_dir=flag_workspace_dir)
+                   history_scope=history_scope, prior_history_cfg=prior_history_cfg,
+                   workspace_dir=flag_workspace_dir)
         if not rows:
             return rows
         if input_snapshot is not None:

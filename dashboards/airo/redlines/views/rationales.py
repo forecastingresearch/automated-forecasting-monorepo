@@ -27,7 +27,7 @@ def _prompt_metadata(row, recorded, prompts):
         variant = condition
     label = ('Baseline' if variant == DEFAULT_VARIANT else variant.capitalize()) if variant else 'Unrecorded'
     instruction = VARIANTS.get(variant)
-    full_prompt = recorded.get('prompt') if recorded else None
+    full_prompt = (recorded.get('survey_md') or recorded.get('prompt')) if recorded else None
     prompt_id = None
     if full_prompt:
         prompt = {'system': recorded.get('system_prompt'), 'user': full_prompt}

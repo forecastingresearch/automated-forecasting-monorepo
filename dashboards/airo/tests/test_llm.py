@@ -72,27 +72,13 @@ class TestTools(unittest.TestCase):
         self.assertNotIn("rounds of tool calls", mod.SYSTEM)
         self.assertIn("recent_days", mod.SYSTEM)
 
-    def test_research_tools_narrow_cause_to_the_batch_groups(self):
-        """The forecasting run's web_search carries `cause` as a required enum
-        of the batch's group keys and the loop's coverage keys are the same
-        list; the shared tool definition stays generic and optional."""
+    def test_coverage_line_counts_recent_window_searches(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location("ru", REPO / "code" / "run_unified.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        groups = [{"key": "ai", "label": "AI-related incident"},
-                  {"key": "crosscutting", "label": "Cross-cutting"}]
-        research, keys = mod.research_tools(groups)
-        cause = research[0]["parameters"]["properties"]["cause"]
-        self.assertEqual(keys, ["ai", "crosscutting"])
-        self.assertEqual(cause["enum"], keys)
-        self.assertIn("AI-related incident", cause["description"])
-        self.assertEqual(research[0]["parameters"]["required"], ["query", "cause"])
-        self.assertIs(research[0]["fn"], tools.web_search)
-        self.assertEqual(research[1:], tools.FORECAST_TOOLS[1:])
         self.assertNotIn("enum", tools.WEB_SEARCH_TOOL["parameters"]["properties"]["cause"])
         self.assertEqual(tools.WEB_SEARCH_TOOL["parameters"]["required"], ["query"])
-        self.assertIn("cause", mod.SYSTEM)
         self.assertEqual(mod.coverage_line([{"evidence": [
             {"tool": "web_search", "args": {"query": "q", "cause": "ai", "recent_days": 30}, "result": {}},
             {"tool": "web_search", "args": {"query": "q", "cause": "bio"}, "result": {}}]}]),

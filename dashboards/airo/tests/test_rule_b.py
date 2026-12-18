@@ -279,13 +279,18 @@ class TestAiroRuleBAggregationAndHistory(unittest.TestCase):
             ids = experiments.scope_questions(airo, scope, [q["id"] for qs in b.values() for q in qs])
             batch, asked, its_set = ru.scope_batch(b, ids), [], ru.scope_set(pol)
 
-            def fake(model, prompt, tools, final_tool, **kw):
+            def fake(model, prompt, *, files, **kw):
                 cells = [{"question_id": q["id"], "horizon": hz, "probabilities": {"unconditional": 0.05}}
                          for gg in g for q in batch[gg["key"]] for hz in h if hz in q["horizons"]]
-                return {"forecasts": cells, "rationale": "rule-b synthetic"}, []
+                ws_dir = tempfile.mkdtemp(prefix="airo-ruleb-ws-")
+                Path(ws_dir, "forecast.json").write_text(
+                    json.dumps({"forecasts": cells, "rationale": "rule-b synthetic", "key_sources": []}),
+                    encoding="utf-8",
+                )
+                return {"rationale": "rule-b synthetic", "key_sources": []}, [], ws_dir
 
             for m, _ in subset:
-                with mock.patch.object(ru, "call_tools", fake):
+                with mock.patch.object(ru, "call_workspace", fake):
                     rows += ru.run_one_joint(m["label"], m["litellm_id"], g, batch, h,
                                              "2026-12-11T1200Z", 0, spec, asked, its_set,
                                              c, "airo", panel=stamp, today=day)

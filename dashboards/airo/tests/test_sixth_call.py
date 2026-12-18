@@ -62,11 +62,15 @@ def synthetic_rows():
     def fake_for(label, variant):
         p = base[label] + OFFSET[variant]
 
-        def fake(model, prompt, tools, final_tool, **kw):
+        def fake(model, prompt, *, files, **kw):
             cells = [{"question_id": q["id"], "horizon": hz, "probabilities": {k: p for k in ["unconditional"] + cond_ids}}
                      for gg in g for q in b[gg["key"]] for hz in h if hz in q["horizons"]]
-            return {"forecasts": cells, "rationale": "synthetic",
-                    "eci_forecast": {"p10": 168, "p25": 170, "p50": 172, "p75": 175, "p90": 178}}, []
+            ws_dir = tempfile.mkdtemp(prefix="airo-sixth-ws-")
+            Path(ws_dir, "forecast.json").write_text(json.dumps({
+                "forecasts": cells, "rationale": "synthetic", "key_sources": [],
+                "eci_forecast": {"p10": 168, "p25": 170, "p50": 172, "p75": 175, "p90": 178},
+            }), encoding="utf-8")
+            return {"rationale": "synthetic", "key_sources": []}, [], ws_dir
         return fake
 
     rows = []
@@ -76,7 +80,7 @@ def synthetic_rows():
         legacy_c = {**c, "model_set": "eci_topk"}
         legacy_c["sha256"] = experiments.condition_sha256(legacy_c)
         for label in labels:
-            with patch.object(ru, "call_tools", fake_for(label, c["id"])):
+            with patch.object(ru, "call_workspace", fake_for(label, c["id"])):
                 rows += ru.run_one_joint(label, "x/" + label, g, b, h, RUN_ID, 0, spec, pol["conditions"], pol,
                                          legacy_c, "airo", panel=panel, today=TODAY)
     return rows
@@ -130,13 +134,17 @@ class TestSideOnlyLaunch(unittest.TestCase):
         labels = [m["label"] for m, _ in published_panel()]
         panel = {"set": "eci_topk", "k": len(labels), "snapshot": record_snapshot()[0].isoformat()}
 
-        def fake(model, prompt, tools, final_tool, **kw):
-            return {"rationale": "synthetic",
-                    "eci_forecast": {"p10": 168, "p25": 170, "p50": 172, "p75": 175, "p90": 178}}, []
+        def fake(model, prompt, *, files, **kw):
+            ws_dir = tempfile.mkdtemp(prefix="airo-side-ws-")
+            Path(ws_dir, "forecast.json").write_text(json.dumps({
+                "rationale": "synthetic", "key_sources": [],
+                "eci_forecast": {"p10": 168, "p25": 170, "p50": 172, "p75": 175, "p90": 178},
+            }), encoding="utf-8")
+            return {"rationale": "synthetic", "key_sources": []}, [], ws_dir
         rows = []
         conds = [c for c in AIRO["conditions"].values()
                  if c["publish"] and not any(c.get(k) for k in ru.SIDE_UNSUPPORTED)]
-        with patch.object(ru, "call_tools", fake), patch.dict(os.environ, {"DASHBOARD_RESOLUTIONS_DB": db}):
+        with patch.object(ru, "call_workspace", fake), patch.dict(os.environ, {"DASHBOARD_RESOLUTIONS_DB": db}):
             for c in conds:
                 legacy_c = {**c, "model_set": "eci_topk"}
                 legacy_c["sha256"] = experiments.condition_sha256(legacy_c)
@@ -206,8 +214,29 @@ class TestSixthCallLaunch(unittest.TestCase):
         # Until 2026-12-08 (v12) the five ran without a URL guard: their rows
         # carry the unguarded hash, no `url_block_patterns`, and protocol v12,
         # and still pass as recorded.
+        from redlines import workspace_mode
+        pol_v12 = {**ru.load_policies(ru.COMBINED), 'protocol': 'unified-joint-combined-v12'}
+        pol_v12 = ru.resolve_set(pol_v12, TODAY)
+        g, b, h, _, spec = ru.load_batch(ru.LADDER, ru.CROSS, ru.UNBATCHED)
+        h = ru.set_horizons(pol_v12, h)
+        v12_shas = {}
+        for cid, c in AIRO['conditions'].items():
+            if not c['publish']:
+                continue
+            c_v12 = {**c, 'model_set': 'eci_topk', **({'url_block_patterns': None} if cid in POOLED else {})}
+            p, _, _ = ru.build_prompt_joint(g, b, h, spec, pol_v12['conditions'], pol_v12, TODAY)
+            ws_files, _ = workspace_mode.build_workspace_files(
+                today=TODAY, inline_prompt=ru.condition_prompt(p, c_v12),
+                groups=g, by_group=b, horizons=h, spec=spec,
+                scenarios=pol_v12['conditions'], policies=pol_v12, condition=c_v12,
+                elicits=ru.set_elicits(pol_v12), side_only=False,
+            )
+            v12_shas[cid] = workspace_mode.readonly_files_sha256(ws_files)
+
         def before(r):
             out = {**r, 'protocol': 'unified-joint-combined-v12'}
+            if out.get('workspace_files_sha256') is not None:
+                out['workspace_files_sha256'] = v12_shas[r['condition']]
             if r['condition'] not in POOLED:
                 return out
             c = {**AIRO['conditions'][r['condition']], 'model_set': 'eci_topk', 'url_block_patterns': None}

@@ -293,7 +293,6 @@ class TestEEAIWorkspaceRunnerEndToEnd:
                     harness_run=spy,
                     env={"FORECASTER_SEARCH": "exa"},
                     synthetic=False,
-                    execution_mode="workspace",
                     workspace_dir=ws_base,
                 )
             )
@@ -360,7 +359,6 @@ class TestEEAIWorkspaceRunnerEndToEnd:
                 panel={"members": [{"label": MEMBERS[0]["label"]}]},
                 harness_run=fake,
                 synthetic=True,
-                execution_mode="workspace",
                 workspace_dir=tmp_path / "ws1",
             )
         call = rows[0]["call"]
@@ -384,7 +382,6 @@ class TestEEAIWorkspaceRunnerEndToEnd:
                 panel={"members": [{"label": MEMBERS[0]["label"]}]},
                 harness_run=fake,
                 synthetic=True,
-                execution_mode="workspace",
                 workspace_dir=tmp_path / "ws2",
             )
             assert all(not r["forecasts"] for r in p1_rows)
@@ -401,7 +398,6 @@ class TestEEAIWorkspaceRunnerEndToEnd:
                 panel={"members": [{"label": MEMBERS[0]["label"]}]},
                 harness_run=lambda **kw: pytest.fail("unexpected harness call"),
                 synthetic=True,
-                execution_mode="workspace",
                 workspace_dir=tmp_path / "ws3",
             )
             assert empty_rows == []
@@ -436,7 +432,6 @@ class TestEEAIWorkspaceRunnerEndToEnd:
             retries=1,
             harness_run=thin_then_full,
             synthetic=True,
-            execution_mode="workspace",
             workspace_dir=ws_base,
         )
         assert len(attempts) == 2
@@ -457,7 +452,6 @@ class TestEEAIWorkspaceRunnerEndToEnd:
                 retries=0,
                 harness_run=empty,
                 synthetic=True,
-                execution_mode="workspace",
                 workspace_dir=tmp_path / "ws-empty",
             )
 
@@ -471,7 +465,7 @@ class TestEEAIWorkspaceRunnerEndToEnd:
         monkeypatch.delenv("DASHBOARD_SCHEDULED_FORECAST", raising=False)
 
         rc = eeai_cli.main([
-            "run", "--workspace", "--smoke", "--synthetic",
+            "run", "--smoke", "--synthetic",
             "--today", TODAY.isoformat(), "--out", str(out_dir), "--workers", "1", "--retries", "0",
         ])
         assert rc == 0
@@ -480,15 +474,15 @@ class TestEEAIWorkspaceRunnerEndToEnd:
         assert list(out_dir.iterdir()) == [out_dir / run_id]
         assert [p.name for p in (out_dir / run_id).iterdir()] == [R.ANSWERS]
 
-        # Passing --workspace or --inline with --resume is rejected (exit 2).
+        # Passing --history-scope with --resume is rejected (exit 2).
         with pytest.raises(SystemExit) as exc:
             eeai_cli.main([
-                "run", "--workspace", "--resume", run_id,
+                "run", "--history-scope", "ensemble", "--resume", run_id,
                 "--synthetic", "--out", str(out_dir),
             ])
         assert exc.value.code == 2
 
-        # Resuming without --workspace inherits workspace mode from the run file.
+        # Resuming finishes the remaining models in workspace mode.
         rc2 = eeai_cli.main([
             "run", "--resume", run_id,
             "--synthetic", "--out", str(out_dir), "--workers", "1", "--retries", "0",
@@ -502,9 +496,8 @@ class TestEEAIWorkspaceRunnerEndToEnd:
         assert len({r["prompt_sha256"] for r in rows}) == 1
         assert list(out_dir.iterdir()) == [out_dir / run_id]
 
-    def test_scheduled_forecast_defaults_to_workspace_and_inline_override(self, tmp_path, monkeypatch):
-        """`DASHBOARD_SCHEDULED_FORECAST=1` defaults live EEAI to blind workspace mode even without
-        `--workspace`, `--inline` opts back out, and `--workspace --inline` exits 2."""
+    def test_workspace_mode_always_active_and_inline_rejected(self, tmp_path, monkeypatch):
+        """EEAI direct runs always use blind workspace mode, reject --inline, and refuse resuming legacy inline runs."""
         survey, history = S.load(), past_values.history()
         prov = {
             "set": forecaster_panel.PANEL_SET_RULE_B,
@@ -513,16 +506,16 @@ class TestEEAIWorkspaceRunnerEndToEnd:
             "snapshot": TODAY.isoformat(),
             "members": [{"label": m["label"], "model": m["model"], "eci": 170.0} for m in MEMBERS[:2]],
         }
-        monkeypatch.setenv("DASHBOARD_SCHEDULED_FORECAST", "1")
+        monkeypatch.delenv("DASHBOARD_SCHEDULED_FORECAST", raising=False)
         monkeypatch.setenv("EEAI_PI_DIR", str(tmp_path / "pi"))
         monkeypatch.setattr(run, "select_members", lambda args: (MEMBERS[:2], prov))
         monkeypatch.setattr("fri_forecaster.keys.load_keys", lambda: ["EXA_API_KEY"])
 
-        # 1) Scheduled invocation without --workspace runs blind workspace mode.
-        ws_out = tmp_path / "sched-ws"
+        # 1) Plain invocation without --workspace or DASHBOARD_SCHEDULED_FORECAST runs blind workspace mode.
+        ws_out = tmp_path / "ws-default"
         ws_out.mkdir()
         ws_calls = []
-        ws_fake = synthetic.workspace_harness_run(survey, history, TODAY)
+        ws_fake = synthetic.harness_run(survey, history, TODAY)
 
         def ws_spy(**kw):
             ws_calls.append(kw)
@@ -540,28 +533,27 @@ class TestEEAIWorkspaceRunnerEndToEnd:
         assert all(r["call"]["execution_mode"] == "workspace" for r in rows if r.get("call"))
         assert all(r["call"]["history_scope"] == "none" for r in rows if r.get("call"))
 
-        # 2) Explicit --inline overrides DASHBOARD_SCHEDULED_FORECAST=1.
-        inline_out = tmp_path / "sched-inline"
-        inline_out.mkdir()
-        inline_fake = synthetic.harness_run(survey, history, TODAY)
-
-        def inline_spy(**kw):
-            assert not kw.get("extra_tools")
-            assert "===== AI SCENARIOS =====" in kw["prompt"]
-            return inline_fake(**kw)
-
-        monkeypatch.setattr(harness, "run", inline_spy)
-        rc_inline = eeai_cli.main([
-            "run", "--inline", "--today", TODAY.isoformat(), "--out", str(inline_out), "--workers", "1", "--retries", "0",
-        ])
-        assert rc_inline == 0
-        inline_rows = run_rows(inline_out)
-        assert all(r["call"].get("execution_mode", "inline") == "inline" for r in inline_rows if r.get("call"))
-
-        # 3) --workspace and --inline together are rejected (exit 2).
+        # 2) --inline is removed and rejected with exit 2.
         with pytest.raises(SystemExit) as exc:
-            eeai_cli.main(["run", "--workspace", "--inline", "--out", str(tmp_path)])
+            eeai_cli.main(["run", "--inline", "--out", str(tmp_path)])
         assert exc.value.code == 2
+
+        # 3) Resuming a legacy inline run fails cleanly with a clear error message.
+        legacy_dir = tmp_path / "legacy-runs"
+        legacy_dir.mkdir()
+        legacy_id = f"{TODAY.isoformat()}T0000Z-direct"
+        legacy_rows = run.ask(
+            MEMBERS[0], survey, history, TODAY, legacy_id,
+            panel=prov, retries=0, harness_run=ws_fake, synthetic=True,
+            workspace_dir=tmp_path / "ws-legacy-seed",
+        )
+        legacy_rows[0]["call"].pop("execution_mode", None)
+        (legacy_dir / legacy_id).mkdir()
+        (legacy_dir / legacy_id / R.ANSWERS).write_text(
+            "\n".join(json.dumps(r) for r in legacy_rows) + "\n", encoding="utf-8",
+        )
+        with pytest.raises(SystemExit, match="legacy inline EEAI run"):
+            eeai_cli.main(["run", "--resume", legacy_id, "--synthetic", "--out", str(legacy_dir)])
 
     def test_optional_prior_history_self_isolation(self, tmp_path, monkeypatch):
         """Opt-in `--history-scope self` mounts only the model's own prior EEAI rationales/forecasts."""
@@ -695,7 +687,7 @@ class TestEEAIWorkspaceRunnerEndToEnd:
             assert [r["run_id"] for r in idx["rounds"]] == prior_ids[-2:]
 
     def test_prompt_cli_workspace_mode(self, capsys):
-        rc = eeai_cli.main(["prompt", "--workspace", "--today", TODAY.isoformat()])
+        rc = eeai_cli.main(["prompt", "--today", TODAY.isoformat()])
         assert rc == 0
         out = capsys.readouterr().out
         assert "(workspace, history=none)" in out
@@ -704,6 +696,7 @@ class TestEEAIWorkspaceRunnerEndToEnd:
         assert "run_python" in out and "submit_forecast" in out
         assert "submit_cells" not in out
 
-        with pytest.raises(SystemExit) as exc:
-            eeai_cli.main(["prompt", "--history-scope", "ensemble"])
-        assert exc.value.code == 2
+        rc_hist = eeai_cli.main(["prompt", "--history-scope", "ensemble", "--today", TODAY.isoformat()])
+        assert rc_hist == 0
+        out_hist = capsys.readouterr().out
+        assert "(workspace, history=ensemble)" in out_hist

@@ -106,7 +106,7 @@ class TestCronDispatch(unittest.TestCase):
         self.assertIn("code/prepare_recent_news.py --experiment airo --condition none "
                       "--condition independent --condition ai-banned", calls)
         self.assertIn("code/run_unified.py --experiment airo --condition none --condition independent "
-                      "--condition ai-banned --workspace --workers 10", calls)
+                      "--condition ai-banned --workers 10", calls)
         self.assertEqual(calls[-1], "publish")
         self.assertIn("-m fri_forecaster.panel_refresh", calls)
         self.assertIn("code/check_eci_snapshot.py --rebuild", calls)   # the ECI preparation still runs
@@ -150,17 +150,17 @@ class TestCronDispatch(unittest.TestCase):
             f"code/check_eci_snapshot.py --rebuild => {expected}",
         ])
 
-    def test_workspace_flag_is_passed_only_to_run_unified_and_not_prepare_recent_news(self):
-        """Regression guard: --workspace must be appended AFTER prepare_recent_news.py,
-        whose CLI parser only accepts --experiment/--condition/--state."""
+    def test_cron_passes_clean_argv_to_prepare_recent_news_and_run_unified(self):
+        """Regression guard: cron_run.sh passes clean argv without legacy mode flags."""
         rc, calls, log = self.run_cron("airo publish none independent recent critical two-step\n")
         self.assertEqual(rc, 0, log)
         prep_calls = [c for c in calls if c.startswith("code/prepare_recent_news.py")]
         run_calls = [c for c in calls if c.startswith("code/run_unified.py")]
         self.assertEqual(len(prep_calls), 1)
         self.assertEqual(len(run_calls), 1)
+        self.assertNotIn("--inline", run_calls[0])
         self.assertNotIn("--workspace", prep_calls[0])
-        self.assertIn("--workspace", run_calls[0])
+        self.assertNotIn("--workspace", run_calls[0])
         # Exercise the real prepare_recent_news.py argparse with the exact argv cron_run.sh passed.
         prep_argv = shlex.split(prep_calls[0])[1:]
         real_prep = subprocess.run(
@@ -207,7 +207,7 @@ class TestCronDispatch(unittest.TestCase):
         due = "airo publish recent\nairo aside recent-shadow-noairo\n"
         rc, calls, log = self.run_cron(due)
         self.assertEqual(rc, 0, log)
-        self.assertIn("code/run_unified.py --experiment airo --condition recent --workspace --workers 10", calls)
+        self.assertIn("code/run_unified.py --experiment airo --condition recent --workers 10", calls)
         self.assertIn("code/run_unified.py --experiment airo --condition recent-shadow-noairo "
                       "--news-snapshot /private/snapshot.json --workers 10", calls)
         self.assertEqual(calls[-1], "publish")
@@ -216,7 +216,7 @@ class TestCronDispatch(unittest.TestCase):
         rc, calls, log = self.run_cron("airo publish recent\nairo aside recent-shadow-noairo\n", NEWS_FAIL="1")
         self.assertEqual(rc, 0, log)
         runs = [c for c in calls if c.startswith("code/run_unified.py")]
-        self.assertEqual(runs, ["code/run_unified.py --experiment airo --condition recent --workspace --workers 10"])
+        self.assertEqual(runs, ["code/run_unified.py --experiment airo --condition recent --workers 10"])
         self.assertIn("no fallback", log)
         self.assertEqual(calls[-1], "publish")
         self.assertEqual(self.alerts(calls), [("notice", "news fetch failed")])

@@ -52,17 +52,6 @@ def answer(survey, history, today, model):
     return cells, final
 
 
-def harness_run(survey, history, today):
-    """A stand-in for fri_forecaster.harness.run that makes no call."""
-    def run(*, model, workdir, **_):
-        cells, final = answer(survey, history, today, model)
-        return {"rc": 0, "seconds": 0.0, "evidence": [], "cells": cells, "answer": final,
-                "usage": {"turns": 0, "cost_usd": 0.0, "harness": "synthetic"},
-                "delivery": {"cells_calls": 1, "cells_in_pieces": len(cells), "cells_in_final": 0},
-                "forced": False, "debrief": None, "trace": None, "workdir": workdir}
-    return run
-
-
 def forecast_payload(survey, history, today, model, *, survey_spec=None):
     """Build a synthetic `forecast.json` payload matching EEAI workspace validation."""
     cells, final = answer(survey, history, today, model)
@@ -85,7 +74,7 @@ def forecast_payload(survey, history, today, model, *, survey_spec=None):
     return {"part1": part1, "questions": questions}
 
 
-def workspace_harness_run(survey, history, today):
+def harness_run(survey, history, today):
     """A stand-in for fri_forecaster.harness.run in workspace mode that writes `forecast.json`."""
     import json
     from pathlib import Path
@@ -95,7 +84,7 @@ def workspace_harness_run(survey, history, today):
         tools_by_name = {t["name"]: t for t in (extra_tools or ())}
         write_tool = tools_by_name.get("write")
         if not write_tool:
-            raise RuntimeError("workspace_harness_run expected workspace 'write' tool in extra_tools")
+            raise RuntimeError("harness_run expected workspace 'write' tool in extra_tools")
         ws_dir = write_tool["handler"]["kwargs"]["workspace_dir"]
         readonly = write_tool["handler"]["kwargs"].get("readonly", ())
         survey_spec_path = Path(ws_dir) / "survey.json"
@@ -112,3 +101,6 @@ def workspace_harness_run(survey, history, today):
                 "delivery": {"mode": "workspace", "forecast_file": "forecast.json"},
                 "forced": False, "debrief": None, "trace": None, "workdir": workdir}
     return run
+
+
+workspace_harness_run = harness_run

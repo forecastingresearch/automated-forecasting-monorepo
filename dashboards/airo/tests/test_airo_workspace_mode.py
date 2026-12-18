@@ -6,8 +6,8 @@ Covers:
   (b) Strict BLIND invariant: zero prior history mounted, zero prior_history
       references, refusal of prior_baseline/prior_self/news_cache conditions,
       and launch-validator enforcement.
-  (c) Production wiring & runner dispatch: --workspace, --inline,
-      DASHBOARD_SCHEDULED_FORECAST=1 default, --dry-run, per-call URL guard
+  (c) Production wiring & runner dispatch: blind workspace default, --inline rejection,
+      --dry-run, per-call URL guard
       isolation, end-to-end synthetic front-page + full-survey runs, launch
       validation, views (method, rationales, timeline, graph2, databank),
       and CSV export schema parity.
@@ -596,46 +596,36 @@ def _validate_day(results: Path, day: date):
 
 
 class TestAIROWorkspaceDispatchAndEndToEnd:
-    def test_resolve_execution_mode_and_cli_flags(self, monkeypatch):
-        conds = [AIRO["conditions"][c] for c in POOLED]
-
-        # Default interactive run without env -> inline
-        monkeypatch.delenv("DASHBOARD_SCHEDULED_FORECAST", raising=False)
-        assert ru.resolve_execution_mode(types.SimpleNamespace(workspace=False, inline=False), conds) == "inline"
-
-        # Explicit --workspace -> workspace
-        assert ru.resolve_execution_mode(types.SimpleNamespace(workspace=True, inline=False), conds) == "workspace"
-
-        # Scheduled forecast env -> defaults to workspace
-        monkeypatch.setenv("DASHBOARD_SCHEDULED_FORECAST", "1")
-        assert ru.resolve_execution_mode(types.SimpleNamespace(workspace=False, inline=False), conds) == "workspace"
-
-        # Explicit --inline overrides scheduled default
-        assert ru.resolve_execution_mode(types.SimpleNamespace(workspace=False, inline=True), conds) == "inline"
-
-        # Scheduled forecast env on legacy prior shadow stays inline (never breaks manual shadows)
-        shadow_conds = [experiments.load("prior-baseline-shadow")["conditions"]["prior-baseline-shadow"]]
-        assert ru.resolve_execution_mode(types.SimpleNamespace(workspace=False, inline=False), shadow_conds) == "inline"
-
-        # side_only=True is forwarded cleanly (e.g. non-minimal condition permitted when side_only=True)
-        axes_conds = [experiments.load("axes")["conditions"]["none"]]
-        assert ru.resolve_execution_mode(types.SimpleNamespace(workspace=False, inline=False), axes_conds) == "inline"
-        assert ru.resolve_execution_mode(
-            types.SimpleNamespace(workspace=True, inline=False), axes_conds, side_only=True,
-        ) == "workspace"
-
-        # Mutual exclusion
-        with pytest.raises(ValueError, match="mutually exclusive"):
-            ru.resolve_execution_mode(types.SimpleNamespace(workspace=True, inline=True), conds)
-
+    def test_cli_rejects_inline_and_refuses_unsupported_conditions(self):
+        # --inline is removed and exits 2
         r = subprocess.run(
-            [sys.executable, str(REPO / "code" / "run_unified.py"), "--workspace", "--inline", "--dry-run"],
+            [sys.executable, str(REPO / "code" / "run_unified.py"), "--inline", "--dry-run"],
             capture_output=True,
             text=True,
             cwd=REPO,
         )
         assert r.returncode == 2
-        assert "mutually exclusive" in r.stderr
+        assert "unrecognized arguments: --inline" in r.stderr
+
+        # Legacy prior shadow condition is refused unconditionally in workspace-only AIRO
+        r_shadow = subprocess.run(
+            [sys.executable, str(REPO / "code" / "run_unified.py"), "--experiment", "prior-baseline-shadow", "--dry-run"],
+            capture_output=True,
+            text=True,
+            cwd=REPO,
+        )
+        assert r_shadow.returncode != 0
+        assert "strictly blind" in r_shadow.stderr
+
+        # Standard (non-minimal) axes condition is refused in workspace-only AIRO
+        r_axes = subprocess.run(
+            [sys.executable, str(REPO / "code" / "run_unified.py"), "--experiment", "axes", "--dry-run"],
+            capture_output=True,
+            text=True,
+            cwd=REPO,
+        )
+        assert r_axes.returncode != 0
+        assert "minimal" in r_axes.stderr
 
     def test_dry_run_workspace_front_page_and_full_survey(self):
         for day, expect_scope in ((FRONT_DAY, "scope front-page"), (FULL_DAY, "workspace/blind")):
@@ -645,7 +635,6 @@ class TestAIROWorkspaceDispatchAndEndToEnd:
                     str(REPO / "code" / "run_unified.py"),
                     "--experiment",
                     "airo",
-                    "--workspace",
                     "--dry-run",
                     "--date",
                     day.isoformat(),
@@ -807,7 +796,7 @@ class TestAIROWorkspaceEdgeCases:
                 "TestModel", "x/TestModel", inp["groups"], inp["by_group"], inp["horizons"],
                 "2026-12-15T1200Z", 1, inp["spec"], inp["scenarios"], inp["policies"],
                 inp["condition"], "airo", arm="joint#1", panel={"set": "eci_topk", "k": 1, "snapshot": "2026-12-15"},
-                today=FRONT_DAY, execution_mode="workspace",
+                today=FRONT_DAY,
             )
 
         assert attempts["n"] == 2
@@ -848,7 +837,7 @@ class TestAIROWorkspaceEdgeCases:
                     "TestModel", "x/TestModel", inp["groups"], inp["by_group"], inp["horizons"],
                     "2026-12-15T1200Z", 0, inp["spec"], inp["scenarios"], inp["policies"],
                     inp["condition"], "airo", arm="joint#1", panel={"set": "eci_topk", "k": 1, "snapshot": "2026-12-15"},
-                    today=FRONT_DAY, execution_mode="workspace",
+                    today=FRONT_DAY,
                 )
 
     def test_resolution_ledger_guard_aborts_before_workspace_call(self, tmp_path):
@@ -865,6 +854,6 @@ class TestAIROWorkspaceEdgeCases:
                     "TestModel", "x/TestModel", inp["groups"], inp["by_group"], inp["horizons"],
                     "2026-12-15T1200Z", 0, inp["spec"], inp["scenarios"], inp["policies"],
                     inp["condition"], "airo", arm="joint#1", panel={"set": "eci_topk", "k": 1, "snapshot": "2026-12-15"},
-                    today=FRONT_DAY, execution_mode="workspace",
+                    today=FRONT_DAY,
                 )
         assert called == []

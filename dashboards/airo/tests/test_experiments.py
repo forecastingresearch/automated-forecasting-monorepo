@@ -311,19 +311,13 @@ class TestMinimalPrompt(unittest.TestCase):
             self.assertEqual(m.replace(text + "\n\n", "", 1), base)
             self.assertLess(m.index(text), m.index("Deliver the probabilities"))
 
-    def test_minimal_tools_drop_cause_and_advice(self):
-        research, _ = ru.research_tools([{"key": "ai", "label": "AI"}])
-        out = ru.minimal_tools(research)
-        ws = next(t for t in out if t["name"] == "web_search")
-        self.assertEqual(ws["description"], ru.MINIMAL_TOOLS["web_search"])
-        self.assertNotIn("cause", ws["parameters"]["properties"])
-        self.assertIn("cause", next(t for t in research if t["name"] == "web_search")["parameters"]["properties"])
-
-
 class TestRunOneJoint(unittest.TestCase):
-    """One call per variant through a fake loop: what the loop is given, and the rows."""
+    """One call per variant through a fake workspace loop: what the loop is given, and the rows."""
 
     def _call(self, cid, answer_cells=True, **settings):
+        import json
+        import tempfile
+        from redlines import workspace_mode
         today = date(2026, 10, 19)
         pol = ru.load_policies(ru.COMBINED)
         g, b, h, _, spec = ru.load_batch(ru.LADDER, ru.CROSS, ru.UNBATCHED)
@@ -332,33 +326,36 @@ class TestRunOneJoint(unittest.TestCase):
         rp = ru.resolve_set(pol, today)
         cond_ids = [c["id"] for c in rp["conditions"]]
 
-        def fake(model, prompt, tools, final_tool, **kw):
-            seen.update(prompt=prompt, tools=tools, **kw)
+        def fake(model, prompt, *, files, **kw):
+            seen.update(prompt=prompt, files=files, **kw)
             cells = [{"question_id": q["id"], "horizon": hz,
                       "probabilities": {k: 0.01 for k in ["unconditional"] + cond_ids}}
                      for gg in g for q in b[gg["key"]] for hz in h if hz in q["horizons"]] if answer_cells else []
-            return {"forecasts": cells, "rationale": "r",
-                    "eci_forecast": {"p10": 168, "p25": 170, "p50": 172, "p75": 175, "p90": 178}}, []
+            ws_dir = tempfile.mkdtemp(prefix="airo-exp-ws-")
+            Path(ws_dir, workspace_mode.FORECAST_FILE).write_text(json.dumps({
+                "forecasts": cells, "rationale": "r", "key_sources": [],
+                "eci_forecast": {"p10": 168, "p25": 170, "p50": 172, "p75": 175, "p90": 178},
+            }), encoding="utf-8")
+            return {"rationale": "r", "key_sources": []}, [], ws_dir
 
-        orig = ru.call_tools
-        ru.call_tools = fake
+        orig = ru.call_workspace
+        ru.call_workspace = fake
         try:
             rows = ru.run_one_joint("M", "anthropic/x", g, b, h, "2026-10-19T0000Z", 0, spec,
                                     pol["conditions"], pol, {**AIRO["conditions"][cid], **settings},
                                     "airo", today=today)
         finally:
-            ru.call_tools = orig
+            ru.call_workspace = orig
         return rows, seen
 
     def test_rows_and_loop_settings(self):
+        from redlines import workspace_mode
         rows, seen = self._call("independent")
-        self.assertEqual(seen["system"], ru.MINIMAL_SYSTEM)
-        self.assertEqual(seen["min_evidence"], 0)
-        self.assertIsNone(seen["coverage"])
-        self.assertIsNone(seen["debrief"])
-        self.assertEqual(seen["max_iters"], ru.MINIMAL_MAX_TURNS)
+        self.assertEqual(seen["max_iters"], workspace_mode.DEFAULT_MAX_TURNS)
         self.assertIn(ru.VARIANTS["independent"], seen["prompt"])
+        self.assertIn(ru.VARIANTS["independent"], seen["files"]["survey.md"])
         self.assertEqual({r["variant"] for r in rows}, {"independent"})
+        self.assertEqual({r["execution_mode"] for r in rows}, {"workspace"})
         self.assertEqual({(r["experiment"], r["condition"], r["condition_sha256"]) for r in rows},
                          {("airo", "independent", AIRO["conditions"]["independent"]["sha256"])})
         self.assertTrue(rows[0]["call_id"].endswith(":independent"))
@@ -377,10 +374,9 @@ class TestRunOneJoint(unittest.TestCase):
         rows, seen = self._call("ai-banned")
         # The sentence where a variant's text goes; the guard to THIS call only.
         self.assertIn(ru.VARIANTS["ai-banned"], seen["prompt"])
-        self.assertLess(seen["prompt"].index(ru.VARIANTS["ai-banned"]), seen["prompt"].index("Deliver the probabilities"))
+        self.assertIn(ru.VARIANTS["ai-banned"], seen["files"]["survey.md"])
         self.assertEqual(seen["env"], {ru.BLOCK_ENV: guard, ru.SEARCH_ENV: "exa"})
         self.assertNotIn(ru.BLOCK_ENV, ru.os.environ)
-        self.assertEqual(seen["system"], ru.MINIMAL_SYSTEM)
         # The rows: the condition, the guard, unpooled; the protocol is the set's.
         self.assertEqual({r["variant"] for r in rows}, {"ai-banned"})
         self.assertEqual({r["url_block_patterns"] for r in rows}, {guard})
@@ -408,7 +404,7 @@ class TestRunOneJoint(unittest.TestCase):
         self.assertFalse(rows[0]["call_id"].endswith(":none"))
 
     def test_no_forecasts_is_a_failure(self):
-        with self.assertRaisesRegex(RuntimeError, "no forecasts"):
+        with self.assertRaisesRegex(ValueError, "Invalid forecast.json: missing"):
             self._call("none", answer_cells=False)
 
 

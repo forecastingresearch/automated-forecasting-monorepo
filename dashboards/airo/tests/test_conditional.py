@@ -189,12 +189,6 @@ class TestJointInstrument(unittest.TestCase):
         for w in ("lower than", "higher than", "at most", "at least as", "bundle should"):
             self.assertNotIn(w, lit)
 
-    def test_joint_tool_requires_every_scenario_per_cell(self):
-        t = self.ru.submit_tool_joint(["q"], ["2030"], [c["id"] for c in self.conds])
-        ps = t["parameters"]["properties"]["forecasts"]["items"]["properties"]["probabilities"]
-        self.assertEqual(ps["required"], ["unconditional"] + [c["id"] for c in self.conds])
-        self.assertEqual(len(ps["properties"]), 9)
-
     def test_joint_cleaner_splits_by_scenario(self):
         raw = [{"question_id": "q", "horizon": "2030",
                 "probabilities": {"unconditional": 0.1, "sq": 0.12, "p5": 0.02, "bogus": 0.5}},
@@ -582,8 +576,6 @@ class TestSelfElicitedSet(unittest.TestCase):
         import hashlib
         self.assertIsNone(self.ru.set_elicit(self.leap))
         self.assertEqual(self.ru.submit_extra(self.leap), "")
-        t = self.ru.submit_tool_joint(["q"], ["2030"], ["sq"])
-        self.assertNotIn("eci_forecast", t["parameters"]["properties"])
         block = self.ru.scenarios_block(self.leap["conditions"], self.leap)
         self.assertEqual(hashlib.sha256(block.encode()).hexdigest(), TestScenarioSets.LEAP_BLOCK_SHA)
 
@@ -617,12 +609,8 @@ class TestSelfElicitedSet(unittest.TestCase):
         found = [b for b in BANNED_RELATION + BANNED_DIRECTION if b in lit]
         self.assertEqual(found, [], f"self-set text: {found}")
 
-    def test_tool_requires_the_forecast_and_cleaner_enforces_order(self):
+    def test_cleaner_enforces_elicit_order_and_bounds(self):
         el = self.ru.set_elicit(self.es)
-        t = self.ru.submit_tool_joint(["q"], ["2030"], ["eci_p25", "eci_p50", "eci_p75"], el)
-        self.assertEqual(t["parameters"]["required"][0], "eci_forecast")
-        self.assertEqual(t["parameters"]["properties"]["eci_forecast"]["required"],
-                         ["p10", "p25", "p50", "p75", "p90"])
         five = {"p10": 190, "p25": 200, "p50": 220, "p75": "250", "p90": 270}
         self.assertEqual(self.ru.clean_elicit(five, el),
                          {"p10": 190.0, "p25": 200.0, "p50": 220.0, "p75": 250.0, "p90": 270.0})
@@ -821,13 +809,10 @@ class TestCombinedSet(unittest.TestCase):
         self.assertIn("April 30, 2027", r["groups"][0]["assumption"])
         self.assertIn("{target_date}", self.cb["groups"][0]["assumption"])      # the source set is untouched
 
-    def test_tool_and_cleaner_take_fourteen_keys_and_the_forecast(self):
+    def test_cleaner_takes_fourteen_keys_and_the_forecast(self):
         ids = [c["id"] for c in self.cb["conditions"]]
-        t = self.ru.submit_tool_joint(["q"], ["2030"], ids, self.ru.set_elicit(self.cb))
-        ps = t["parameters"]["properties"]["forecasts"]["items"]["properties"]["probabilities"]
-        self.assertEqual(ps["required"], ["unconditional"] + ids)
-        self.assertEqual(len(ps["properties"]), 14)
-        self.assertEqual(t["parameters"]["required"][0], "eci_forecast")
+        self.assertEqual(len(["unconditional"] + ids), 14)
+        self.assertEqual(self.ru.set_elicit(self.cb)["key"], "eci_forecast")
         raw = [{"question_id": "q", "horizon": "2030",
                 "probabilities": {"unconditional": 0.1, "p5": 0.05, "eci_p75": 0.2}}]
         g = self.ru.clean_forecasts_joint(raw, {"q": {"2030"}}, ["2030"], ids)
@@ -836,14 +821,23 @@ class TestCombinedSet(unittest.TestCase):
     # --- resolved targets (dashboard.resolutions): what is still asked ---------
 
     def _fake_loop(self, by_group, horizons, seen):
-        def fake(model, prompt, tools, final_tool, **kw):
-            seen.append(dict(prompt=prompt, tools=tools, final_tool=final_tool, **kw))
-            keys = final_tool["parameters"]["properties"].get("forecasts", {}).get(
-                "items", {}).get("properties", {}).get("probabilities", {}).get("required", [])
-            cells = [{"question_id": q["id"], "horizon": h, "probabilities": {k: 0.01 for k in keys}}
-                     for qs in by_group.values() for q in qs for h in horizons if h in q["horizons"]]
-            return {"forecasts": cells, "rationale": "r", "key_sources": [],
-                    "eci_forecast": {"p10": 168, "p25": 170, "p50": 172, "p75": 175, "p90": 178}}, []
+        import tempfile
+        def fake(model, prompt, *, files, **kw):
+            spec = json.loads(files["survey.json"])
+            seen.append(dict(prompt=prompt, files=files, survey_spec=spec, **kw))
+            payload = {"rationale": "r", "key_sources": []}
+            if not spec.get("side_only"):
+                keys = spec["probability_keys"]
+                payload["forecasts"] = [
+                    {"question_id": q["id"], "horizon": h, "probabilities": {k: 0.01 for k in keys}}
+                    for qs in by_group.values() for q in qs for h in horizons if h in q["horizons"]
+                ]
+            for el in spec.get("elicits") or []:
+                if el["key"] == "eci_forecast":
+                    payload["eci_forecast"] = {"p10": 168, "p25": 170, "p50": 172, "p75": 175, "p90": 178}
+            ws_dir = tempfile.mkdtemp(prefix="airo-cond-ws-")
+            Path(ws_dir, "forecast.json").write_text(json.dumps(payload), encoding="utf-8")
+            return {"rationale": "r", "key_sources": []}, [], ws_dir
         return fake
 
     def test_a_resolved_quantity_takes_its_conditions_out_of_prompt_schema_and_rows(self):
@@ -871,17 +865,13 @@ class TestCombinedSet(unittest.TestCase):
         with self.assertRaises(KeyError):
             ru.build_prompt_joint(groups, by_group, horizons, spec, self.cb["conditions"], pol, today)
         seen = []
-        with patch.object(ru, "call_tools", self._fake_loop(by_group, horizons, seen)):
+        with patch.object(ru, "call_workspace", self._fake_loop(by_group, horizons, seen)):
             rows = ru.run_one_joint("M", "x/m", groups, by_group, horizons, "2026-08-28T0000Z", 0, spec,
                                     pol["conditions"], pol, experiments.load("airo")["conditions"]["none"],
                                     "airo", today=today)
-        tool = seen[0]["final_tool"]["parameters"]
-        self.assertNotIn("eci_forecast", tool["properties"])
-        self.assertEqual(tool["required"], ["rationale"])
-        self.assertEqual(tool["properties"]["forecasts"]["items"]["properties"]["probabilities"]["required"],
-                         ["unconditional"])
-        self.assertEqual(seen[0]["partial_tool"]["parameters"]["properties"]["forecasts"]["items"]["properties"]
-                         ["probabilities"]["required"], ["unconditional"])
+        ws_spec = seen[0]["survey_spec"]
+        self.assertEqual(ws_spec["elicits"], [])
+        self.assertEqual(ws_spec["probability_keys"], ["unconditional"])
         self.assertEqual(len(rows), QUESTIONS)
         for r in rows:
             self.assertEqual((r["scenario"], r["joint_scenarios"], r["elicited"]), (None, ["unconditional"], None))
@@ -906,16 +896,18 @@ class TestCombinedSet(unittest.TestCase):
         fake = self._fake_loop(by_group, horizons, seen)
 
         def answer(*a, **kw):
-            out, evidence = fake(*a, **kw)
-            out["agi_forecast"] = {"p_before_2100": 0.5, "p5": 2030, "p25": 2035, "p50": 2040, "p75": 2060, "p95": 2090}
-            return out, evidence
-        with patch.object(ru, "call_tools", answer):
+            summary, evidence, ws_dir = fake(*a, **kw)
+            fp = Path(ws_dir, "forecast.json")
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            data["agi_forecast"] = {"p_before_2100": 0.5, "p5": 2030, "p25": 2035, "p50": 2040, "p75": 2060, "p95": 2090}
+            fp.write_text(json.dumps(data), encoding="utf-8")
+            return summary, evidence, ws_dir
+        cond = {**next(iter(experiments.load("axes")["conditions"].values())), "instrument": "minimal"}
+        with patch.object(ru, "call_workspace", answer):
             rows = ru.run_one_joint("M", "x/m", groups, by_group, horizons, "2026-08-28T0000Z", 0, spec,
-                                    pol["conditions"], pol,
-                                    next(iter(experiments.load("axes")["conditions"].values())),
-                                    "axes", today=today)
+                                    pol["conditions"], pol, cond, "axes", today=today)
         ids = [c["id"] for c in pol["conditions"]]
-        self.assertEqual(seen[0]["final_tool"]["parameters"]["required"], ["agi_forecast", "eci_forecast", "rationale"])
+        self.assertEqual([e["key"] for e in seen[0]["survey_spec"]["elicits"]], ["agi_forecast", "eci_forecast"])
         self.assertEqual({(r["scenario"] or {}).get("id") for r in rows}, {None, *ids})
         # Every condition still asked is stamped with the level it names.
         self.assertTrue(all(r["scenario"]["value"] is not None for r in rows if r["scenario"]))
@@ -948,14 +940,14 @@ class TestCombinedSet(unittest.TestCase):
         out, side = Path(tmp) / "runs" / "day.jsonl", Path(tmp) / "conditional_runs_combined.jsonl"
         args = types.SimpleNamespace(out=str(out), conditional_out=str(side), smoke=False, dry_run=dry_run,
                                      models=None, allow_ungrounded=True, news_snapshot=None, prior_publication=None,
-                                     seed_prior_baseline=False, retries=0, workers=2, inline=True)
+                                     seed_prior_baseline=False, retries=0, workers=2)
         seen = []
         env = {"DASHBOARD_RESOLUTIONS_DB": db, **({"DASHBOARD_SCHEDULED_FORECAST": "1"} if scheduled else {})}
         models = [("A", "x/a"), ("B", "x/b")]
         with patch.dict(os.environ, env), patch.object(ru, "datetime", Clock), \
                 patch.object(ru, "load_keys", lambda: None), \
                 patch.object(ru, "select_models", lambda model_set, a: (models, {"set": model_set})), \
-                patch.object(ru, "call_tools", self._fake_loop({}, [], seen)):
+                patch.object(ru, "call_workspace", self._fake_loop({}, [], seen)):
             if not scheduled:
                 os.environ.pop("DASHBOARD_SCHEDULED_FORECAST", None)
             code = ru.run(args, exp, list(exp["conditions"].values()), ru.COMBINED, True)
@@ -984,18 +976,16 @@ class TestCombinedSet(unittest.TestCase):
             self.assertFalse(list(root.glob("conditional_runs_combined*")))
         target = ru.set_elicit(ru.resolve_set(self.cb, date(2026, 11, 30)))["target_date"]
         for call in seen:
-            tool = call["final_tool"]["parameters"]
-            self.assertEqual(tool["required"], ["eci_forecast", "rationale"])
-            self.assertNotIn("forecasts", tool["properties"])
-            self.assertIsNone(call["partial_tool"])
-            self.assertIsNone(call["coverage"])
-            self.assertIsNone(call["debrief"])
-            self.assertEqual((call["min_evidence"], call["allowed_keys"]), (0, []))
-            self.assertIn("as eci_forecast (p10, p25, p50, p75, p90", call["prompt"])
-            self.assertIn("May 30, 2027", call["prompt"])
-            self.assertIn(ru._definitions(self.cb), call["prompt"])
+            ws_spec = call["survey_spec"]
+            self.assertTrue(ws_spec["side_only"])
+            self.assertEqual([e["key"] for e in ws_spec["elicits"]], ["eci_forecast"])
+            self.assertEqual(ws_spec["cells"], [])
+            survey_md = call["files"]["survey.md"]
+            self.assertIn("as eci_forecast (p10, p25, p50, p75, p90", survey_md)
+            self.assertIn("May 30, 2027", survey_md)
+            self.assertIn(ru._definitions(self.cb), survey_md)
             for gone in ("--- ", "submit_cells", "CONDITIONS =====", "eci_p50", "policy condition"):
-                self.assertNotIn(gone, call["prompt"])
+                self.assertNotIn(gone, survey_md)
         self.assertEqual({(r["label"], r["condition"]) for r in rows},
                          {(label, c["id"]) for label in "AB" for c in asked})
         for r in rows:
@@ -1005,11 +995,12 @@ class TestCombinedSet(unittest.TestCase):
             self.assertEqual(r["elicited"]["targets"], {"eci_forecast": target})
             self.assertEqual(r["prompt_sha256"], __import__("hashlib").sha256(r["prompt"].encode()).hexdigest())
             self.assertTrue(r["resolution_snapshot"])
-        # A prompt variant still reaches a side-only call, ahead of the delivery line.
+        # A prompt variant still reaches a side-only workspace call.
         variants = {c["id"]: experiments.VARIANTS[c["variant"]] for c in asked if experiments.VARIANTS[c["variant"]]}
         for r in rows:
             if r["condition"] in variants:
-                self.assertIn(variants[r["condition"]] + "\n\n" + ru.SIDE_DELIVERY, r["prompt"])
+                self.assertIn(variants[r["condition"]], r["prompt"])
+                self.assertIn(variants[r["condition"]], r["survey_md"])
 
     def test_nothing_is_run_only_when_the_side_forecast_is_closed_too(self):
         import tempfile
@@ -1280,19 +1271,11 @@ class TestAxesSets(unittest.TestCase):
         self.assertIn("with your gdp_forecast (3 numbers), lfpr_forecast (3 numbers) and "
                       "metr_forecast (3 numbers) and a 3-6 sentence rationale", p)
 
-    def test_tool_and_cleaner_take_every_forecast_and_seventeen_keys(self):
+    def test_cleaner_takes_every_forecast_and_seventeen_keys(self):
         els = self.ru.set_elicits(self.dash)
         ids = [c["id"] for c in self.dash["conditions"]]
-        t = self.ru.submit_tool_joint(["q"], ["2030"], ids, els)
-        self.assertEqual(t["parameters"]["required"][:3], ["revenue_forecast", "agi_forecast", "eci_forecast"])
-        probs = t["parameters"]["properties"]["forecasts"]["items"]["properties"]["probabilities"]
-        self.assertEqual(probs["required"], ["unconditional"] + ids)
-        self.assertEqual(len(probs["required"]), 17)
-        agi = t["parameters"]["properties"]["agi_forecast"]
-        self.assertEqual(agi["required"], ["p_before_2100", "p5", "p25", "p50", "p75", "p95"])
-        self.assertEqual(agi["properties"]["p_before_2100"], {"type": "number", "minimum": 0, "maximum": 1})
-        self.assertEqual(agi["properties"]["p5"], {"type": "number", "minimum": 2026, "maximum": 2100})
-        self.assertIn("p5, p25, p50, p75, p95 in non-decreasing order", agi["description"])
+        self.assertEqual([e["key"] for e in els], ["revenue_forecast", "agi_forecast", "eci_forecast"])
+        self.assertEqual(len(["unconditional"] + ids), 17)
         el = next(e for e in els if e["key"] == "agi_forecast")
         good = {"p_before_2100": 0.8, "p5": 2030, "p25": 2036, "p50": 2045, "p75": 2060, "p95": 2090}
         self.assertEqual(self.ru.clean_elicit(good, el), {k: float(v) for k, v in good.items()})
