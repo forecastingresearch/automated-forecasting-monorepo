@@ -531,6 +531,14 @@ test("/stats enforces per-dashboard admin allowlist and serves HTML + JSON clean
   assert.equal((await get(airoEnv, "https://airo.forecastingresearch.org/stats", { "Cf-Access-Jwt-Assertion": otto })).status, 403);
   assert.equal((await get(rsiEnv, "https://rsi.forecastingresearch.org/stats", { "Cf-Access-Jwt-Assertion": otto })).status, 403);
 
+  // Simas is allowed on RSI /stats, rejected on AIRO and EEAI /stats
+  const simas = await jwt({ aud: [STATS_AUD], email: "Simas@ForecastingResearch.org" });
+  const rsiHtml = await get(rsiEnv, "https://rsi.forecastingresearch.org/stats", { "Cf-Access-Jwt-Assertion": simas });
+  assert.equal(rsiHtml.status, 200);
+  assert.match(await rsiHtml.text(), /simas@forecastingresearch\.org/);
+  assert.equal((await get(airoEnv, "https://airo.forecastingresearch.org/stats", { "Cf-Access-Jwt-Assertion": simas })).status, 403);
+  assert.equal((await get(eeaiEnv, "https://eeai.forecastingresearch.org/stats", { "Cf-Access-Jwt-Assertion": simas })).status, 403);
+
   // Core admins (Nick, Ezra) + private STATS_EXTRA_ADMINS secret allowed across all dashboards
   const extraAdmin = "extra-admin@example.com";
   const airoWithExtra = { ...airoEnv, STATS_EXTRA_ADMINS: extraAdmin };
