@@ -90,19 +90,27 @@ def variant_of(prompt):
 
 
 def fake_loop(day, seen=None):
-    """A loop that answers every cell the tools ask for, under every key."""
-    def fake(model, prompt, tools, final_tool, **kw):
+    """A workspace loop stub that fills every cell in survey.json under every key."""
+    def fake(model, prompt, *, files, readonly, submit_forecast, **kw):
+        import tempfile
+        spec = json.loads(files["survey.json"])
         if seen is not None:
-            seen.append(dict(model=model, prompt=prompt, tools=tools, final_tool=final_tool, **kw))
-        props = final_tool["parameters"]["properties"]
-        items = props["forecasts"]["items"]["properties"]
-        p = answer(model.removeprefix("x/"), variant_of(prompt), day)
-        cells = [{"question_id": q, "horizon": h, "probabilities": {k: p for k in items["probabilities"]["required"]}}
-                 for q in items["question_id"]["enum"] for h in items["horizon"]["enum"]]
-        out = {"forecasts": cells, "rationale": f"synthetic {variant_of(prompt)} {day}", "key_sources": []}
-        if "eci_forecast" in props:
-            out["eci_forecast"] = {"p10": 168, "p25": 170, "p50": 172, "p75": 175, "p90": 178}
-        return out, []
+            seen.append(dict(model=model, prompt=prompt, files=files, survey_spec=spec, **kw))
+        p = answer(model.removeprefix("x/"), spec["variant"], day)
+        payload = {"rationale": f"synthetic {spec['variant']} {day}", "key_sources": []}
+        if not spec.get("side_only"):
+            prob_keys = spec["probability_keys"]
+            payload["forecasts"] = [
+                {"question_id": c["question_id"], "horizon": c["horizon"],
+                 "probabilities": {k: p for k in prob_keys}}
+                for c in spec["cells"]
+            ]
+        for el in spec.get("elicits") or []:
+            if el["key"] == "eci_forecast":
+                payload["eci_forecast"] = {"p10": 168, "p25": 170, "p50": 172, "p75": 175, "p90": 178}
+        ws_dir = tempfile.mkdtemp(prefix="airo-split-ws-")
+        Path(ws_dir, "forecast.json").write_text(json.dumps(payload), encoding="utf-8")
+        return {"rationale": payload["rationale"], "key_sources": []}, [], ws_dir
     return fake
 
 
@@ -131,7 +139,7 @@ def run_day(results, day, scope=None, conditions=POOLED, seen=None, dry_run=Fals
     with patch.dict(os.environ, env), patch.object(ru, "datetime", Clock), \
             patch.object(ru, "load_keys", lambda: None), \
             patch.object(ru, "select_models", lambda model_set, a: (models, stamp)), \
-            patch.object(ru, "call_tools", fake_loop(day, seen)):
+            patch.object(ru, "call_workspace", fake_loop(day, seen)):
         os.environ.pop("AIRO_PAIRED_RATIONALE", None)
         return ru.run(args, AIRO, legacy_conds, ru.COMBINED, True)
 
@@ -563,14 +571,14 @@ class TestTheRuns(SplitDays):
         self.assertEqual(full["condition_sha256"], before[(full["label"], "none")]["condition_sha256"])
 
     def test_the_tools_ask_only_what_the_scope_asks(self):
+        from redlines import workspace_mode
         for call in self.seen[FRONT]:
-            items = call["final_tool"]["parameters"]["properties"]["forecasts"]["items"]["properties"]
-            want = [HEADLINE] if variant_of(call["prompt"]) != "none" else [HEADLINE, *LADDER]
-            self.assertEqual(set(items["question_id"]["enum"]), set(want))
-            self.assertEqual(items["probabilities"]["required"], ["unconditional"])
-            self.assertEqual(call["final_tool"]["parameters"]["required"], ["rationale"])      # no ECI forecast
-            self.assertEqual(call["system"], ru.MINIMAL_SYSTEM)
-            self.assertEqual(call["max_iters"], ru.MINIMAL_MAX_TURNS)
+            spec = call["survey_spec"]
+            want = [HEADLINE] if spec["variant"] != "none" else [HEADLINE, *LADDER]
+            self.assertEqual({c["question_id"] for c in spec["cells"]}, set(want))
+            self.assertEqual(spec["probability_keys"], ["unconditional"])
+            self.assertEqual(spec["elicits"], [])      # no ECI forecast
+            self.assertEqual(call["max_iters"], workspace_mode.DEFAULT_MAX_TURNS)
 
     def test_a_rerun_of_a_day_asks_what_the_first_run_asked(self):
         with tempfile.TemporaryDirectory() as d:
@@ -716,10 +724,16 @@ class TestTheValidator(SplitDays):
         self.assertEqual((rc, kinds), (1, {"historical_inputs"}))
 
     def test_an_altered_scoped_prompt_or_answer_fails_the_day(self):
-        def reword(rows):
-            return [dict(r, prompt=r["prompt"].replace("Below is 1 question.", "Below is one question."))
+        def reword_survey(rows):
+            return [dict(r, survey_md=r["survey_md"].replace("Below is 1 question.", "Below is one question."))
+                    if r.get("survey_md") and r["condition"] == "two-step" else r for r in rows]
+        rc, kinds = self.broken("reworded-survey", FRONT, reword_survey)
+        self.assertEqual((rc, kinds), (1, {"exact_survey_replay"}))
+
+        def reword_prompt(rows):
+            return [dict(r, prompt=r["prompt"].replace("workspace:", "workspace!"))
                     if r.get("prompt") and r["condition"] == "two-step" else r for r in rows]
-        rc, kinds = self.broken("reworded", FRONT, reword)
+        rc, kinds = self.broken("reworded-prompt", FRONT, reword_prompt)
         self.assertEqual((rc, kinds), (1, {"exact_prompt_replay"}))
 
         def out_of_range(rows):

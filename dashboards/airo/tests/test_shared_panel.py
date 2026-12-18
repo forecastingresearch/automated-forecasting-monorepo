@@ -45,8 +45,6 @@ class TestSharedWithAiro(unittest.TestCase):
         sys.path.insert(0, str(REPO / "code"))
         import run_unified as ru
         self.assertEqual((ru.MINIMAL_SYSTEM, ru.MINIMAL_MAX_TURNS), (baseline.SYSTEM, baseline.MAX_TURNS))
-        airo = ru.minimal_tools(ru.research_tools([{"key": "a", "label": "A"}])[0])
-        self.assertEqual([{k: t[k] for k in ("name", "description", "parameters")} for t in airo], baseline.research_tools())
 
 
 if __name__ == "__main__":

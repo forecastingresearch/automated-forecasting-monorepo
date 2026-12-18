@@ -117,34 +117,14 @@ class Shadow(unittest.TestCase):
             Path(pinned["path"]).write_text("modified")
             self.assertIn("error", read())
 
-    def test_runner_stamps_snapshot_and_passes_guard_per_call(self):
+    def test_workspace_runner_refuses_news_shadow_condition(self):
         from datetime import date
         groups, batch, horizons, _, instrument = ru.load_batch(ru.LADDER, ru.CROSS, ru.UNBATCHED)
         policies = ru.load_policies(ru.COMBINED)
         condition = dict(CONDITION)
-        seen = {}
-        def fake(model, prompt, tools, final_tool, **kw):
-            seen.update(kw)
-            seen["names"] = [t["name"] for t in tools]
-            cells = [{"question_id": q["id"], "horizon": h, "probabilities": {"unconditional": 0.01}}
-                     for g in groups for q in batch[g["key"]] for h in horizons if h in q["horizons"]]
-            return {"forecasts": cells, "rationale": "synthetic",
-                    "eci_forecast": {"p10": 168, "p25": 170, "p50": 172, "p75": 175, "p90": 178}}, []
-        with tempfile.TemporaryDirectory() as folder:
-            data = self.prepare(folder)
-            path = Path(folder) / "snapshot.json"
-            path.write_text(json.dumps(data))
-            condition["_news_snapshot"] = news_shadow.pin(path, condition["url_block_patterns"], Path(folder) / "pins")
-            with patch.object(ru, "call_tools", fake):
-                rows = ru.run_one_joint("fake", "fake/model", groups, batch, horizons, "test", 0,
-                    instrument, [], policies, condition, "recent-shadow-noairo", today=date(2026, 10, 13))
-            self.assertEqual(seen["env"][news_shadow.HASH_ENV], condition["_news_snapshot"]["sha256"])
-            self.assertEqual(seen["env"][ru.BLOCK_ENV], condition["url_block_patterns"])
-            self.assertEqual(seen["names"], ["web_search", "read_page"])
-            self.assertEqual(seen["max_iters"], 0)
-            self.assertTrue(all(r["news_snapshot"]["sha256"] == condition["_news_snapshot"]["sha256"] for r in rows))
-            self.assertTrue(all(r["pooled"] is False for r in rows))
-            self.assertNotIn("path", rows[0]["news_snapshot"])
+        with self.assertRaisesRegex(ValueError, "news-cache shadow"):
+            ru.run_one_joint("fake", "fake/model", groups, batch, horizons, "test", 0,
+                instrument, [], policies, condition, "recent-shadow-noairo", today=date(2026, 10, 13))
 
     def test_scheduled_preparation_is_fresh_and_never_falls_back(self):
         from datetime import datetime, timezone

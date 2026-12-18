@@ -101,30 +101,12 @@ def test_prompt_additions_and_schedule():
         assert (name,False,[name]) in experiments.due(date(2026,11,18),[name])
 
 @pytest.mark.parametrize('name', ['prior-baseline-shadow','prior-recent-shadow'])
-def test_call_scoped_files_and_baseline_settings(name,monkeypatch):
+def test_workspace_runner_refuses_prior_shadow_conditions(name):
     root=Path(__file__).resolve().parents[1]
     spec=importlib.util.spec_from_file_location('prior_call_runner',root/'code/run_unified.py')
     ru=importlib.util.module_from_spec(spec);spec.loader.exec_module(ru)
     groups,batch,horizons,_,instrument=ru.load_batch(ru.LADDER,ru.CROSS,ru.UNBATCHED)
     policies=ru.load_policies(ru.COMBINED)
     c=dict(experiments.load(name)['conditions'][name])
-    c['_prior_snapshot']=dict(path='/private/prior.json',sha256='a'*64,forecast_date='2026-11-13')
-    c['_news_snapshot']=dict(path='/private/news.json',sha256='b'*64)
-    seen={}
-    def fake(model,prompt,tools,final_tool,**kw):
-        seen.update(kw)
-        cells=[dict(question_id=q['id'],horizon=h,probabilities={'unconditional':.01})
-               for g in groups for q in batch[g['key']] for h in horizons if h in q['horizons']]
-        return dict(forecasts=cells,rationale='synthetic',eci_forecast=dict(p10=168,p25=170,p50=172,p75=175,p90=178)),[]
-    monkeypatch.setattr(ru,'call_tools',fake)
-    rows=ru.run_one_joint('fake','fake/model',groups,batch,horizons,'test',0,instrument,[],policies,c,name,today=date(2026,11,16))
-    assert seen['env'][prior_forecast.PATH_ENV]=='/private/prior.json'
-    assert ru.BLOCK_ENV not in seen['env']
-    assert seen['max_iters']==ru.MINIMAL_MAX_TURNS
-    assert seen['min_evidence']==0
-    assert all(r['pooled'] is False for r in rows)
-    assert all('path' not in r['prior_baseline_snapshot'] for r in rows)
-    if c['recent_news']:
-        assert seen['env']['FORECASTER_NEWS_SNAPSHOT']=='/private/news.json'
-    else:
-        assert 'FORECASTER_NEWS_SNAPSHOT' not in seen['env']
+    with pytest.raises(ValueError, match='strictly blind'):
+        ru.run_one_joint('fake','fake/model',groups,batch,horizons,'test',0,instrument,[],policies,c,name,today=date(2026,11,16))

@@ -132,6 +132,7 @@ class TestCountingInstrument(unittest.TestCase):
         self.assertIsNone(counting_windows({'category': 'crosscutting'}, ['2030'], date(2026, 9, 10), spec))
 
     def test_joint_rows_retain_the_batch_date_and_exact_prompt(self):
+        import tempfile
         module_spec = importlib.util.spec_from_file_location('counting_runner', ROOT / 'code/run_unified.py')
         runner = importlib.util.module_from_spec(module_spec)
         module_spec.loader.exec_module(runner)
@@ -139,23 +140,32 @@ class TestCountingInstrument(unittest.TestCase):
         policies = runner.load_policies(runner.COMBINED)
         scenarios = list(policies['conditions'])
         keys = [runner.UNCONDITIONAL_KEY] + [c['id'] for c in scenarios]
-        answer = {'rationale': 'fixture', 'eci_forecast': {'p10': 170, 'p25': 172, 'p50': 175, 'p75': 180, 'p90': 190},
-                  'forecasts': [{'question_id': q['id'], 'horizon': h, 'probabilities': {k: .1 for k in keys}}
-                                for qs in by_group.values() for q in qs for h in horizons if h in q['horizons']]}
+        payload = {'rationale': 'fixture', 'key_sources': [],
+                   'eci_forecast': {'p10': 170, 'p25': 172, 'p50': 175, 'p75': 180, 'p90': 190},
+                   'forecasts': [{'question_id': q['id'], 'horizon': h, 'probabilities': {k: .1 for k in keys}}
+                                 for qs in by_group.values() for q in qs for h in horizons if h in q['horizons']]}
         from redlines import experiments
-        condition = {**experiments.DEFAULTS, 'id': 'none', 'scenarios': 'data/combined_conditions.json',
-                     'pooled': True, 'sha256': 'fixture'}     # a standard call
-        with patch.object(runner, 'call_tools', return_value=(answer, [])) as call:
-            rows = runner.run_one_joint('fixture', 'fixture', groups, by_group, horizons,
-                                       'after-midnight', 0, spec, scenarios, policies,
-                                       condition, 'fixture', today=date(2026, 9, 10))
-        prompt = call.call_args.args[1]
-        self.assertIn('2030: 2026-09-10 through 2030-12-31', prompt)
+        condition = {**experiments.DEFAULTS, 'id': 'none', 'instrument': 'minimal',
+                     'scenarios': 'data/combined_conditions.json',
+                     'pooled': True, 'sha256': 'fixture'}
+        seen = {}
+        with tempfile.TemporaryDirectory() as ws_dir:
+            Path(ws_dir, 'forecast.json').write_text(json.dumps(payload), encoding='utf-8')
+            def fake_ws(model, prompt, *, files, **kw):
+                seen['prompt'] = prompt
+                seen['survey_md'] = files['survey.md']
+                return {'rationale': 'fixture', 'key_sources': []}, [], ws_dir
+            with patch.object(runner, 'call_workspace', fake_ws):
+                rows = runner.run_one_joint('fixture', 'fixture', groups, by_group, horizons,
+                                            'after-midnight', 0, spec, scenarios, policies,
+                                            condition, 'fixture', today=date(2026, 9, 10))
+        prompt = seen['prompt']
+        self.assertIn('2030: 2026-09-10 through 2030-12-31', seen['survey_md'])
         self.assertEqual({r['run_date'] for r in rows}, {'2026-09-10'})
         self.assertEqual({r['instrument_version'] for r in rows}, {CURRENT_INSTRUMENT})
         self.assertEqual({r['prompt_sha256'] for r in rows}, {hashlib.sha256(prompt.encode()).hexdigest()})
         self.assertEqual([r['prompt'] for r in rows if r['prompt']], [prompt])
-        self.assertEqual([r['system_prompt'] for r in rows if r['system_prompt']], [runner.SYSTEM])
+        self.assertEqual([r['system_prompt'] for r in rows if r['system_prompt']], [runner.MINIMAL_SYSTEM])
         self.assertTrue(all(':combined:' in r['call_id'] for r in rows))
         for row in rows:
             if row['question_id'].startswith('ladder:'):

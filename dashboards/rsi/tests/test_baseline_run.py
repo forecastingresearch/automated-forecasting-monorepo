@@ -1,12 +1,25 @@
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 import sys
 
 import pytest
-from fri_forecaster import baseline, harness
+from fri_forecaster import baseline, harness, workspace as ws_mod
 
-from rsi_dashboard import run
+from rsi_dashboard import run, workspace_mode
 from rsi_dashboard.instrument import parse, synthetic
+
+
+def _write_ws_forecast(kwargs, answer):
+    tools_by_name = {t["name"]: t for t in kwargs["extra_tools"]}
+    ws_dir = Path(tools_by_name["write"]["handler"]["kwargs"]["workspace_dir"])
+    ro = tools_by_name["write"]["handler"]["kwargs"]["readonly"]
+    ws_mod.tool_write(
+        {"path": "forecast.json", "content": json.dumps(answer)},
+        workspace_dir=str(ws_dir),
+        readonly=ro,
+    )
+    return ws_dir
 
 
 def test_baseline_run_recovers_only_missing_member(tmp_path, monkeypatch):
@@ -21,24 +34,23 @@ def test_baseline_run_recovers_only_missing_member(tmp_path, monkeypatch):
     def scripted(**kwargs):
         calls.append(kwargs["model"])
         assert kwargs["system"] == baseline.SYSTEM
-        assert source.rstrip() in kwargs["prompt"]
-        assert kwargs["prompt"].endswith(source.rstrip() + "\n\nSubmit your answers using submit_forecast.")
+        assert "survey.md" in kwargs["prompt"]
+        assert source.rstrip() not in kwargs["prompt"]
         assert kwargs["min_research"] == 0
         assert kwargs["research_tools"] == ("web_search", "read_page")
-        schema = kwargs["tool_parameters"]["submit_forecast"]["properties"]
-        assert set(schema["answers"]["required"]) == set(response["answers"])
-        assert set(schema["rationales"]["required"]) == set(response["rationales"])
         answer = json.loads(json.dumps(response))
         if kwargs["model"] == "fake/second":
             if calls.count("fake/second") == 1:
                 del answer["answers"]["Q1.1"]
             else:
                 answer["answers"]["Q5.1"]["probability"] = 70
-        return {"answer": answer, "evidence": [], "usage": {}}
+        ws_dir = _write_ws_forecast(kwargs, answer)
+        assert source.rstrip() in (ws_dir / "survey.md").read_text(encoding="utf-8")
+        return {"cells": {}, "answer": {"rationale": "ok"}, "evidence": [], "usage": {}, "rc": 0}
 
     monkeypatch.setattr(harness, "run", scripted)
     monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--condition", "full-web", "--no-summary"])
-    with pytest.raises(ValueError, match="second: invalid submission"):
+    with pytest.raises(ValueError, match="second: invalid workspace forecast"):
         run.main()
     out, = (tmp_path / "results").iterdir()
     assert (out / "first.json").exists()
@@ -47,6 +59,7 @@ def test_baseline_run_recovers_only_missing_member(tmp_path, monkeypatch):
     run.main()
     assert sorted(calls) == ["fake/first", "fake/second", "fake/second"]
     ensemble = json.loads((out / "ensemble.json").read_text())
+    assert ensemble["execution_mode"] == "workspace"
     assert len(ensemble["answers"]) == 19
     assert ensemble["answers"]["Q3.5"] == {"probability": 50}
     assert ensemble["answers"]["Q5.1"]["probability"] == 60
@@ -77,7 +90,8 @@ def test_paired_conditions_freeze_one_panel_and_never_pool_answers(tmp_path, mon
         calls.append((kw["prompt"], kw["env"]))
         ans = synthetic(parse(run.SOURCE.read_text()))
         ans["answers"]["Q3.2"]["probability"] = 20 if kw["env"][BLOCK_DOMAINS_ENV] else 40
-        return {"answer": ans, "usage": {}, "evidence": []}
+        _write_ws_forecast(kw, ans)
+        return {"cells": {}, "answer": {"rationale": "ok"}, "usage": {}, "evidence": [], "rc": 0}
 
     monkeypatch.setattr(harness, "run", scripted)
     monkeypatch.setattr(sys, "argv", ["run", "--out", str(tmp_path), "--condition", "both"])
@@ -105,21 +119,25 @@ def test_paired_conditions_freeze_one_panel_and_never_pool_answers(tmp_path, mon
         load_runs(tmp_path, source, parse(source), publication=True)
 
 
-def test_resolved_rsi_question_excluded_from_both_prompt_and_tools():
-    from rsi_dashboard.instrument import selected_sections, survey_prompt
+def test_resolved_rsi_question_excluded_from_both_prompt_and_workspace_files():
+    from rsi_dashboard.instrument import survey_prompt
     text = run.SOURCE.read_text()
+    sections = parse(text)
     excluded = ["Q1.1"]
     prompt = survey_prompt(text, excluded)
     assert "18 forecasting questions in 5 sections" in prompt
     assert "### Q1.1 " not in prompt
     assert "### Q1.2 " in prompt
-    selected = selected_sections(parse(text), excluded)
-    schema = run.submission_tool(selected)["parameters"]["properties"]["answers"]
-    assert "Q1.1" not in schema["properties"] and "Q1.2" in schema["required"]
+    files = workspace_mode.build_workspace_files("2026-12-18", text, sections, excluded=excluded)
+    spec = json.loads(files[workspace_mode.SURVEY_JSON_FILE])
+    template = json.loads(files[workspace_mode.FORECAST_FILE])
+    qids = [q["id"] for s in spec["sections"] for q in s["questions"]]
+    assert "Q1.1" not in qids and "Q1.2" in qids
+    assert "Q1.1" not in template["answers"] and "Q1.2" in template["answers"]
 
 
 def test_closed_rsi_questions_keep_every_criteria_text_the_open_ones_rely_on():
-    from rsi_dashboard.instrument import selected_sections, survey_prompt
+    from rsi_dashboard.instrument import survey_prompt
     text = run.SOURCE.read_text()
     original = parse(text)
     excluded = ["Q1.1", "Q1.2", "Q1.3", "Q1.4"]
@@ -132,13 +150,14 @@ def test_closed_rsi_questions_keep_every_criteria_text_the_open_ones_rely_on():
     # Section 1 is no longer asked, and its definitions are still what the rest is written in.
     assert original[0]["intro"] in prompt
     assert "15 forecasting questions in 4 sections" in prompt
-    # No closed question is asked: no heading in the prompt, no field in the tool.
+    # No closed question is asked: no heading in the survey, no field in the workspace template.
     for qid in excluded:
         assert f"### {qid} " not in prompt
     assert "## 1. " not in prompt
-    schema = run.submission_tool(selected_sections(original, excluded))["parameters"]["properties"]
-    assert not set(excluded) & set(schema["answers"]["properties"])
-    assert "1" not in schema["rationales"]["properties"]
+    files = workspace_mode.build_workspace_files("2026-12-18", text, original, excluded=excluded)
+    template = json.loads(files[workspace_mode.FORECAST_FILE])
+    assert not set(excluded) & set(template["answers"])
+    assert "1" not in template["rationales"]
     # A reference pulled in by another reference, with its own section still asked.
     partial = survey_prompt(text, ["Q1.1", "Q1.4"])
     assert f"Reference criteria for Q1.1: {by_id['Q1.1']['resolution']}" in partial
@@ -205,7 +224,8 @@ def test_rsi_uses_rule_b_eci_weighted_mean_by_default(tmp_path, monkeypatch):
     def scripted(**kwargs):
         ans = json.loads(json.dumps(response))
         ans["answers"]["Q5.1"]["probability"] = probs[kwargs["model"]]
-        return {"answer": ans, "evidence": [], "usage": {}}
+        _write_ws_forecast(kwargs, ans)
+        return {"cells": {}, "answer": {"rationale": "ok"}, "evidence": [], "usage": {}, "rc": 0}
 
     monkeypatch.setattr(harness, "run", scripted)
     monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--condition", "full-web", "--no-summary"])
@@ -255,18 +275,19 @@ def test_sees_last_forecast_fails_closed_without_prior_unless_allowed(tmp_path, 
     monkeypatch.setattr(run.keys, "load_keys", lambda: ["EXA_API_KEY"])
     monkeypatch.delenv("RSI_RESULTS", raising=False)
     monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--out", str(tmp_path)])
-    with pytest.raises(ValueError, match="sees-last-forecast requires a prior completed run"):
+    with pytest.raises(ValueError, match="requires a prior completed run"):
         run.main()
     assert list(tmp_path.iterdir()) == []
 
-    # Explicit bootstrap succeeds with --allow-no-prior (no prior sentence injected).
+    # Explicit bootstrap succeeds with --allow-no-prior (no prior history mounted).
     seen = []
 
     def scripted(**kw):
         seen.append(kw)
         if kw["research_tools"] == ():
             return {"answer": _fake_summary_answer(), "usage": {"cost_usd": 0.01}, "evidence": []}
-        return {"answer": synthetic(parse(run.SOURCE.read_text())), "usage": {}, "evidence": []}
+        _write_ws_forecast(kw, synthetic(parse(run.SOURCE.read_text())))
+        return {"cells": {}, "answer": {"rationale": "ok"}, "usage": {}, "evidence": [], "rc": 0}
 
     monkeypatch.setattr(harness, "run", scripted)
     monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--out", str(tmp_path), "--allow-no-prior"])
@@ -274,15 +295,17 @@ def test_sees_last_forecast_fails_closed_without_prior_unless_allowed(tmp_path, 
     out, = tmp_path.iterdir()
     plan = json.loads((out / "plan.json").read_text())
     assert plan["web_access"] == "sees-last-forecast"
+    assert plan["execution_mode"] == "workspace"
+    assert plan["history_scope"] == "none"
     assert "prior_snapshot" not in plan
+    assert "prior_history" not in plan
     assert "file:///forecasts/prior-ensemble.json" not in seen[0]["prompt"]
     assert (out / "weekly_summary.json").is_file()
 
 
-def test_sees_last_forecast_freezes_prior_and_generates_weekly_summary(tmp_path, monkeypatch):
-    from fri_forecaster import prior_forecast
+def test_sees_last_forecast_freezes_prior_history_and_generates_weekly_summary(tmp_path, monkeypatch):
     from fri_forecaster.tools import BLOCK_DOMAINS_ENV, BLOCK_ENV
-    from rsi_dashboard import prior, summarize
+    from rsi_dashboard import summarize
     from rsi_dashboard.results import load_run, load_runs
 
     source = run.SOURCE.read_text()
@@ -310,13 +333,14 @@ def test_sees_last_forecast_freezes_prior_and_generates_weekly_summary(tmp_path,
     def paired_scripted(**kw):
         ans = synthetic(sections)
         ans["answers"]["Q3.2"]["probability"] = 20 if kw["env"][BLOCK_DOMAINS_ENV] else 40
-        return {"answer": ans, "usage": {}, "evidence": []}
+        _write_ws_forecast(kw, ans)
+        return {"cells": {}, "answer": {"rationale": "ok"}, "usage": {}, "evidence": [], "rc": 0}
 
     monkeypatch.setattr(harness, "run", paired_scripted)
     monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--out", str(state_results), "--condition", "both"])
     run.main()
 
-    # 2) Run the new default sees-last-forecast job writing to an empty attempts dir,
+    # 2) Run the default sees-last-forecast job writing to an empty attempts dir,
     #    with RSI_RESULTS pointing at state_results (exact production.py pattern).
     attempts_dir = tmp_path / "attempts-job"
     attempts_dir.mkdir()
@@ -330,19 +354,12 @@ def test_sees_last_forecast_freezes_prior_and_generates_weekly_summary(tmp_path,
             summary_calls.append(kw)
             return {"answer": _fake_summary_answer(), "usage": {"cost_usd": 0.02}, "evidence": []}
         forecast_calls.append(kw)
-        # Verify prior_forecast.read_snapshot works with the pinned env passed to harness.run.
-        monkeypatch.setenv(prior_forecast.PATH_ENV, kw["env"][prior_forecast.PATH_ENV])
-        monkeypatch.setenv(prior_forecast.HASH_ENV, kw["env"][prior_forecast.HASH_ENV])
-        snap_res = prior_forecast.read_snapshot(prior_forecast.URL)
-        assert "error" not in snap_res
-        snap_data = json.loads(snap_res["text"])
-        q32 = next(q for q in snap_data["questions"] if q["id"] == "Q3.2")
-        assert q32["forecast"] == {"probability": 30.0}  # median of 40 (full-web) and 20 (fri-blocked)
-        assert snap_data["source_conditions"] == ["full-web", "fri-blocked"]
         ans = synthetic(sections)
         ans["answers"]["Q3.2"]["probability"] = 45 if kw["model"] == "anthropic/m1" else 39
         ans["rationales"]["3"] = f"Updated Q3.2 upward from 30% on new coding agent news ({kw['model']})."
-        return {"answer": ans, "usage": {}, "evidence": []}
+        ws_dir = _write_ws_forecast(kw, ans)
+        assert (ws_dir / "prior_history" / "index.json").is_file()
+        return {"cells": {}, "answer": {"rationale": "ok"}, "usage": {}, "evidence": [], "rc": 0}
 
     monkeypatch.setattr(harness, "run", sees_last_scripted)
     monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--out", str(attempts_dir)])
@@ -352,10 +369,8 @@ def test_sees_last_forecast_freezes_prior_and_generates_weekly_summary(tmp_path,
     assert len(forecast_calls) == 2
     assert len(summary_calls) == 1
     for fc in forecast_calls:
-        assert prior.PRIOR_SENTENCE in fc["prompt"]
-        assert prior.REVISION_SENTENCE in fc["prompt"]
+        assert "prior_history/" in fc["prompt"]
         assert fc["env"][BLOCK_ENV] == "" and fc["env"][BLOCK_DOMAINS_ENV] == ""
-        assert fc["env"][prior_forecast.PATH_ENV] == str((new_run / prior.PRIOR_FILE).resolve())
 
     # Verify the summary call uses top Rule B model, no research tools, and grounded prompt.
     sc = summary_calls[0]
@@ -363,7 +378,7 @@ def test_sees_last_forecast_freezes_prior_and_generates_weekly_summary(tmp_path,
     assert sc["research_tools"] == ()
     assert sc["cells_tool"] is False
     assert sc["system"] == summarize.SUMMARY_SYSTEM
-    assert "30% -> 43%" in sc["prompt"]  # weighted mean: (45*2 + 39*1)/3 = 43
+    assert "20% -> 43%" in sc["prompt"]  # prior_history latest arm (fri-blocked=20%) -> weighted mean (45*2 + 39*1)/3 = 43
     assert "Updated Q3.2 upward from 30%" in sc["prompt"]
 
     # Move completed run into state_results (as production.py does) and validate all runs load.
@@ -382,8 +397,8 @@ def test_sees_last_forecast_freezes_prior_and_generates_weekly_summary(tmp_path,
     all_runs = load_runs(state_results, source, sections, publication=True)
     assert [r["web_access"] for r in all_runs] == ["full-web", "fri-blocked", "sees-last-forecast"]
 
-    # Tampering with prior-ensemble.json fails closed in load_run.
-    (dest / prior.PRIOR_FILE).write_text("{}\n", encoding="utf-8")
+    # Tampering with frozen prior history fails closed in load_run.
+    (dest / workspace_mode.PRIOR_HISTORY_FILE).write_text("{}\n", encoding="utf-8")
     with pytest.raises(ValueError, match="hash mismatch"):
         load_run(dest, source, sections)
 
@@ -406,10 +421,11 @@ def test_summary_rejects_openrouter_and_degrades_gracefully_in_scheduled_run(tmp
     def fail_only_summary(**kw):
         if kw["research_tools"] == ():
             raise RuntimeError("transient summary outage")
-        return {"answer": synthetic(sections), "usage": {}, "evidence": []}
+        _write_ws_forecast(kw, synthetic(sections))
+        return {"cells": {}, "answer": {"rationale": "ok"}, "usage": {}, "evidence": [], "rc": 0}
 
     monkeypatch.setattr(harness, "run", fail_only_summary)
-    monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--inline", "--out", str(tmp_path), "--allow-no-prior"])
+    monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--out", str(tmp_path), "--allow-no-prior"])
     run.main()
 
     out, = tmp_path.iterdir()

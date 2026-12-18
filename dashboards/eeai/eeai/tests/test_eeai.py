@@ -81,11 +81,13 @@ class TestQuestionSet(unittest.TestCase):
         self.assertEqual(S.horizons(gdp, date(2026, 12, 31))[0]["id"], "2026")
         self.assertEqual(S.horizons(gdp, date(2027, 1, 1))[0]["id"], "2027")
         later = date(2028, 6, 1)
-        prompt, _ = instrument.build_prompt(s, self.history, later)
-        self.assertNotIn("- 2027:", prompt)
-        self.assertNotIn("- 2028: the beginning", prompt)
-        self.assertIn("- 2028: in 2028?", prompt)
-        self.assertIn(f"{S.n_values(s, later)} numbers in all", prompt)
+        from eeai.instruments.direct import workspace as workspace_mode
+        files = workspace_mode.build_workspace_files(s, self.history, later)
+        survey_md = files["survey.md"]
+        self.assertNotIn("- 2027:", survey_md)
+        self.assertNotIn("- 2028: the beginning", survey_md)
+        self.assertIn("- 2028: in 2028?", survey_md)
+        self.assertIn(f"{S.n_values(s, later)} numbers in all", survey_md)
         full = synthetic.answer(s, self.history, later, "m")[0]["tfp"]
         out, _, problems = instrument.clean_cell(s, tfp, full, later)
         self.assertEqual((sorted(out), problems), (["2029", "2030", "2050"], []))
@@ -153,32 +155,37 @@ class TestInstrument(unittest.TestCase):
     def setUp(self):
         self.survey, self.history = S.load(), past_values.history()
 
-    def test_prompt_carries_the_survey_and_nothing_about_how_to_forecast(self):
+    def test_survey_md_carries_the_survey_and_nothing_about_how_to_forecast(self):
+        from eeai.instruments.direct import workspace as workspace_mode
         history = dict(self.history, gdp_annual=[("2024-01-01", 2.8), ("2025-01-01", 2.1)])
-        prompt, qids = instrument.build_prompt(self.survey, history, TODAY)
-        self.assertEqual(prompt, instrument.build_prompt(self.survey, history, TODAY)[0])
-        self.assertTrue(prompt.startswith("Today is 2026-11-11."))
+        files = workspace_mode.build_workspace_files(self.survey, history, TODAY)
+        survey_md = files["survey.md"]
+        self.assertEqual(survey_md, workspace_mode.build_workspace_files(self.survey, history, TODAY)["survey.md"])
+        self.assertTrue(survey_md.startswith("Today is 2026-11-11."))
         for q in self.survey["questions"]:
-            self.assertIn(f"--- {q['id']} ({q['title']}) ---", prompt)
-            self.assertIn(q["stem"], prompt)
+            self.assertIn(f"--- {q['id']} ({q['title']}) ---", survey_md)
+            self.assertIn(q["stem"], survey_md)
         for s in ("--- slow: Slow Progress ---", "--- rapid: Rapid Progress ---", "The most commonly selected option is the assumed scenario."):
-            self.assertIn(s, prompt)
-        self.assertIn("2025-01-01: 2.1", prompt)                      # GDP growth's record, a year at a time
-        self.assertNotIn("2025-01-01: 2.39", prompt)                  # (not the survey's five-year chart)
-        self.assertIn("Asked: the 10th, 50th and 90th percentiles for unconditional, slow, moderate, rapid.", prompt)
-        self.assertIn("464 numbers in all", prompt)
-        self.assertNotIn("superforecaster\n", prompt)
-        self.assertNotIn("base rate", prompt.lower())
-        self.assertEqual(len(qids), 15)
+            self.assertIn(s, survey_md)
+        self.assertIn("2025-01-01: 2.1", survey_md)                   # GDP growth's record, a year at a time
+        self.assertNotIn("2025-01-01: 2.39", survey_md)               # (not the survey's five-year chart)
+        self.assertIn("Asked: the 10th, 50th and 90th percentiles for unconditional, slow, moderate, rapid.", survey_md)
+        self.assertIn("464 numbers in all", survey_md)
+        self.assertNotIn("superforecaster\n", survey_md)
+        self.assertNotIn("base rate", survey_md.lower())
+        spec = json.loads(files["survey.json"])
+        self.assertEqual(len(spec["questions"]), 15)
 
-    def test_tools(self):
-        cells, final = instrument.tools(self.survey)
-        item = cells["parameters"]["properties"]["forecasts"]["items"]
-        self.assertEqual(item["required"], ["question_id", "forecasts", "rationale"])
-        self.assertEqual(set(item["properties"]["forecasts"]["properties"]),
+    def test_workspace_template_schema(self):
+        from eeai.instruments.direct import workspace as workspace_mode
+        files = workspace_mode.build_workspace_files(self.survey, self.history, TODAY)
+        template = json.loads(files["forecast.json"])
+        self.assertEqual(set(template), {"part1", "questions"})
+        self.assertEqual(set(template["part1"]),
+                         {"scenario_probabilities", "indicator_importance", "household_robot", "reliability"})
+        all_horizons = {h for q in template["questions"].values() for h in q["forecasts"]}
+        self.assertEqual(all_horizons,
                          {"2026", "2027", "2028", "2029", "2030", "2035", "2040", "2045", "2050"})
-        self.assertEqual(final["parameters"]["required"],
-                         ["scenario_probabilities", "indicator_importance", "household_robot", "reliability", "rationale"])
 
     def test_clean_cell_keeps_what_was_asked_and_names_the_rest(self):
         q = next(q for q in self.survey["questions"] if q["id"] == "lfpr")      # (ranges asked for unconditional and rapid only)
@@ -234,7 +241,6 @@ class TestRunAndBuild(unittest.TestCase):
         self.assertIn(second, selected["questions"][0]["horizons"])
         self.assertNotIn(first["id"], rows[0]["forecasts"])
         self.assertNotIn("scenario_probabilities", call["part1"])
-        self.assertNotIn("scenario_probabilities", instrument.tools(selected)[1]["parameters"]["required"])
         self.assertEqual(call["attempts"], 1)
 
     def test_only_progress_open_and_then_no_targets(self):
@@ -244,8 +250,6 @@ class TestRunAndBuild(unittest.TestCase):
         with patch("dashboard.resolutions.resolved_targets", return_value=closed):
             rows = self._rows(TODAY, MEMBERS[:1])
             self.assertTrue(all(not r["forecasts"] for r in rows))
-            selected = rows[0]["call"]["question_set"]
-            self.assertIsNone(instrument.tools(selected)[0])
             self.assertTrue(rows[0]["call"]["part1"])
             self.assertEqual(self._rows(date(2051, 1, 1), MEMBERS[:1],
                                         harness_run=lambda **kw: self.fail("unexpected call")), [])
@@ -286,6 +290,7 @@ class TestRunAndBuild(unittest.TestCase):
             self.assertFalse(tools.is_blocked(url, guard), url)
 
     def test_a_thin_answer_is_asked_again_and_an_empty_one_fails(self):
+        from fri_forecaster import workspace as ws_mod
         full = synthetic.harness_run(self.survey, self.history, TODAY)
         calls = []
 
@@ -293,13 +298,25 @@ class TestRunAndBuild(unittest.TestCase):
             calls.append(1)
             res = full(**kw)
             if len(calls) == 1:
-                res["cells"] = dict(list(res["cells"].items())[:3])
+                tools_by_name = {t["name"]: t for t in kw["extra_tools"]}
+                ws_dir = Path(tools_by_name["write"]["handler"]["kwargs"]["workspace_dir"])
+                ro = tools_by_name["write"]["handler"]["kwargs"]["readonly"]
+                data = json.loads((ws_dir / "forecast.json").read_text(encoding="utf-8"))
+                data["questions"] = dict(list(data["questions"].items())[:3])
+                ws_mod.tool_write(
+                    {"path": "forecast.json", "content": json.dumps(data)},
+                    workspace_dir=str(ws_dir),
+                    readonly=ro,
+                )
             return res
         rows = self._rows(TODAY, MEMBERS[:1], thin_then_full)
         self.assertEqual((len(calls), rows[0]["call"]["attempts"], rows[0]["call"]["values"]), (2, 2, 464))
 
         def empty(**kw):
-            return dict(full(**kw), cells={})
+            return {"rc": 0, "seconds": 0.0, "evidence": [], "cells": {},
+                    "answer": {"rationale": "empty", "key_sources": []},
+                    "usage": {"turns": 0, "cost_usd": 0.0}, "delivery": {"mode": "workspace"},
+                    "forced": False, "debrief": None, "trace": None, "workdir": kw["workdir"]}
         with self.assertRaises(RuntimeError):
             self._rows(TODAY, MEMBERS[:1], empty)
 
@@ -463,15 +480,24 @@ class TestRunAndBuild(unittest.TestCase):
                   "openai/m-c": (0.0, {"slow": 10, "moderate": 20, "rapid": 70}, 26.0)}
 
         def scripted(**kw):
+            from fri_forecaster import workspace as ws_mod
             gdp_p50, sp, robot = shifts[kw["model"]]
-            cells = copy.deepcopy(base_cells)
-            cells["gdp_growth"]["forecasts"]["2030"]["unconditional"] = {
+            payload = synthetic.forecast_payload(self.survey, self.history, TODAY, "m")
+            payload["questions"]["gdp_growth"]["forecasts"]["2030"]["unconditional"] = {
                 "p10": gdp_p50 - 1.0, "p50": gdp_p50, "p90": gdp_p50 + 1.0,
             }
-            ans = copy.deepcopy(base_final)
-            ans["scenario_probabilities"] = sp
-            ans["household_robot"] = robot
-            return {"rc": 0, "cells": cells, "answer": ans, "usage": {"cost_usd": 0.1}, "evidence": []}
+            payload["part1"]["scenario_probabilities"] = sp
+            payload["part1"]["household_robot"] = robot
+            tools_by_name = {t["name"]: t for t in kw["extra_tools"]}
+            ws_dir = tools_by_name["write"]["handler"]["kwargs"]["workspace_dir"]
+            ro = tools_by_name["write"]["handler"]["kwargs"]["readonly"]
+            ws_mod.tool_write(
+                {"path": "forecast.json", "content": json.dumps(payload)},
+                workspace_dir=ws_dir,
+                readonly=ro,
+            )
+            return {"rc": 0, "cells": {}, "answer": {"rationale": "ok", "key_sources": []},
+                    "usage": {"cost_usd": 0.1}, "evidence": []}
 
         rows = []
         for m in MEMBERS:
