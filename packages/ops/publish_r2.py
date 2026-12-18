@@ -894,6 +894,37 @@ def rollback(
     }
 
 
+def publish_stats(
+    client: R2Client,
+    dashboard: str,
+    stats_path: Path,
+) -> dict[str, object]:
+    """Upload a dashboard's private stats JSON to <dashboard>/stats.json.
+
+    Stored strictly outside <dashboard>/current.json (manifest.files) and blobs/,
+    so public site paths and blob GC never see or touch it.
+    """
+    if not stats_path.is_file():
+        raise ValueError(f"Stats file does not exist: {stats_path}")
+    raw = stats_path.read_bytes()
+    doc = json.loads(raw.decode("utf-8"))
+    if not isinstance(doc, dict):
+        raise ValueError("Stats payload must be a JSON object")
+    if doc.get("dashboard") != dashboard:
+        raise ValueError(
+            f"Stats payload dashboard {doc.get('dashboard')!r} does not match --dashboard {dashboard!r}"
+        )
+    key = f"{dashboard}/stats.json"
+    client.put_object(key, raw, content_type="application/json; charset=utf-8")
+    return {
+        "ok": True,
+        "dashboard": dashboard,
+        "bucket": getattr(client, "bucket", None),
+        "key": key,
+        "bytes": len(raw),
+    }
+
+
 def list_publications(client: R2Client, dashboard: str) -> dict[str, object]:
     current = _load_manifest(client.get_object(f"{dashboard}/current.json")) or {}
     publications = []
@@ -1058,6 +1089,10 @@ def main(argv: list[str] | None = None) -> int:
     gc.add_argument("--min-age-hours", type=float, default=GC_MIN_AGE_HOURS)
     gc.add_argument("--delete", action="store_true", help="Delete the unreferenced blobs (default: report only)")
 
+    st = sub.add_parser("publish-stats", help="Upload <dashboard>/stats.json outside public site manifests")
+    add_common(st)
+    st.add_argument("stats_file", type=Path, help="Sanitized stats JSON file produced by stats_builder.py")
+
     args = ap.parse_args(argv)
     env = load_env_file(args.env_file)
     client = client_from_env(env, args.dashboard, bucket_override=args.bucket)
@@ -1083,6 +1118,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     elif args.mode == "list":
         result = list_publications(client, args.dashboard)
+    elif args.mode == "publish-stats":
+        result = publish_stats(client, dashboard=args.dashboard, stats_path=args.stats_file)
     else:
         if args.min_age_hours < 1:
             ap.error("--min-age-hours must be at least 1")

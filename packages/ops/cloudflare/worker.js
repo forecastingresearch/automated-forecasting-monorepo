@@ -26,6 +26,9 @@
  *   prefix traversal or arbitrary key lookup).
  */
 
+import { adminsForDashboard } from "./admins.js";
+import { renderStatsHtml } from "./stats_page.js";
+
 export const HOST_DASHBOARDS = {
   "airo.forecastingresearch.org": "airo",
   "rsi.forecastingresearch.org": "rsi",
@@ -97,31 +100,31 @@ async function getJwks(teamDomain) {
 
 async function verifyAccessJwt(jwt, teamDomain, expectedAud) {
   const parts = jwt.split(".");
-  if (parts.length !== 3) return false;
+  if (parts.length !== 3) return { ok: false };
   let header;
   let payload;
   try {
     header = JSON.parse(new TextDecoder().decode(base64UrlToBytes(parts[0])));
     payload = JSON.parse(new TextDecoder().decode(base64UrlToBytes(parts[1])));
   } catch {
-    return false;
+    return { ok: false };
   }
-  if (header.alg !== "RS256" || !header.kid) return false;
+  if (header.alg !== "RS256" || !header.kid) return { ok: false };
 
   const nowSec = Math.floor(Date.now() / 1000);
-  if (typeof payload.exp !== "number" || payload.exp <= nowSec) return false;
-  if (typeof payload.nbf === "number" && payload.nbf > nowSec + 30) return false;
+  if (typeof payload.exp !== "number" || payload.exp <= nowSec) return { ok: false };
+  if (typeof payload.nbf === "number" && payload.nbf > nowSec + 30) return { ok: false };
 
   const expectedIss = `https://${teamDomain}`;
-  if (payload.iss !== expectedIss) return false;
+  if (payload.iss !== expectedIss) return { ok: false };
 
   const aud = payload.aud;
   const audOk = Array.isArray(aud) ? aud.includes(expectedAud) : aud === expectedAud;
-  if (!audOk) return false;
+  if (!audOk) return { ok: false };
 
   const keys = await getJwks(teamDomain);
   const jwk = keys.find((k) => k.kid === header.kid);
-  if (!jwk) return false;
+  if (!jwk) return { ok: false };
 
   const cryptoKey = await crypto.subtle.importKey(
     "jwk",
@@ -132,7 +135,8 @@ async function verifyAccessJwt(jwt, teamDomain, expectedAud) {
   );
   const signingInput = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
   const signature = base64UrlToBytes(parts[2]);
-  return crypto.subtle.verify("RSASSA-PKCS1-v1_5", cryptoKey, signature, signingInput);
+  const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", cryptoKey, signature, signingInput);
+  return valid ? { ok: true, payload } : { ok: false };
 }
 
 export function requiresAccess(dashboard, env) {
@@ -171,14 +175,82 @@ async function checkAccess(request, env, dashboard) {
   }
 
   try {
-    const valid = await verifyAccessJwt(jwt, teamDomain, aud);
-    if (!valid) {
+    const result = await verifyAccessJwt(jwt, teamDomain, aud);
+    if (!result.ok) {
       return { allowed: false, status: 403, message: "Invalid access token." };
     }
     return { allowed: true, mode: "cf-access" };
   } catch {
     return { allowed: false, status: 403, message: "Access verification failed." };
   }
+}
+
+/**
+ * Strict Cloudflare Access JWT + declarative per-dashboard admin allowlist check for /stats.
+ *
+ * Always fails closed (never bypassed by REQUIRE_ACCESS=false, PREVIEW_BEARER_TOKEN,
+ * or non-identity service tokens without an email claim).
+ */
+export async function checkStatsAccess(request, env, dashboard) {
+  const teamDomain = (env.ACCESS_TEAM_DOMAIN || "").trim().replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  const statsAud = (env.STATS_ACCESS_AUD || "").trim();
+  if (!teamDomain || !statsAud) {
+    return { allowed: false, status: 403, message: "Stats access not configured." };
+  }
+
+  const jwt =
+    request.headers.get("Cf-Access-Jwt-Assertion") ||
+    getCookie(request.headers.get("Cookie"), "CF_Authorization");
+  if (!jwt) {
+    return { allowed: false, status: 401, message: "Authentication required." };
+  }
+
+  let verified;
+  try {
+    verified = await verifyAccessJwt(jwt, teamDomain, statsAud);
+  } catch {
+    return { allowed: false, status: 403, message: "Access verification failed." };
+  }
+  if (!verified.ok) {
+    return { allowed: false, status: 403, message: "Invalid access token." };
+  }
+
+  const rawEmail = verified.payload && typeof verified.payload.email === "string"
+    ? verified.payload.email.trim().toLowerCase()
+    : "";
+  if (!rawEmail) {
+    return { allowed: false, status: 403, message: "Admin email required." };
+  }
+
+  const admins = adminsForDashboard(dashboard, env.STATS_EXTRA_ADMINS || "");
+  if (!admins.has(rawEmail)) {
+    return { allowed: false, status: 403, message: `Admin access required for ${dashboard} /stats.` };
+  }
+  return { allowed: true, email: rawEmail };
+}
+
+/**
+ * Return normalized subpath under /stats ("", "data.json", etc.), or null if not a /stats route.
+ * Decodes and rejects traversal before matching so encoded/double-slash paths cannot bypass auth.
+ */
+export function matchStatsRoute(pathname) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return { invalid: true };
+  }
+  if (decoded.includes("\0") || decoded.includes("\\")) {
+    return { invalid: true };
+  }
+  const parts = decoded.replace(/^\/+/, "").split("/").filter(Boolean);
+  if (parts.some((p) => p === "." || p === "..")) {
+    return { invalid: true };
+  }
+  if (parts.length === 0 || parts[0].toLowerCase() !== "stats") {
+    return null;
+  }
+  return { subpath: parts.slice(1).join("/") };
 }
 
 /**
@@ -305,6 +377,55 @@ export default {
     }
     const dashboard = resolved.dashboard;
     const isPrivate = requiresAccess(dashboard, env);
+
+    const statsRoute = matchStatsRoute(url.pathname);
+    if (statsRoute && statsRoute.invalid) {
+      return new Response("Bad Request", { status: 400 });
+    }
+    if (statsRoute) {
+      const statsAccess = await checkStatsAccess(request, env, dashboard);
+      if (!statsAccess.allowed) {
+        const headers = new Headers({
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "private, no-store",
+        });
+        applySecurityHeaders(headers, url.hostname, true);
+        return new Response(statsAccess.message, { status: statsAccess.status, headers });
+      }
+      if (statsRoute.subpath === "") {
+        const html = renderStatsHtml(dashboard, statsAccess.email);
+        const headers = new Headers({
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "private, no-store",
+          "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+        });
+        applySecurityHeaders(headers, url.hostname, true);
+        return new Response(request.method === "HEAD" ? null : html, { status: 200, headers });
+      }
+      if (statsRoute.subpath === "data.json") {
+        const obj = await env.FRI_SITES.get(`${dashboard}/stats.json`);
+        if (!obj) {
+          const headers = new Headers({
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "private, no-store",
+          });
+          applySecurityHeaders(headers, url.hostname, true);
+          return new Response(JSON.stringify({ error: "Stats not yet published" }), { status: 404, headers });
+        }
+        const headers = new Headers({
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "private, no-store",
+        });
+        applySecurityHeaders(headers, url.hostname, true);
+        return new Response(request.method === "HEAD" ? null : obj.body, { status: 200, headers });
+      }
+      const headers = new Headers({
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "private, no-store",
+      });
+      applySecurityHeaders(headers, url.hostname, true);
+      return new Response("Not Found", { status: 404, headers });
+    }
 
     const access = await checkAccess(request, env, dashboard);
     if (!access.allowed) {

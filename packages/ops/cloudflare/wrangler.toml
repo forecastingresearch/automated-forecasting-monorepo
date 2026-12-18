@@ -18,14 +18,17 @@
 #
 # `wrangler deploy` replaces a Worker's plain-text vars with the ones declared
 # here, so nothing that must survive a deploy is set as a var in the dashboard.
-# The EEAI Access settings are Worker secrets, which deploys leave alone:
-#   npx wrangler secret put ACCESS_TEAM_DOMAIN   --env eeai   # <team>.cloudflareaccess.com
-#   npx wrangler secret put ACCESS_AUD           --env eeai   # the Access application's AUD tag
-#   npx wrangler secret put PREVIEW_BEARER_TOKEN --env eeai   # optional: operator preview on workers.dev
+# The Access settings are Worker secrets, which deploys leave alone:
+#   npx wrangler secret put ACCESS_TEAM_DOMAIN   --env <env>  # <team>.cloudflareaccess.com
+#   npx wrangler secret put STATS_ACCESS_AUD     --env <env>  # /stats Access app AUD tag (all envs)
+#   npx wrangler secret put STATS_EXTRA_ADMINS   --env <env>  # optional: comma-separated non-git admin emails
+#   npx wrangler secret put ACCESS_AUD           --env eeai   # EEAI site Access app AUD tag
+#   npx wrangler secret put PREVIEW_BEARER_TOKEN --env eeai   # optional: operator preview
 # Until ACCESS_TEAM_DOMAIN and ACCESS_AUD are set, the EEAI Worker answers 403.
+# Until ACCESS_TEAM_DOMAIN and STATS_ACCESS_AUD are set, /stats answers 403 everywhere.
 main = "worker.js"
 compatibility_date = "2026-11-01"
-workers_dev = true
+workers_dev = false
 
 [env.airo]
 name = "fri-airo"

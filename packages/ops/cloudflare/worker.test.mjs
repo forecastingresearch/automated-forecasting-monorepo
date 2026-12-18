@@ -2,11 +2,13 @@
 // No network and no Cloudflare account: R2 and the Access JWKS endpoint are fakes.
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto; // Node 18
 
 const { default: worker, parseRange, normalizePath, requiresAccess, PRIVATE_DASHBOARDS } = await import("./worker.js");
+const { DASHBOARD_ADMINS } = await import("./admins.js");
 
 const TEAM = "fri-test.cloudflareaccess.com";
 const AUD = "aud-eeai-0123456789";
@@ -440,4 +442,111 @@ test("If-Range, a manifest without sizes, and a blob that does not match its man
   // Manifest claims 40 bytes, blob holds 20: never label a part with the wrong total.
   bucket.put("airo/current.json", manifest("airo", { "data/forecasts.csv": { sha256: SHA("c"), size: 40 } }));
   assert.equal((await get(env, url, { Range: "bytes=-5" })).status, 503);
+});
+
+// ---- /stats admin auth, isolation, and UI tests -------------------------
+
+const STATS_AUD = "aud-stats-9876543210";
+
+test("cloudflare/admins.js stays identical to packages/ops/dashboard_admins.json", () => {
+  const fromJson = JSON.parse(readFileSync(new URL("../dashboard_admins.json", import.meta.url), "utf8"));
+  assert.deepEqual(DASHBOARD_ADMINS, fromJson);
+});
+
+test("/stats fails closed on public and private dashboards when unconfigured, unauthenticated, or wrong AUD", async () => {
+  const bucket = sharedBucket();
+  bucket.put("airo/stats.json", { dashboard: "airo", summary: { total_cost_usd: 123.45 } });
+  bucket.put("eeai/stats.json", { dashboard: "eeai", summary: { total_cost_usd: 20.4 } });
+
+  // Public dashboard without STATS_ACCESS_AUD configured -> 403 fail closed
+  for (const path of ["/stats", "/stats/", "/stats/data.json", "/STATS", "/%73tats/data.json", "//stats/data.json"]) {
+    const resp = await get({ ...AIRO, FRI_SITES: bucket }, `https://airo.forecastingresearch.org${path}`);
+    assert.equal(resp.status, 403, `unconfigured ${path}`);
+    assert.equal(resp.headers.get("Cache-Control"), "private, no-store");
+    assert.equal(resp.headers.get("X-Robots-Tag"), "noindex, nofollow");
+  }
+
+  // Stats JSON is NEVER reachable at a public path
+  assert.equal((await get({ ...AIRO, FRI_SITES: bucket }, "https://airo.forecastingresearch.org/stats.json")).status, 404);
+
+  // Configured but missing JWT -> 401; PREVIEW_BEARER_TOKEN must NOT bypass /stats
+  const eeaiEnv = {
+    ...EEAI,
+    STATS_ACCESS_AUD: STATS_AUD,
+    PREVIEW_BEARER_TOKEN: "secret-preview-token",
+    FRI_SITES: bucket,
+  };
+  assert.equal((await get(eeaiEnv, "https://eeai.forecastingresearch.org/stats")).status, 401);
+  assert.equal(
+    (await get(eeaiEnv, "https://eeai.forecastingresearch.org/stats/data.json", {
+      Authorization: "Bearer secret-preview-token",
+    })).status,
+    401,
+  );
+
+  // Replaying main EEAI site JWT (wrong AUD) on /stats -> 403
+  const siteToken = await jwt({ email: "nick@forecastingresearch.org" }); // aud: [AUD]
+  assert.equal(
+    (await get(eeaiEnv, "https://eeai.forecastingresearch.org/stats", { "Cf-Access-Jwt-Assertion": siteToken })).status,
+    403,
+  );
+
+  // Service token JWT (valid STATS_AUD, no email claim) -> 403
+  const svcToken = await jwt({ aud: [STATS_AUD], common_name: "svc-token" });
+  assert.equal(
+    (await get(eeaiEnv, "https://eeai.forecastingresearch.org/stats/data.json", { "Cf-Access-Jwt-Assertion": svcToken })).status,
+    403,
+  );
+});
+
+test("/stats enforces per-dashboard admin allowlist and serves HTML + JSON cleanly", async () => {
+  const bucket = sharedBucket();
+  bucket.put("eeai/stats.json", { dashboard: "eeai", summary: { total_cost_usd: 20.4 } });
+  bucket.put("airo/stats.json", { dashboard: "airo", summary: { total_cost_usd: 54.82 } });
+  const airoEnv = { ...AIRO, ACCESS_TEAM_DOMAIN: TEAM, STATS_ACCESS_AUD: STATS_AUD, FRI_SITES: bucket };
+  const eeaiEnv = { ...EEAI, STATS_ACCESS_AUD: STATS_AUD, FRI_SITES: bucket };
+  const rsiEnv = { DASHBOARD: "rsi", REQUIRE_ACCESS: "false", ACCESS_TEAM_DOMAIN: TEAM, STATS_ACCESS_AUD: STATS_AUD, FRI_SITES: bucket };
+
+  // Non-admin @forecastingresearch.org -> 403 everywhere
+  const nonAdmin = await jwt({ aud: [STATS_AUD], email: "someone-else@forecastingresearch.org" });
+  assert.equal((await get(eeaiEnv, "https://eeai.forecastingresearch.org/stats", { "Cf-Access-Jwt-Assertion": nonAdmin })).status, 403);
+  assert.equal((await get(airoEnv, "https://airo.forecastingresearch.org/stats/data.json", { "Cf-Access-Jwt-Assertion": nonAdmin })).status, 403);
+
+  // Otto is allowed on EEAI /stats, rejected on AIRO and RSI /stats
+  const otto = await jwt({ aud: [STATS_AUD], email: "Otto@ForecastingResearch.org" });
+  const eeaiHtml = await get(eeaiEnv, "https://eeai.forecastingresearch.org/stats", { "Cf-Access-Jwt-Assertion": otto });
+  assert.equal(eeaiHtml.status, 200);
+  assert.match(eeaiHtml.headers.get("Content-Type"), /text\/html/);
+  assert.equal(eeaiHtml.headers.get("Cache-Control"), "private, no-store");
+  assert.equal(eeaiHtml.headers.get("X-Robots-Tag"), "noindex, nofollow");
+  const htmlBody = await eeaiHtml.text();
+  assert.match(htmlBody, /EEAI — Economic Effects of AI/);
+  assert.match(htmlBody, /otto@forecastingresearch\.org/);
+
+  const eeaiJson = await get(eeaiEnv, "https://eeai.forecastingresearch.org/stats/data.json", { "Cf-Access-Jwt-Assertion": otto });
+  assert.equal(eeaiJson.status, 200);
+  assert.equal(eeaiJson.headers.get("Cache-Control"), "private, no-store");
+  assert.deepEqual(await eeaiJson.json(), { dashboard: "eeai", summary: { total_cost_usd: 20.4 } });
+
+  assert.equal((await get(airoEnv, "https://airo.forecastingresearch.org/stats", { "Cf-Access-Jwt-Assertion": otto })).status, 403);
+  assert.equal((await get(rsiEnv, "https://rsi.forecastingresearch.org/stats", { "Cf-Access-Jwt-Assertion": otto })).status, 403);
+
+  // Core admins (Nick, Ezra) + private STATS_EXTRA_ADMINS secret allowed across all dashboards
+  const extraAdmin = "extra-admin@example.com";
+  const airoWithExtra = { ...airoEnv, STATS_EXTRA_ADMINS: extraAdmin };
+  const eeaiWithExtra = { ...eeaiEnv, STATS_EXTRA_ADMINS: extraAdmin };
+  const rsiWithExtra = { ...rsiEnv, STATS_EXTRA_ADMINS: extraAdmin };
+
+  for (const email of ["nick@forecastingresearch.org", "ezra@forecastingresearch.org", extraAdmin]) {
+    const tok = await jwt({ aud: [STATS_AUD], email });
+    assert.equal((await get(airoWithExtra, "https://airo.forecastingresearch.org/stats/data.json", { Cookie: `CF_Authorization=${tok}` })).status, 200, email);
+    assert.equal((await get(eeaiWithExtra, "https://eeai.forecastingresearch.org/stats/", { "Cf-Access-Jwt-Assertion": tok })).status, 200, email);
+    // RSI has no stats.json yet -> 404 JSON after auth succeeds
+    const rsiResp = await get(rsiWithExtra, "https://rsi.forecastingresearch.org/stats/data.json", { "Cf-Access-Jwt-Assertion": tok });
+    assert.equal(rsiResp.status, 404, email);
+    assert.equal((await get(airoWithExtra, "https://airo.forecastingresearch.org/stats/unknown", { "Cf-Access-Jwt-Assertion": tok })).status, 404);
+  }
+  // Extra admin is NOT allowed when STATS_EXTRA_ADMINS is unset
+  const extraTok = await jwt({ aud: [STATS_AUD], email: extraAdmin });
+  assert.equal((await get(airoEnv, "https://airo.forecastingresearch.org/stats", { "Cf-Access-Jwt-Assertion": extraTok })).status, 403);
 });
