@@ -298,6 +298,239 @@ class TestPriorHistoryScopingAndIsolation:
         )
         assert v2_bundle.metadata["rounds_included"] == 0
 
+    def test_scope_self_rule_b_route_vs_pi_model_matching_and_isolation(self, tmp_path):
+        """All 4 Rule B member dicts match canonical pi_model history with zero leakage."""
+        r0 = prior_history.make_round(
+            run_id="main_R0_R0",
+            date="2026-12-17",
+            timestamp="2026-12-17T14:00:00Z",
+            instrument="strategy-ab-v1",
+            aggregation="eci_weighted_mean",
+            ensemble={
+                "answers": {"Q1": {"probability": 0.5432}},
+                "weights": {
+                    "gpt-6.3-astra": 0.408,
+                    "gemini-4-neon": 0.226,
+                    "claude-fable-5-2": 0.216,
+                    "muse-wonder": 0.150,
+                },
+                "summary": "SENTINEL_RULEB_ENSEMBLE_SUMMARY",
+            },
+            models=[
+                prior_history.make_model_record(
+                    model="openai/gpt-6.3-astra",
+                    model_key="gpt-6.3-astra",
+                    label="GPT-6.3 Astra",
+                    answers={"Q1": {"probability": 0.6101}},
+                    rationale="SENTINEL_ASTRA_OWN_RATIONALE",
+                ),
+                prior_history.make_model_record(
+                    model="google/gemini-4-neon",
+                    model_key="gemini-4-neon",
+                    label="Gemini 4 Neon",
+                    answers={"Q1": {"probability": 0.4202}},
+                    rationale="SENTINEL_NEON_OWN_RATIONALE",
+                ),
+                prior_history.make_model_record(
+                    model="anthropic/claude-fable-5-2",
+                    model_key="claude-fable-5-2",
+                    label="Claude Fable 5.2",
+                    answers={"Q1": {"probability": 0.5303}},
+                    rationale="SENTINEL_FABLE_OWN_RATIONALE",
+                ),
+                prior_history.make_model_record(
+                    model="meta/muse-wonder-1.0",
+                    model_key="muse-wonder",
+                    label="Muse Wonder",
+                    answers={"Q1": {"probability": 0.4904}},
+                    rationale="SENTINEL_MUSE_OWN_RATIONALE",
+                ),
+            ],
+        )
+
+        # Exact panel.members shape produced by panel_resolver.py (route in `model`, canonical ID in `pi_model`).
+        rule_b_members = [
+            (
+                {
+                    "key": "gpt-6.3-astra",
+                    "label": "GPT-6.3 Astra",
+                    "epoch_name": "GPT-6.3 Astra",
+                    "model": "openai/responses/gpt-6.3-astra",
+                    "pi_model": "openai/gpt-6.3-astra",
+                    "weight": 0.408,
+                },
+                "SENTINEL_ASTRA_OWN_RATIONALE",
+                "0.6101",
+            ),
+            (
+                {
+                    "key": "gemini-4-neon",
+                    "label": "Gemini 4 Neon",
+                    "epoch_name": "Gemini 4 Neon",
+                    "model": "gemini/gemini-4-neon",
+                    "pi_model": "google/gemini-4-neon",
+                    "weight": 0.226,
+                },
+                "SENTINEL_NEON_OWN_RATIONALE",
+                "0.4202",
+            ),
+            (
+                {
+                    "key": "claude-fable-5-2",
+                    "label": "Claude Fable 5.2",
+                    "epoch_name": "Claude Fable 5.2",
+                    "model": "anthropic/claude-fable-5-2",
+                    "pi_model": "anthropic/claude-fable-5-2",
+                    "weight": 0.216,
+                },
+                "SENTINEL_FABLE_OWN_RATIONALE",
+                "0.5303",
+            ),
+            (
+                {
+                    "key": "muse-wonder",
+                    "label": "Muse Wonder",
+                    "epoch_name": "Muse Wonder",
+                    "model": "meta/muse-wonder-1.0",
+                    "pi_model": "meta/muse-wonder-1.0",
+                    "weight": 0.150,
+                },
+                "SENTINEL_MUSE_OWN_RATIONALE",
+                "0.4904",
+            ),
+        ]
+
+        cfg = prior_history.make_config([r0], scope="self")
+        for member, own_sentinel, own_prob in rule_b_members:
+            bundle = prior_history.materialize_config(cfg, target_model=member)
+            assert bundle.metadata["rounds_included"] == 1, member["key"]
+            assert bundle.metadata["rounds_skipped_no_match"] == 0, member["key"]
+            assert bundle.metadata["round_ids"] == ["main_R0_R0"]
+            assert "1 prior round(s)" in bundle.prompt_note
+
+            ws = Path(
+                workspace.prepare_workspace(
+                    tmp_path / f"ws_{member['key']}",
+                    files=bundle.files,
+                    readonly=bundle.readonly,
+                )
+            )
+            dump = _all_text_in_dir(ws) + "\n" + bundle.prompt_note
+            assert own_sentinel in dump
+            assert own_prob in dump
+
+            # Strict zero ensemble leakage.
+            for ens_tok in ("SENTINEL_RULEB_ENSEMBLE_SUMMARY", "0.5432", '"weights"', '"ensemble"'):
+                assert ens_tok not in dump, f"Leaked {ens_tok!r} into {member['key']}"
+
+            # Strict zero cross-model leakage.
+            for other_member, other_sentinel, other_prob in rule_b_members:
+                if other_member["key"] == member["key"]:
+                    continue
+                for forbidden in (
+                    other_sentinel,
+                    other_prob,
+                    other_member["key"],
+                    other_member["label"],
+                    other_member["pi_model"],
+                ):
+                    assert forbidden not in dump, (
+                        f"Leaked {forbidden!r} from {other_member['key']} into {member['key']}"
+                    )
+
+        # Route-only string targets and route-only mapping targets (without pi_model) also match cleanly.
+        for route_target, expected_sentinel in (
+            ("openai/responses/gpt-6.3-astra", "SENTINEL_ASTRA_OWN_RATIONALE"),
+            ("gemini/gemini-4-neon", "SENTINEL_NEON_OWN_RATIONALE"),
+            ({"model": "openai/responses/gpt-6.3-astra", "key": "gpt-6.3-astra"}, "SENTINEL_ASTRA_OWN_RATIONALE"),
+            ({"model": "gemini/gemini-4-neon", "key": "gemini-4-neon"}, "SENTINEL_NEON_OWN_RATIONALE"),
+            ({"key": "gpt-6.3-astra"}, "SENTINEL_ASTRA_OWN_RATIONALE"),
+        ):
+            b = prior_history.materialize_config(cfg, target_model=route_target)
+            assert b.metadata["rounds_included"] == 1, f"Failed for {route_target!r}"
+            dump = "\n".join(b.files.values())
+            assert expected_sentinel in dump
+            assert "SENTINEL_RULEB_ENSEMBLE_SUMMARY" not in dump
+
+        # Reverse direction: prior round recorded with legacy route strings matches canonical pi_model targets.
+        r0_routes = prior_history.make_round(
+            run_id="legacy_route_R0",
+            date="2026-12-16",
+            models=[
+                prior_history.make_model_record(
+                    model="openai/responses/gpt-6.3-astra",
+                    model_key="gpt-6.3-astra",
+                    label="GPT-6.3 Astra",
+                    answers={"Q1": {"probability": 0.6101}},
+                    rationale="SENTINEL_ASTRA_ROUTE_ROUND",
+                ),
+                prior_history.make_model_record(
+                    model="gemini/gemini-4-neon",
+                    model_key="gemini-4-neon",
+                    label="Gemini 4 Neon",
+                    answers={"Q1": {"probability": 0.4202}},
+                    rationale="SENTINEL_NEON_ROUTE_ROUND",
+                ),
+            ],
+        )
+        for target, expected_sentinel, forbidden_sentinel in (
+            ("openai/gpt-6.3-astra", "SENTINEL_ASTRA_ROUTE_ROUND", "SENTINEL_NEON_ROUTE_ROUND"),
+            ("google/gemini-4-neon", "SENTINEL_NEON_ROUTE_ROUND", "SENTINEL_ASTRA_ROUTE_ROUND"),
+            (rule_b_members[0][0], "SENTINEL_ASTRA_ROUTE_ROUND", "SENTINEL_NEON_ROUTE_ROUND"),
+            (rule_b_members[1][0], "SENTINEL_NEON_ROUTE_ROUND", "SENTINEL_ASTRA_ROUTE_ROUND"),
+        ):
+            b = prior_history.build_workspace_files([r0_routes], scope="self", target_model=target)
+            assert b.metadata["rounds_included"] == 1
+            dump = "\n".join(b.files.values())
+            assert expected_sentinel in dump
+            assert forbidden_sentinel not in dump
+
+        # Strict version-isolation negative tests: newer/other versions sharing the same slot key MUST NOT match.
+        for mismatched_target in (
+            {
+                "key": "gpt-6.3-astra",
+                "label": "GPT-6.3 Astra",
+                "model": "openai/responses/gpt-6.4-astra",
+                "pi_model": "openai/gpt-6.4-astra",
+            },
+            {
+                "key": "gpt-6.3-astra",
+                "label": "GPT-6.3 Astra",
+                "model": "openai/responses/gpt-6.2-astra",
+                "pi_model": "openai/gpt-6.2-astra",
+            },
+            {
+                "key": "gemini-4-neon",
+                "label": "Gemini 4 Neon",
+                "model": "gemini/gemini-4-carbon",
+                "pi_model": "google/gemini-4-carbon",
+            },
+            "openai/responses/gpt-6.4-astra",
+            "gemini/gemini-4-carbon",
+        ):
+            b = prior_history.materialize_config(cfg, target_model=mismatched_target)
+            assert b.metadata["rounds_included"] == 0, f"Unexpected match for {mismatched_target!r}"
+            assert b.metadata["rounds_skipped_no_match"] == 1
+            dump = "\n".join(b.files.values())
+            assert "SENTINEL_" not in dump
+
+        # workspace.run() with a route string model (no history_model override) matches pi_model history cleanly.
+        res = workspace.run(
+            "openai/responses/gpt-6.3-astra",
+            "Forecast Q1.",
+            workdir=tmp_path / "ws_run_route",
+            files={"README.md": "Instructions\n"},
+            readonly=("README.md",),
+            prior_history=cfg,
+            harness_run=lambda **kw: {"cells": {}, "answer": {"rationale": "ok"}, "evidence": [], "usage": {}, "rc": 0},
+        )
+        assert res["prior_history"]["rounds_included"] == 1
+        assert res["prior_history"]["rounds_skipped_no_match"] == 0
+        ws_run_dump = _all_text_in_dir(Path(res["workspace_dir"]) / "prior_history")
+        assert "SENTINEL_ASTRA_OWN_RATIONALE" in ws_run_dump
+        assert "SENTINEL_NEON_OWN_RATIONALE" not in ws_run_dump
+        assert "SENTINEL_RULEB_ENSEMBLE_SUMMARY" not in ws_run_dump
+
     def test_scope_self_requires_target_model(self):
         rounds = _sample_rounds()
         with pytest.raises(ValueError, match="target_model"):
@@ -574,6 +807,132 @@ class TestPriorHistoryServiceIntegration:
             assert by_model["openai/gpt-beta-2"]["workspace_artifacts"] == ["output/out.csv"]
             assert by_model["anthropic/claude-alpha-1"]["prior_history"]["rounds_included"] == 2
             assert by_model["openai/gpt-beta-2"]["prior_history"]["rounds_included"] == 1
+        finally:
+            fx.close()
+
+    def test_worker_scope_self_matches_route_vs_pi_model_panel_members(self, tmp_path):
+        """End-to-end worker test: panel members with route != pi_model match canonical prior rounds."""
+        if workspace.detect_sandbox_backend("bwrap") != "bwrap":
+            pytest.skip("bwrap unavailable in test environment")
+
+        fx = _LiveWorkspaceServiceFixture(tmp_path)
+        try:
+            fx.env_file.write_text(
+                fx.env_file.read_text(encoding="utf-8") + "META_API_KEY=meta-live-secret\n",
+                encoding="utf-8",
+            )
+            r0 = prior_history.make_round(
+                run_id="main_R0_R0",
+                date="2026-12-17",
+                ensemble={
+                    "answers": {"Q1": {"probability": 0.5555}},
+                    "weights": {
+                        "gpt-6.3-astra": 0.408,
+                        "gemini-4-neon": 0.226,
+                        "claude-fable-5-2": 0.216,
+                        "muse-wonder": 0.150,
+                    },
+                    "summary": "SENTINEL_WORKER_ENSEMBLE",
+                },
+                models=[
+                    prior_history.make_model_record(
+                        model="openai/gpt-6.3-astra",
+                        model_key="gpt-6.3-astra",
+                        label="GPT-6.3 Astra",
+                        answers={"Q1": {"probability": 0.6101}},
+                        rationale="SENTINEL_WORKER_ASTRA",
+                    ),
+                    prior_history.make_model_record(
+                        model="google/gemini-4-neon",
+                        model_key="gemini-4-neon",
+                        label="Gemini 4 Neon",
+                        answers={"Q1": {"probability": 0.4202}},
+                        rationale="SENTINEL_WORKER_NEON",
+                    ),
+                    prior_history.make_model_record(
+                        model="anthropic/claude-fable-5-2",
+                        model_key="claude-fable-5-2",
+                        label="Claude Fable 5.2",
+                        answers={"Q1": {"probability": 0.5303}},
+                        rationale="SENTINEL_WORKER_FABLE",
+                    ),
+                    prior_history.make_model_record(
+                        model="meta/muse-wonder-1.0",
+                        model_key="muse-wonder",
+                        label="Muse Wonder",
+                        answers={"Q1": {"probability": 0.4904}},
+                        rationale="SENTINEL_WORKER_MUSE",
+                    ),
+                ],
+            )
+            spec = _sample_workspace_spec(
+                ensemble={
+                    "rule": "explicit",
+                    "models": [
+                        "openai/responses/gpt-6.3-astra",
+                        "gemini/gemini-4-neon",
+                        "anthropic/claude-fable-5-2",
+                        "meta/muse-wonder-1.0",
+                    ],
+                },
+            )
+            spec["workspace"]["prior_history"] = prior_history.make_config([r0], scope="self")
+
+            client = fx.client(common_name="cos-main-cid")
+            sub = client.submit(spec)
+            job_id = sub["job_id"]
+            assert sub["status"] == "queued"
+
+            seen_workspaces: dict[str, str] = {}
+            seen_prompts: dict[str, str] = {}
+
+            def fake_baseline_run(model, prompt, *, workdir, extra_tools=None, **kwargs):
+                seen_prompts[model] = prompt
+                ws_dir = next(
+                    t["handler"]["kwargs"]["workspace_dir"]
+                    for t in (extra_tools or [])
+                    if t["name"] == "read"
+                )
+                seen_workspaces[model] = ws_dir
+                (Path(ws_dir) / "output" / "out.csv").write_text("42\n", encoding="utf-8")
+                return {
+                    "cells": {},
+                    "answer": {"rationale": f"Done for {model}"},
+                    "evidence": [],
+                    "usage": {"turns": 1, "input_tokens": 50, "output_tokens": 25, "cost_usd": 0.02},
+                    "rc": 0,
+                }
+
+            status = execute_job(
+                job_id,
+                store=fx.store,
+                jobs_dir=fx.jobs_dir,
+                env_file=fx.env_file,
+                eci_dir=fx.eci_dir,
+                baseline_runner=fake_baseline_run,
+            )
+            assert status == "succeeded"
+
+            expected = {
+                "openai/responses/gpt-6.3-astra": ("openai/gpt-6.3-astra", "SENTINEL_WORKER_ASTRA"),
+                "gemini/gemini-4-neon": ("google/gemini-4-neon", "SENTINEL_WORKER_NEON"),
+                "anthropic/claude-fable-5-2": ("anthropic/claude-fable-5-2", "SENTINEL_WORKER_FABLE"),
+                "meta/muse-wonder-1.0": ("meta/muse-wonder-1.0", "SENTINEL_WORKER_MUSE"),
+            }
+            all_sentinels = {s for _, s in expected.values()}
+
+            result = client.result(job_id)
+            by_pi = {m["pi_model"]: m for m in result["models"]}
+
+            for route, (pi_id, own_sentinel) in expected.items():
+                assert by_pi[pi_id]["prior_history"]["rounds_included"] == 1
+                assert by_pi[pi_id]["prior_history"]["rounds_skipped_no_match"] == 0
+                assert "1 prior round(s)" in seen_prompts[route]
+                dump = _all_text_in_dir(Path(seen_workspaces[route]) / "prior_history")
+                assert own_sentinel in dump
+                assert "SENTINEL_WORKER_ENSEMBLE" not in dump
+                for other_sentinel in all_sentinels - {own_sentinel}:
+                    assert other_sentinel not in dump
         finally:
             fx.close()
 
