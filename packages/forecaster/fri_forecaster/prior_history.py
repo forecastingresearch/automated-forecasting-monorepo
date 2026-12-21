@@ -27,7 +27,7 @@ import math
 import re
 from typing import Any, Mapping, Sequence
 
-from . import workspace as ws_mod
+from . import panel as panel_mod, workspace as ws_mod
 
 SCHEMA = "fri-prior-history-v1"
 SCOPES = frozenset({"none", "ensemble", "self"})
@@ -435,58 +435,120 @@ def validate_config(raw: Any) -> dict[str, Any]:
 
 # ── Model identity matching & scope filtering ────────────────────────────────
 
-def _extract_target_identity(target_model: str | Mapping[str, Any] | None) -> tuple[str | None, str | None, str | None, bool]:
-    """Return `(model, model_key, label, is_string)` or raise ValueError if empty."""
+@dataclass(frozen=True)
+class _TargetIdentity:
+    model_ids: frozenset[str]
+    model_key: str | None
+    label: str | None
+    display_model: str | None
+    is_string: bool
+    raw_string: str | None = None
+
+
+def _expand_model_ids(*raw_ids: Any) -> frozenset[str]:
+    """Collect cleaned model IDs together with their canonical `panel.pi_model()` forms."""
+    ids: set[str] = set()
+    for raw in raw_ids:
+        s = _clean_str(raw)
+        if not s:
+            continue
+        ids.add(s)
+        if "/" in s:
+            canon = _clean_str(panel_mod.pi_model(s))
+            if canon:
+                ids.add(canon)
+    return frozenset(ids)
+
+
+def _extract_target_identity(target_model: str | Mapping[str, Any] | None) -> _TargetIdentity:
+    """Extract canonical + route model IDs, key, and label for `scope='self'` matching."""
     if isinstance(target_model, str):
         s = target_model.strip()
         if not s:
             raise ValueError("target_model must be non-empty when scope='self'")
+        model_ids = _expand_model_ids(s)
         if "/" in s:
-            return s, None, None, True
-        return s, s, None, True
+            display = _clean_str(panel_mod.pi_model(s)) or s
+            return _TargetIdentity(
+                model_ids=model_ids,
+                model_key=None,
+                label=None,
+                display_model=display,
+                is_string=True,
+                raw_string=s,
+            )
+        return _TargetIdentity(
+            model_ids=model_ids,
+            model_key=s,
+            label=None,
+            display_model=s,
+            is_string=True,
+            raw_string=s,
+        )
     if isinstance(target_model, Mapping):
-        t_model = _clean_str(target_model.get("model") or target_model.get("pi_model"))
+        t_pi = _clean_str(target_model.get("pi_model"))
+        t_model = _clean_str(target_model.get("model"))
+        t_route = _clean_str(target_model.get("route"))
+        model_ids = _expand_model_ids(t_pi, t_model, t_route)
         t_key = _clean_str(target_model.get("model_key") or target_model.get("key"))
         t_label = _clean_str(target_model.get("label"))
-        if not (t_model or t_key or t_label):
+        if not (model_ids or t_key or t_label):
             raise ValueError(
                 "target_model mapping must contain at least one of 'model', 'pi_model', 'model_key', 'key', or 'label'"
             )
-        return t_model, t_key, t_label, False
+        display_model = (
+            t_pi
+            or (_clean_str(panel_mod.pi_model(t_model)) if t_model and "/" in t_model else t_model)
+            or t_route
+        )
+        return _TargetIdentity(
+            model_ids=model_ids,
+            model_key=t_key,
+            label=t_label,
+            display_model=display_model,
+            is_string=False,
+            raw_string=None,
+        )
     raise ValueError("target_model is required when scope='self'")
 
 
-def _model_matches(entry: Mapping[str, Any], target: tuple[str | None, str | None, str | None, bool]) -> bool:
-    """Strict exact model identity matching for `scope='self'` isolation."""
-    t_model, t_key, t_label, is_str = target
-    e_model = _clean_str(entry.get("model"))
+def _model_matches(entry: Mapping[str, Any], target: _TargetIdentity) -> bool:
+    """Strict exact model identity matching for `scope='self'` isolation.
+
+    Matches across equivalent route and canonical `pi_model` spellings (e.g.
+    `openai/responses/gpt-6.3-astra` <-> `openai/gpt-6.3-astra` and
+    `gemini/gemini-4-neon` <-> `google/gemini-4-neon`) while never falling back
+    to `model_key` or `label` when both sides carry model IDs that disagree
+    (preventing cross-version leakage across reused slot keys).
+    """
+    e_model_ids = _expand_model_ids(entry.get("model"), entry.get("pi_model"))
     e_key = _clean_str(entry.get("model_key"))
     e_label = _clean_str(entry.get("label"))
 
-    if is_str:
-        assert t_model is not None
-        if "/" in t_model:
-            return e_model == t_model
-        if e_key is not None and e_key == t_model:
+    if target.is_string:
+        assert target.raw_string is not None
+        if "/" in target.raw_string:
+            return bool(target.model_ids & e_model_ids)
+        if e_key is not None and e_key == target.raw_string:
             return True
-        if e_model is not None and e_model == t_model:
+        if target.raw_string in e_model_ids:
             return True
         return False
 
-    # Mapping target: compare on canonical model ID when both sides have it so
-    # different model versions that happen to reuse a slot/key never cross-match.
-    if t_model and e_model:
-        return t_model == e_model
-    if t_key and e_key:
-        return t_key == e_key
-    if t_label and e_label:
-        return t_label == e_label
+    # Mapping target: compare on all valid model IDs (pi_model + route + canonicalized)
+    # when both sides have model IDs so different model versions that happen to reuse
+    # a slot/key never cross-match.
+    if target.model_ids and e_model_ids:
+        return bool(target.model_ids & e_model_ids)
+    if target.model_key and e_key:
+        return target.model_key == e_key
+    if target.label and e_label:
+        return target.label == e_label
     return False
 
 
-def _display_target_label(target: tuple[str | None, str | None, str | None, bool]) -> str:
-    t_model, t_key, t_label, _ = target
-    return t_label or t_model or t_key or "self"
+def _display_target_label(target: _TargetIdentity) -> str:
+    return target.label or target.display_model or target.model_key or "self"
 
 
 def filter_rounds(
@@ -963,7 +1025,7 @@ def from_service_result(
         else:
             answers = dict(cells) if cells else {}
 
-        model_id = m.get("pi_model") or m.get("model_key") or m.get("epoch_name")
+        model_id = m.get("pi_model") or m.get("model") or m.get("model_key") or m.get("epoch_name")
         model_records.append(
             make_model_record(
                 model=str(model_id),
