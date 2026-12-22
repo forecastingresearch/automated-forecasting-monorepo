@@ -361,25 +361,45 @@ def resolve(k=None, snapshot=None, *, snapshot_dir=None, dry_run=False, lister=l
     seated, added, skipped, listed = {}, [], [], {}
     ranked = eci.ranked(snap, snapshot_dir)
     if rule == panel.RULE_LAB:
-        table = [{**m, "model": _route_of(m)} for m in by_epoch.values()]
-        for r, lab in panel.rule_b_roster(ranked, k, table=table):
-            m = by_epoch.get(r["model"])
-            new = m is None
-            if new:
-                m, why = _candidate(r, listed, taken_keys, lister, day, today)
-                if m is None:
+        claimed_labs = set()
+        for r in ranked:
+            if len(claimed_labs) == k:
+                break
+            existing = by_epoch.get(r["model"])
+            existing_route = _route_of(existing) if existing else None
+            lab = panel._record_lab(r, {**existing, "model": existing_route} if existing else None)
+            if lab in claimed_labs:
+                continue
+            if existing is not None and keys.route_provider(existing_route) != "openrouter":
+                seated[lab] = existing
+                claimed_labs.add(lab)
+                continue
+            gated = panel.is_gated_model(r)
+            acc = r.get("model_accessibility") or "gated"
+            m, why = _candidate(r, listed, taken_keys, lister, day, today)
+            if m is None:
+                if gated:
+                    why = Skipped(why.code, f"{why} (gated: {acc}; skipping to next ECI model)")
                     skipped.append((r["model"], why))
                     continue
-                if not dry_run:
-                    m["probe"] = prober(_route_of(m))
-                    if not m["probe"]["ok"]:
-                        skipped.append((r["model"], Skipped(
-                            "probe_failed", f"{_route_of(m)} failed the probe: {m['probe'].get('error')}")))
-                        continue
-                added.append(m)
-                by_epoch[r["model"]] = m
-                taken_keys.add(m["key"])
+                skipped.append((r["model"], why))
+                claimed_labs.add(lab)
+                continue
+            if not dry_run:
+                m["probe"] = prober(_route_of(m))
+                if not m["probe"]["ok"]:
+                    msg = f"{_route_of(m)} failed the probe: {m['probe'].get('error')}"
+                    if gated:
+                        msg += f" (gated: {acc}; skipping to next ECI model)"
+                    skipped.append((r["model"], Skipped("probe_failed", msg)))
+                    if not gated:
+                        claimed_labs.add(lab)
+                    continue
+            added.append(m)
+            by_epoch[r["model"]] = m
+            taken_keys.add(m["key"])
             seated[lab] = m
+            claimed_labs.add(lab)
     else:
         for r in ranked:
             if len(seated) == k:

@@ -204,16 +204,19 @@ class TestBaseline(unittest.TestCase):
 
 
 def _published_snapshot(tmp, day, rows):
-    """Epoch published-format snapshot: rows are (model, eci, organization)."""
+    """Epoch published-format snapshot: rows are (model, eci, organization[, accessibility[, group]])."""
     p = Path(tmp) / f"{eci.SNAPSHOT_PREFIX}{day}.csv"
     with open(p, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["Model", "Display name", "eci", "eci_ci_low", "eci_ci_high", "date",
                     "Organization", "Country (of organization)", "Model accessibility",
                     "Accessibility group", "model_versions"])
-        for model, score, org in rows:
+        for row in rows:
+            model, score, org = row[0], row[1], row[2]
+            acc = row[3] if len(row) > 3 else "API access"
+            grp = row[4] if len(row) > 4 else "Closed weights"
             w.writerow([model, model, score, score - 3, score + 3, day, org, "United States of America",
-                        "API access", "Closed weights", ""])
+                        acc, grp, ""])
     return date.fromisoformat(day), p
 
 
@@ -500,6 +503,240 @@ class TestRuleBAndMissingKeyAlerting(unittest.TestCase):
                 self.assertEqual(payload["rule"], panel.RULE_LAB)
                 self.assertTrue(any(m["model"] == "Muse Wonder" and m["env_vars"] == ["META_API_KEY"]
                                     for m in payload["missing_keys"]))
+
+
+class TestRuleBGatedModels(unittest.TestCase):
+    AUTO_LIVE = [
+        {"key": "gpt-6.3-astra", "family": "gpt-astra", "label": "GPT-6.3 Astra",
+         "model": "openai/responses/gpt-6.3-astra", "litellm_id": "openai/responses/gpt-6.3-astra",
+         "epoch_name": "GPT-6.3 Astra"},
+        {"key": "claude-fable-5-2", "family": "claude-fable", "label": "Fable 5.2",
+         "model": "anthropic/claude-fable-5-2", "litellm_id": "anthropic/claude-fable-5-2",
+         "epoch_name": "Claude Fable 5.2"},
+        {"key": "gemini-4-neon", "family": "gemini-neon", "label": "Gemini 4 Neon",
+         "model": "gemini/gemini-4-neon", "litellm_id": "gemini/gemini-4-neon",
+         "epoch_name": "Gemini 4 Neon"},
+    ]
+    FULL_ENV = {
+        "OPENAI_API_KEY": "o",
+        "ANTHROPIC_API_KEY": "a",
+        "GEMINI_API_KEY": "g",
+        "META_API_KEY": "m",
+    }
+
+    def test_is_gated_model_classifications(self):
+        for acc in ("Limited access", "Unreleased", "Hosted access (no API)", " limited access "):
+            self.assertTrue(panel.is_gated_model({"model_accessibility": acc}), acc)
+        for acc in (
+            "API access",
+            "Open weights (unrestricted)",
+            "Open weights (restricted use)",
+            "Open weights (non-commercial)",
+            "Unknown",
+            "",
+            None,
+        ):
+            self.assertFalse(panel.is_gated_model({"model_accessibility": acc}), repr(acc))
+        self.assertFalse(panel.is_gated_model({"model": "NoField"}))
+
+    def test_gated_unavailable_top_model_skips_to_labs_next_eci_model(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        for gated_label in ("Limited access", "Unreleased", "Hosted access (no API)"):
+            with self.subTest(accessibility=gated_label), tempfile.TemporaryDirectory() as tmp:
+                rows = [
+                    ("GPT-Ada", 177.39, "OpenAI", gated_label, "Other"),
+                    ("GPT-6.3 Astra", 174.75, "OpenAI", "API access", "Closed weights"),
+                    ("Claude Fable 5.2", 172.11, "Anthropic", "API access", "Closed weights"),
+                    ("Gemini 4 Neon", 170.90, "Google DeepMind", "API access", "Closed weights"),
+                    ("Muse Wonder", 161.67, "Meta AI", "API access", "Closed weights"),
+                ]
+                _, path = _published_snapshot(tmp, today, rows)
+                (Path(tmp) / panel.AUTO_MODELS).write_text(json.dumps(self.AUTO_LIVE), encoding="utf-8")
+
+                ranked = eci.ranked(path)
+                self.assertEqual(ranked[0]["model_accessibility"], gated_label)
+                table = panel.models(snapshot_dir=tmp)
+
+                check = panel.validate_ensemble_keys(ranked, table, 4, path.name, env=self.FULL_ENV)
+                self.assertTrue(check["ok"])
+                self.assertEqual(check["missing_keys"], [])
+                self.assertEqual(check["unrunnable_with_key"], [])
+                self.assertEqual(
+                    [e["model"] for e in check["roster"]],
+                    ["GPT-6.3 Astra", "Claude Fable 5.2", "Gemini 4 Neon", "Muse Wonder"],
+                )
+                self.assertEqual(len(check["skipped_gated"]), 1)
+                sg = check["skipped_gated"][0]
+                self.assertEqual(sg["model"], "GPT-Ada")
+                self.assertEqual(sg["lab"], "OpenAI")
+                self.assertEqual(sg["model_accessibility"], gated_label)
+                self.assertEqual(sg["replaced_by"], "GPT-6.3 Astra")
+                self.assertIn("GPT-Ada", sg["message"])
+                self.assertIn("GPT-6.3 Astra", sg["message"])
+
+                # Live panel() seats GPT-6.3 Astra with H=5 weights starting from 174.75.
+                members, prov = panel.panel(
+                    4, snapshot_dir=tmp, require_today=True, env=self.FULL_ENV, warn=False,
+                )
+                self.assertEqual(
+                    [m["epoch_name"] for m in members],
+                    ["GPT-6.3 Astra", "Claude Fable 5.2", "Gemini 4 Neon", "Muse Wonder"],
+                )
+                expected_ws = panel.eci_weights([174.75, 172.11, 170.90, 161.67], half_life=5.0)
+                for m, ew in zip(members, expected_ws):
+                    self.assertAlmostEqual(m["weight"], ew, places=9)
+                self.assertAlmostEqual(sum(m["weight"] for m in members), 1.0, places=9)
+                self.assertEqual(len(prov["skipped_gated"]), 1)
+                self.assertTrue(any("skipped gated model GPT-Ada" in w for w in prov["warnings"]))
+
+                # Static / offline inspection mode (require_keys=False) matches cleanly.
+                insp_members, insp_prov = panel.panel(
+                    4, snapshot_dir=tmp, require_today=False, require_keys=False, env={}, warn=False,
+                )
+                self.assertEqual(
+                    [m["epoch_name"] for m in insp_members],
+                    ["GPT-6.3 Astra", "Claude Fable 5.2", "Gemini 4 Neon", "Muse Wonder"],
+                )
+                self.assertEqual(len(insp_prov["skipped_gated"]), 1)
+                self.assertTrue(any("skipped gated model GPT-Ada" in w for w in insp_prov["warnings"]))
+
+    def test_gated_model_available_on_key_is_seated_auto_promotion(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = [
+                ("GPT-Ada", 177.39, "OpenAI", "Limited access", "Other"),
+                ("GPT-6.3 Astra", 174.75, "OpenAI", "API access", "Closed weights"),
+                ("Claude Fable 5.2", 172.11, "Anthropic", "API access", "Closed weights"),
+                ("Gemini 4 Neon", 170.90, "Google DeepMind", "API access", "Closed weights"),
+                ("Muse Wonder", 161.67, "Meta AI", "API access", "Closed weights"),
+            ]
+            _published_snapshot(tmp, today, rows)
+            auto_with_ada = self.AUTO_LIVE + [{
+                "key": "gpt-ada", "family": "gpt-ada", "label": "GPT-Ada",
+                "model": "openai/responses/gpt-ada", "litellm_id": "openai/responses/gpt-ada",
+                "epoch_name": "GPT-Ada",
+            }]
+            (Path(tmp) / panel.AUTO_MODELS).write_text(json.dumps(auto_with_ada), encoding="utf-8")
+
+            members, prov = panel.panel(
+                4, snapshot_dir=tmp, require_today=True, env=self.FULL_ENV, warn=False,
+            )
+            self.assertEqual(
+                [m["epoch_name"] for m in members],
+                ["GPT-Ada", "Claude Fable 5.2", "Gemini 4 Neon", "Muse Wonder"],
+            )
+            self.assertEqual(prov["skipped_gated"], [])
+            expected_ws = panel.eci_weights([177.39, 172.11, 170.90, 161.67], half_life=5.0)
+            for m, ew in zip(members, expected_ws):
+                self.assertAlmostEqual(m["weight"], ew, places=9)
+
+    def test_multiple_consecutive_gated_models_skip_and_gated_only_lab_does_not_block(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = [
+                ("Secret Lab Model", 180.00, "SecretLab", "Unreleased", "Other"),
+                ("GPT-Ada", 177.39, "OpenAI", "Limited access", "Other"),
+                ("GPT-Ada-Chat", 176.50, "OpenAI", "Hosted access (no API)", "Closed weights"),
+                ("GPT-Ada-Internal", 175.80, "OpenAI", "Unreleased", "Closed weights"),
+                ("GPT-6.3 Astra", 174.75, "OpenAI", "API access", "Closed weights"),
+                ("Claude Fable 5.2", 172.11, "Anthropic", "API access", "Closed weights"),
+                ("Gemini 4 Neon", 170.90, "Google DeepMind", "API access", "Closed weights"),
+                ("Muse Wonder", 161.67, "Meta AI", "API access", "Closed weights"),
+            ]
+            _published_snapshot(tmp, today, rows)
+            (Path(tmp) / panel.AUTO_MODELS).write_text(json.dumps(self.AUTO_LIVE), encoding="utf-8")
+
+            members, prov = panel.panel(
+                4, snapshot_dir=tmp, require_today=True, env=self.FULL_ENV, warn=False,
+            )
+            self.assertEqual(
+                [m["epoch_name"] for m in members],
+                ["GPT-6.3 Astra", "Claude Fable 5.2", "Gemini 4 Neon", "Muse Wonder"],
+            )
+            skipped = {s["model"]: s for s in prov["skipped_gated"]}
+            self.assertEqual(
+                set(skipped),
+                {"Secret Lab Model", "GPT-Ada", "GPT-Ada-Chat", "GPT-Ada-Internal"},
+            )
+            self.assertIsNone(skipped["Secret Lab Model"]["replaced_by"])
+            for name in ("GPT-Ada", "GPT-Ada-Chat", "GPT-Ada-Internal"):
+                self.assertEqual(skipped[name]["replaced_by"], "GPT-6.3 Astra")
+
+    def test_ga_top_model_unavailable_still_raises_panel_error(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        with tempfile.TemporaryDirectory() as tmp:
+            # Gated GPT-Ada is skipped, then GA GPT-6.4 Astra is unrunnable -> MUST fail loudly
+            # (never silently downgrade to GPT-6.3 Astra).
+            rows = [
+                ("GPT-Ada", 177.39, "OpenAI", "Limited access", "Other"),
+                ("GPT-6.4 Astra", 175.50, "OpenAI", "API access", "Closed weights"),
+                ("GPT-6.3 Astra", 174.75, "OpenAI", "API access", "Closed weights"),
+                ("Claude Fable 5.2", 172.11, "Anthropic", "API access", "Closed weights"),
+                ("Gemini 4 Neon", 170.90, "Google DeepMind", "API access", "Closed weights"),
+                ("Muse Wonder", 161.67, "Meta AI", "API access", "Closed weights"),
+            ]
+            _published_snapshot(tmp, today, rows)
+            (Path(tmp) / panel.AUTO_MODELS).write_text(json.dumps(self.AUTO_LIVE), encoding="utf-8")
+
+            with self.assertRaises(panel.PanelError) as ctx:
+                panel.panel(4, snapshot_dir=tmp, require_today=True, env=self.FULL_ENV, warn=False)
+            self.assertIn("GPT-6.4 Astra", str(ctx.exception))
+            self.assertNotIn("GPT-Ada", str(ctx.exception))
+
+        # Open-weights models (e.g. Kimi K3.1 Pro) are NOT gated: missing key alerts rather than skipping.
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = [
+                ("GPT-6.3 Astra", 174.75, "OpenAI", "API access", "Closed weights"),
+                ("Claude Fable 5.2", 172.11, "Anthropic", "API access", "Closed weights"),
+                ("Gemini 4 Neon", 170.90, "Google DeepMind", "API access", "Closed weights"),
+                ("Kimi K3.1 Pro", 165.00, "Moonshot", "Open weights (restricted use)", "Open weights"),
+                ("Muse Wonder", 161.67, "Meta AI", "API access", "Closed weights"),
+            ]
+            _, path = _published_snapshot(tmp, today, rows)
+            (Path(tmp) / panel.AUTO_MODELS).write_text(json.dumps(self.AUTO_LIVE), encoding="utf-8")
+            check = panel.validate_ensemble_keys(
+                eci.ranked(path), panel.models(snapshot_dir=tmp), 4, path.name, env=self.FULL_ENV,
+            )
+            self.assertFalse(check["ok"])
+            self.assertEqual([m["model"] for m in check["missing_keys"]], ["Kimi K3.1 Pro"])
+            self.assertEqual(check["skipped_gated"], [])
+
+    def test_missing_or_blank_model_accessibility_preserves_loud_failure(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        for acc in ("", "Unknown"):
+            with self.subTest(accessibility=acc), tempfile.TemporaryDirectory() as tmp:
+                rows = [
+                    ("GPT-Mystery", 177.0, "OpenAI", acc, "Other"),
+                    ("GPT-6.3 Astra", 174.75, "OpenAI", "API access", "Closed weights"),
+                    ("Claude Fable 5.2", 172.11, "Anthropic", "API access", "Closed weights"),
+                    ("Gemini 4 Neon", 170.90, "Google DeepMind", "API access", "Closed weights"),
+                    ("Muse Wonder", 161.67, "Meta AI", "API access", "Closed weights"),
+                ]
+                _published_snapshot(tmp, today, rows)
+                (Path(tmp) / panel.AUTO_MODELS).write_text(json.dumps(self.AUTO_LIVE), encoding="utf-8")
+                with self.assertRaises(panel.PanelError) as ctx:
+                    panel.panel(4, snapshot_dir=tmp, require_today=True, env=self.FULL_ENV, warn=False)
+                self.assertIn("GPT-Mystery", str(ctx.exception))
+
+        # CSV completely omitting the "Model accessibility" column.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / f"{eci.SNAPSHOT_PREFIX}{today}.csv"
+            with open(p, "w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["Model", "Display name", "eci", "eci_ci_low", "eci_ci_high", "date",
+                            "Organization", "Country (of organization)"])
+                for name, score, org in [
+                    ("GPT-Mystery", 177.0, "OpenAI"),
+                    ("GPT-6.3 Astra", 174.75, "OpenAI"),
+                    ("Claude Fable 5.2", 172.11, "Anthropic"),
+                    ("Gemini 4 Neon", 170.90, "Google DeepMind"),
+                    ("Muse Wonder", 161.67, "Meta AI"),
+                ]:
+                    w.writerow([name, name, score, score - 3, score + 3, today, org, "United States of America"])
+            (Path(tmp) / panel.AUTO_MODELS).write_text(json.dumps(self.AUTO_LIVE), encoding="utf-8")
+            with self.assertRaises(panel.PanelError) as ctx:
+                panel.panel(4, snapshot_dir=tmp, require_today=True, env=self.FULL_ENV, warn=False)
+            self.assertIn("GPT-Mystery", str(ctx.exception))
 
 
 if __name__ == "__main__":

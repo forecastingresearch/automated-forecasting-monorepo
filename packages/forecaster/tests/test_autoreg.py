@@ -15,9 +15,12 @@ def _write_snapshot(directory, day, rows):
         w.writerow(["Model", "Display name", "eci", "eci_ci_low", "eci_ci_high", "date",
                     "Organization", "Country (of organization)", "Model accessibility",
                     "Accessibility group", "model_versions"])
-        for name, score, org in rows:
+        for row in rows:
+            name, score, org = row[0], row[1], row[2]
+            acc = row[3] if len(row) > 3 else "API access"
+            grp = row[4] if len(row) > 4 else "Closed weights"
             w.writerow([name, name, score, score - 3, score + 4, "2026-11-01", org,
-                        "United States of America", "API access", "Closed weights", ""])
+                        "United States of America", acc, grp, ""])
     return day, path
 
 
@@ -119,3 +122,91 @@ def test_shared_autoreg_check_prints_json_and_leaves_dir_untouched(tmp_path, mon
     monkeypatch.setattr(autoreg, "resolve", lambda **kw: seen.update(kw) or ([], []))
     assert autoreg.main(["--dir", str(tmp_path), "--k", "6", "--rule", "one_per_family", "--dry-run"]) == 0
     assert seen == {"dry_run": True, "snapshot_dir": str(tmp_path), "k": 6, "rule": "one_per_family"}
+
+
+def test_autoreg_skips_gated_unavailable_and_discovers_next_eci_model(tmp_path):
+    index = [
+        ("GPT-Ada", 177.39, "OpenAI", "Limited access", "Other"),
+        ("GPT-6.4 Astra", 175.00, "OpenAI", "API access", "Closed weights"),
+        ("Claude Opus 5.5", 172.00, "Anthropic", "API access", "Closed weights"),
+        ("Gemini 3.1 Pro", 168.00, "Google DeepMind", "API access", "Closed weights"),
+        ("Grok 4.20", 164.00, "xAI", "API access", "Closed weights"),
+    ]
+    snap = _write_snapshot(tmp_path, date(2026, 12, 22), index)
+    out = tmp_path / "auto_models.json"
+    probed = []
+
+    added, skipped = autoreg.resolve(
+        snapshot=snap,
+        snapshot_dir=tmp_path,
+        path=out,
+        lister=lambda p: ["gpt-6.4-astra", "gpt-6.3-astra"],
+        prober=lambda i: probed.append(i) or {"ok": True, "effort": "xhigh"},
+    )
+    assert [m["epoch_name"] for m in added] == ["GPT-6.4 Astra"]
+    assert probed == ["openai/responses/gpt-6.4-astra"]
+    assert len(skipped) == 1
+    assert skipped[0][0] == "GPT-Ada"
+    assert skipped[0][1].code == "no_match"
+    assert "gated: Limited access" in skipped[0][1]
+
+    # End-to-end check() reports ok=True and seats GPT-6.4 Astra.
+    report, _, problems = autoreg.check(
+        today=date(2026, 12, 22),
+        snapshot_dir=tmp_path,
+        fetch=lambda today, snapshot_dir: _write_snapshot(snapshot_dir, today, index)[1],
+        lister=lambda p: ["gpt-6.4-astra"],
+        prober=lambda i: {"ok": True, "effort": "xhigh"},
+        held=lambda prov: True,
+    )
+    assert report["ok"] is True
+    assert report["errors"] == []
+    assert report["panel"] == ["GPT-6.4 Astra", "Claude Opus 5.5", "Gemini 3.1 Pro", "Grok 4.20"]
+    assert problems == []
+
+
+def test_autoreg_promotes_gated_model_when_available_on_key(tmp_path):
+    index = [
+        ("GPT-Ada", 177.39, "OpenAI", "Limited access", "Other"),
+        ("GPT-6.4 Astra", 175.00, "OpenAI", "API access", "Closed weights"),
+        ("Claude Opus 5.5", 172.00, "Anthropic", "API access", "Closed weights"),
+        ("Gemini 3.1 Pro", 168.00, "Google DeepMind", "API access", "Closed weights"),
+        ("Grok 4.20", 164.00, "xAI", "API access", "Closed weights"),
+    ]
+    snap = _write_snapshot(tmp_path, date(2026, 12, 22), index)
+    out = tmp_path / "auto_models.json"
+    probed = []
+
+    added, skipped = autoreg.resolve(
+        snapshot=snap,
+        snapshot_dir=tmp_path,
+        path=out,
+        lister=lambda p: ["gpt-ada", "gpt-6.4-astra"],
+        prober=lambda i: probed.append(i) or {"ok": True, "effort": "xhigh"},
+    )
+    assert [m["epoch_name"] for m in added] == ["GPT-Ada"]
+    assert probed == ["openai/responses/gpt-ada"]
+    assert skipped == []
+
+
+def test_autoreg_does_not_fall_through_broken_ga_model(tmp_path):
+    index = [
+        ("GPT-Ada", 177.39, "OpenAI", "Limited access", "Other"),
+        ("GPT-6.4 Astra", 175.00, "OpenAI", "API access", "Closed weights"),
+        ("GPT-6 Astra", 170.00, "OpenAI", "API access", "Closed weights"),
+        ("Claude Opus 5.5", 172.00, "Anthropic", "API access", "Closed weights"),
+        ("Gemini 3.1 Pro", 168.00, "Google DeepMind", "API access", "Closed weights"),
+        ("Grok 4.20", 164.00, "xAI", "API access", "Closed weights"),
+    ]
+    report, skipped, problems = autoreg.check(
+        today=date(2026, 12, 22),
+        snapshot_dir=tmp_path,
+        fetch=lambda today, snapshot_dir: _write_snapshot(snapshot_dir, today, index)[1],
+        lister=lambda p: [],
+        prober=lambda i: {"ok": True, "effort": "xhigh"},
+        held=lambda prov: True,
+    )
+    assert report["ok"] is False
+    assert report["errors"] == [{"model": "GPT-6.4 Astra", "reason": "no_match"}]
+    assert len(problems) == 1 and "GPT-6.4 Astra" in problems[0]
+    assert "GPT-6 Astra" not in report["panel"]

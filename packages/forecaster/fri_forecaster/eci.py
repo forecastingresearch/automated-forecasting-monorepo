@@ -111,7 +111,8 @@ def _raw_export(rows):
         if name not in best or s > best[name]["eci"]:
             best[name] = {"model": name, "eci": s, "ci_low": None, "ci_high": None,
                           "variant": r.get("Display name") or r.get("Model version"),
-                          "release_date": r.get("Release date")}
+                          "release_date": r.get("Release date"),
+                          "model_accessibility": (r.get("Model accessibility") or "").strip() or None}
     for i, rec in enumerate(sorted(best.values(), key=lambda x: -x["eci"]), 1):
         rec["rank"] = i
     return best
@@ -132,7 +133,8 @@ def _published(rows):
                            "release_date": r.get("date") or None,
                            "country": r.get("Country (of organization)") or None,
                            "organization": r.get("Organization") or None,
-                           "access": r.get("Accessibility group") or None}
+                           "access": r.get("Accessibility group") or None,
+                           "model_accessibility": (r.get("Model accessibility") or "").strip() or None}
     for i, rec in enumerate(sorted(out.values(), key=lambda x: (-x["eci"], x["model"])), 1):
         rec["rank"] = i
     return out

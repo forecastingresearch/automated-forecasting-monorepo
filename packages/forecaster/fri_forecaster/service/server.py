@@ -568,6 +568,7 @@ class ForecastApp:
                     for r in check["roster"]
                 ],
                 "missing_keys": check["missing_keys"],
+                "skipped_gated": check.get("skipped_gated") or [],
                 "warnings": check.get("warnings") or [],
             }
             key_names = check["present_key_names"]
@@ -671,6 +672,7 @@ class ForecastApp:
                 "half_life": check["half_life"],
                 "snapshot": check["snapshot"],
                 "roster": check["roster"],
+                "skipped_gated": check.get("skipped_gated") or [],
             },
             "estimated_cost_usd": est_usd,
             "cost_breakdown": est["breakdown"],

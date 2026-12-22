@@ -21,6 +21,7 @@ from fri_forecaster.panel import (
     aggregate,
     eci_weights,
     rule_b_roster,
+    rule_b_roster_with_skipped,
     weighted_mean,
 )
 
@@ -234,7 +235,7 @@ def validate_ensemble_keys(
     """
     present = read_key_names(env=env, env_file=env_file)
     by_epoch = {m["epoch_name"]: m for m in table}
-    ideal = rule_b_roster(ranked, k=k, table=table)
+    ideal, skipped_gated = rule_b_roster_with_skipped(ranked, k=k, table=table)
     weights = eci_weights([r["eci"] for r, _ in ideal], half_life=half_life)
 
     roster: list[dict] = []
@@ -263,6 +264,7 @@ def validate_ensemble_keys(
             "eci": r["eci"],
             "rank": r["rank"],
             "weight": round(weight, 6),
+            "model_accessibility": r.get("model_accessibility"),
             "runnable": row is not None and routing != "disallowed_openrouter",
             "route": route,
             "pi_model": panel.pi_model(route) if route else None,
@@ -333,6 +335,7 @@ def validate_ensemble_keys(
         "members": members,
         "missing_keys": missing_keys,
         "unrunnable_with_key": unrunnable_with_key,
+        "skipped_gated": skipped_gated,
         "research_key": research_info,
         "present_key_names": sorted(present),
     }
@@ -405,6 +408,8 @@ def resolve_rule_b_panel(
         warnings.append(freshness_info["warning"])
     if stale:
         warnings.append(stale)
+    for item in check.get("skipped_gated") or ():
+        warnings.append(item["message"])
     check["warnings"] = warnings
     meta = eci.load_freshness(snapshot_dir)
     checked_at = (

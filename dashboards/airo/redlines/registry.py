@@ -374,6 +374,8 @@ def live_panel(k=PANEL_K, snapshot=None, *, rule=PANEL_RULE, half_life=ECI_WEIGH
     )
     if rule == _panel.RULE_LAB and require_keys:
         warnings = [stale] if stale else []
+        for item in key_check.get("skipped_gated") or ():
+            warnings.append(item["message"])
         if key_check["missing_keys"]:
             for item in key_check["missing_keys"]:
                 warnings.append(f"missing API key: {item['message']}")
@@ -441,6 +443,7 @@ def live_panel(k=PANEL_K, snapshot=None, *, rule=PANEL_RULE, half_life=ECI_WEIGH
         ],
         "warnings": warnings,
         "missing_keys": key_check["missing_keys"],
+        "skipped_gated": key_check.get("skipped_gated") or [],
     }
     if rule == _panel.RULE_LAB:
         provenance["weighting"] = {"method": "eci_gap_exp", "half_life": half_life}
