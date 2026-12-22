@@ -312,6 +312,34 @@ def _unrunnable_keyed_models(k, snapshot_dir, auto_path, *, rule, half_life, hel
     return tuple(sorted(item["model"] for item in check["unrunnable_with_key"]))
 
 
+def _skipped_gated_keyed_models(k, snapshot_dir, auto_path, *, rule, half_life, held=None, env=None) -> tuple[str, ...]:
+    """Return sorted gated model names skipped under Rule B whose lab API key IS held.
+
+    Used during ECI refreshes so newly enabled gated models (e.g. GPT-Ada once
+    Voyager access appears on our OpenAI key) are automatically discovered and
+    promoted by `autoreg.resolve()` without blocking the fast cache-hit path.
+    """
+    if rule != panel.RULE_LAB:
+        return ()
+    try:
+        _, path = eci.latest(snapshot_dir)
+    except FileNotFoundError:
+        return ()
+    ranked = eci.ranked(path, snapshot_dir)
+    table = panel.models(auto_path, snapshot_dir)
+    check = panel.validate_ensemble_keys(
+        ranked, table, k, path.name, rule=rule, half_life=half_life, held=held, env=env,
+    )
+    out = []
+    for item in check.get("skipped_gated") or ():
+        env_vars, routing = keys.required_env_vars(
+            item.get("organization"), lab=item.get("lab"), model_name=item.get("model"),
+        )
+        if routing != "disallowed_openrouter" and keys.has_any_key(env_vars, env=env, held=held):
+            out.append(item["model"])
+    return tuple(sorted(set(out)))
+
+
 def _invoke_fetch(fetch_fn, *, snapshot_dir, today, timeout, now_fn):
     if fetch_fn is None:
         return eci.fetch_if_changed(
@@ -373,6 +401,7 @@ def _fresh_hit_response(info: dict) -> dict:
         "omitted": [],
         "added": [],
         "skipped": [],
+        "skipped_gated": [],
         "warning": None,
     }
 
@@ -393,6 +422,7 @@ def _fail_open_response(snapshot_dir, warn_msg: str, err_str: str) -> dict:
         "omitted": [],
         "added": [],
         "skipped": [],
+        "skipped_gated": [],
         "warning": warn_msg,
         "error": err_str,
     }
@@ -543,11 +573,15 @@ def ensure_fresh(
         unrunnable_before = _unrunnable_keyed_models(
             k, snapshot_dir, auto_path, rule=rule, half_life=half_life, held=eff_held, env=eff_env,
         )
+        skipped_gated_before = _skipped_gated_keyed_models(
+            k, snapshot_dir, auto_path, rule=rule, half_life=half_life, held=eff_held, env=eff_env,
+        )
+        autoreg_targets_before = tuple(sorted(set(unrunnable_before) | set(skipped_gated_before)))
         added, skipped = [], []
         should_run_autoreg = bool(
             allow_autoreg
-            and unrunnable_before
-            and (content_changed or not _active_autoreg_cooldown(dir_key, unrunnable_before, now, autoreg_cooldown_sec))
+            and autoreg_targets_before
+            and (content_changed or not _active_autoreg_cooldown(dir_key, autoreg_targets_before, now, autoreg_cooldown_sec))
         )
         if should_run_autoreg:
             try:
@@ -561,21 +595,24 @@ def ensure_fresh(
             unrunnable_after = _unrunnable_keyed_models(
                 k, snapshot_dir, auto_path, rule=rule, half_life=half_life, held=eff_held, env=eff_env,
             )
-            if unrunnable_after:
-                _record_autoreg_cooldown(dir_key, unrunnable_after, now)
+            skipped_gated_after = _skipped_gated_keyed_models(
+                k, snapshot_dir, auto_path, rule=rule, half_life=half_life, held=eff_held, env=eff_env,
+            )
+            autoreg_targets_after = tuple(sorted(set(unrunnable_after) | set(skipped_gated_after)))
+            if autoreg_targets_after:
+                _record_autoreg_cooldown(dir_key, autoreg_targets_after, now)
             else:
                 _clear_autoreg_cooldown(dir_key)
 
         ranked = eci.ranked(latest_path, snapshot_dir)
         table = panel.models(auto_path, snapshot_dir)
         problems, omitted = panel.unseated(ranked, table, k, latest_path.name, held=eff_held, rule=rule)
-        if alert_on_missing_keys and omitted:
-            key_check = panel.validate_ensemble_keys(
-                ranked, table, k, latest_path.name, rule=rule, half_life=half_life, held=eff_held, env=eff_env,
-            )
-            if key_check["missing_keys"]:
-                body = panel.format_missing_keys(key_check["missing_keys"], latest_path.name)
-                send_alert(alert_deployment, "missing API key for ensemble", body, severity="page")
+        key_check = panel.validate_ensemble_keys(
+            ranked, table, k, latest_path.name, rule=rule, half_life=half_life, held=eff_held, env=eff_env,
+        )
+        if alert_on_missing_keys and omitted and key_check["missing_keys"]:
+            body = panel.format_missing_keys(key_check["missing_keys"], latest_path.name)
+            send_alert(alert_deployment, "missing API key for ensemble", body, severity="page")
 
         notice_problems = (
             problems
@@ -613,6 +650,7 @@ def ensure_fresh(
             "omitted": omitted,
             "added": added,
             "skipped": skipped,
+            "skipped_gated": key_check.get("skipped_gated") or [],
             "warning": None,
         }
 
@@ -667,6 +705,8 @@ def refresh(*, snapshot_dir=None, lock_path=None, k=panel.PANEL_K, rule=panel.DE
         print(f"added {m['epoch_name']} as {route} (family {m.get('family')}, color {m.get('color')})")
     for name, why in res.get("skipped") or ():
         print(f"skipped {name}: {why}", file=sys.stderr)
+    for item in res.get("skipped_gated") or ():
+        print(f"NOTE: {item['message']}", file=sys.stderr)
     for note in res.get("omitted") or ():
         print(f"NOTE: {note}", file=sys.stderr)
 

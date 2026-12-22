@@ -15,9 +15,12 @@ def _write_snapshot(directory, day, rows):
         w.writerow(["Model", "Display name", "eci", "eci_ci_low", "eci_ci_high", "date",
                     "Organization", "Country (of organization)", "Model accessibility",
                     "Accessibility group", "model_versions"])
-        for name, score, org in rows:
+        for row in rows:
+            name, score, org = row[0], row[1], row[2]
+            acc = row[3] if len(row) > 3 else "API access"
+            grp = row[4] if len(row) > 4 else "Closed weights"
             w.writerow([name, name, score, score - 3, score + 4, "2026-11-01", org,
-                        "United States of America", "API access", "Closed weights", ""])
+                        "United States of America", acc, grp, ""])
     return path
 
 
@@ -744,3 +747,77 @@ def test_ensure_fresh_shared_panel_notice_uses_standard_panel_k(tmp_path):
     assert res_k5["ok"] is True
     assert res_k5["membership_changed"] is False
     assert sent == []
+
+
+def test_panel_refresh_skips_gated_unavailable_and_auto_promotes_when_enabled(tmp_path, capsys):
+    """Gated GPT-Ada skips to GPT-6.3 Astra on refresh, then auto-promotes once access appears."""
+    panel_refresh._clear_failure_cooldown()
+    auto_path = tmp_path / panel.AUTO_MODELS
+    auto_path.write_text(json.dumps([
+        {"key": "gpt-6.3-astra", "family": "gpt-astra", "label": "GPT-6.3 Astra",
+         "model": "openai/responses/gpt-6.3-astra", "litellm_id": "openai/responses/gpt-6.3-astra",
+         "epoch_name": "GPT-6.3 Astra"},
+    ]), encoding="utf-8")
+    snap_with_ada = [
+        ("GPT-Ada", 177.39, "OpenAI", "Limited access", "Other"),
+        ("GPT-6.3 Astra", 174.75, "OpenAI", "API access", "Closed weights"),
+        ("Claude Opus 5.5", 172.00, "Anthropic", "API access", "Closed weights"),
+        ("Gemini 3.1 Pro", 168.00, "Google DeepMind", "API access", "Closed weights"),
+        ("Grok 4.20", 164.00, "xAI", "API access", "Closed weights"),
+    ]
+    _write_snapshot(tmp_path, date(2026, 12, 21), snap_with_ada[1:])
+
+    # Run 1: GPT-Ada enters ECI #1 as Limited access, not available on OpenAI key -> skips to GPT-6.3 Astra.
+    sent = []
+    autoreg_runs = []
+
+    def autoreg_no_ada(**kw):
+        autoreg_runs.append("no_ada")
+        return [], [("GPT-Ada", "no single openai model id spells it (gated: Limited access; skipping to next ECI model)")]
+
+    rc1 = panel_refresh.refresh(
+        snapshot_dir=tmp_path,
+        lock_path=tmp_path / "panel.lock",
+        env=ALL_KEYS,
+        fetch_fn=lambda snapshot_dir: _write_snapshot(snapshot_dir, date(2026, 12, 22), snap_with_ada),
+        autoreg_fn=autoreg_no_ada,
+        notify_fn=lambda dep, title, msg, severity="page": sent.append((dep, title, msg, severity)) or 1,
+    )
+    assert rc1 == 0
+    assert autoreg_runs == ["no_ada"]
+    captured = capsys.readouterr()
+    assert "panel: GPT-6.3 Astra, Opus 5.5, Gemini 3.1 Pro, Grok 4.20" in captured.out
+    assert "NOTE: skipped gated model GPT-Ada" in captured.err
+    assert "seated GPT-6.3 Astra instead" in captured.err
+    assert sent == []  # membership did not change (still GPT-6.3 Astra)
+
+    # Run 2: Voyager enables GPT-Ada on our OpenAI key -> refresh invokes autoreg, promotes GPT-Ada,
+    # and emits ONE `ensemble changed` notice.
+    def autoreg_promote_ada(**kw):
+        autoreg_runs.append("promote_ada")
+        entries = json.loads(auto_path.read_text(encoding="utf-8"))
+        ada_entry = {
+            "key": "gpt-ada", "family": "gpt-ada", "label": "GPT-Ada",
+            "model": "openai/responses/gpt-ada", "litellm_id": "openai/responses/gpt-ada",
+            "epoch_name": "GPT-Ada",
+        }
+        auto_path.write_text(json.dumps(entries + [ada_entry]), encoding="utf-8")
+        return [ada_entry], []
+
+    rc2 = panel_refresh.refresh(
+        snapshot_dir=tmp_path,
+        lock_path=tmp_path / "panel.lock",
+        env=ALL_KEYS,
+        fetch_fn=lambda snapshot_dir: _write_snapshot(snapshot_dir, date(2026, 12, 23), snap_with_ada),
+        autoreg_fn=autoreg_promote_ada,
+        notify_fn=lambda dep, title, msg, severity="page": sent.append((dep, title, msg, severity)) or 1,
+    )
+    assert rc2 == 0
+    assert autoreg_runs == ["no_ada", "promote_ada"]
+    captured2 = capsys.readouterr()
+    assert "panel: GPT-Ada, Opus 5.5, Gemini 3.1 Pro, Grok 4.20" in captured2.out
+    assert len(sent) == 1
+    assert sent[0][:2] == ("panel", "ensemble changed")
+    was_line, now_line = sent[0][2].splitlines()
+    assert "GPT-6.3 Astra (" in was_line
+    assert "GPT-Ada (" in now_line and "GPT-6.3 Astra" not in now_line

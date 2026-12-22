@@ -474,6 +474,66 @@ class TestRuleBAndSchema(unittest.TestCase):
             self.assertEqual(degraded["missing_keys"][0]["env_var"], "META_API_KEY")
             self.assertTrue(ledger.is_file())
 
+    def test_service_panel_resolver_skips_gated_unavailable_and_promotes_when_runnable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            eci_dir = Path(tmp) / "eci"
+            eci_dir.mkdir()
+            snap = eci_dir / "epoch_capabilities_index_2026-12-22.csv"
+            snap.write_text(
+                "Model,Display name,eci,eci_ci_low,eci_ci_high,date,Organization,Country (of organization),Model accessibility,Accessibility group,model_versions\n"
+                "GPT-Ada,GPT-Ada,177.39,174.0,180.0,2026-12-21,OpenAI,United States of America,Limited access,Other,\n"
+                "GPT-6.3 Astra,GPT-6.3 Astra,174.75,171.0,178.0,2026-12-16,OpenAI,United States of America,API access,Closed weights,\n"
+                "Claude Fable 5.2,Claude Fable 5.2,172.11,169.0,175.0,2026-11-11,Anthropic,United States of America,API access,Closed weights,\n"
+                "Gemini 4 Neon,Gemini 4 Neon,170.90,168.0,174.0,2026-12-04,Google DeepMind,United States of America,API access,Closed weights,\n"
+                "Muse Wonder,Muse Wonder,161.67,158.0,165.0,2026-12-01,Meta AI,United States of America,API access,Closed weights,\n",
+                encoding="utf-8",
+            )
+            auto_rows = [
+                {"key": "gpt-6.3-astra", "family": "gpt-astra", "label": "GPT-6.3 Astra",
+                 "model": "openai/responses/gpt-6.3-astra", "litellm_id": "openai/responses/gpt-6.3-astra",
+                 "epoch_name": "GPT-6.3 Astra"},
+                {"key": "claude-fable-5-2", "family": "claude-fable", "label": "Fable 5.2",
+                 "model": "anthropic/claude-fable-5-2", "litellm_id": "anthropic/claude-fable-5-2",
+                 "epoch_name": "Claude Fable 5.2"},
+                {"key": "gemini-4-neon", "family": "gemini-neon", "label": "Gemini 4 Neon",
+                 "model": "gemini/gemini-4-neon", "litellm_id": "gemini/gemini-4-neon",
+                 "epoch_name": "Gemini 4 Neon"},
+            ]
+            (eci_dir / "auto_models.json").write_text(json.dumps(auto_rows), encoding="utf-8")
+            full_env = {
+                "OPENAI_API_KEY": "sk-oai",
+                "ANTHROPIC_API_KEY": "sk-ant",
+                "GEMINI_API_KEY": "sk-gem",
+                "META_API_KEY": "sk-meta",
+                "EXA_API_KEY": "sk-exa",
+            }
+            check = resolve_rule_b_panel(snapshot_dir=eci_dir, env=full_env, require_all_keys=True)
+            self.assertTrue(check["ok"])
+            self.assertEqual(check["unrunnable_with_key"], [])
+            self.assertEqual(
+                [m["epoch_name"] for m in check["members"]],
+                ["GPT-6.3 Astra", "Claude Fable 5.2", "Gemini 4 Neon", "Muse Wonder"],
+            )
+            self.assertEqual(len(check["skipped_gated"]), 1)
+            self.assertEqual(check["skipped_gated"][0]["model"], "GPT-Ada")
+            self.assertEqual(check["skipped_gated"][0]["replaced_by"], "GPT-6.3 Astra")
+            self.assertTrue(any("skipped gated model GPT-Ada" in w for w in check["warnings"]))
+
+            # Once GPT-Ada is registered in auto_models.json, it is seated at #1.
+            auto_rows.append({
+                "key": "gpt-ada", "family": "gpt-ada", "label": "GPT-Ada",
+                "model": "openai/responses/gpt-ada", "litellm_id": "openai/responses/gpt-ada",
+                "epoch_name": "GPT-Ada",
+            })
+            (eci_dir / "auto_models.json").write_text(json.dumps(auto_rows), encoding="utf-8")
+            promoted = resolve_rule_b_panel(snapshot_dir=eci_dir, env=full_env, require_all_keys=True)
+            self.assertTrue(promoted["ok"])
+            self.assertEqual(
+                [m["epoch_name"] for m in promoted["members"]],
+                ["GPT-Ada", "Claude Fable 5.2", "Gemini 4 Neon", "Muse Wonder"],
+            )
+            self.assertEqual(promoted["skipped_gated"], [])
+
     def test_schema_validation_accepts_long_timeouts_and_rejects_openrouter(self):
         spec = _sample_questions_spec()
         spec["execution"]["per_call_timeout_sec"] = 21600  # 6 hours allowed

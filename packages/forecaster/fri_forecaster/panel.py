@@ -277,23 +277,103 @@ def _record_lab(record, row=None):
             or record["model"])
 
 
-def rule_b_roster(ranked, k=PANEL_K, table=None):
-    """Ideal Rule B top-k roster directly from the ECI ranking (<=1 model per lab).
+GATED_MODEL_ACCESSIBILITY = frozenset({
+    "limited access",
+    "unreleased",
+    "hosted access (no api)",
+})
 
-    Does not filter by runnable rows or held keys: returns [(record, lab), ...]
-    best first, tie-broken by Epoch's rank order (which is alphabetical by model
-    name on equal ECI in published snapshots).
+
+def is_gated_model(record):
+    """Return True iff Epoch marks `record` as gated / non-public-API.
+
+    Matches Epoch's `Model accessibility` values that lack general API access
+    ('Limited access', 'Unreleased', 'Hosted access (no API)'). Returns False
+    for 'API access', 'Open weights (...)', 'Unknown', or missing/blank fields
+    so GA, open-weights, and unspecified models still fail loudly if unrunnable.
+    """
+    raw = (record.get("model_accessibility") or "").strip().lower()
+    if not raw:
+        return False
+    if raw in GATED_MODEL_ACCESSIBILITY:
+        return True
+    return raw.startswith(("limited access", "unreleased", "hosted access")) or "(no api)" in raw
+
+
+def rule_b_roster_with_skipped(ranked, k=PANEL_K, table=None, *, skip_gated_unrunnable=True):
+    """Resolve the Rule B top-k roster (<=1 model per lab) and any skipped gated models.
+
+    When `skip_gated_unrunnable` is True (default), a model marked gated in
+    Epoch's `Model accessibility` column (e.g. 'Limited access', 'Unreleased',
+    'Hosted access (no API)') that has no runnable direct-API row in `table` is
+    skipped so the lab's next ECI-ranked model takes its seat. If a gated model
+    IS runnable in `table` (e.g. once access is enabled on our key and autoreg
+    registers it), it is seated normally. Generally available ('API access'),
+    open-weights, or unspecified models are never skipped even if absent from
+    `table`.
+
+    Returns `(chosen, skipped_gated)`:
+      - `chosen`: `[(record, lab), ...]` best first, tie-broken by Epoch's rank
+        order, up to `k` distinct labs.
+      - `skipped_gated`: structured dicts describing each gated model skipped
+        before its lab's seat was filled (and before `k` seats were filled).
     """
     by_epoch = {m["epoch_name"]: m for m in (table or ())}
-    chosen, seen_labs = [], set()
+    chosen, skipped_gated, seen_labs = [], [], set()
     for r in ranked:
-        lab = _record_lab(r, by_epoch.get(r["model"]))
+        row = by_epoch.get(r["model"])
+        lab = _record_lab(r, row)
         if lab in seen_labs:
+            continue
+        route = row["model"] if row else None
+        is_runnable = row is not None and keys.route_provider(route) != "openrouter"
+        if skip_gated_unrunnable and not is_runnable and is_gated_model(r):
+            acc = r.get("model_accessibility") or "gated"
+            skipped_gated.append({
+                "model": r["model"],
+                "lab": lab,
+                "organization": r.get("organization"),
+                "eci": r["eci"],
+                "rank": r["rank"],
+                "model_accessibility": acc,
+                "reason": "gated_unavailable",
+                "replaced_by": None,
+                "message": (
+                    f"skipped gated model {r['model']} (lab {lab}, ECI {r['eci']:.2f}, "
+                    f"accessibility={acc!r}): not runnable on configured key; moving to next ECI model"
+                ),
+            })
             continue
         chosen.append((r, lab))
         seen_labs.add(lab)
         if len(chosen) == k:
             break
+    seated_by_lab = {lab: r["model"] for r, lab in chosen}
+    for item in skipped_gated:
+        replacement = seated_by_lab.get(item["lab"])
+        item["replaced_by"] = replacement
+        if replacement:
+            item["message"] = (
+                f"skipped gated model {item['model']} (lab {item['lab']}, ECI {item['eci']:.2f}, "
+                f"accessibility={item['model_accessibility']!r}): not runnable on configured key; "
+                f"seated {replacement} instead"
+            )
+    return chosen, skipped_gated
+
+
+def rule_b_roster(ranked, k=PANEL_K, table=None, *, skip_gated_unrunnable=True):
+    """Ideal Rule B top-k roster directly from the ECI ranking (<=1 model per lab).
+
+    Returns [(record, lab), ...] best first, tie-broken by Epoch's rank order
+    (which is alphabetical by model name on equal ECI in published snapshots).
+    When `skip_gated_unrunnable` is True (default), models marked gated in
+    Epoch's `Model accessibility` column (e.g. 'Limited access', 'Unreleased',
+    'Hosted access (no API)') that are not runnable in `table` are skipped so
+    that lab's next ECI model takes the seat.
+    """
+    chosen, _ = rule_b_roster_with_skipped(
+        ranked, k=k, table=table, skip_gated_unrunnable=skip_gated_unrunnable,
+    )
     return chosen
 
 
@@ -329,8 +409,9 @@ def validate_ensemble_keys(ranked, table, k=PANEL_K, snapshot_name="the snapshot
     if rule not in (RULE_LAB, RULE_FAMILY):
         raise ValueError(f"unknown panel rule {rule!r}")
     by_epoch = {m["epoch_name"]: m for m in table}
+    skipped_gated = []
     if rule == RULE_LAB:
-        ideal = rule_b_roster(ranked, k, table=table)
+        ideal, skipped_gated = rule_b_roster_with_skipped(ranked, k, table=table)
         weights = eci_weights([r["eci"] for r, _ in ideal], half_life=half_life)
         pairs = [(by_epoch.get(r["model"]), r, lab, w) for (r, lab), w in zip(ideal, weights)]
     else:
@@ -353,6 +434,7 @@ def validate_ensemble_keys(ranked, table, k=PANEL_K, snapshot_name="the snapshot
             "eci": r["eci"],
             "rank": r["rank"],
             "weight": round(weight, 6),
+            "model_accessibility": r.get("model_accessibility"),
             "runnable": row is not None and routing != "disallowed_openrouter",
             "route": route,
             "env_var": env_vars[0] if env_vars else None,
@@ -388,6 +470,7 @@ def validate_ensemble_keys(ranked, table, k=PANEL_K, snapshot_name="the snapshot
         "roster": roster,
         "missing_keys": missing_keys,
         "unrunnable_with_key": unrunnable_with_key,
+        "skipped_gated": skipped_gated,
     }
 
 
@@ -454,7 +537,7 @@ def select(ranked, table, k=PANEL_K, snapshot_name="the snapshot", stale=None, r
     if rule not in (RULE_FAMILY, RULE_LAB):
         raise ValueError(f"unknown panel rule {rule!r}")
     by_epoch = {m["epoch_name"]: m for m in table}
-    chosen, unrunnable, passed, warnings = [], [], [], []
+    chosen, unrunnable, skipped_gated, passed, warnings = [], [], [], [], []
     if stale:
         warnings.append(stale)
     seated = {}
@@ -464,7 +547,10 @@ def select(ranked, table, k=PANEL_K, snapshot_name="the snapshot", stale=None, r
             if rule == RULE_LAB:
                 lab = _record_lab(r)
                 if lab not in seated:
-                    unrunnable.append(r)
+                    if is_gated_model(r):
+                        skipped_gated.append((r, lab))
+                    else:
+                        unrunnable.append(r)
             else:
                 unrunnable.append(r)
             continue
@@ -477,6 +563,19 @@ def select(ranked, table, k=PANEL_K, snapshot_name="the snapshot", stale=None, r
         if len(chosen) == k:
             break
     bucket_kind = "lab" if rule == RULE_LAB else "family"
+    for r, lab in skipped_gated:
+        acc = r.get("model_accessibility") or "gated"
+        holder = seated.get(lab)
+        if holder is not None:
+            warnings.append(
+                f"skipped gated model {r['model']} (lab {lab}, ECI {r['eci']:.2f}, "
+                f"accessibility={acc!r}): not runnable on configured key; seated {holder['epoch_name']} instead"
+            )
+        else:
+            warnings.append(
+                f"skipped gated model {r['model']} (lab {lab}, ECI {r['eci']:.2f}, "
+                f"accessibility={acc!r}): not runnable on configured key; moving to next ECI model"
+            )
     for m, r, holder, bucket in passed:
         warnings.append(f"passed over {r['model']} ({r['eci']:g}): its {bucket_kind} "
                         f"({bucket}) already holds a seat through {holder['epoch_name']}; "
@@ -496,7 +595,8 @@ def select(ranked, table, k=PANEL_K, snapshot_name="the snapshot", stale=None, r
         if rule == RULE_LAB:
             tied = [r["model"] for r in ranked if r["eci"] == cut["eci"]
                     and r["model"] not in chosen_names
-                    and _record_lab(r, by_epoch.get(r["model"])) not in seated]
+                    and _record_lab(r, by_epoch.get(r["model"])) not in seated
+                    and not (is_gated_model(r) and r["model"] not in by_epoch)]
         else:
             tied = [r["model"] for r in ranked if r["eci"] == cut["eci"]
                     and r["model"] not in chosen_names]
@@ -561,6 +661,8 @@ def panel(k=PANEL_K, snapshot=None, snapshot_dir=None, auto=None, warn=True, req
     enforce_keys = bool(require_today) if require_keys is None else bool(require_keys)
     if rule == RULE_LAB and not snapshot and enforce_keys:
         warnings = [stale] if stale else []
+        for item in key_check.get("skipped_gated") or ():
+            warnings.append(item["message"])
         if key_check["missing_keys"]:
             for item in key_check["missing_keys"]:
                 warnings.append(f"missing API key: {item['message']}")
@@ -646,6 +748,7 @@ def panel(k=PANEL_K, snapshot=None, snapshot_dir=None, auto=None, warn=True, req
                      "weight": round(m["weight"], 6)} for m in members],
         "warnings": warnings,
         "missing_keys": key_check["missing_keys"],
+        "skipped_gated": key_check.get("skipped_gated") or [],
     }
     if rule == RULE_LAB:
         provenance["weighting"] = {"method": "eci_gap_exp", "half_life": half_life}
