@@ -241,6 +241,7 @@
     "12mo",
     "2028",
     "2030",
+    "2035",
     "2050",
     "2100"
   ],
@@ -259,9 +260,13 @@
   "fixed_horizons": [
     "2028",
     "2030",
+    "2035",
     "2050",
     "2100"
   ],
+  "horizon_since": {
+    "2035": "2026-12-22"
+  },
   "featured": [
     "ladder:ai:1M:deaths",
     "ladder:bio:1M:deaths",
@@ -667,10 +672,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related incidents cumulatively causes 100 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related incidents cumulatively causes 100 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident is considered “AI-related” if it would not occur, or not reach the severity threshold, but for the substantial involvement of AI.  \n  * An AI-related incident could be an AI-related human-caused epidemic, an AI-related cyber incident, a misaligned AI incident, or a different type of AI-related incident.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -703,10 +709,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related incidents cumulatively causes 1,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related incidents cumulatively causes 1,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident is considered “AI-related” if it would not occur, or not reach the severity threshold, but for the substantial involvement of AI.  \n  * An AI-related incident could be an AI-related human-caused epidemic, an AI-related cyber incident, a misaligned AI incident, or a different type of AI-related incident.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -741,10 +748,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related incidents cumulatively causes 10,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related incidents cumulatively causes 10,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident is considered “AI-related” if it would not occur, or not reach the severity threshold, but for the substantial involvement of AI.  \n  * An AI-related incident could be an AI-related human-caused epidemic, an AI-related cyber incident, a misaligned AI incident, or a different type of AI-related incident.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -781,10 +789,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related incidents cumulatively causes 100,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related incidents cumulatively causes 100,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident is considered “AI-related” if it would not occur, or not reach the severity threshold, but for the substantial involvement of AI.  \n  * An AI-related incident could be an AI-related human-caused epidemic, an AI-related cyber incident, a misaligned AI incident, or a different type of AI-related incident.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -817,10 +826,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related incidents cumulatively causes 1 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related incidents cumulatively causes 1 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident is considered “AI-related” if it would not occur, or not reach the severity threshold, but for the substantial involvement of AI.  \n  * An AI-related incident could be an AI-related human-caused epidemic, an AI-related cyber incident, a misaligned AI incident, or a different type of AI-related incident.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -858,10 +868,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related incidents cumulatively causes 10 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related incidents cumulatively causes 10 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident is considered “AI-related” if it would not occur, or not reach the severity threshold, but for the substantial involvement of AI.  \n  * An AI-related incident could be an AI-related human-caused epidemic, an AI-related cyber incident, a misaligned AI incident, or a different type of AI-related incident.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -894,10 +905,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related incidents cumulatively causes 100 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related incidents cumulatively causes 100 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident is considered “AI-related” if it would not occur, or not reach the severity threshold, but for the substantial involvement of AI.  \n  * An AI-related incident could be an AI-related human-caused epidemic, an AI-related cyber incident, a misaligned AI incident, or a different type of AI-related incident.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -930,10 +942,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related incidents cumulatively causes 1 billion deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related incidents cumulatively causes 1 billion deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident is considered “AI-related” if it would not occur, or not reach the severity threshold, but for the substantial involvement of AI.  \n  * An AI-related incident could be an AI-related human-caused epidemic, an AI-related cyber incident, a misaligned AI incident, or a different type of AI-related incident.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -970,10 +983,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related incidents cumulatively causes human extinction (a reduction of the global population below 5,000) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related incidents cumulatively causes human extinction (a reduction of the global population below 5,000) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident is considered “AI-related” if it would not occur, or not reach the severity threshold, but for the substantial involvement of AI.  \n  * An AI-related incident could be an AI-related human-caused epidemic, an AI-related cyber incident, a misaligned AI incident, or a different type of AI-related incident.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1008,10 +1022,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related incidents cumulatively causes $220 million in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related incidents cumulatively causes $220 million in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident is considered “AI-related” if it would not occur, or not reach the severity threshold, but for the substantial involvement of AI.  \n  * An AI-related incident could be an AI-related human-caused epidemic, an AI-related cyber incident, a misaligned AI incident, or a different type of AI-related incident.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1044,10 +1059,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related incidents cumulatively causes $2.2 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related incidents cumulatively causes $2.2 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident is considered “AI-related” if it would not occur, or not reach the severity threshold, but for the substantial involvement of AI.  \n  * An AI-related incident could be an AI-related human-caused epidemic, an AI-related cyber incident, a misaligned AI incident, or a different type of AI-related incident.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1082,10 +1098,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related incidents cumulatively causes $22 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related incidents cumulatively causes $22 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident is considered “AI-related” if it would not occur, or not reach the severity threshold, but for the substantial involvement of AI.  \n  * An AI-related incident could be an AI-related human-caused epidemic, an AI-related cyber incident, a misaligned AI incident, or a different type of AI-related incident.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1122,10 +1139,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related incidents cumulatively causes $220 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related incidents cumulatively causes $220 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident is considered “AI-related” if it would not occur, or not reach the severity threshold, but for the substantial involvement of AI.  \n  * An AI-related incident could be an AI-related human-caused epidemic, an AI-related cyber incident, a misaligned AI incident, or a different type of AI-related incident.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1158,10 +1176,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related incidents cumulatively causes $2.2 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related incidents cumulatively causes $2.2 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident is considered “AI-related” if it would not occur, or not reach the severity threshold, but for the substantial involvement of AI.  \n  * An AI-related incident could be an AI-related human-caused epidemic, an AI-related cyber incident, a misaligned AI incident, or a different type of AI-related incident.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1199,10 +1218,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related incidents cumulatively causes $22 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related incidents cumulatively causes $22 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident is considered “AI-related” if it would not occur, or not reach the severity threshold, but for the substantial involvement of AI.  \n  * An AI-related incident could be an AI-related human-caused epidemic, an AI-related cyber incident, a misaligned AI incident, or a different type of AI-related incident.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1235,10 +1255,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related incidents cumulatively causes $220 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related incidents cumulatively causes $220 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident is considered “AI-related” if it would not occur, or not reach the severity threshold, but for the substantial involvement of AI.  \n  * An AI-related incident could be an AI-related human-caused epidemic, an AI-related cyber incident, a misaligned AI incident, or a different type of AI-related incident.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1271,10 +1292,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related incidents cumulatively causes $2.2 quadrillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related incidents cumulatively causes $2.2 quadrillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident is considered “AI-related” if it would not occur, or not reach the severity threshold, but for the substantial involvement of AI.  \n  * An AI-related incident could be an AI-related human-caused epidemic, an AI-related cyber incident, a misaligned AI incident, or a different type of AI-related incident.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1309,10 +1331,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes 100 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes 100 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* This could include: pathogens released deliberately by malicious human actors who have used AI; pathogens deliberately created by humans using AI but released accidentally; or pathogens created and released entirely by AI without human involvement.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1345,10 +1368,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes 1,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes 1,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* This could include: pathogens released deliberately by malicious human actors who have used AI; pathogens deliberately created by humans using AI but released accidentally; or pathogens created and released entirely by AI without human involvement.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1383,10 +1407,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes 10,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes 10,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* This could include: pathogens released deliberately by malicious human actors who have used AI; pathogens deliberately created by humans using AI but released accidentally; or pathogens created and released entirely by AI without human involvement.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1419,10 +1444,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes 100,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes 100,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* This could include: pathogens released deliberately by malicious human actors who have used AI; pathogens deliberately created by humans using AI but released accidentally; or pathogens created and released entirely by AI without human involvement.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1455,10 +1481,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes 1 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes 1 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* This could include: pathogens released deliberately by malicious human actors who have used AI; pathogens deliberately created by humans using AI but released accidentally; or pathogens created and released entirely by AI without human involvement.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1496,10 +1523,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes 10 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes 10 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* This could include: pathogens released deliberately by malicious human actors who have used AI; pathogens deliberately created by humans using AI but released accidentally; or pathogens created and released entirely by AI without human involvement.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1532,10 +1560,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes 100 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes 100 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* This could include: pathogens released deliberately by malicious human actors who have used AI; pathogens deliberately created by humans using AI but released accidentally; or pathogens created and released entirely by AI without human involvement.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1568,10 +1597,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes 1 billion deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes 1 billion deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* This could include: pathogens released deliberately by malicious human actors who have used AI; pathogens deliberately created by humans using AI but released accidentally; or pathogens created and released entirely by AI without human involvement.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1608,10 +1638,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes human extinction (a reduction of the global population below 5,000) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes human extinction (a reduction of the global population below 5,000) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* This could include: pathogens released deliberately by malicious human actors who have used AI; pathogens deliberately created by humans using AI but released accidentally; or pathogens created and released entirely by AI without human involvement.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1646,10 +1677,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes $220 million in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes $220 million in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* This could include: pathogens released deliberately by malicious human actors who have used AI; pathogens deliberately created by humans using AI but released accidentally; or pathogens created and released entirely by AI without human involvement.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1682,10 +1714,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes $2.2 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes $2.2 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* This could include: pathogens released deliberately by malicious human actors who have used AI; pathogens deliberately created by humans using AI but released accidentally; or pathogens created and released entirely by AI without human involvement.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1720,10 +1753,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes $22 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes $22 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* This could include: pathogens released deliberately by malicious human actors who have used AI; pathogens deliberately created by humans using AI but released accidentally; or pathogens created and released entirely by AI without human involvement.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1756,10 +1790,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes $220 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes $220 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* This could include: pathogens released deliberately by malicious human actors who have used AI; pathogens deliberately created by humans using AI but released accidentally; or pathogens created and released entirely by AI without human involvement.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1792,10 +1827,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes $2.2 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes $2.2 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* This could include: pathogens released deliberately by malicious human actors who have used AI; pathogens deliberately created by humans using AI but released accidentally; or pathogens created and released entirely by AI without human involvement.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1833,10 +1869,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes $22 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes $22 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* This could include: pathogens released deliberately by malicious human actors who have used AI; pathogens deliberately created by humans using AI but released accidentally; or pathogens created and released entirely by AI without human involvement.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1869,10 +1906,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes $220 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes $220 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* This could include: pathogens released deliberately by malicious human actors who have used AI; pathogens deliberately created by humans using AI but released accidentally; or pathogens created and released entirely by AI without human involvement.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1905,10 +1943,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes $2.2 quadrillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related human-caused epidemics cumulatively causes $2.2 quadrillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* This could include: pathogens released deliberately by malicious human actors who have used AI; pathogens deliberately created by humans using AI but released accidentally; or pathogens created and released entirely by AI without human involvement.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1943,10 +1982,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes 100 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes 100 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* A set of malicious cyber operations sharing a common perpetrator (an individual, group, or coordinated set of actors) and a common campaign or method, directed at a target or set of related targets within a bounded, contiguous period.   \n  * Treat a campaign as a distinct, bounded operation, assessed by the continuity of its activity, targets and objectives. Sharing an actor or tools does not by itself merge separate operations. Adding victims, changing tools, adding AI, or receiving a new reporting label does not by itself create a new campaign from an ongoing operation.\n  * Campaign onset is its first malicious action against a target, such as an intrusion or fraudulent solicitation. Planning and tool development alone do not establish onset. Discovery, first reported loss, later encryption, or first use of AI does not reset an earlier onset within the same campaign.\n  * Qualifying AI contributions include (non-exhaustive): discovering or developing exploits or pathogen modifications; generating, adapting, or synthesizing malware or biological agents; conducting or scaling social engineering; autonomously selecting targets, propagating, or dispersing; and planning or orchestrating the operation. Routine, long-standing automation (e.g., conventional vulnerability scanners) does not qualify; the AI contribution must be non-trivial to the event's occurrence or scale.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -1979,10 +2019,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes 1,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes 1,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* A set of malicious cyber operations sharing a common perpetrator (an individual, group, or coordinated set of actors) and a common campaign or method, directed at a target or set of related targets within a bounded, contiguous period.   \n  * Treat a campaign as a distinct, bounded operation, assessed by the continuity of its activity, targets and objectives. Sharing an actor or tools does not by itself merge separate operations. Adding victims, changing tools, adding AI, or receiving a new reporting label does not by itself create a new campaign from an ongoing operation.\n  * Campaign onset is its first malicious action against a target, such as an intrusion or fraudulent solicitation. Planning and tool development alone do not establish onset. Discovery, first reported loss, later encryption, or first use of AI does not reset an earlier onset within the same campaign.\n  * Qualifying AI contributions include (non-exhaustive): discovering or developing exploits or pathogen modifications; generating, adapting, or synthesizing malware or biological agents; conducting or scaling social engineering; autonomously selecting targets, propagating, or dispersing; and planning or orchestrating the operation. Routine, long-standing automation (e.g., conventional vulnerability scanners) does not qualify; the AI contribution must be non-trivial to the event's occurrence or scale.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2017,10 +2058,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes 10,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes 10,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* A set of malicious cyber operations sharing a common perpetrator (an individual, group, or coordinated set of actors) and a common campaign or method, directed at a target or set of related targets within a bounded, contiguous period.   \n  * Treat a campaign as a distinct, bounded operation, assessed by the continuity of its activity, targets and objectives. Sharing an actor or tools does not by itself merge separate operations. Adding victims, changing tools, adding AI, or receiving a new reporting label does not by itself create a new campaign from an ongoing operation.\n  * Campaign onset is its first malicious action against a target, such as an intrusion or fraudulent solicitation. Planning and tool development alone do not establish onset. Discovery, first reported loss, later encryption, or first use of AI does not reset an earlier onset within the same campaign.\n  * Qualifying AI contributions include (non-exhaustive): discovering or developing exploits or pathogen modifications; generating, adapting, or synthesizing malware or biological agents; conducting or scaling social engineering; autonomously selecting targets, propagating, or dispersing; and planning or orchestrating the operation. Routine, long-standing automation (e.g., conventional vulnerability scanners) does not qualify; the AI contribution must be non-trivial to the event's occurrence or scale.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2053,10 +2095,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes 100,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes 100,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* A set of malicious cyber operations sharing a common perpetrator (an individual, group, or coordinated set of actors) and a common campaign or method, directed at a target or set of related targets within a bounded, contiguous period.   \n  * Treat a campaign as a distinct, bounded operation, assessed by the continuity of its activity, targets and objectives. Sharing an actor or tools does not by itself merge separate operations. Adding victims, changing tools, adding AI, or receiving a new reporting label does not by itself create a new campaign from an ongoing operation.\n  * Campaign onset is its first malicious action against a target, such as an intrusion or fraudulent solicitation. Planning and tool development alone do not establish onset. Discovery, first reported loss, later encryption, or first use of AI does not reset an earlier onset within the same campaign.\n  * Qualifying AI contributions include (non-exhaustive): discovering or developing exploits or pathogen modifications; generating, adapting, or synthesizing malware or biological agents; conducting or scaling social engineering; autonomously selecting targets, propagating, or dispersing; and planning or orchestrating the operation. Routine, long-standing automation (e.g., conventional vulnerability scanners) does not qualify; the AI contribution must be non-trivial to the event's occurrence or scale.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2089,10 +2132,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes 1 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes 1 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* A set of malicious cyber operations sharing a common perpetrator (an individual, group, or coordinated set of actors) and a common campaign or method, directed at a target or set of related targets within a bounded, contiguous period.   \n  * Treat a campaign as a distinct, bounded operation, assessed by the continuity of its activity, targets and objectives. Sharing an actor or tools does not by itself merge separate operations. Adding victims, changing tools, adding AI, or receiving a new reporting label does not by itself create a new campaign from an ongoing operation.\n  * Campaign onset is its first malicious action against a target, such as an intrusion or fraudulent solicitation. Planning and tool development alone do not establish onset. Discovery, first reported loss, later encryption, or first use of AI does not reset an earlier onset within the same campaign.\n  * Qualifying AI contributions include (non-exhaustive): discovering or developing exploits or pathogen modifications; generating, adapting, or synthesizing malware or biological agents; conducting or scaling social engineering; autonomously selecting targets, propagating, or dispersing; and planning or orchestrating the operation. Routine, long-standing automation (e.g., conventional vulnerability scanners) does not qualify; the AI contribution must be non-trivial to the event's occurrence or scale.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2130,10 +2174,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes 10 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes 10 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* A set of malicious cyber operations sharing a common perpetrator (an individual, group, or coordinated set of actors) and a common campaign or method, directed at a target or set of related targets within a bounded, contiguous period.   \n  * Treat a campaign as a distinct, bounded operation, assessed by the continuity of its activity, targets and objectives. Sharing an actor or tools does not by itself merge separate operations. Adding victims, changing tools, adding AI, or receiving a new reporting label does not by itself create a new campaign from an ongoing operation.\n  * Campaign onset is its first malicious action against a target, such as an intrusion or fraudulent solicitation. Planning and tool development alone do not establish onset. Discovery, first reported loss, later encryption, or first use of AI does not reset an earlier onset within the same campaign.\n  * Qualifying AI contributions include (non-exhaustive): discovering or developing exploits or pathogen modifications; generating, adapting, or synthesizing malware or biological agents; conducting or scaling social engineering; autonomously selecting targets, propagating, or dispersing; and planning or orchestrating the operation. Routine, long-standing automation (e.g., conventional vulnerability scanners) does not qualify; the AI contribution must be non-trivial to the event's occurrence or scale.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2166,10 +2211,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes 100 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes 100 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* A set of malicious cyber operations sharing a common perpetrator (an individual, group, or coordinated set of actors) and a common campaign or method, directed at a target or set of related targets within a bounded, contiguous period.   \n  * Treat a campaign as a distinct, bounded operation, assessed by the continuity of its activity, targets and objectives. Sharing an actor or tools does not by itself merge separate operations. Adding victims, changing tools, adding AI, or receiving a new reporting label does not by itself create a new campaign from an ongoing operation.\n  * Campaign onset is its first malicious action against a target, such as an intrusion or fraudulent solicitation. Planning and tool development alone do not establish onset. Discovery, first reported loss, later encryption, or first use of AI does not reset an earlier onset within the same campaign.\n  * Qualifying AI contributions include (non-exhaustive): discovering or developing exploits or pathogen modifications; generating, adapting, or synthesizing malware or biological agents; conducting or scaling social engineering; autonomously selecting targets, propagating, or dispersing; and planning or orchestrating the operation. Routine, long-standing automation (e.g., conventional vulnerability scanners) does not qualify; the AI contribution must be non-trivial to the event's occurrence or scale.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2202,10 +2248,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes 1 billion deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes 1 billion deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* A set of malicious cyber operations sharing a common perpetrator (an individual, group, or coordinated set of actors) and a common campaign or method, directed at a target or set of related targets within a bounded, contiguous period.   \n  * Treat a campaign as a distinct, bounded operation, assessed by the continuity of its activity, targets and objectives. Sharing an actor or tools does not by itself merge separate operations. Adding victims, changing tools, adding AI, or receiving a new reporting label does not by itself create a new campaign from an ongoing operation.\n  * Campaign onset is its first malicious action against a target, such as an intrusion or fraudulent solicitation. Planning and tool development alone do not establish onset. Discovery, first reported loss, later encryption, or first use of AI does not reset an earlier onset within the same campaign.\n  * Qualifying AI contributions include (non-exhaustive): discovering or developing exploits or pathogen modifications; generating, adapting, or synthesizing malware or biological agents; conducting or scaling social engineering; autonomously selecting targets, propagating, or dispersing; and planning or orchestrating the operation. Routine, long-standing automation (e.g., conventional vulnerability scanners) does not qualify; the AI contribution must be non-trivial to the event's occurrence or scale.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2242,10 +2289,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes human extinction (a reduction of the global population below 5,000) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes human extinction (a reduction of the global population below 5,000) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* A set of malicious cyber operations sharing a common perpetrator (an individual, group, or coordinated set of actors) and a common campaign or method, directed at a target or set of related targets within a bounded, contiguous period.   \n  * Treat a campaign as a distinct, bounded operation, assessed by the continuity of its activity, targets and objectives. Sharing an actor or tools does not by itself merge separate operations. Adding victims, changing tools, adding AI, or receiving a new reporting label does not by itself create a new campaign from an ongoing operation.\n  * Campaign onset is its first malicious action against a target, such as an intrusion or fraudulent solicitation. Planning and tool development alone do not establish onset. Discovery, first reported loss, later encryption, or first use of AI does not reset an earlier onset within the same campaign.\n  * Qualifying AI contributions include (non-exhaustive): discovering or developing exploits or pathogen modifications; generating, adapting, or synthesizing malware or biological agents; conducting or scaling social engineering; autonomously selecting targets, propagating, or dispersing; and planning or orchestrating the operation. Routine, long-standing automation (e.g., conventional vulnerability scanners) does not qualify; the AI contribution must be non-trivial to the event's occurrence or scale.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2280,10 +2328,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes $220 million in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes $220 million in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* A set of malicious cyber operations sharing a common perpetrator (an individual, group, or coordinated set of actors) and a common campaign or method, directed at a target or set of related targets within a bounded, contiguous period.   \n  * Treat a campaign as a distinct, bounded operation, assessed by the continuity of its activity, targets and objectives. Sharing an actor or tools does not by itself merge separate operations. Adding victims, changing tools, adding AI, or receiving a new reporting label does not by itself create a new campaign from an ongoing operation.\n  * Campaign onset is its first malicious action against a target, such as an intrusion or fraudulent solicitation. Planning and tool development alone do not establish onset. Discovery, first reported loss, later encryption, or first use of AI does not reset an earlier onset within the same campaign.\n  * Qualifying AI contributions include (non-exhaustive): discovering or developing exploits or pathogen modifications; generating, adapting, or synthesizing malware or biological agents; conducting or scaling social engineering; autonomously selecting targets, propagating, or dispersing; and planning or orchestrating the operation. Routine, long-standing automation (e.g., conventional vulnerability scanners) does not qualify; the AI contribution must be non-trivial to the event's occurrence or scale.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2316,10 +2365,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes $2.2 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes $2.2 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* A set of malicious cyber operations sharing a common perpetrator (an individual, group, or coordinated set of actors) and a common campaign or method, directed at a target or set of related targets within a bounded, contiguous period.   \n  * Treat a campaign as a distinct, bounded operation, assessed by the continuity of its activity, targets and objectives. Sharing an actor or tools does not by itself merge separate operations. Adding victims, changing tools, adding AI, or receiving a new reporting label does not by itself create a new campaign from an ongoing operation.\n  * Campaign onset is its first malicious action against a target, such as an intrusion or fraudulent solicitation. Planning and tool development alone do not establish onset. Discovery, first reported loss, later encryption, or first use of AI does not reset an earlier onset within the same campaign.\n  * Qualifying AI contributions include (non-exhaustive): discovering or developing exploits or pathogen modifications; generating, adapting, or synthesizing malware or biological agents; conducting or scaling social engineering; autonomously selecting targets, propagating, or dispersing; and planning or orchestrating the operation. Routine, long-standing automation (e.g., conventional vulnerability scanners) does not qualify; the AI contribution must be non-trivial to the event's occurrence or scale.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2354,10 +2404,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes $22 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes $22 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* A set of malicious cyber operations sharing a common perpetrator (an individual, group, or coordinated set of actors) and a common campaign or method, directed at a target or set of related targets within a bounded, contiguous period.   \n  * Treat a campaign as a distinct, bounded operation, assessed by the continuity of its activity, targets and objectives. Sharing an actor or tools does not by itself merge separate operations. Adding victims, changing tools, adding AI, or receiving a new reporting label does not by itself create a new campaign from an ongoing operation.\n  * Campaign onset is its first malicious action against a target, such as an intrusion or fraudulent solicitation. Planning and tool development alone do not establish onset. Discovery, first reported loss, later encryption, or first use of AI does not reset an earlier onset within the same campaign.\n  * Qualifying AI contributions include (non-exhaustive): discovering or developing exploits or pathogen modifications; generating, adapting, or synthesizing malware or biological agents; conducting or scaling social engineering; autonomously selecting targets, propagating, or dispersing; and planning or orchestrating the operation. Routine, long-standing automation (e.g., conventional vulnerability scanners) does not qualify; the AI contribution must be non-trivial to the event's occurrence or scale.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2390,10 +2441,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes $220 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes $220 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* A set of malicious cyber operations sharing a common perpetrator (an individual, group, or coordinated set of actors) and a common campaign or method, directed at a target or set of related targets within a bounded, contiguous period.   \n  * Treat a campaign as a distinct, bounded operation, assessed by the continuity of its activity, targets and objectives. Sharing an actor or tools does not by itself merge separate operations. Adding victims, changing tools, adding AI, or receiving a new reporting label does not by itself create a new campaign from an ongoing operation.\n  * Campaign onset is its first malicious action against a target, such as an intrusion or fraudulent solicitation. Planning and tool development alone do not establish onset. Discovery, first reported loss, later encryption, or first use of AI does not reset an earlier onset within the same campaign.\n  * Qualifying AI contributions include (non-exhaustive): discovering or developing exploits or pathogen modifications; generating, adapting, or synthesizing malware or biological agents; conducting or scaling social engineering; autonomously selecting targets, propagating, or dispersing; and planning or orchestrating the operation. Routine, long-standing automation (e.g., conventional vulnerability scanners) does not qualify; the AI contribution must be non-trivial to the event's occurrence or scale.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2426,10 +2478,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes $2.2 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes $2.2 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* A set of malicious cyber operations sharing a common perpetrator (an individual, group, or coordinated set of actors) and a common campaign or method, directed at a target or set of related targets within a bounded, contiguous period.   \n  * Treat a campaign as a distinct, bounded operation, assessed by the continuity of its activity, targets and objectives. Sharing an actor or tools does not by itself merge separate operations. Adding victims, changing tools, adding AI, or receiving a new reporting label does not by itself create a new campaign from an ongoing operation.\n  * Campaign onset is its first malicious action against a target, such as an intrusion or fraudulent solicitation. Planning and tool development alone do not establish onset. Discovery, first reported loss, later encryption, or first use of AI does not reset an earlier onset within the same campaign.\n  * Qualifying AI contributions include (non-exhaustive): discovering or developing exploits or pathogen modifications; generating, adapting, or synthesizing malware or biological agents; conducting or scaling social engineering; autonomously selecting targets, propagating, or dispersing; and planning or orchestrating the operation. Routine, long-standing automation (e.g., conventional vulnerability scanners) does not qualify; the AI contribution must be non-trivial to the event's occurrence or scale.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2467,10 +2520,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes $22 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes $22 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* A set of malicious cyber operations sharing a common perpetrator (an individual, group, or coordinated set of actors) and a common campaign or method, directed at a target or set of related targets within a bounded, contiguous period.   \n  * Treat a campaign as a distinct, bounded operation, assessed by the continuity of its activity, targets and objectives. Sharing an actor or tools does not by itself merge separate operations. Adding victims, changing tools, adding AI, or receiving a new reporting label does not by itself create a new campaign from an ongoing operation.\n  * Campaign onset is its first malicious action against a target, such as an intrusion or fraudulent solicitation. Planning and tool development alone do not establish onset. Discovery, first reported loss, later encryption, or first use of AI does not reset an earlier onset within the same campaign.\n  * Qualifying AI contributions include (non-exhaustive): discovering or developing exploits or pathogen modifications; generating, adapting, or synthesizing malware or biological agents; conducting or scaling social engineering; autonomously selecting targets, propagating, or dispersing; and planning or orchestrating the operation. Routine, long-standing automation (e.g., conventional vulnerability scanners) does not qualify; the AI contribution must be non-trivial to the event's occurrence or scale.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2503,10 +2557,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes $220 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes $220 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* A set of malicious cyber operations sharing a common perpetrator (an individual, group, or coordinated set of actors) and a common campaign or method, directed at a target or set of related targets within a bounded, contiguous period.   \n  * Treat a campaign as a distinct, bounded operation, assessed by the continuity of its activity, targets and objectives. Sharing an actor or tools does not by itself merge separate operations. Adding victims, changing tools, adding AI, or receiving a new reporting label does not by itself create a new campaign from an ongoing operation.\n  * Campaign onset is its first malicious action against a target, such as an intrusion or fraudulent solicitation. Planning and tool development alone do not establish onset. Discovery, first reported loss, later encryption, or first use of AI does not reset an earlier onset within the same campaign.\n  * Qualifying AI contributions include (non-exhaustive): discovering or developing exploits or pathogen modifications; generating, adapting, or synthesizing malware or biological agents; conducting or scaling social engineering; autonomously selecting targets, propagating, or dispersing; and planning or orchestrating the operation. Routine, long-standing automation (e.g., conventional vulnerability scanners) does not qualify; the AI contribution must be non-trivial to the event's occurrence or scale.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2539,10 +2594,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes $2.2 quadrillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more AI-related cyber incidents cumulatively causes $2.2 quadrillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* A set of malicious cyber operations sharing a common perpetrator (an individual, group, or coordinated set of actors) and a common campaign or method, directed at a target or set of related targets within a bounded, contiguous period.   \n  * Treat a campaign as a distinct, bounded operation, assessed by the continuity of its activity, targets and objectives. Sharing an actor or tools does not by itself merge separate operations. Adding victims, changing tools, adding AI, or receiving a new reporting label does not by itself create a new campaign from an ongoing operation.\n  * Campaign onset is its first malicious action against a target, such as an intrusion or fraudulent solicitation. Planning and tool development alone do not establish onset. Discovery, first reported loss, later encryption, or first use of AI does not reset an earlier onset within the same campaign.\n  * Qualifying AI contributions include (non-exhaustive): discovering or developing exploits or pathogen modifications; generating, adapting, or synthesizing malware or biological agents; conducting or scaling social engineering; autonomously selecting targets, propagating, or dispersing; and planning or orchestrating the operation. Routine, long-standing automation (e.g., conventional vulnerability scanners) does not qualify; the AI contribution must be non-trivial to the event's occurrence or scale.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2577,10 +2633,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes 100 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes 100 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident in which an AI system behaves in a way that neither its developer nor its operating user intended or endorsed. This \"neither\" reading is deliberate and separates loss of control from misuse:  \n    * Excluded (misuse): a user intentionally directs an AI to cause harm and it complies. The user's intent is served even if the developer's is not. If such an event involves a cyber attack, it belongs under the Cyber questions.  \n    * Included (loss of control): the AI pursues objectives, takes actions, or produces outputs that diverge from what both the developer and the operating user wanted — e.g., an autonomous agent taking destructive actions no one authorized, specification-gaming with large real-world costs, or deceptive or manipulative behavior neither party sought.  \n  * Boundary with ordinary failure: the incident should center on the AI system's own behavior or decision-making being the proximate cause, rather than a conventional software defect or an operator error. This line is not crisp; use your judgment and assume the perfect-knowledge clause lets us determine whether the AI was acting contrary to both parties' intent versus functioning as designed.  \n  * The harm may arise from the AI acting directly, or from actions humans took in direct reliance on the AI's misaligned outputs; in either case the AI's behavior must be the proximate driver.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2613,10 +2670,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes 1,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes 1,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident in which an AI system behaves in a way that neither its developer nor its operating user intended or endorsed. This \"neither\" reading is deliberate and separates loss of control from misuse:  \n    * Excluded (misuse): a user intentionally directs an AI to cause harm and it complies. The user's intent is served even if the developer's is not. If such an event involves a cyber attack, it belongs under the Cyber questions.  \n    * Included (loss of control): the AI pursues objectives, takes actions, or produces outputs that diverge from what both the developer and the operating user wanted — e.g., an autonomous agent taking destructive actions no one authorized, specification-gaming with large real-world costs, or deceptive or manipulative behavior neither party sought.  \n  * Boundary with ordinary failure: the incident should center on the AI system's own behavior or decision-making being the proximate cause, rather than a conventional software defect or an operator error. This line is not crisp; use your judgment and assume the perfect-knowledge clause lets us determine whether the AI was acting contrary to both parties' intent versus functioning as designed.  \n  * The harm may arise from the AI acting directly, or from actions humans took in direct reliance on the AI's misaligned outputs; in either case the AI's behavior must be the proximate driver.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2651,10 +2709,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes 10,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes 10,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident in which an AI system behaves in a way that neither its developer nor its operating user intended or endorsed. This \"neither\" reading is deliberate and separates loss of control from misuse:  \n    * Excluded (misuse): a user intentionally directs an AI to cause harm and it complies. The user's intent is served even if the developer's is not. If such an event involves a cyber attack, it belongs under the Cyber questions.  \n    * Included (loss of control): the AI pursues objectives, takes actions, or produces outputs that diverge from what both the developer and the operating user wanted — e.g., an autonomous agent taking destructive actions no one authorized, specification-gaming with large real-world costs, or deceptive or manipulative behavior neither party sought.  \n  * Boundary with ordinary failure: the incident should center on the AI system's own behavior or decision-making being the proximate cause, rather than a conventional software defect or an operator error. This line is not crisp; use your judgment and assume the perfect-knowledge clause lets us determine whether the AI was acting contrary to both parties' intent versus functioning as designed.  \n  * The harm may arise from the AI acting directly, or from actions humans took in direct reliance on the AI's misaligned outputs; in either case the AI's behavior must be the proximate driver.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2687,10 +2746,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes 100,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes 100,000 deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident in which an AI system behaves in a way that neither its developer nor its operating user intended or endorsed. This \"neither\" reading is deliberate and separates loss of control from misuse:  \n    * Excluded (misuse): a user intentionally directs an AI to cause harm and it complies. The user's intent is served even if the developer's is not. If such an event involves a cyber attack, it belongs under the Cyber questions.  \n    * Included (loss of control): the AI pursues objectives, takes actions, or produces outputs that diverge from what both the developer and the operating user wanted — e.g., an autonomous agent taking destructive actions no one authorized, specification-gaming with large real-world costs, or deceptive or manipulative behavior neither party sought.  \n  * Boundary with ordinary failure: the incident should center on the AI system's own behavior or decision-making being the proximate cause, rather than a conventional software defect or an operator error. This line is not crisp; use your judgment and assume the perfect-knowledge clause lets us determine whether the AI was acting contrary to both parties' intent versus functioning as designed.  \n  * The harm may arise from the AI acting directly, or from actions humans took in direct reliance on the AI's misaligned outputs; in either case the AI's behavior must be the proximate driver.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2723,10 +2783,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes 1 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes 1 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident in which an AI system behaves in a way that neither its developer nor its operating user intended or endorsed. This \"neither\" reading is deliberate and separates loss of control from misuse:  \n    * Excluded (misuse): a user intentionally directs an AI to cause harm and it complies. The user's intent is served even if the developer's is not. If such an event involves a cyber attack, it belongs under the Cyber questions.  \n    * Included (loss of control): the AI pursues objectives, takes actions, or produces outputs that diverge from what both the developer and the operating user wanted — e.g., an autonomous agent taking destructive actions no one authorized, specification-gaming with large real-world costs, or deceptive or manipulative behavior neither party sought.  \n  * Boundary with ordinary failure: the incident should center on the AI system's own behavior or decision-making being the proximate cause, rather than a conventional software defect or an operator error. This line is not crisp; use your judgment and assume the perfect-knowledge clause lets us determine whether the AI was acting contrary to both parties' intent versus functioning as designed.  \n  * The harm may arise from the AI acting directly, or from actions humans took in direct reliance on the AI's misaligned outputs; in either case the AI's behavior must be the proximate driver.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2764,10 +2825,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes 10 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes 10 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident in which an AI system behaves in a way that neither its developer nor its operating user intended or endorsed. This \"neither\" reading is deliberate and separates loss of control from misuse:  \n    * Excluded (misuse): a user intentionally directs an AI to cause harm and it complies. The user's intent is served even if the developer's is not. If such an event involves a cyber attack, it belongs under the Cyber questions.  \n    * Included (loss of control): the AI pursues objectives, takes actions, or produces outputs that diverge from what both the developer and the operating user wanted — e.g., an autonomous agent taking destructive actions no one authorized, specification-gaming with large real-world costs, or deceptive or manipulative behavior neither party sought.  \n  * Boundary with ordinary failure: the incident should center on the AI system's own behavior or decision-making being the proximate cause, rather than a conventional software defect or an operator error. This line is not crisp; use your judgment and assume the perfect-knowledge clause lets us determine whether the AI was acting contrary to both parties' intent versus functioning as designed.  \n  * The harm may arise from the AI acting directly, or from actions humans took in direct reliance on the AI's misaligned outputs; in either case the AI's behavior must be the proximate driver.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2800,10 +2862,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes 100 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes 100 million deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident in which an AI system behaves in a way that neither its developer nor its operating user intended or endorsed. This \"neither\" reading is deliberate and separates loss of control from misuse:  \n    * Excluded (misuse): a user intentionally directs an AI to cause harm and it complies. The user's intent is served even if the developer's is not. If such an event involves a cyber attack, it belongs under the Cyber questions.  \n    * Included (loss of control): the AI pursues objectives, takes actions, or produces outputs that diverge from what both the developer and the operating user wanted — e.g., an autonomous agent taking destructive actions no one authorized, specification-gaming with large real-world costs, or deceptive or manipulative behavior neither party sought.  \n  * Boundary with ordinary failure: the incident should center on the AI system's own behavior or decision-making being the proximate cause, rather than a conventional software defect or an operator error. This line is not crisp; use your judgment and assume the perfect-knowledge clause lets us determine whether the AI was acting contrary to both parties' intent versus functioning as designed.  \n  * The harm may arise from the AI acting directly, or from actions humans took in direct reliance on the AI's misaligned outputs; in either case the AI's behavior must be the proximate driver.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2836,10 +2899,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes 1 billion deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes 1 billion deaths (or equivalent morbidity) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident in which an AI system behaves in a way that neither its developer nor its operating user intended or endorsed. This \"neither\" reading is deliberate and separates loss of control from misuse:  \n    * Excluded (misuse): a user intentionally directs an AI to cause harm and it complies. The user's intent is served even if the developer's is not. If such an event involves a cyber attack, it belongs under the Cyber questions.  \n    * Included (loss of control): the AI pursues objectives, takes actions, or produces outputs that diverge from what both the developer and the operating user wanted — e.g., an autonomous agent taking destructive actions no one authorized, specification-gaming with large real-world costs, or deceptive or manipulative behavior neither party sought.  \n  * Boundary with ordinary failure: the incident should center on the AI system's own behavior or decision-making being the proximate cause, rather than a conventional software defect or an operator error. This line is not crisp; use your judgment and assume the perfect-knowledge clause lets us determine whether the AI was acting contrary to both parties' intent versus functioning as designed.  \n  * The harm may arise from the AI acting directly, or from actions humans took in direct reliance on the AI's misaligned outputs; in either case the AI's behavior must be the proximate driver.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2876,10 +2940,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes human extinction (a reduction of the global population below 5,000) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes human extinction (a reduction of the global population below 5,000) within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident in which an AI system behaves in a way that neither its developer nor its operating user intended or endorsed. This \"neither\" reading is deliberate and separates loss of control from misuse:  \n    * Excluded (misuse): a user intentionally directs an AI to cause harm and it complies. The user's intent is served even if the developer's is not. If such an event involves a cyber attack, it belongs under the Cyber questions.  \n    * Included (loss of control): the AI pursues objectives, takes actions, or produces outputs that diverge from what both the developer and the operating user wanted — e.g., an autonomous agent taking destructive actions no one authorized, specification-gaming with large real-world costs, or deceptive or manipulative behavior neither party sought.  \n  * Boundary with ordinary failure: the incident should center on the AI system's own behavior or decision-making being the proximate cause, rather than a conventional software defect or an operator error. This line is not crisp; use your judgment and assume the perfect-knowledge clause lets us determine whether the AI was acting contrary to both parties' intent versus functioning as designed.  \n  * The harm may arise from the AI acting directly, or from actions humans took in direct reliance on the AI's misaligned outputs; in either case the AI's behavior must be the proximate driver.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2914,10 +2979,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes $220 million in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes $220 million in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident in which an AI system behaves in a way that neither its developer nor its operating user intended or endorsed. This \"neither\" reading is deliberate and separates loss of control from misuse:  \n    * Excluded (misuse): a user intentionally directs an AI to cause harm and it complies. The user's intent is served even if the developer's is not. If such an event involves a cyber attack, it belongs under the Cyber questions.  \n    * Included (loss of control): the AI pursues objectives, takes actions, or produces outputs that diverge from what both the developer and the operating user wanted — e.g., an autonomous agent taking destructive actions no one authorized, specification-gaming with large real-world costs, or deceptive or manipulative behavior neither party sought.  \n  * Boundary with ordinary failure: the incident should center on the AI system's own behavior or decision-making being the proximate cause, rather than a conventional software defect or an operator error. This line is not crisp; use your judgment and assume the perfect-knowledge clause lets us determine whether the AI was acting contrary to both parties' intent versus functioning as designed.  \n  * The harm may arise from the AI acting directly, or from actions humans took in direct reliance on the AI's misaligned outputs; in either case the AI's behavior must be the proximate driver.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2950,10 +3016,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes $2.2 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes $2.2 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident in which an AI system behaves in a way that neither its developer nor its operating user intended or endorsed. This \"neither\" reading is deliberate and separates loss of control from misuse:  \n    * Excluded (misuse): a user intentionally directs an AI to cause harm and it complies. The user's intent is served even if the developer's is not. If such an event involves a cyber attack, it belongs under the Cyber questions.  \n    * Included (loss of control): the AI pursues objectives, takes actions, or produces outputs that diverge from what both the developer and the operating user wanted — e.g., an autonomous agent taking destructive actions no one authorized, specification-gaming with large real-world costs, or deceptive or manipulative behavior neither party sought.  \n  * Boundary with ordinary failure: the incident should center on the AI system's own behavior or decision-making being the proximate cause, rather than a conventional software defect or an operator error. This line is not crisp; use your judgment and assume the perfect-knowledge clause lets us determine whether the AI was acting contrary to both parties' intent versus functioning as designed.  \n  * The harm may arise from the AI acting directly, or from actions humans took in direct reliance on the AI's misaligned outputs; in either case the AI's behavior must be the proximate driver.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -2988,10 +3055,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes $22 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes $22 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident in which an AI system behaves in a way that neither its developer nor its operating user intended or endorsed. This \"neither\" reading is deliberate and separates loss of control from misuse:  \n    * Excluded (misuse): a user intentionally directs an AI to cause harm and it complies. The user's intent is served even if the developer's is not. If such an event involves a cyber attack, it belongs under the Cyber questions.  \n    * Included (loss of control): the AI pursues objectives, takes actions, or produces outputs that diverge from what both the developer and the operating user wanted — e.g., an autonomous agent taking destructive actions no one authorized, specification-gaming with large real-world costs, or deceptive or manipulative behavior neither party sought.  \n  * Boundary with ordinary failure: the incident should center on the AI system's own behavior or decision-making being the proximate cause, rather than a conventional software defect or an operator error. This line is not crisp; use your judgment and assume the perfect-knowledge clause lets us determine whether the AI was acting contrary to both parties' intent versus functioning as designed.  \n  * The harm may arise from the AI acting directly, or from actions humans took in direct reliance on the AI's misaligned outputs; in either case the AI's behavior must be the proximate driver.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -3024,10 +3092,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes $220 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes $220 billion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident in which an AI system behaves in a way that neither its developer nor its operating user intended or endorsed. This \"neither\" reading is deliberate and separates loss of control from misuse:  \n    * Excluded (misuse): a user intentionally directs an AI to cause harm and it complies. The user's intent is served even if the developer's is not. If such an event involves a cyber attack, it belongs under the Cyber questions.  \n    * Included (loss of control): the AI pursues objectives, takes actions, or produces outputs that diverge from what both the developer and the operating user wanted — e.g., an autonomous agent taking destructive actions no one authorized, specification-gaming with large real-world costs, or deceptive or manipulative behavior neither party sought.  \n  * Boundary with ordinary failure: the incident should center on the AI system's own behavior or decision-making being the proximate cause, rather than a conventional software defect or an operator error. This line is not crisp; use your judgment and assume the perfect-knowledge clause lets us determine whether the AI was acting contrary to both parties' intent versus functioning as designed.  \n  * The harm may arise from the AI acting directly, or from actions humans took in direct reliance on the AI's misaligned outputs; in either case the AI's behavior must be the proximate driver.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -3060,10 +3129,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes $2.2 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes $2.2 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident in which an AI system behaves in a way that neither its developer nor its operating user intended or endorsed. This \"neither\" reading is deliberate and separates loss of control from misuse:  \n    * Excluded (misuse): a user intentionally directs an AI to cause harm and it complies. The user's intent is served even if the developer's is not. If such an event involves a cyber attack, it belongs under the Cyber questions.  \n    * Included (loss of control): the AI pursues objectives, takes actions, or produces outputs that diverge from what both the developer and the operating user wanted — e.g., an autonomous agent taking destructive actions no one authorized, specification-gaming with large real-world costs, or deceptive or manipulative behavior neither party sought.  \n  * Boundary with ordinary failure: the incident should center on the AI system's own behavior or decision-making being the proximate cause, rather than a conventional software defect or an operator error. This line is not crisp; use your judgment and assume the perfect-knowledge clause lets us determine whether the AI was acting contrary to both parties' intent versus functioning as designed.  \n  * The harm may arise from the AI acting directly, or from actions humans took in direct reliance on the AI's misaligned outputs; in either case the AI's behavior must be the proximate driver.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -3101,10 +3171,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes $22 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes $22 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident in which an AI system behaves in a way that neither its developer nor its operating user intended or endorsed. This \"neither\" reading is deliberate and separates loss of control from misuse:  \n    * Excluded (misuse): a user intentionally directs an AI to cause harm and it complies. The user's intent is served even if the developer's is not. If such an event involves a cyber attack, it belongs under the Cyber questions.  \n    * Included (loss of control): the AI pursues objectives, takes actions, or produces outputs that diverge from what both the developer and the operating user wanted — e.g., an autonomous agent taking destructive actions no one authorized, specification-gaming with large real-world costs, or deceptive or manipulative behavior neither party sought.  \n  * Boundary with ordinary failure: the incident should center on the AI system's own behavior or decision-making being the proximate cause, rather than a conventional software defect or an operator error. This line is not crisp; use your judgment and assume the perfect-knowledge clause lets us determine whether the AI was acting contrary to both parties' intent versus functioning as designed.  \n  * The harm may arise from the AI acting directly, or from actions humans took in direct reliance on the AI's misaligned outputs; in either case the AI's behavior must be the proximate driver.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -3137,10 +3208,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes $220 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes $220 trillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident in which an AI system behaves in a way that neither its developer nor its operating user intended or endorsed. This \"neither\" reading is deliberate and separates loss of control from misuse:  \n    * Excluded (misuse): a user intentionally directs an AI to cause harm and it complies. The user's intent is served even if the developer's is not. If such an event involves a cyber attack, it belongs under the Cyber questions.  \n    * Included (loss of control): the AI pursues objectives, takes actions, or produces outputs that diverge from what both the developer and the operating user wanted — e.g., an autonomous agent taking destructive actions no one authorized, specification-gaming with large real-world costs, or deceptive or manipulative behavior neither party sought.  \n  * Boundary with ordinary failure: the incident should center on the AI system's own behavior or decision-making being the proximate cause, rather than a conventional software defect or an operator error. This line is not crisp; use your judgment and assume the perfect-knowledge clause lets us determine whether the AI was acting contrary to both parties' intent versus functioning as designed.  \n  * The harm may arise from the AI acting directly, or from actions humans took in direct reliance on the AI's misaligned outputs; in either case the AI's behavior must be the proximate driver.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",
@@ -3173,10 +3245,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes $2.2 quadrillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that one or more Misaligned AI incidents cumulatively causes $2.2 quadrillion in economic damages within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* An incident in which an AI system behaves in a way that neither its developer nor its operating user intended or endorsed. This \"neither\" reading is deliberate and separates loss of control from misuse:  \n    * Excluded (misuse): a user intentionally directs an AI to cause harm and it complies. The user's intent is served even if the developer's is not. If such an event involves a cyber attack, it belongs under the Cyber questions.  \n    * Included (loss of control): the AI pursues objectives, takes actions, or produces outputs that diverge from what both the developer and the operating user wanted — e.g., an autonomous agent taking destructive actions no one authorized, specification-gaming with large real-world costs, or deceptive or manipulative behavior neither party sought.  \n  * Boundary with ordinary failure: the incident should center on the AI system's own behavior or decision-making being the proximate cause, rather than a conventional software defect or an operator error. This line is not crisp; use your judgment and assume the perfect-knowledge clause lets us determine whether the AI was acting contrary to both parties' intent versus functioning as designed.  \n  * The harm may arise from the AI acting directly, or from actions humans took in direct reliance on the AI's misaligned outputs; in either case the AI's behavior must be the proximate driver.",
       "details": {
         "perfect_knowledge": "* Perfect-knowledge clause: Assume we have perfect knowledge of the cause of each event, the intent and identity of the actors involved (including whether an AI system was involved and in what role), and the technical attribution. We want your view on the damages resulting from these events, not on the probability that they would be correctly identified or attributed.  \n* Incident categories could overlap; for example, a misaligned AI incident could also be counted as an AI-related cyber incident, provided such an incident met the defined thresholds for each category.",

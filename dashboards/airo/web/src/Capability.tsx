@@ -458,7 +458,7 @@ function CapabilityPanelCurrent({ CAP, variants, onDefinitions }: { CAP: airo.Ca
                   Risk conditional on each model's own estimates for frontier ECI on {V.targetDate ? capFmtDate(V.targetDate) : "Invalid Date"}.
                 </div>
               </div>
-              <div style={{ flexShrink: 0 }}>
+              <div style={{ flexShrink: 0, maxWidth: "100%" }}>
                 <Toggle options={q.horizons.map((h) => ({ key: h, label: horizonLabel(h) }))} value={hz} onChange={setHorizon} />
               </div>
             </div>

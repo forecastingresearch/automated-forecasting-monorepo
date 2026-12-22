@@ -151,7 +151,7 @@ CAP = os.path.join(ROOT, "data", "eci_self6mo_conditions.json")
 OUT = os.path.join(ROOT, "data", "combined_conditions.json")
 
 SLUG = "combined"
-PROTOCOL = "unified-joint-combined-v13"
+PROTOCOL = "unified-joint-combined-v14"
 # How the set is asked -- the loop, the minimal instrument, the five prompts
 # and the sixth call -- lives in experiments/airo.toml since 2026-10-21
 # (redlines/experiments.py); this file builds what is asked.
@@ -282,9 +282,9 @@ def build(capability=None):
                             "fact learned about the world (the component sets' own clauses, "
                             "each in its own section).",
             "target": cap["notes"]["target"],
-            "cost": "222 cells x 14 keys = 3,108 probabilities per call (210 x 14 = 2,940 "
-                    "before the extinction pair, 2026-09-15), against 1,998 on the policy "
-                    "instrument and 1,332 on the capability one.",
+            "cost": "511 cells x 14 keys = 7,154 probabilities per call (438 x 14 = 6,132 "
+                    "before the 2035 horizon addendum, 2026-12-22; 222 x 14 = 3,108 before "
+                    "the extinction rung and severity-leg split).",
         },
     }
 

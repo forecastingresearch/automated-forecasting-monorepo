@@ -5,6 +5,7 @@
     "12mo",
     "2028",
     "2030",
+    "2035",
     "2050",
     "2100"
   ],
@@ -92,6 +93,7 @@
     "12mo": "within 12 months",
     "2028": "by end of 2028",
     "2030": "by end of 2030",
+    "2035": "by end of 2035",
     "2050": "by end of 2050",
     "2100": "by end of 2100"
   },
@@ -325,6 +327,21 @@
       "declines": {}
     },
     "2030": {
+      "legs": {
+        "deaths": {
+          "causes": [],
+          "violations": [],
+          "pairsChecked": 0
+        },
+        "damages": {
+          "causes": [],
+          "violations": [],
+          "pairsChecked": 0
+        }
+      },
+      "declines": {}
+    },
+    "2035": {
       "legs": {
         "deaths": {
           "causes": [],

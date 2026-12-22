@@ -195,6 +195,91 @@ describe("the timeline", () => {
     fireEvent.mouseEnter(allStrips[allStrips.length - 1]!);
     expect(tips()[0]!.textContent).toContain("weighted");
   });
+
+  it("handles 2035 with missing historical points cleanly", () => {
+    const b = blobs("current");
+    const tl = structuredClone(b.TIMELINE!);
+    const prev = tl.snapshots[0]!;
+    const addSnap = (date: string, label: string, panel: string[], p2035: number | null) => {
+      tl.snapshots.push({ ...prev, date, label, panel });
+      for (const q of tl.questions) {
+        for (const h of q.horizons) {
+          if (h === "2035") continue;
+          q.median[h]!.push(q.median[h]![0]!);
+          q.rerun[h]!.push(null);
+          for (const s of q.series) {
+            s.ps[h]!.push(s.ps[h]![0]!);
+            s.lo[h]!.push(s.lo[h]![0]!);
+            s.hi[h]!.push(s.hi[h]![0]!);
+            s.draws[h]!.push(s.draws[h]![0]!);
+          }
+        }
+        if (q.median["2035"]) {
+          q.median["2035"]!.push(p2035);
+          q.rerun["2035"]!.push(null);
+          for (const s of q.series) {
+            s.ps["2035"]!.push(p2035);
+            s.lo["2035"]!.push(p2035);
+            s.hi["2035"]!.push(p2035);
+            s.draws["2035"]!.push(p2035 == null ? null : [p2035]);
+          }
+        }
+      }
+    };
+    for (const q of tl.questions) {
+      q.horizons = [...q.horizons.slice(0, 4), "2035", ...q.horizons.slice(4)];
+      q.median["2035"] = [null];
+      q.rerun["2035"] = [null];
+      for (const s of q.series) {
+        s.ps["2035"] = [null];
+        s.lo["2035"] = [null];
+        s.hi["2035"] = [null];
+        s.draws["2035"] = [null];
+      }
+    }
+    addSnap("2026-12-08", "Dec 8", ["eci_topk"], null);
+    addSnap("2026-12-11", "Dec 11", ["eci_top4_1perlab"], null);
+    addSnap("2026-12-25", "Dec 25", ["eci_top4_1perlab"], 12.0);
+
+    // One 2035 point after pre-2035 history: Stat labels first 2035 date and shows "—" (not ±0.00 pp or Sep 10).
+    render(<App data={airoData({ ...b, TIMELINE: tl })} />);
+    const panel = screen.getByText("Probability of an AI catastrophe").closest(".ui-panel") as HTMLElement;
+    const picker = within(panel.querySelector(".ui-toggle") as HTMLElement);
+    expect(picker.getByText("by end of 2035")).toBeTruthy();
+    expect(picker.getByText("by end of 2100")).toBeTruthy();
+    fireEvent.click(picker.getByText("by end of 2035"));
+    expect(panel.textContent).toContain("Change since Dec 25");
+    expect(panel.textContent).not.toContain("Change since Sep 10");
+    expect(panel.textContent).not.toContain("0.00 pp");
+    // Rule B methodology line must not falsely anchor onto Dec 25.
+    const ruleB = panel.querySelector('g[data-methodology-change="rule-b"]');
+    if (ruleB) {
+      expect(ruleB.textContent).not.toContain("Dec 25");
+    }
+
+    // Add a second 2035 snapshot: Change now shows the real delta since Dec 25.
+    cleanup();
+    const tl2 = structuredClone(tl);
+    tl2.snapshots.push({ ...prev, date: "2026-12-29", label: "Dec 29", panel: ["eci_top4_1perlab"] });
+    for (const q of tl2.questions) {
+      for (const h of q.horizons) {
+        const val = h === "2035" ? 15.5 : q.median[h]![0]!;
+        q.median[h]!.push(val);
+        q.rerun[h]!.push(null);
+        for (const s of q.series) {
+          s.ps[h]!.push(val);
+          s.lo[h]!.push(val);
+          s.hi[h]!.push(val);
+          s.draws[h]!.push([val]);
+        }
+      }
+    }
+    render(<App data={airoData({ ...b, TIMELINE: tl2 })} />);
+    const panel2 = screen.getByText("Probability of an AI catastrophe").closest(".ui-panel") as HTMLElement;
+    fireEvent.click(within(panel2.querySelector(".ui-toggle") as HTMLElement).getByText("by end of 2035"));
+    expect(panel2.textContent).toContain("Change since Dec 25");
+    expect(panel2.textContent).toContain("+3.50 pp");
+  });
 });
 
 describe("the definitions dialog", () => {

@@ -101,12 +101,21 @@ class TestCountingInstrument(unittest.TestCase):
         new = ("Do not count the monetized value of lives lost or of morbidity (no value of a "
                "statistical life); deaths and illness count only through their real economic "
                "costs, such as lost output and medical costs.")
+        # 2026-12-22: 2035 entered as a horizon addendum (addendum-horizon-2035-2026-12-22.json);
+        # comparing against the frozen v2 archive strips only that addendum.
+        added_hz = set(cur.get('horizon_since') or ())
+        def without_added_horizons(q):
+            out = {k: v for k, v in q.items() if k != 'details'}
+            out['horizons'] = [h for h in out['horizons'] if h not in added_hz]
+            for h in added_hz:
+                out['text'] = out['text'].replace(f' / by the end of {h}', '')
+            return out
         self.assertEqual([q['id'] for q in v2['questions']], [q['id'] for q in cur['questions']])
         for before, after in zip(v2['questions'], cur['questions']):
             self.assertIn(old, before['details']['severity'])
             self.assertEqual(after['details']['severity'], before['details']['severity'].replace(old, new))
             self.assertEqual({k: v for k, v in before.items() if k != 'details'},
-                             {k: v for k, v in after.items() if k != 'details'})
+                             without_added_horizons(after))
             self.assertEqual({k: v for k, v in before['details'].items() if k != 'severity'},
                              {k: v for k, v in after['details'].items() if k != 'severity'})
         self.assertIn('legs', v2['relations'])
@@ -115,7 +124,7 @@ class TestCountingInstrument(unittest.TestCase):
                          cur['relations']['bracket'])
         v2_cross = json.loads((self.V2 / 'autoarc_crosscutting.json').read_text())
         cur_cross = json.loads((ROOT / 'data/autoarc_crosscutting.json').read_text())
-        self.assertEqual(v2_cross['questions'], cur_cross['questions'])
+        self.assertEqual(v2_cross['questions'], [without_added_horizons(q) for q in cur_cross['questions']])
         self.assertEqual(CURRENT_INSTRUMENT, 'airo-incidents-prospective-v3')
 
     def test_windows_advance_for_every_incident_horizon_and_handle_short_months(self):

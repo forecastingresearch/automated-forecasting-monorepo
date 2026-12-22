@@ -361,13 +361,32 @@ def horizons_for(rows, predicate):
     return [y for y in ys if y]
 
 
-def set_horizons(rows):
+def addendum_horizons(addenda):
+    """Fixed-year horizons added by addenda (`horizons`: ["2035", ...]), sorted."""
+    out = set()
+    for doc in addenda:
+        for h in doc.get("horizons") or ():
+            out.add(str(h))
+    return sorted(out, key=int)
+
+
+def addendum_horizon_since(addenda):
+    """{horizon: since} for every fixed-year horizon added by an addendum."""
+    out = {}
+    for doc in addenda:
+        for h in doc.get("horizons") or ():
+            out[str(h)] = doc["since"]
+    return out
+
+
+def set_horizons(rows, addenda=()):
     """THE horizon grid, shared by every question in the set.
 
     The two rolling windows, then every fixed year the workbook's incident rows
-    carry. One grid, computed once, because since 2026-08-28 the cross-cutting
-    questions are asked over the same horizons as the ladder (see ROLLING) and
-    two lists that must agree are two lists that can disagree.
+    carry plus any fixed year an addendum adds (2035, 2026-12-22). One grid,
+    computed once, because since 2026-08-28 the cross-cutting questions are
+    asked over the same horizons as the ladder (see ROLLING) and two lists that
+    must agree are two lists that can disagree.
 
     It is a SUPERSET of what the workbook asks of the cross-cutting rows, which
     stop at 2030/2050/2100. That is deliberate and it is ours: the extra cells
@@ -378,7 +397,9 @@ def set_horizons(rows):
     incident_rows = [r for r in rows
                      if r["Category"] in {c["sheet"] for c in CAUSES}
                      and r["Human comparisons (Project)"] != "P6 bio"]
-    return [h["id"] for h in ROLLING] + horizons_for(incident_rows, lambda r: True)
+    fixed = sorted(set(horizons_for(incident_rows, lambda r: True)) | set(addendum_horizons(addenda)),
+                   key=int)
+    return [h["id"] for h in ROLLING] + fixed
 
 
 # "XPT; LEAP" -> ["XPT", "LEAP"]. A dash or a blank means she checked and there
@@ -549,7 +570,7 @@ def crosscheck(rows, defs):
             + "\n  - ".join(problems))
 
 
-def build_crosscutting(rows, defs):
+def build_crosscutting(rows, defs, addenda=()):
     """The three questions whose severity does not vary — only dates do.
 
     Severity is a POPULATION SHARE for two of them, which is a different kind of
@@ -582,7 +603,7 @@ def build_crosscutting(rows, defs):
         # at 2030/2050/2100). Since 2026-08-28 the cross-cutting questions are
         # asked over the same horizons as the ladder so Graph 1's two rail
         # groups share an x-axis. See ROLLING and set_horizons().
-        hz = set_horizons(rows)
+        hz = set_horizons(rows, addenda)
         # Severity from HER severity column. "10% of population" parses to a
         # share; "NA" (human disempowerment) carries no severity axis at all.
         raw_sev = mine[0]["Severity"].strip()
@@ -729,8 +750,9 @@ def build_ladder(rows, defs, addenda=()):
     rungs += addendum_rungs(addenda)
     rungs.sort(key=lambda s: s["deaths"])
 
-    fixed = horizons_for(incident_rows, lambda r: True)
-    horizons = set_horizons(rows)
+    fixed = sorted(set(horizons_for(incident_rows, lambda r: True)) | set(addendum_horizons(addenda)),
+                   key=int)
+    horizons = set_horizons(rows, addenda)
 
     template = next(r["Question"] for r in incident_rows if r["Question"]).strip()
 
@@ -858,6 +880,7 @@ def build_ladder(rows, defs, addenda=()):
         "horizons": horizons,
         "rolling": ROLLING,
         "fixed_horizons": fixed,
+        **({"horizon_since": addendum_horizon_since(addenda)} if addendum_horizon_since(addenda) else {}),
         "featured": featured,
         "relations": build_relations(rungs),
         # The prior FRI panels her comparison column names, verbatim from her
@@ -977,7 +1000,7 @@ def attach_human_anchors(cross, ladder):
     return cross, ladder
 
 
-ADDENDUM_KEYS = ("title", "provenance", "since", "severity", "questions")
+ADDENDUM_KEYS = ("title", "provenance", "since", "questions")
 ADDENDUM_QUESTION_KEYS = ("id", "name", "text", "criteria", "human_comparisons")
 
 
@@ -991,8 +1014,13 @@ def read_addenda(paths=None):
     for p in (ADDENDA if paths is None else paths):
         doc = json.load(open(p, encoding="utf-8"))
         missing = [k for k in ADDENDUM_KEYS if k not in doc]
+        if (doc.get("questions") or doc.get("ladder_rung")) and "severity" not in doc:
+            missing.append("severity")
         if missing:
             raise SystemExit(f"{os.path.relpath(p, ROOT)}: addendum is missing {missing}")
+        for h in doc.get("horizons") or ():
+            if not re.fullmatch(r"\d{4}", str(h)):
+                raise SystemExit(f"{os.path.relpath(p, ROOT)}: addendum horizon {h!r} must be a 4-digit year")
         for q in doc["questions"]:
             missing = [k for k in ADDENDUM_QUESTION_KEYS if k not in q]
             if missing:
@@ -1020,9 +1048,11 @@ def build_addendum_questions(rows, addenda):
     carry today; a new one needs a parser and a place on the axis, not a
     silent pass-through.
     """
-    hz = set_horizons(rows)
+    hz = set_horizons(rows, addenda)
     out = []
     for doc in addenda:
+        if not doc["questions"]:
+            continue
         sev = dict(doc["severity"])
         if sev.get("kind") != "extinction":
             raise SystemExit(f"{doc['_file']}: severity kind {sev.get('kind')!r} is not "
@@ -1076,16 +1106,17 @@ def apply_addenda(cross, ladder, addenda):
 def render(rows, defs):
     crosscheck(rows, defs)
     addenda = read_addenda()
-    cross = build_crosscutting(rows, defs) + build_addendum_questions(rows, addenda)
+    cross = build_crosscutting(rows, defs, addenda) + build_addendum_questions(rows, addenda)
     ladder = apply_addenda(cross, build_ladder(rows, defs, addenda), addenda)
     cross, ladder = attach_human_anchors(cross, ladder)
     cross_doc = {
         "title": "Auto-ARC cross-cutting questions — severity fixed, dates vary",
         "provenance": {
             **ladder["provenance"],
-            # Every question that is not hers, and where it came from.
+            # Every question or horizon that is not hers, and where it came from.
             "addenda": [{"file": d["_file"], "since": d["since"],
                          "questions": [q["id"] for q in d["questions"]],
+                         **({"horizons": list(d["horizons"])} if d.get("horizons") else {}),
                          **{k: v for k, v in d["provenance"].items()}}
                         for d in addenda],
         },

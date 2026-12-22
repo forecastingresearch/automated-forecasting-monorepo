@@ -211,32 +211,55 @@ class TestSixthCallLaunch(unittest.TestCase):
         self.assertEqual(labels, set(self.labels))
 
     def test_a_date_from_before_the_self_lookup_guard_replays_and_validates(self):
-        # Until 2026-12-08 (v12) the five ran without a URL guard: their rows
-        # carry the unguarded hash, no `url_block_patterns`, and protocol v12,
-        # and still pass as recorded.
+        # Until 2026-12-08 (v12) the five ran without a URL guard and without
+        # 2035: their rows carry the unguarded hash, no `url_block_patterns`,
+        # six horizons, and protocol v12, and still pass as recorded.
         from redlines import workspace_mode
         pol_v12 = {**ru.load_policies(ru.COMBINED), 'protocol': 'unified-joint-combined-v12'}
         pol_v12 = ru.resolve_set(pol_v12, TODAY)
         g, b, h, _, spec = ru.load_batch(ru.LADDER, ru.CROSS, ru.UNBATCHED)
-        h = ru.set_horizons(pol_v12, h)
-        v12_shas = {}
+        h_pre = [hz for hz in ru.set_horizons(pol_v12, h) if hz != '2035']
+        b_pre = {
+            gk: [dict(q, horizons=[hz for hz in q['horizons'] if hz != '2035'],
+                      text=q['text'].replace(' / by the end of 2035', ''))
+                 for q in qs]
+            for gk, qs in b.items()
+        }
+        v12_ws = {}
         for cid, c in AIRO['conditions'].items():
             if not c['publish']:
                 continue
             c_v12 = {**c, 'model_set': 'eci_topk', **({'url_block_patterns': None} if cid in POOLED else {})}
-            p, _, _ = ru.build_prompt_joint(g, b, h, spec, pol_v12['conditions'], pol_v12, TODAY)
+            p, _, _ = ru.build_prompt_joint(g, b_pre, h_pre, spec, pol_v12['conditions'], pol_v12, TODAY)
             ws_files, _ = workspace_mode.build_workspace_files(
                 today=TODAY, inline_prompt=ru.condition_prompt(p, c_v12),
-                groups=g, by_group=b, horizons=h, spec=spec,
+                groups=g, by_group=b_pre, horizons=h_pre, spec=spec,
                 scenarios=pol_v12['conditions'], policies=pol_v12, condition=c_v12,
                 elicits=ru.set_elicits(pol_v12), side_only=False,
             )
-            v12_shas[cid] = workspace_mode.readonly_files_sha256(ws_files)
+            shas = workspace_mode.readonly_files_sha256(ws_files)
+            v12_ws[cid] = (shas, ws_files[workspace_mode.SURVEY_MD_FILE])
+
+        def strip_2035(r, ws_map, proto):
+            shas, survey_md = ws_map[r['condition']]
+            out = {
+                **r,
+                'protocol': proto,
+                'forecasts': [f for f in r['forecasts'] if f['horizon'] != '2035'],
+                'resolves_on': {k: v for k, v in r['resolves_on'].items() if k != '2035'},
+                'counting_window': ({k: v for k, v in r['counting_window'].items() if k != '2035'}
+                                    if r.get('counting_window') else None),
+            }
+            if out.get('survey_sha256') is not None:
+                out['survey_sha256'] = shas[workspace_mode.SURVEY_MD_FILE]
+            if out.get('survey_md') is not None:
+                out['survey_md'] = survey_md
+            if out.get('workspace_files_sha256') is not None:
+                out['workspace_files_sha256'] = shas
+            return out
 
         def before(r):
-            out = {**r, 'protocol': 'unified-joint-combined-v12'}
-            if out.get('workspace_files_sha256') is not None:
-                out['workspace_files_sha256'] = v12_shas[r['condition']]
+            out = strip_2035(r, v12_ws, 'unified-joint-combined-v12')
             if r['condition'] not in POOLED:
                 return out
             c = {**AIRO['conditions'][r['condition']], 'model_set': 'eci_topk', 'url_block_patterns': None}
@@ -260,15 +283,40 @@ class TestSixthCallLaunch(unittest.TestCase):
         rc, report, _ = validate(results)
         self.assertEqual(rc, 1)
         self.assertEqual({e['check'] for e in report['errors']}, {'protocol'})
-        # A guarded run falsely tagged v12 fails protocol validation.
+        # A guarded v14 run falsely tagged v12 fails protocol validation.
         guarded_v12 = [{**r, 'protocol': 'unified-joint-combined-v12'} for r in self.rows]
         results = Path(self.tmp.name) / 'guarded-v12'
         write_run(results, guarded_v12)
         rc, report, _ = validate(results)
         self.assertEqual(rc, 1)
         self.assertEqual({e['check'] for e in report['errors']}, {'protocol'})
+        # A v13 run (guarded, before 2035) replays and validates cleanly.
+        v13_ws = {}
+        pol_v13 = {**pol_v12, 'protocol': 'unified-joint-combined-v13'}
+        for cid, c in AIRO['conditions'].items():
+            if not c['publish']:
+                continue
+            c_v13 = {**c, 'model_set': 'eci_topk'}
+            p, _, _ = ru.build_prompt_joint(g, b_pre, h_pre, spec, pol_v13['conditions'], pol_v13, TODAY)
+            ws_files, _ = workspace_mode.build_workspace_files(
+                today=TODAY, inline_prompt=ru.condition_prompt(p, c_v13),
+                groups=g, by_group=b_pre, horizons=h_pre, spec=spec,
+                scenarios=pol_v13['conditions'], policies=pol_v13, condition=c_v13,
+                elicits=ru.set_elicits(pol_v13), side_only=False,
+            )
+            v13_ws[cid] = (workspace_mode.readonly_files_sha256(ws_files), ws_files[workspace_mode.SURVEY_MD_FILE])
+        v13_rows = [strip_2035(r, v13_ws, 'unified-joint-combined-v13') for r in self.rows]
+        results = Path(self.tmp.name) / 'v13-pre-2035'
+        write_run(results, v13_rows)
+        rc, report, log = validate(results)
+        self.assertEqual((rc, report['errors']), (0, []), log)
+        # Mixed 2035 presence on one day fails closed.
+        mixed_2035 = [strip_2035(r, v13_ws, 'unified-joint-combined-v13') if r['condition'] == 'none' else r
+                      for r in self.rows if r.get('prompt')]
+        with self.assertRaisesRegex(ValueError, 'Mixed 2035 horizon'):
+            self.replay(mixed_2035)
         # Mixed guarded and unguarded pooled conditions on one day fail closed.
-        mixed = [before(r) if r['condition'] == 'none' else r for r in self.rows if r.get('prompt')]
+        mixed = [before(r) if r['condition'] == 'none' else r for r in v13_rows if r.get('prompt')]
         with self.assertRaisesRegex(ValueError, 'Mixed self-lookup guard'):
             self.replay(mixed)
         # An unpooled condition that never ran unguarded cannot pass without its guard.
@@ -325,7 +373,7 @@ class TestSixthCallLaunch(unittest.TestCase):
         # Since 2026-12 the five carry the self-lookup guard, each row saying so.
         self.assertEqual({r.get("url_block_patterns") for r in five},
                          {AIRO["conditions"]["none"]["url_block_patterns"]})
-        self.assertEqual({r["protocol"] for r in self.rows}, {"unified-joint-combined-v13"})
+        self.assertEqual({r["protocol"] for r in self.rows}, {"unified-joint-combined-v14"})
 
     def test_the_validator_passes_the_full_day(self):
         rc, report, log = validate(self.results)

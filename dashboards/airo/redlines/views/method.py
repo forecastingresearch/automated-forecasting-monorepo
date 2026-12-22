@@ -73,6 +73,10 @@ def build(today=None):
     asked = questions_asked_on(today)
     by_group = {k: [q for q in qs if q["id"] in asked] for k, qs in by_group.items()}
     horizons = ru.set_horizons(policies, horizons)
+    if recorded and isinstance(recorded.get("resolves_on"), dict):
+        # A recorded full-survey call may predate a newly added horizon (e.g.
+        # 2035 added 2026-12-22); report the cell count that prompt actually asked.
+        horizons = [h for h in horizons if h in recorded["resolves_on"]]
     prompt, n, cells = ru.build_prompt_joint(groups, by_group, horizons, spec, scenarios, policies, today)
     # The prompt the series is asked with no added instruction: the published
     # experiment's baseline condition (redlines.experiments).

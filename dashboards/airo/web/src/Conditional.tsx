@@ -563,7 +563,7 @@ function ConditionalPanelCurrent({ COND }: { COND: airo.Conditional }) {
                   {q.heading || q.short} — {horizonLabel(hz)}
                 </h2>
               </div>
-              <div style={{ flexShrink: 0 }}>
+              <div style={{ flexShrink: 0, maxWidth: "100%" }}>
                 <Toggle options={q.horizons.map((h) => ({ key: h, label: horizonLabel(h) }))} value={hz} onChange={setHorizon} />
               </div>
             </div>
