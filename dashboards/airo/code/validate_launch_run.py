@@ -41,7 +41,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from redlines import eci, experiments, registry, workspace_mode
-from redlines.conditional import PROTOCOL_LINEAGE, SELF_LOOKUP_GUARD_SINCE
+from redlines.conditional import HORIZON_2035_SINCE, PROTOCOL_LINEAGE, SELF_LOOKUP_GUARD_SINCE
 from redlines.instrument import CURRENT_INSTRUMENT, counting_windows
 from redlines.logs import iter_rows, log_files
 from redlines.registry import LEGACY_PANEL_RULE, LEGACY_PANEL_SET, PANEL_RULE, PANEL_SET, panel as select_panel
@@ -207,13 +207,22 @@ def historical_inputs(rows, policies, conditions, run_day, exp=None, scopes=None
         if len(matches) != 1:
             raise ValueError(f'Unknown historical condition settings for {cid}')
         recovered[cid] = matches[0]
-    if policies.get('protocol') == SELF_LOOKUP_GUARD_SINCE:
+    if policies.get('protocol') == HORIZON_2035_SINCE:
+        non_side = [r for r in rows if not r.get('side_only')]
+        has_2035 = {('2035' in (r.get('resolves_on') or {})) for r in non_side}
+        if len(has_2035) > 1:
+            raise ValueError('Mixed 2035 horizon presence across rows')
+        if has_2035 == {False}:
+            policies = {**policies, 'protocol': PROTOCOL_LINEAGE[HORIZON_2035_SINCE][0]}
+    if policies.get('protocol') in (HORIZON_2035_SINCE, SELF_LOOKUP_GUARD_SINCE):
         pooled_guards = {bool(recovered[cid]['url_block_patterns'])
                          for cid, c in conditions.items()
                          if c['pooled'] and any((r.get('condition') or 'none') == cid for r in rows)}
         if len(pooled_guards) > 1:
             raise ValueError('Mixed self-lookup guard across pooled conditions')
         if pooled_guards == {False}:
+            if policies.get('protocol') == HORIZON_2035_SINCE:
+                raise ValueError('Unguarded pooled conditions are invalid under 2035 protocol')
             policies = {**policies, 'protocol': PROTOCOL_LINEAGE[SELF_LOOKUP_GUARD_SINCE][0]}
     provenance = {'snapshot': snapshot.name,
                   'snapshot_sha256': hashlib.sha256(snapshot.read_bytes()).hexdigest(),
@@ -311,6 +320,16 @@ def main():
         scenarios = list(policies['conditions'])
         groups, by_group, horizons, _, spec = ru.load_batch(ru.LADDER, ru.CROSS, ru.UNBATCHED)
         horizons = ru.set_horizons(policies, horizons)
+        if policies.get('slug') == 'combined' and policies.get('protocol') in PROTOCOL_LINEAGE.get(HORIZON_2035_SINCE, ()):
+            # Replaying a pre-v14 run (before 2035 entered the horizon grid):
+            # drop 2035 from the horizon list and rebuild question texts as they stood then.
+            horizons = [h for h in horizons if h != '2035']
+            by_group = {
+                gk: [dict(q, horizons=[h for h in q['horizons'] if h != '2035'],
+                          text=q['text'].replace(' / by the end of 2035', ''))
+                     for q in qs]
+                for gk, qs in by_group.items()
+            }
         snapshots = {r.get('resolution_snapshot', 0) for r in rows + side_rows}
         if len(snapshots) > 1:
             raise ValueError("Inconsistent resolution snapshot across forecast calls")

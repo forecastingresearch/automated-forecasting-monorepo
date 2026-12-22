@@ -380,7 +380,7 @@ class TestScopedPrompts(unittest.TestCase):
 
     def test_the_headline_prompt_is_the_one_question_and_no_scenario(self):
         prompt, n, cells = self.prompt("headline")
-        self.assertEqual((n, cells), (1, 6))
+        self.assertEqual((n, cells), (1, 7))
         self.assertIn("--- catastrophe:ai (", prompt)
         self.assertEqual(prompt.count("\n--- "), 1)
         for gone in ("ladder:", "CONDITIONS", "eci_forecast", "Step 1", "catastrophe:general (", "INCIDENT"):
@@ -392,7 +392,7 @@ class TestScopedPrompts(unittest.TestCase):
     def test_the_front_page_prompt_is_the_headline_and_the_ladders(self):
         prompt, n, cells = self.prompt("front-page")
         self.assertEqual(n, 1 + len(LADDER))
-        self.assertEqual(cells, 6 * n)
+        self.assertEqual(cells, 7 * n)
         for q in [HEADLINE, *LADDER]:
             self.assertIn(f"--- {q} (", prompt)
         for gone in ("--- catastrophe:general (", "--- disempowerment (", "--- extinction:ai (",
@@ -462,7 +462,7 @@ class TestScopedPrompts(unittest.TestCase):
         for day in (FRONT, FULL):
             for line in heads[day][1:]:
                 self.assertIn("scope headline", line)
-                self.assertIn("= 6 probabilities", line)
+                self.assertIn("= 7 probabilities", line)
         r = subprocess.run(args + ["--date", FRONT.isoformat(), "--scope", "full"], capture_output=True, text=True, cwd=REPO)
         by_hand = [line for line in r.stdout.splitlines() if line.startswith("##### airo /")]
         self.assertEqual(len(by_hand), 5)                    # by hand: every prompt, the whole survey
@@ -595,9 +595,9 @@ class TestTheRuns(SplitDays):
 
 class TestTheValidator(SplitDays):
     def test_every_day_passes_as_what_it_asked(self):
-        cells = {"headline": 6, "front-page": 6 * (1 + len(LADDER))}
+        cells = {"headline": 7, "front-page": 7 * (1 + len(LADDER))}
         k = 1 + len(ru.load_policies(ru.COMBINED)["conditions"])
-        whole = 6 * len(EVERY) * k
+        whole = 7 * len(EVERY) * k
         for day, scopes, probabilities in (
                 (BEFORE, {c: "full" for c in POOLED}, 5 * whole),
                 (FRONT, {"none": "front-page", **{c: "headline" for c in OTHERS}}, cells["front-page"] + 4 * cells["headline"]),
@@ -885,14 +885,14 @@ class TestTheViews(SplitDays):
     def test_the_download_has_every_row_of_every_day(self):
         from redlines import export
         k = 1 + len(ru.load_policies(ru.COMBINED)["conditions"])
-        front, whole = 6 * (1 + len(LADDER)) + 4 * 6, 6 * len(EVERY) * k
+        front, whole = 7 * (1 + len(LADDER)) + 4 * 7, 7 * len(EVERY) * k
         with tempfile.TemporaryDirectory() as d, \
                 patch.object(export, "iter_runlog", lambda: runlog.iter_runlog(self.results / "none.jsonl",
                                                                                self.results / "runs")), \
                 patch.object(export, "conditional_logs", lambda: []):
             log = self.results / "conditional_runs_combined.jsonl"
             n = export.forecasts_csv(Path(d) / "forecasts.csv", conditional_log=Path(d) / "none.jsonl", combined_log=log)
-            self.assertEqual(n, 4 * (5 * whole + front + (whole + 4 * 6) + front))
+            self.assertEqual(n, 4 * (5 * whole + front + (whole + 4 * 7) + front))
             import csv
             with open(Path(d) / "forecasts.csv", newline="") as fh:
                 lines = list(csv.DictReader(fh))

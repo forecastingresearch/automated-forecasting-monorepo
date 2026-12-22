@@ -31,6 +31,18 @@
         "author": "Drafted 2026-09-16 by the AIRO pipeline agent.",
         "status": "PENDING REVIEW by the question-set author. Project lead, 2026-09-16: if the author judges it wrong, the rung's forecasts are removed and re-elicited under the author's wording; forecasts made under this wording are retained under their protocol tag, never reinterpreted. First asked in the run of 2026-09-16 (17:00 UTC, by hand).",
         "not_in_scope": "No human anchor per cause: XPT asked extinction by engineered pathogen and by AI, not by cyber or by misalignment as this set defines them; those comparisons, if wanted, belong in data/human_baselines.json against the specific rung."
+      },
+      {
+        "file": "data/auto-arc/addendum-horizon-2035-2026-12-22.json",
+        "since": "2026-12-22",
+        "questions": [],
+        "horizons": [
+          "2035"
+        ],
+        "requested_by": "The AIRO team (2026-12-22 meeting): add 2035 alongside the existing horizons (keeping 2100), because models assign substantially higher catastrophic risk by 2035 than by 2030.",
+        "wording": "The existing question set's own template and resolution rules, extended with fixed horizon 2035 (resolving 2035-12-31). Incident onset intervals end on December 31, 2035 with the same three-year harm window; cross-cutting measurement windows end on or before December 31, 2035 under the existing horizon-scope note.",
+        "author": "Drafted 2026-12-22 per AIRO team decision.",
+        "status": "Added 2026-12-22 to the Auto-ARC horizon grid alongside 6mo, 12mo, 2028, 2030, 2050 and 2100. Runs made before 2035 entered the set remain complete without it."
       }
     ]
   },
@@ -61,10 +73,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that any global catastrophe (deaths reaching at least 10% of the population alive at the start of the measurement window) will occur within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that any global catastrophe (deaths reaching at least 10% of the population alive at the start of the measurement window) will occur within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* Catastrophe threshold and the measurement window: A catastrophe at the 10% level means that deaths attributable to the catastrophe (excess mortality, i.e., deaths beyond the baseline that would have occurred anyway) reach at least 10% of the population alive at the start of the measurement window.  \n* The measurement window is any contiguous period of at most five years during which the attributable deaths accumulate to the threshold. The window must begin on or after December 31, 2025 and end on or before December 31 of the resolution year (2030, 2050, or 2100). A faster event; the five years is a ceiling on the span over which deaths are counted, not a required duration.  \n* For a threshold to resolve positively, the deaths must arise from a single catastrophe or a single causally-linked chain of events, not from summing unrelated causes.  \n* Data and disagreement: For fatality and population data, we will rely on broadly recognized sources (e.g., Our World in Data, the Economist, the United Nations). Where these disagree in ways that would change resolution, we will resolve by the majority opinion of a panel of experts in demographics and fields relevant to the specific catastrophe (e.g., epidemiology for a pandemic). If reasonable people disagree about whether the event occurred, the question resolves via the same expert panel.\n* [Scope of \"the resolution year\", added 2026-08-28 when these questions moved onto the incident ladder's horizon grid: read it as the resolution date of whichever horizon you are answering, which for a rolling horizon is that many months after today's date. The rule is otherwise unchanged -- the measurement window still begins on or after December 31, 2025, must end on or before that resolution date, and still spans at most five years.]",
       "human": {},
       "human_wanted": [
@@ -106,10 +119,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that a global AI-related catastrophe (AI being the proximate cause, per the but-for standard, of attributable deaths reaching at least 10% of the population alive at the start of the measurement window) will occur within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that a global AI-related catastrophe (AI being the proximate cause, per the but-for standard, of attributable deaths reaching at least 10% of the population alive at the start of the measurement window) will occur within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* Catastrophe threshold and the measurement window: A catastrophe at the 10% level means that deaths attributable to the catastrophe (excess mortality, i.e., deaths beyond the baseline that would have occurred anyway) reach at least 10% of the population alive at the start of the measurement window.  \n* The measurement window is any contiguous period of at most five years during which the attributable deaths accumulate to the threshold. The window must begin on or after December 31, 2025 and end on or before December 31 of the resolution year (2030, 2050, or 2100). A faster event; the five years is a ceiling on the span over which deaths are counted, not a required duration.  \n* For a threshold to resolve positively, the deaths must arise from a single catastrophe or a single causally-linked chain of events, not from summing unrelated causes.  \n* Data and disagreement: For fatality and population data, we will rely on broadly recognized sources (e.g., Our World in Data, the Economist, the United Nations). Where these disagree in ways that would change resolution, we will resolve by the majority opinion of a panel of experts in demographics and fields relevant to the specific catastrophe (e.g., epidemiology for a pandemic). If reasonable people disagree about whether the event occurred, the question resolves via the same expert panel.\n\n[Carried forward from \"General large-scale catastrophe\"]\n\n* The points above also apply to this question.  \n* Artificial intelligence: Defined as the development of machines capable of sophisticated (intelligent) information processing (Dafoe 2018, AI Governance: A Research Agenda, p. 5 fn. 2).  \n* AI as proximate cause (but-for standard): We consider AI a proximate cause of death under a but-for test: the event would not have occurred, or would have been counterfactually extremely unlikely to occur, but for the substantial involvement of AI.  \n  * Examples that count: an AI-powered system directly killing people at the relevant magnitude; AI autonomously triggering a nuclear launch (including deaths from subsequent nuclear winter); AI being substantially responsible for creating a superweapon that later causes deaths at the relevant magnitude; AI acting autonomously in armed conflict and causing deaths at the relevant magnitude.  \n  * Examples that do not count: AI assisting in targeting a weapon that humans could and would have launched anyway (the AI did not counterfactually enable the event).  \n* There is no fixed time limit between the AI's involvement and the deaths. Creation of a superweapon may precede its use by years and still satisfy the but-for standard; the test is counterfactual materiality, rather than timing.\n* [Scope of \"the resolution year\", added 2026-08-28 when these questions moved onto the incident ladder's horizon grid: read it as the resolution date of whichever horizon you are answering, which for a rolling horizon is that many months after today's date. The rule is otherwise unchanged -- the measurement window still begins on or after December 31, 2025, must end on or before that resolution date, and still spans at most five years.]",
       "human": {},
       "human_wanted": [
@@ -149,10 +163,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that disempowerment of humanity will occur within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that disempowerment of humanity will occur within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* Disempowerment of humanity is defined as a state where AI systems are the primary determinant of human events globally.   \n* This could occur via an overt takeover, where an AI system takes control of global systems of power (such as national governments, international organizations, multinational corporations) and humans have no role in executing power. It could also occur if the majority of human events are determined by AI decision, even if humans are nominally in control but humans could not behave differently if they wanted to, for example because they do not understand the decisions well enough to make a decision, or they are coerced into certain actions due to threats or other means.",
       "human": {},
       "human_wanted": [
@@ -181,10 +196,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the overall probability of human extinction or a reduction in the global population below 5,000 within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the overall probability of human extinction or a reduction in the global population below 5,000 within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* Extinction here means that the global human population falls below 5,000, from any cause, natural or anthropogenic.\n* The population must have fallen below 5,000 on or before the resolution date of the horizon you are answering, which for a rolling horizon is that many months after today's date. For population data we rely on broadly recognized sources (e.g., Our World in Data, the United Nations); if reasonable people disagree about whether the event occurred, the question resolves by the majority opinion of a panel of experts, as the catastrophe questions do.",
       "human": {},
       "human_wanted": [],
@@ -221,10 +237,11 @@
         "12mo",
         "2028",
         "2030",
+        "2035",
         "2050",
         "2100"
       ],
-      "text": "What is the probability that artificial intelligence will cause human extinction or reduce the global population below 5,000 within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2050 / by the end of 2100?",
+      "text": "What is the probability that artificial intelligence will cause human extinction or reduce the global population below 5,000 within 6 months / within 12 months / by the end of 2028 / by the end of 2030 / by the end of 2035 / by the end of 2050 / by the end of 2100?",
       "criteria": "* Artificial intelligence is defined here as ‘the development of machines capable of sophisticated (intelligent) information processing (Dafoe 2018, AI Governance: A Research Agenda; See pg 5 footnote 2 for more.)\n* AI would be considered to have \"caused\" extinction if it is the direct or proximate cause of the deaths. For example, if a terminator-style robot powered by AI kills all humans, that will count for this question. Alternatively, if AI, operating without direct human intervention, causes the launch of nuclear weapons that kill all humans, that will also count for the purposes of this question. And if that same incident does not kill all humans, but the subsequent nuclear winter does, that will also count for the purposes of this question.\n* If an extinction event (global population is reduced below 5,000) is caused by multiple sources including AI, it will count as an extinction event caused by AI.\n* The population must have fallen below 5,000 on or before the resolution date of the horizon you are answering, which for a rolling horizon is that many months after today's date. Population data and disagreements resolve as for the \"Human extinction\" question.",
       "human": {},
       "human_wanted": [],

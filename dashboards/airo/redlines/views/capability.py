@@ -275,7 +275,7 @@ def build(horizons=DEFAULT_HORIZONS, variants=VARIANTS):
             "conditioning": spec["conditioning"],
             "elicit": {k: spec["elicit"][k] for k in ("key", "fields", "percentiles", "text")},
             "conditions": scenarios,
-            "horizons": list(horizons),
+            "horizons": [h for h in horizons if any(h in q["horizons"] for q in v["questions"])] or list(horizons),
             "defaultHorizon": "2030",
             # The tag the rows shown carry (the set's own, when it has none).
             "protocol": proto,

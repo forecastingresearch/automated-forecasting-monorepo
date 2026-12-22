@@ -173,7 +173,7 @@ class TestAIROWorkspaceSetupAndValidation:
         assert survey_spec["side_only"] is False
         assert len(survey_spec["probability_keys"]) == expected_keys
         assert survey_spec["probability_keys"][0] == "unconditional"
-        assert len(survey_spec["cells"]) == 6 * expected_q
+        assert len(survey_spec["cells"]) == 7 * expected_q
         assert bool(survey_spec["elicits"]) is expect_elicit
 
         # survey.md preserves survey text and strips submit_cells delivery
@@ -188,7 +188,7 @@ class TestAIROWorkspaceSetupAndValidation:
 
         # Template matches expected cells and elicits
         tpl = json.loads(files[workspace_mode.FORECAST_FILE])
-        assert len(tpl["forecasts"]) == 6 * expected_q
+        assert len(tpl["forecasts"]) == 7 * expected_q
         assert ("eci_forecast" in tpl) is expect_elicit
         assert tpl["rationale"] == ""
 
@@ -810,7 +810,7 @@ class TestAIROWorkspaceEdgeCases:
         # unread_sources still detects cited-but-not-read URLs
         assert row["unread_sources"] == ["https://example.org/fallback"]
         assert row["delivery"]["mode"] == "workspace"
-        assert row["delivery"]["cells_in_workspace"] == 6
+        assert row["delivery"]["cells_in_workspace"] == 7
 
     def test_raises_when_workspace_forecast_missing_after_retries(self, tmp_path):
         inp = _build_inputs("headline", cid="none", day=FRONT_DAY)

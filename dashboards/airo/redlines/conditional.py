@@ -64,7 +64,7 @@ from .superseded import is_superseded
 
 CONDITIONAL_LOG = REPO_ROOT / "results" / "conditional_runs.jsonl"
 POLICIES = REPO_ROOT / "data" / "leap_policies.json"
-DEFAULT_HORIZONS = ("2030", "2050")
+DEFAULT_HORIZONS = ("2030", "2035", "2050")
 EPS = 1e-5
 LOSS_PREFIX = "loss:"
 # The ladder the expected-loss rows fold (Graph 1, the Timeline, the
@@ -87,6 +87,18 @@ def _logit(p):
 # falls back down the line, so the tab keeps its rows on the day of a bump and
 # switches the day the first run under the new tag lands.
 PROTOCOL_LINEAGE = {
+    # 2026-12-22, v14: THE 2035 HORIZON. Fixed horizon 2035 joins the shared
+    # horizon grid (data/auto-arc/addendum-horizon-2035-2026-12-22.json;
+    # 73 questions x 7 horizons = 511 cells, 7,154 probabilities on a full
+    # survey call), keeping 2100. Additive: runs made before v14 stay complete
+    # without 2035, and views show 2035 only once a run answers it.
+    "unified-joint-combined-v14": ("unified-joint-combined-v13", "unified-joint-combined-v12",
+                                   "unified-joint-combined-v11", "unified-joint-combined-v10",
+                                   "unified-joint-combined-v9", "unified-joint-combined-v8",
+                                   "unified-joint-combined-v7", "unified-joint-combined-v6",
+                                   "unified-joint-combined-v5", "unified-joint-combined-v4",
+                                   "unified-joint-combined-v3", "unified-joint-combined-v2",
+                                   "unified-joint-combined-v1"),
     # 2026-12-08, v13: THE SELF-LOOKUP GUARD. The five pooled prompts' search
     # tools drop, and refuse to read, the pages that publish answers to the
     # survey's own questions: LEAP's results and AIRO's own forecasts
@@ -219,7 +231,11 @@ PROTOCOL_LINEAGE = {
 # the same string (tests pin the two together); the views, the run log's
 # grounding line and the coherence test all read it from here, so a bump is
 # one edit plus the lineage entry above.
-COMBINED_PROTOCOL = "unified-joint-combined-v13"
+COMBINED_PROTOCOL = "unified-joint-combined-v14"
+# The first tag whose horizon grid includes 2035
+# (data/auto-arc/addendum-horizon-2035-2026-12-22.json). Earlier v13/v12 runs
+# validate against the pre-2035 six-horizon grid.
+HORIZON_2035_SINCE = "unified-joint-combined-v14"
 # The first tag under which the pooled prompts carry the self-lookup guard.
 # A date whose pooled calls ran without a guard carries the tag before it,
 # and the launch validator holds each date to the one that matches how it ran

@@ -49,7 +49,7 @@ class TestTheAiroExperiment(unittest.TestCase):
             self.assertEqual((c["scenarios"], c["instrument"], c["harness"], c["model_set"], c["repeats"], c["publish"]),
                              ("data/combined_conditions.json", "minimal", "pi", "eci_top4_1perlab", 1, True), c["id"])
             self.assertEqual(c["variant"], c["id"])               # the conditions are named for their prompts
-        self.assertEqual(ru.set_protocol(ru.load_policies(ru.COMBINED)), "unified-joint-combined-v13")
+        self.assertEqual(ru.set_protocol(ru.load_policies(ru.COMBINED)), "unified-joint-combined-v14")
         self.assertEqual({cid for cid, c in AIRO["conditions"].items() if c["publish"]}, set(ru.VARIANTS))
 
     def test_the_sixth_is_unpooled_with_its_guard(self):
@@ -359,7 +359,7 @@ class TestRunOneJoint(unittest.TestCase):
         self.assertEqual({(r["experiment"], r["condition"], r["condition_sha256"]) for r in rows},
                          {("airo", "independent", AIRO["conditions"]["independent"]["sha256"])})
         self.assertTrue(rows[0]["call_id"].endswith(":independent"))
-        self.assertEqual(rows[0]["protocol"], "unified-joint-combined-v13")   # the set's tag
+        self.assertEqual(rows[0]["protocol"], "unified-joint-combined-v14")   # the set's tag
         self.assertEqual(rows[0]["system_prompt"], ru.MINIMAL_SYSTEM)
         self.assertTrue(all(r["forecasts"] for r in rows))
         # A pooled call: the self-lookup guard to THIS call, stamped on its rows.
@@ -381,7 +381,7 @@ class TestRunOneJoint(unittest.TestCase):
         self.assertEqual({r["variant"] for r in rows}, {"ai-banned"})
         self.assertEqual({r["url_block_patterns"] for r in rows}, {guard})
         self.assertEqual({r["pooled"] for r in rows}, {False})
-        self.assertEqual({r["protocol"] for r in rows}, {"unified-joint-combined-v13"})
+        self.assertEqual({r["protocol"] for r in rows}, {"unified-joint-combined-v14"})
         self.assertTrue(rows[0]["call_id"].endswith(":ai-banned"))
         self.assertTrue(all(r["forecasts"] for r in rows))
 

@@ -42,12 +42,12 @@ def current_forecast_rows(rows):
     rows = [r for r in instrument_rows(rows) if r.get("run_date")]
     return complete_panel_rows(latest_instrument_rows(rows))
 
-# 2030 and 2050 only. LEAP's clause keeps the policy in force through 2050,
-# so a 2100 conditional is a forecast under a policy the prompt has already
-# let lapse: incoherent as a "policy effect". The instrument still elicits
-# 2100 (the unconditional 2100 feeds the main page) and the summary keeps it,
-# flagged; this tab just does not show it.
-DEFAULT_HORIZONS = ("2030", "2050")
+# 2030, 2035, and 2050 only. LEAP's clause keeps the policy in force through
+# 2050, so a 2100 conditional is a forecast under a policy the prompt has
+# already let lapse: incoherent as a "policy effect". The instrument still
+# elicits 2100 (the unconditional 2100 feeds the main page) and the summary
+# keeps it, flagged; this tab just does not show it.
+DEFAULT_HORIZONS = ("2030", "2035", "2050")
 PILOT_ORDER = ["catastrophe:ai", "catastrophe:general", "disempowerment",
                "extinction:general", "extinction:ai"]   # the addendum pair last (2026-09-15)
 
@@ -317,6 +317,7 @@ def build(log_path=None, experiment=None, horizons=DEFAULT_HORIZONS,
               # The policy text as the model saw it (LEAP's, verbatim).
               "description": c.get("description")}
              for c in policies["conditions"]]
+    shown_horizons = [h for h in horizons if any(h in q["horizons"] for q in v["questions"])] or list(horizons)
     return {
         "title": "Forecasts conditional on LEAP Wave 12 policies",
         "instrumentInfo": instrument_info(rows),
@@ -326,7 +327,7 @@ def build(log_path=None, experiment=None, horizons=DEFAULT_HORIZONS,
         "source": policies["source"],
         "conditioning": policies["conditioning"],
         "conditions": scenarios,
-        "horizons": list(horizons),
+        "horizons": shown_horizons,
         "defaultHorizon": "2030",
         # The instrument actually summarised -- which log, set and group, and
         # its protocol -- not the newest one defined.

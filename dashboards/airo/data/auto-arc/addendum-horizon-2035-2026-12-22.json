@@ -1,0 +1,12 @@
+{
+  "title": "2035 horizon — an addendum to the Auto-ARC horizon grid",
+  "provenance": {
+    "requested_by": "The AIRO team (2026-12-22 meeting): add 2035 alongside the existing horizons (keeping 2100), because models assign substantially higher catastrophic risk by 2035 than by 2030.",
+    "wording": "The existing question set's own template and resolution rules, extended with fixed horizon 2035 (resolving 2035-12-31). Incident onset intervals end on December 31, 2035 with the same three-year harm window; cross-cutting measurement windows end on or before December 31, 2035 under the existing horizon-scope note.",
+    "author": "Drafted 2026-12-22 per AIRO team decision.",
+    "status": "Added 2026-12-22 to the Auto-ARC horizon grid alongside 6mo, 12mo, 2028, 2030, 2050 and 2100. Runs made before 2035 entered the set remain complete without it."
+  },
+  "since": "2026-12-22",
+  "horizons": ["2035"],
+  "questions": []
+}

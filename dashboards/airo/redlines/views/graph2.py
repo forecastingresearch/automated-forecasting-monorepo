@@ -43,7 +43,7 @@ from ..questions import (DAMAGES_AXIS, SEVERITY_AXIS, cause_category, horizon_la
                          horizon_sort_key, ladder_index, load_ladder)
 from ..registry import aggregate_values, model_colors as _model_colors, row_weights
 from ..conditional import apply_or, level_or
-from ..runlog import current_rows, latest_pooled, load_runlog, instrument_info
+from ..runlog import answered_horizons, current_rows, latest_pooled, load_runlog, instrument_info
 from ..runlog import latest_reading
 from ..runlog import elicitation_date, instrument_rows, rows_by_day
 
@@ -149,8 +149,11 @@ def build(source_rows=None, include_history=True):
 
     # From the spec, not from questions[0]: the set has questions on different
     # horizon grids, and reading the first question's list silently truncated
-    # every other question to it.
-    horizons = sorted([h for h in spec["horizons"] if h],
+    # every other question to it. Intersect with horizons actually answered in
+    # `rows` (matching Graph 1 and the Timeline), so a horizon newly added to
+    # the spec does not render as an empty tab before the first run answers it.
+    answered = {h for hs in answered_horizons(rows).values() for h in hs}
+    horizons = sorted([h for h in spec["horizons"] if h and (not answered or h in answered)],
                       key=lambda h: horizon_sort_key(h, spec))
     index = ladder_index(spec)
     container = spec["relations"]["cross"]["container"]

@@ -2,7 +2,7 @@
  "title": "Policy and capability conditions in one instrument -- LEAP Wave 12 policies beside the self-elicited frontier ECI six months from the run date -- as the runner prepends them",
  "slug": "combined",
  "kind": "policy or capability",
- "protocol": "unified-joint-combined-v13",
+ "protocol": "unified-joint-combined-v14",
  "source": {
   "panel": "LEAP, for the policy conditions only; no human panel answers the capability conditions",
   "wave": "LEAP Wave 12 policies + frontier ECI 6 months from the run date (the model's own p10/p25/p50/p75/p90)",
@@ -398,6 +398,6 @@
   "levels": "per call: the model's own eci_forecast values; the runner stamps condition.value with the number the condition refers to.",
   "conditioning": "policy: LEAP's exogenous-intervention clause; capability: a fact learned about the world (the component sets' own clauses, each in its own section).",
   "target": "run date + 6 months; the prompt's {target_date} is filled by run_unified.resolve_set with the same month arithmetic as the rolling horizons (day clamped to the month's length).",
-  "cost": "222 cells x 14 keys = 3,108 probabilities per call (210 x 14 = 2,940 before the extinction pair, 2026-09-15), against 1,998 on the policy instrument and 1,332 on the capability one."
+  "cost": "511 cells x 14 keys = 7,154 probabilities per call (438 x 14 = 6,132 before the 2035 horizon addendum, 2026-12-22; 222 x 14 = 3,108 before the extinction rung and severity-leg split)."
  }
 }

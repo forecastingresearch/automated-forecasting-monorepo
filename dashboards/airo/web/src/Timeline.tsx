@@ -18,6 +18,7 @@ import { ForecastRationales } from "./Rationales.tsx";
 import {
   TL_CONDITION_START,
   TL_CONDITIONS,
+  TL_RULE_B_START,
   tlFmt,
   tlFmtD,
   tlFmtFor,
@@ -167,7 +168,9 @@ function TimelineChart({ q, snapshots, horizon, scale }: { q: Question; snapshot
   const endLabel = li >= 0 ? { v: med[li]!, y: Math.min(y(med[li]!), H - pad.b - 2), xi: li } : null;
   const endLabelX = endLabel ? Math.max(x(endLabel.xi), ...variantDots.filter((d) => d.i === endLabel.xi).map((d) => d.cx)) + 10 : 0;
   const plottedSnapshots = snapshots.filter((_, i) => med[i] != null || variants.some((v) => v.vals[i] != null));
-  const ruleBDay = tlRuleBLineDay(plottedSnapshots);
+  const hasPostRuleB = plottedSnapshots.some((s) => s.date >= TL_RULE_B_START);
+  const ruleBSource = hasPostRuleB && plottedSnapshots.some((s) => s.date < TL_RULE_B_START) ? plottedSnapshots : snapshots;
+  const ruleBDay = hasPostRuleB ? tlRuleBLineDay(ruleBSource) : null;
   const showRuleB = ruleBDay != null && ruleBDay >= day0 && ruleBDay <= axisEnd;
   const ruleBX = ruleBDay != null ? xDay(ruleBDay) : 0;
   const ruleBFlip = ruleBX + 175 > W - 8;
@@ -384,11 +387,19 @@ function TimelineTable({ q, horizon, snapshots }: { q: Question; horizon: string
     { label: hasRuleB ? "Ensemble" : "Ensemble median", color: "var(--ink)", vals: q.median[horizon] || [], bold: true },
     ...q.series.map((s) => ({ label: s.label, color: "var(--ink-soft)", vals: s.ps[horizon] || [], bold: false })),
   ];
-  // Change first -> last: percentage points for a probability, a ratio for a loss.
+  // Change first -> last non-null: percentage points for a probability, a ratio for a loss.
   const change = (v: (number | null)[]) => {
-    const a = v[0],
-      b = v[v.length - 1];
-    if (a == null || b == null || v.length < 2) return "—";
+    const fi = v.findIndex((x) => x != null);
+    let li = -1;
+    for (let i = v.length - 1; i >= 0; i--) {
+      if (v[i] != null) {
+        li = i;
+        break;
+      }
+    }
+    if (fi < 0 || li <= fi) return "—";
+    const a = v[fi]!,
+      b = v[li]!;
     return loss ? tlFmtRatio(b / a) : tlFmtD(b - a);
   };
   return (
@@ -466,17 +477,18 @@ function TimelinePanelCurrent({
   const [scale, setScale] = useState<AxisScale>("linear"); // Graph 1's switch, the same default
 
   const med = q.median[hz] || [];
-  const first = med.find((v) => v != null);
-  // Series can be ragged (a question not re-asked in the newest run), so
-  // every "latest" statistic keys off the most recent snapshot in which THIS
-  // question has data, not the most recent snapshot -- otherwise a stale
-  // question reads "0 of 4 reporting" next to a live median.
+  const fi = med.findIndex((v) => v != null);
+  const first = fi >= 0 ? med[fi]! : null;
+  // Series can be ragged (a question not re-asked in the newest run, or a
+  // horizon added later with no earlier points), so "first" and "latest" key
+  // off the earliest and most recent snapshots with data at this horizon.
   const li = med.map((v, i) => (v != null ? i : -1)).reduce((a, b) => Math.max(a, b), -1);
   const latest = li >= 0 ? med[li]! : null;
   const loss = q.value_kind === "loss";
   const fmtV = loss ? tlFmtLoss : tlFmt;
-  // Change since the first snapshot: pp for a probability, a ratio for a loss.
-  const delta = first != null && latest != null && med.length > 1 ? (loss ? latest / first : latest - first) : null;
+  // Change since the first snapshot with data at this horizon: pp for a
+  // probability, a ratio for a loss. Requires at least two points (li > fi).
+  const delta = first != null && latest != null && li > fi ? (loss ? latest / first : latest - first) : null;
   const up = delta != null && (loss ? delta > 1 : delta > 0),
     flat = delta == null || (loss ? delta === 1 : delta === 0);
   // Flagged when this question was not re-asked in the newest run.
@@ -558,7 +570,7 @@ function TimelinePanelCurrent({
             color="var(--ink)"
           />
           <Stat
-            label={"Change since " + snapshots[0]!.label}
+            label={"Change since " + snapshots[fi >= 0 ? fi : 0]!.label}
             value={loss ? tlFmtRatio(delta) : tlFmtD(delta)}
             color={flat ? "var(--ink-soft)" : up ? "var(--model)" : "var(--super)"}
           />
