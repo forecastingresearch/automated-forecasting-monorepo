@@ -84,13 +84,16 @@ class TestWorkspaceJobSpecSchema:
         norm = validate_job_spec(_sample_workspace_spec())
         assert norm["mode"] == "workspace"
         assert norm["execution"]["per_call_timeout_sec"] is None
-        assert norm["execution"]["max_turns"] == 150
+        assert norm["execution"]["max_turns"] is None
         # validate_script is automatically protected read-only
         assert "validate.py" in norm["workspace"]["readonly"]
         assert norm["workspace"]["validate_script"] == "validate.py"
         assert norm["workspace"]["validate_args"] == ["--json"]
 
         est = estimate_job_cost(norm, panel_size=1)
+        assert est["breakdown"]["max_turns"] is None
+        assert est["breakdown"]["reference_turns"] == 150
+        assert est["breakdown"]["turn_scale"] == 1.0
         assert est["estimated_cost_usd"] == pytest.approx(8.30, abs=0.05)
 
     def test_rejects_bad_paths_and_malformed_workspace_payloads(self):
@@ -139,7 +142,7 @@ class TestWorkspaceJobSpecSchema:
         }
         norm = validate_job_spec(q_spec)
         assert norm["execution"]["per_call_timeout_sec"] == 10800
-        assert norm["execution"]["max_turns"] == 100
+        assert norm["execution"]["max_turns"] is None
 
 
 # ── End-to-end HTTP server + worker + sandbox + tarball download ─────────────
@@ -405,6 +408,7 @@ def test_workspace_job_end_to_end_sandbox_isolation_and_tarball_download(tmp_pat
         )
         assert status == "succeeded"
         assert len(seen_calls) == 1
+        assert seen_calls[0]["max_turns"] == 0
 
         # Verify status + result + workspace.tar.gz artifact over HTTP
         info = cos_client.status(job_id)

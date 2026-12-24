@@ -550,6 +550,254 @@ class TestRuleBAndSchema(unittest.TestCase):
         with self.assertRaises(SpecValidationError):
             validate_job_spec(bad_q)
 
+    def test_max_turns_unlimited_defaults_high_values_and_validation(self):
+        mode_specs = {
+            "questions": {
+                "schema_version": "1",
+                "project": "demo",
+                "title": "Q unlimited",
+                "mode": "questions",
+                "questions": [{"id": "q1", "question": "Will X happen?", "answer_type": "binary"}],
+            },
+            "raw_prompt": {
+                "schema_version": "1",
+                "project": "demo",
+                "title": "Raw unlimited",
+                "mode": "raw_prompt",
+                "prompt": "Forecast cell a.",
+                "cell_schema": {"type": "object"},
+                "key_fields": ["id"],
+                "allowed_keys": ["a"],
+            },
+            "workspace": {
+                "schema_version": "1",
+                "project": "demo",
+                "title": "WS unlimited",
+                "mode": "workspace",
+                "prompt": "Solve in workspace.",
+                "workspace": {"files": {"README.md": "hi"}},
+            },
+            "quorum": {
+                "schema_version": "1",
+                "project": "demo",
+                "title": "Quorum unlimited",
+                "mode": "quorum",
+                "quorum": {"url": "https://quorumapp.com/?sid=1234"},
+            },
+        }
+        for mode, base in mode_specs.items():
+            with self.subTest(mode=mode):
+                # Omitted -> unlimited (None)
+                norm = validate_job_spec(base)
+                self.assertIsNone(norm["execution"]["max_turns"])
+                # Explicit null and 0 -> unlimited (None)
+                for raw_zero in (None, 0):
+                    s = json.loads(json.dumps(base))
+                    s["execution"] = {"max_turns": raw_zero}
+                    self.assertIsNone(validate_job_spec(s)["execution"]["max_turns"])
+                # High values above old 500 cap are accepted and preserved
+                for high_val in (501, 1000, 10000):
+                    s = json.loads(json.dumps(base))
+                    s["execution"] = {"max_turns": high_val}
+                    self.assertEqual(validate_job_spec(s)["execution"]["max_turns"], high_val)
+                # Explicit smaller limit is preserved
+                s = json.loads(json.dumps(base))
+                s["execution"] = {"max_turns": 42}
+                self.assertEqual(validate_job_spec(s)["execution"]["max_turns"], 42)
+                # Invalid values are rejected
+                for bad_val in (-1, -100, True, False, 1.5, "100"):
+                    s = json.loads(json.dumps(base))
+                    s["execution"] = {"max_turns": bad_val}
+                    with self.assertRaises(SpecValidationError):
+                        validate_job_spec(s)
+
+    def test_worker_passes_unlimited_explicit_high_and_legacy_stored_max_turns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            jobs_dir = tmp_path / "jobs"
+            store = JobStore(jobs_dir / "queue.db")
+            eci_dir = tmp_path / "eci"
+            eci_dir.mkdir()
+            _write_published_eci_snapshot(eci_dir)
+            env_file = tmp_path / "env"
+            env_file.write_text("ANTHROPIC_API_KEY=k1\nEXA_API_KEY=k2\n", encoding="utf-8")
+            panel_info = {
+                "rule": "explicit",
+                "members": [{
+                    "key": "claude",
+                    "label": "Claude",
+                    "epoch_name": "Claude",
+                    "lab": "Anthropic",
+                    "pi_model": "anthropic/claude-sonnet-5-5",
+                    "model": "anthropic/claude-sonnet-5-5",
+                    "eci": 168.0,
+                    "weight": 1.0,
+                }],
+            }
+
+            cases = [
+                # Unset in all four modes -> max_turns=0 passed to baseline.run
+                (
+                    "questions_unlimited",
+                    validate_job_spec({
+                        "schema_version": "1",
+                        "project": "demo",
+                        "title": "Q",
+                        "mode": "questions",
+                        "questions": [{"id": "q1", "question": "Will X?", "answer_type": "binary"}],
+                    }),
+                    0,
+                ),
+                (
+                    "raw_prompt_unlimited",
+                    validate_job_spec({
+                        "schema_version": "1",
+                        "project": "demo",
+                        "title": "R",
+                        "mode": "raw_prompt",
+                        "prompt": "Forecast.",
+                        "cell_schema": {"type": "object"},
+                        "key_fields": ["id"],
+                        "allowed_keys": ["a"],
+                    }),
+                    0,
+                ),
+                (
+                    "workspace_unlimited",
+                    validate_job_spec({
+                        "schema_version": "1",
+                        "project": "demo",
+                        "title": "W",
+                        "mode": "workspace",
+                        "prompt": "Work.",
+                        "workspace": {"files": {"README.md": "hi"}, "allow_python": False},
+                    }),
+                    0,
+                ),
+                (
+                    "quorum_unlimited",
+                    validate_job_spec({
+                        "schema_version": "1",
+                        "project": "demo",
+                        "title": "Qrm",
+                        "mode": "quorum",
+                        "quorum": {"url": "https://quorumapp.com/?sid=1"},
+                    }),
+                    0,
+                ),
+                # Explicit high limit (> 500) honoured
+                (
+                    "explicit_high_750",
+                    validate_job_spec({
+                        "schema_version": "1",
+                        "project": "demo",
+                        "title": "High",
+                        "mode": "questions",
+                        "questions": [{"id": "q1", "question": "Will X?", "answer_type": "binary"}],
+                        "execution": {"max_turns": 750},
+                    }),
+                    750,
+                ),
+                # Explicit small limit honoured
+                (
+                    "explicit_small_25",
+                    validate_job_spec({
+                        "schema_version": "1",
+                        "project": "demo",
+                        "title": "Small",
+                        "mode": "questions",
+                        "questions": [{"id": "q1", "question": "Will X?", "answer_type": "binary"}],
+                        "execution": {"max_turns": 25},
+                    }),
+                    25,
+                ),
+                # Legacy stored job loaded directly from SQLite with max_turns=150
+                (
+                    "legacy_stored_150",
+                    {
+                        "schema_version": "1",
+                        "project": "demo",
+                        "title": "Legacy",
+                        "mode": "questions",
+                        "questions": [{"id": "q1", "question": "Will X?", "answer_type": "binary", "horizons": ["default"], "resolution_criteria": "", "background": ""}],
+                        "ensemble": {"rule": "explicit", "require_all_keys": True, "k": 1, "models": ["anthropic/claude-sonnet-5-5"]},
+                        "research": {"backend": "exa", "min_research": 0, "block_url_patterns": [], "block_domains": []},
+                        "execution": {"batch_mode": "batched", "max_turns": 150, "per_call_timeout_sec": 10800, "max_retries": 2},
+                    },
+                    150,
+                ),
+                # Legacy stored job missing max_turns key altogether -> 0
+                (
+                    "legacy_missing_key",
+                    {
+                        "schema_version": "1",
+                        "project": "demo",
+                        "title": "LegacyMissing",
+                        "mode": "questions",
+                        "questions": [{"id": "q1", "question": "Will X?", "answer_type": "binary", "horizons": ["default"], "resolution_criteria": "", "background": ""}],
+                        "ensemble": {"rule": "explicit", "require_all_keys": True, "k": 1, "models": ["anthropic/claude-sonnet-5-5"]},
+                        "research": {"backend": "exa", "min_research": 0, "block_url_patterns": [], "block_domains": []},
+                        "execution": {"batch_mode": "batched", "per_call_timeout_sec": 10800, "max_retries": 2},
+                    },
+                    0,
+                ),
+            ]
+
+            for label, spec, expected_mt in cases:
+                with self.subTest(case=label):
+                    job, _ = store.create_job(
+                        caller_id="alice@forecastingresearch.org",
+                        caller_name="fri-staff",
+                        spec=spec,
+                        panel_info=panel_info,
+                        estimated_cost_usd=5.0,
+                        monthly_budget_usd=500.0,
+                        initial_status="queued",
+                    )
+                    claimed = store.claim_next_job(
+                        global_max_concurrent=4,
+                        caller_max_concurrent_fn=lambda _c: 4,
+                        worker_pid=os.getpid(),
+                    )
+                    self.assertIsNotNone(claimed)
+                    seen_mt: list[int] = []
+
+                    def fake_runner(model, prompt, **kwargs):
+                        seen_mt.append(kwargs["max_turns"])
+                        if spec["mode"] in ("workspace", "quorum"):
+                            return {
+                                "rc": 0,
+                                "seconds": 0.01,
+                                "usage": {"turns": 2, "input_tokens": 10, "output_tokens": 5, "cost_usd": 0.1},
+                                "evidence": [],
+                                "cells": {},
+                                "answer": {"rationale": "ok", "answers": []},
+                            }
+                        cells = {
+                            k: ({"id": k, "probability": 0.5} if spec["mode"] == "raw_prompt"
+                                else {"question_id": k.split("|")[0], "horizon": k.split("|")[1], "probability": 0.5})
+                            for k in kwargs["allowed_keys"]
+                        }
+                        return {
+                            "rc": 0,
+                            "seconds": 0.01,
+                            "usage": {"turns": 2, "input_tokens": 10, "output_tokens": 5, "cost_usd": 0.1},
+                            "evidence": [],
+                            "cells": cells,
+                            "answer": {"rationale": "ok"},
+                        }
+
+                    st = execute_job(
+                        job["job_id"],
+                        store=store,
+                        jobs_dir=jobs_dir,
+                        env_file=env_file,
+                        eci_dir=eci_dir,
+                        baseline_runner=fake_runner,
+                    )
+                    self.assertEqual(st, "succeeded")
+                    self.assertEqual(seen_mt, [expected_mt])
+
 
 # ── 3. HTTP Daemon, Security, Isolation, Budget & Thin CLI End-to-End Tests ──
 
