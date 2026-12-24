@@ -319,6 +319,51 @@ class LoopOptionsTest(PiCase):
         self.assertEqual(model.tools(5), {"submit_forecast"})
         self.assertFalse(os.path.exists(os.path.join(res["workdir"], "final.json")))
 
+    def test_unlimited_max_turns_never_forces_and_keeps_safe_nudges(self):
+        # 1. With max_turns=0 (unlimited) and withhold_final=True, many tool turns run without forcing
+        script = [("web_search", {"query": f"q{i}"}) for i in range(8)] + [
+            "brief prose thought",  # nudged once, then submits cleanly
+            ("submit_forecast", {"forecasts": [{"k": "a", "probability": 0.4}, {"k": "b", "probability": 0.6}],
+                                 "rationale": "unlimited ok"}),
+            "done",
+        ]
+        res, model = self.run_pi(script, min_research=0, withhold_final=True, warn_missing_keys=False, max_turns=0)
+        self.assertEqual(res["rc"], 0, open(os.path.join(res["workdir"], "stderr.txt")).read())
+        self.assertFalse(res["forced"])
+        self.assertIsNone(res["fatal"])
+        self.assertEqual(len(model.requests), len(script))
+        self.assertIn("web_search", model.tools(8))
+        self.assertEqual(model.last_user(10), "Now call submit_forecast with your final answer.")
+        self.assertEqual({k: c["probability"] for k, c in res["cells"].items()}, {"a": 0.4, "b": 0.6})
+
+        # 2. Output-limit truncation under max_turns=0 still gets nudged and recovers
+        cut = turn("reasoning cut off before tool call", completion_tokens=2000, finish="length")
+        res_cut, model_cut = self.run_pi(
+            [cut, ("submit_forecast", {"forecasts": [{"k": "a", "probability": 0.3}], "rationale": "short"}), "done"],
+            limits={"contextWindow": 200000, "maxTokens": 2000},
+            min_research=0, withhold_final=True, warn_missing_keys=False, max_turns=0,
+        )
+        self.assertIsNone(res_cut["fatal"])
+        self.assertTrue(model_cut.last_user(2).startswith("Your last reply was cut off at the output limit"))
+        self.assertEqual(res_cut["cells"]["a"]["probability"], 0.3)
+
+        # 3. Three consecutive failures/refusals under max_turns=0 still stop via DEAD_LIMIT
+        res_fail, model_fail = self.run_pi(
+            [("web_search", {"query": "q1"})] + [REFUSAL] * 6,
+            min_research=0, withhold_final=True, warn_missing_keys=False, max_turns=0,
+        )
+        self.assertEqual(len(model_fail.requests), 4)
+        self.assertIn("3 replies in a row failed or were cut off", res_fail["fatal"])
+
+        # 4. Stubborn prose-only replies without tool calls under max_turns=0 stop after DEAD_LIMIT nudges
+        res_prose, model_prose = self.run_pi(
+            ["prose 1", "prose 2", "prose 3", "prose 4", "prose 5", "prose 6"],
+            min_research=0, withhold_final=True, warn_missing_keys=False, max_turns=0,
+        )
+        self.assertEqual(res_prose["rc"], 0, open(os.path.join(res_prose["workdir"], "stderr.txt")).read())
+        self.assertEqual(len(model_prose.requests), 4)    # initial + 3 nudges, then settles cleanly
+        self.assertFalse(os.path.exists(os.path.join(res_prose["workdir"], "final.json")))
+
     def test_debrief_merges_and_retries(self):
         validator = os.path.join(self.tmp.name, "validator.py")
         open(validator, "w").write(VALIDATOR)

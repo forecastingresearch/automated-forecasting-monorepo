@@ -32,9 +32,17 @@ ALLOWED_BATCH_MODES = frozenset({"batched", "per_question"})
 ALLOWED_ENSEMBLE_RULES = frozenset({"rule_b", "explicit"})
 
 DEFAULT_QUANTILES = (0.1, 0.25, 0.5, 0.75, 0.9)
-DEFAULT_MAX_TURNS = 100
-DEFAULT_WORKSPACE_MAX_TURNS = 150
-DEFAULT_QUORUM_MAX_TURNS = 120
+# Empirical turn-count baselines used only for preflight cost estimation when
+# `execution.max_turns` is unlimited (None) or explicitly raised above typical usage.
+# All four service modes default to unlimited steps (`max_turns = None`).
+# Based on forecast-prod history (0/1,291 attempts hit a turn limit; observed maxima:
+# questions=30, raw_prompt=38, quorum=83, workspace=126).
+ESTIMATE_REFERENCE_TURNS = 100
+ESTIMATE_WORKSPACE_REFERENCE_TURNS = 150
+ESTIMATE_QUORUM_REFERENCE_TURNS = 120
+# Backward-compatible alias retained for dashboard callers (AIRO/RSI) that pass
+# an explicit workspace turn limit; not used as a default by the job service.
+DEFAULT_WORKSPACE_MAX_TURNS = ESTIMATE_WORKSPACE_REFERENCE_TURNS
 DEFAULT_PER_CALL_TIMEOUT_SEC = 10800  # 3 hours (never impose short arbitrary timeouts)
 DEFAULT_MAX_RETRIES = 2
 
@@ -365,14 +373,14 @@ def validate_job_spec(raw: Any) -> dict:
     batch_mode = exec_raw.get("batch_mode", "batched")
     if batch_mode not in ALLOWED_BATCH_MODES:
         errors.append(f"execution.batch_mode must be one of {sorted(ALLOWED_BATCH_MODES)}")
-    default_max_turns = (
-        DEFAULT_WORKSPACE_MAX_TURNS
-        if mode == "workspace"
-        else (DEFAULT_QUORUM_MAX_TURNS if mode == "quorum" else DEFAULT_MAX_TURNS)
-    )
-    max_turns = exec_raw.get("max_turns", default_max_turns)
-    if not _is_int(max_turns) or max_turns < 1 or max_turns > 500:
-        errors.append("execution.max_turns must be an integer between 1 and 500")
+    raw_max_turns = exec_raw.get("max_turns", None)
+    if raw_max_turns is None or (_is_int(raw_max_turns) and raw_max_turns == 0):
+        max_turns: int | None = None
+    elif _is_int(raw_max_turns) and raw_max_turns >= 1:
+        max_turns = int(raw_max_turns)
+    else:
+        errors.append("execution.max_turns must be null, 0 (unlimited), or a positive integer")
+        max_turns = None
     if mode == "workspace":
         per_call_timeout_sec = exec_raw.get("per_call_timeout_sec", None)
         if per_call_timeout_sec is not None and (not _is_int(per_call_timeout_sec) or per_call_timeout_sec < 60):
@@ -391,7 +399,7 @@ def validate_job_spec(raw: Any) -> dict:
         )
     execution = {
         "batch_mode": batch_mode,
-        "max_turns": int(max_turns) if _is_int(max_turns) else default_max_turns,
+        "max_turns": max_turns,
         "per_call_timeout_sec": (
             int(per_call_timeout_sec)
             if _is_int(per_call_timeout_sec)
@@ -850,21 +858,31 @@ def estimate_job_cost(
 ) -> dict:
     """Free deterministic USD preflight cost estimate.
 
-    Scales upward when callers raise `execution.max_turns` or `execution.max_retries`
-    above their defaults (or pass oversized raw prompts / workspace seeds) so a
-    REST/CLI caller cannot shape an artificially cheap estimate.
+    When `execution.max_turns` is unset (`None` or `0`, the unlimited default in
+    every mode), estimates at `turn_scale = 1.0` using the mode's empirically
+    grounded reference turn baseline (100 for questions/raw_prompt, 120 for
+    quorum, 150 for workspace — covering 100% of observed forecast-prod runs
+    without inflating normal jobs over the $50 approval threshold). Scales upward
+    when callers explicitly request `execution.max_turns` above that baseline,
+    raise `execution.max_retries` above the default, or pass oversized raw
+    prompts / workspace seeds.
     """
     calls_per_model, total_cells = count_job_items(spec)
     n_models = max(1, int(panel_size))
     exec_cfg = spec.get("execution") or {}
-    default_turns = (
-        DEFAULT_WORKSPACE_MAX_TURNS
+    reference_turns = (
+        ESTIMATE_WORKSPACE_REFERENCE_TURNS
         if spec["mode"] == "workspace"
-        else (DEFAULT_QUORUM_MAX_TURNS if spec["mode"] == "quorum" else DEFAULT_MAX_TURNS)
+        else (ESTIMATE_QUORUM_REFERENCE_TURNS if spec["mode"] == "quorum" else ESTIMATE_REFERENCE_TURNS)
     )
-    max_turns = int(exec_cfg.get("max_turns", default_turns))
+    raw_max_turns = exec_cfg.get("max_turns")
+    max_turns: int | None = (
+        int(raw_max_turns)
+        if (_is_int(raw_max_turns) and raw_max_turns >= 1)
+        else None
+    )
     max_retries = int(exec_cfg.get("max_retries", DEFAULT_MAX_RETRIES))
-    turn_scale = max(1.0, float(max_turns) / float(default_turns))
+    turn_scale = max(1.0, float(max_turns) / float(reference_turns)) if max_turns is not None else 1.0
     retry_scale = max(1.0, float(1 + max_retries) / float(1 + DEFAULT_MAX_RETRIES))
     effort_scale = turn_scale * retry_scale
 
@@ -907,6 +925,7 @@ def estimate_job_cost(
             "calls_per_model": calls_per_model,
             "total_cells": total_cells,
             "max_turns": max_turns,
+            "reference_turns": reference_turns,
             "max_retries": max_retries,
             "turn_scale": round(turn_scale, 4),
             "retry_scale": round(retry_scale, 4),

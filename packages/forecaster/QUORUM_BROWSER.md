@@ -103,8 +103,9 @@ results (`ImageContent` blocks via `_pi_images` in `pi_tools.ts`).
    - Browser+vision turns carry 1–3 PNG screenshots + DOM controls + paginated reference
      docs per page, so input token volume is higher than text-only `questions` mode.
    - Preflight estimate heuristic: `$6.00/model` LLM + `$0.75/model` Exa research
-     (`~$27.00` for a 4-model ensemble at default `max_turns=120` with screenshots enabled;
-     scales up if `max_turns` or `max_retries` is raised).
+     (`~$27.00` for a 4-model ensemble with screenshots enabled; `execution.max_turns`
+     defaults to unlimited/`null` and estimates against the 120-turn reference baseline,
+     scaling up if an explicit `max_turns` above 120 or `max_retries` above 2 is set).
    - Standard spend guardrails apply unchanged (`$50` auto-approve / browser approval link
      above `$50`, `$200/mo` default staff cap, `1.5x` runtime cost cap).
 

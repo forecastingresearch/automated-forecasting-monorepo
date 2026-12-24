@@ -313,7 +313,8 @@ def execute_job(
 
     raw_timeout = spec["execution"].get("per_call_timeout_sec")
     per_call_timeout = int(raw_timeout) if raw_timeout is not None else None
-    max_turns = int(spec["execution"]["max_turns"])
+    raw_max_turns = (spec.get("execution") or {}).get("max_turns")
+    max_turns = int(raw_max_turns) if (raw_max_turns is not None and int(raw_max_turns) > 0) else 0
     batch_mode = spec["execution"]["batch_mode"]
     calls_per_model = (
         max(1, len(spec["questions"]))

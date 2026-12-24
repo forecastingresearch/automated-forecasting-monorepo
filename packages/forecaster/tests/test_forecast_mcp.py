@@ -698,11 +698,16 @@ class ForecastMCPTest(unittest.TestCase):
         _, _, est_resp = self._mcp_call(at, {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "estimate_forecast", "arguments": q_args}})
         self.assertFalse(est_resp["result"]["isError"])
         self.assertTrue(est_resp["result"]["structuredContent"]["ok"])
+        self.assertIsNone(est_resp["result"]["structuredContent"]["cost_breakdown"]["max_turns"])
+        self.assertEqual(est_resp["result"]["structuredContent"]["cost_breakdown"]["turn_scale"], 1.0)
 
         _, _, sub_resp = self._mcp_call(at, {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "submit_forecast", "arguments": q_args}})
         self.assertFalse(sub_resp["result"]["isError"])
         self.assertIn("do NOT sleep or poll", sub_resp["result"]["structuredContent"]["next_step"])
         job_id = sub_resp["result"]["structuredContent"]["job_id"]
+        stored_job = self.store.get_job(job_id)
+        self.assertIsNotNone(stored_job)
+        self.assertIsNone(stored_job["spec"]["execution"]["max_turns"])
 
         # Owner isolation: Nadja cannot see Otto's job
         _, _, n_list = self._mcp_call(tok_nadja["access_token"], {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "list_forecast_jobs", "arguments": {}}})

@@ -472,9 +472,12 @@ class TestQuorumServiceIntegration:
         assert norm["mode"] == "quorum"
         assert norm["quorum"]["dry_run"] is True
         assert norm["quorum"]["include_screenshots"] is True
-        assert norm["execution"]["max_turns"] == 120
+        assert norm["execution"]["max_turns"] is None
 
         est = estimate_job_cost(norm, panel_size=4)
+        assert est["breakdown"]["max_turns"] is None
+        assert est["breakdown"]["reference_turns"] == 120
+        assert est["breakdown"]["turn_scale"] == 1.0
         assert est["estimated_cost_usd"] == pytest.approx(27.0, abs=0.05)
 
         est_no_vision = estimate_job_cost(
@@ -693,6 +696,8 @@ class TestQuorumServiceIntegration:
         })
         assert resp_est["result"]["isError"] is False
         assert resp_est["result"]["structuredContent"]["estimated_cost_usd"] == pytest.approx(27.0, abs=0.05)
+        assert resp_est["result"]["structuredContent"]["cost_breakdown"]["max_turns"] is None
+        assert resp_est["result"]["structuredContent"]["cost_breakdown"]["turn_scale"] == 1.0
 
         resp_sub = handle_mcp_request(app, caller, {
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
@@ -711,14 +716,17 @@ class TestQuorumServiceIntegration:
         job = store.get_job(job_id)
         assert job["spec"]["mode"] == "quorum"
         assert job["spec"]["quorum"]["dry_run"] is True
+        assert job["spec"]["execution"]["max_turns"] is None
 
         # 3. Worker passes quorum extra_tools, calls shutdown_browser, and bundles quorum audit logs
         seen_extra_tools: list[list[str]] = []
+        seen_max_turns: list[int] = []
         shutdown_calls: list[str] = []
         monkeypatch.setattr(qb, "shutdown_browser", lambda wd: shutdown_calls.append(str(wd)) or True)
 
         def fake_runner(model, prompt, *, workdir, extra_tools=None, **kwargs):
             seen_extra_tools.append([t["name"] for t in (extra_tools or [])])
+            seen_max_turns.append(kwargs["max_turns"])
             wd = Path(workdir)
             (wd / "quorum_screenshots").mkdir(parents=True, exist_ok=True)
             (wd / "quorum_screenshots" / "page_001_t0.png").write_bytes(_TINY_PNG)
@@ -749,6 +757,7 @@ class TestQuorumServiceIntegration:
         )
         assert status == "succeeded"
         assert seen_extra_tools
+        assert seen_max_turns == [0] * len(seen_extra_tools)
         for tool_names in seen_extra_tools:
             assert set(tool_names) == set(qb.QUORUM_TOOL_NAMES)
         assert len(shutdown_calls) == len(seen_extra_tools)

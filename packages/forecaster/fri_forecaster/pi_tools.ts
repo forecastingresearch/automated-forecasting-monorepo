@@ -24,10 +24,12 @@
 //                      coverage are met (default: declared, and refused)
 //   warn_missing_keys  false: accept the final answer as sent (default true:
 //                      one warning for unknown or missing keys)
-//   max_turns          the turn limit: from the last turn, only
-//                      submit_forecast is offered and the model is asked for it
-//                      in words, for up to two more turns; then no tools. Also
-//                      turns a reply in prose into a nudge to research or submit
+//   max_turns          the turn limit (0 or omitted = unlimited): when > 0, from
+//                      the last turn only submit_forecast is offered and the model
+//                      is asked for it in words, for up to two more turns; then no
+//                      tools. A reply in prose or output-limit cutoff gets a nudge
+//                      when max_turns > 0 or withhold_final is set (with at most
+//                      DEAD_LIMIT consecutive prose-only nudges when max_turns = 0)
 //   flat_context       true or {carry?: [cell fields], carry_chars?: characters,
 //                      compact_at?: tokens, keep_last?: deliveries,
 //                      readback?: boolean}: for a call that delivers more than
@@ -1005,6 +1007,8 @@ export default function (pi: ExtensionAPI) {
 
   let turns = 0;
   const limit = maxTurns ? maxTurns + 2 : 0;
+  const nudgeOnSettle = Boolean(maxTurns || withholdFinal);
+  let proseNudges = 0;
   const askFinal = "Now call submit_forecast with your final answer. Include any remaining forecast cells and required summary fields; previously accepted cells are retained.";
   // The run of replies that failed or were cut off, and how the last reply ended.
   let dead = 0;
@@ -1346,6 +1350,7 @@ export default function (pi: ExtensionAPI) {
     // was about to ride out. agent_before_settle strikes it, once pi has given up.
     if (m.stopReason === "length") dead += 1;
     else if (!errored) { dead = 0; overflow = null; rescues = 0; }
+    if ((event.toolResults || []).length > 0) proseNudges = 0;
     saveModel(ctx);
     const pre = fatal ? [] : flatten(event, ctx, !!(rescueDue || resetDue));
     // The ledger in place of the conversation, for one of two reasons: pi's own
@@ -1462,7 +1467,11 @@ export default function (pi: ExtensionAPI) {
       }
     }
     if (phase === "debrief") return { entries: [say(`Now call ${debrief.tool.name} with the debrief.`)], continue: true };
-    if (phase !== "forecast" || finalDone || !maxTurns || turns >= limit || forcing) return;
+    if (phase !== "forecast" || finalDone || !nudgeOnSettle || (maxTurns && turns >= limit) || forcing) return;
+    if (!maxTurns && last.stop !== "length" && last.stop !== "error" && last.stop !== "aborted") {
+      if (proseNudges >= DEAD_LIMIT) return;
+      proseNudges += 1;
+    }
     const missingCover = uncovered();
     const miss = missing().length;
     // Cut off at the output limit: asked for the final answer now, a model

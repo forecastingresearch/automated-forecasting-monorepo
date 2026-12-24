@@ -1188,6 +1188,225 @@ class SpendApprovalGuardTest(unittest.TestCase):
         self.assertEqual(est_ws["breakdown"]["turn_scale"], 3.0)
         self.assertGreater(est_ws["estimated_cost_usd"], 50.0)
 
+        # Values above the old 500 cap (e.g. 600) are valid and scale above the reference baseline
+        ws_high = json.loads(json.dumps(ws_base_spec))
+        ws_high["execution"]["max_turns"] = 600
+        norm_ws_high = validate_job_spec(ws_high)
+        self.assertEqual(norm_ws_high["execution"]["max_turns"], 600)
+        est_ws_high = estimate_job_cost(norm_ws_high, panel_size=4)
+        self.assertEqual(est_ws_high["breakdown"]["turn_scale"], 4.0)
+        self.assertAlmostEqual(est_ws_high["estimated_cost_usd"], est_ws_base["estimated_cost_usd"] * 4.0, places=2)
+
+    def test_unlimited_max_turns_estimates_approval_threshold_and_runtime_cap(self) -> None:
+        # 1. Unlimited (unset max_turns) stays at turn_scale=1.0 and under $50 for ordinary 4-model jobs in every mode
+        typical_specs = {
+            "questions": (
+                validate_job_spec({
+                    "schema_version": "1",
+                    "project": "u-q",
+                    "title": "Typical 5-question batch",
+                    "mode": "questions",
+                    "questions": [
+                        {"id": f"q{i}", "question": f"Will event {i} occur?", "answer_type": "binary"}
+                        for i in range(5)
+                    ],
+                }),
+                100,
+                8.00,
+            ),
+            "raw_prompt": (
+                validate_job_spec({
+                    "schema_version": "1",
+                    "project": "u-raw",
+                    "title": "Typical 10-cell raw prompt",
+                    "mode": "raw_prompt",
+                    "prompt": "Forecast 10 cells.",
+                    "cell_schema": {"type": "object"},
+                    "key_fields": ["id"],
+                    "allowed_keys": [f"c{i}" for i in range(10)],
+                }),
+                100,
+                12.00,
+            ),
+            "workspace": (
+                validate_job_spec({
+                    "schema_version": "1",
+                    "project": "u-ws",
+                    "title": "Typical workspace job",
+                    "mode": "workspace",
+                    "prompt": "Analyze and forecast.",
+                    "workspace": {"files": {"README.md": "instructions"}},
+                }),
+                150,
+                33.20,
+            ),
+            "quorum": (
+                validate_job_spec({
+                    "schema_version": "1",
+                    "project": "u-qrm",
+                    "title": "Typical quorum survey",
+                    "mode": "quorum",
+                    "quorum": {"url": "https://quorumapp.com/?sid=42"},
+                }),
+                120,
+                27.00,
+            ),
+        }
+        for mode, (spec, ref_turns, expected_usd) in typical_specs.items():
+            with self.subTest(mode=mode):
+                self.assertIsNone(spec["execution"]["max_turns"])
+                est = estimate_job_cost(spec, panel_size=4)
+                self.assertIsNone(est["breakdown"]["max_turns"])
+                self.assertEqual(est["breakdown"]["reference_turns"], ref_turns)
+                self.assertEqual(est["breakdown"]["turn_scale"], 1.0)
+                self.assertAlmostEqual(est["estimated_cost_usd"], expected_usd, places=2)
+                self.assertLess(est["estimated_cost_usd"], 50.0)
+
+        # 2. Approval threshold (>$50) still works for unlimited jobs:
+        #    normal unlimited questions job queues immediately; large unlimited batch is held in pending_approval
+        svc_jwt = self._access_jwt(common_name="cos-main-token.access")
+        small_q = {
+            "schema_version": "1",
+            "project": "u-small",
+            "title": "Small unlimited batch",
+            "mode": "questions",
+            "questions": [{"id": "q1", "question": "Will X happen?", "answer_type": "binary"}],
+        }
+        code, _, raw = _raw_http(
+            self.port,
+            "POST",
+            "/v1/jobs",
+            headers={"Cf-Access-Jwt-Assertion": svc_jwt, "Content-Type": "application/json"},
+            body=json.dumps(small_q).encode("utf-8"),
+        )
+        self.assertEqual(code, 202)
+        small_resp = json.loads(raw.decode("utf-8"))
+        self.assertEqual(small_resp["status"], "queued")
+        self.assertLess(small_resp["estimated_cost_usd"], 50.0)
+
+        big_q = {
+            "schema_version": "1",
+            "project": "u-big",
+            "title": "Large unlimited batch over $50",
+            "mode": "questions",
+            "questions": [
+                {"id": f"q{i}", "question": f"Will event {i} happen?", "answer_type": "binary"}
+                for i in range(60)
+            ],
+        }
+        code2, _, raw2 = _raw_http(
+            self.port,
+            "POST",
+            "/v1/jobs",
+            headers={"Cf-Access-Jwt-Assertion": svc_jwt, "Content-Type": "application/json"},
+            body=json.dumps(big_q).encode("utf-8"),
+        )
+        self.assertEqual(code2, 202)
+        big_resp = json.loads(raw2.decode("utf-8"))
+        self.assertEqual(big_resp["status"], "pending_approval")
+        self.assertGreater(big_resp["estimated_cost_usd"], 50.0)
+        self.assertTrue(big_resp.get("approve_url"))
+
+        # 3. Worker running-cost cancel (1.5x with $50 floor -> $75 cap) still allows a long unlimited job
+        #    spending $40 and cancels a runaway unlimited job exceeding $75.
+        ws_ok_spec = validate_job_spec({
+            "schema_version": "1",
+            "project": "u-ws-ok",
+            "title": "Long unlimited workspace job",
+            "mode": "workspace",
+            "prompt": "Analyze.",
+            "workspace": {"files": {"README.md": "ok"}, "allow_python": False},
+        })
+        ws_est = estimate_job_cost(ws_ok_spec, panel_size=4)["estimated_cost_usd"]
+        job_ok, _ = self.store.create_job(
+            caller_id="alice@forecastingresearch.org",
+            caller_name="fri-staff",
+            spec=ws_ok_spec,
+            panel_info=self._panel_members(4),
+            estimated_cost_usd=ws_est,
+            monthly_budget_usd=500.0,
+            initial_status="queued",
+        )
+        self.store.claim_next_job(global_max_concurrent=4, caller_max_concurrent_fn=lambda _c: 4, worker_pid=77701)
+        seen_mt_ok: list[int] = []
+
+        def fake_long_ok(_model_id, *_args, **kwargs):
+            seen_mt_ok.append(kwargs["max_turns"])
+            return {
+                "rc": 0,
+                "seconds": 0.01,
+                "usage": {"turns": 180, "input_tokens": 1000, "output_tokens": 500, "cost_usd": 10.0},
+                "evidence": [],
+                "cells": {},
+                "answer": {"rationale": "long run complete"},
+            }
+
+        st_ok = execute_job(
+            job_ok["job_id"],
+            store=self.store,
+            jobs_dir=self.jobs_dir,
+            env_file=self.env_file,
+            eci_dir=self.eci_dir,
+            baseline_runner=fake_long_ok,
+            runtime_cost_cap_multiplier=1.5,
+            callers=self.callers,
+        )
+        self.assertEqual(st_ok, "succeeded")
+        self.assertEqual(seen_mt_ok, [0, 0, 0, 0])
+
+        # Runaway unlimited per-question job exceeding $75 cap gets canceled before remaining calls
+        pq_spec = validate_job_spec({
+            "schema_version": "1",
+            "project": "u-runaway",
+            "title": "Runaway unlimited job",
+            "mode": "questions",
+            "questions": [
+                {"id": f"q{i}", "question": f"Q{i}?", "answer_type": "binary"}
+                for i in range(4)
+            ],
+            "execution": {"batch_mode": "per_question"},
+        })
+        self.assertIsNone(pq_spec["execution"]["max_turns"])
+        job_runaway, _ = self.store.create_job(
+            caller_id="alice@forecastingresearch.org",
+            caller_name="fri-staff",
+            spec=pq_spec,
+            panel_info=self._panel_members(1),
+            estimated_cost_usd=estimate_job_cost(pq_spec, panel_size=1)["estimated_cost_usd"],
+            monthly_budget_usd=500.0,
+            initial_status="queued",
+        )
+        self.store.claim_next_job(global_max_concurrent=4, caller_max_concurrent_fn=lambda _c: 4, worker_pid=77702)
+        runaway_calls: list[int] = []
+
+        def fake_runaway(_model_id, *_args, **kwargs):
+            runaway_calls.append(kwargs["max_turns"])
+            key = kwargs["allowed_keys"][0]
+            qid, _, horizon = key.partition("|")
+            return {
+                "rc": 0,
+                "seconds": 0.01,
+                "usage": {"turns": 200, "input_tokens": 1000, "output_tokens": 500, "cost_usd": 40.0},
+                "evidence": [],
+                "cells": {key: {"question_id": qid, "horizon": horizon, "probability": 0.5}},
+                "answer": {},
+            }
+
+        st_runaway = execute_job(
+            job_runaway["job_id"],
+            store=self.store,
+            jobs_dir=self.jobs_dir,
+            env_file=self.env_file,
+            eci_dir=self.eci_dir,
+            baseline_runner=fake_runaway,
+            runtime_cost_cap_multiplier=1.5,
+            callers=self.callers,
+        )
+        self.assertEqual(st_runaway, "canceled")
+        self.assertEqual(runaway_calls, [0, 0])
+        done_runaway = self.store.get_job(job_runaway["job_id"])
+        self.assertIn("Runtime cost cap exceeded", done_runaway["error"] or "")
+
     @staticmethod
     def _panel_members(count: int = 4) -> dict:
         all_members = [
