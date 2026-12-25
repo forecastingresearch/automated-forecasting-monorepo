@@ -97,8 +97,14 @@ use AIRO’s dated snapshot together with its automatic model rows. Use `--eci-d
 directory. The printed run directory contains the frozen prompt and panel in
 `plan.json`, validated model responses with five section rationales, research
 evidence and usage in each model's JSON, and the harness attempts. Once all
-members validate, `ensemble.json` contains the median across models for
-each probability and each percentile. Pass `--resume RUN_DIRECTORY` to reuse
+members validate, `ensemble.json` contains the ECI-weighted mean across models
+for each probability and each percentile. A member whose provider's safety
+system refuses the call gives its seat, for that run, to its lab's next model by
+ECI: the plan's `panel.refusal_alternates`, two at most, fixed before any model
+is asked. The substitute makes the whole call in a workspace of its own and is
+weighted by its own ECI. The seat's receipt and `ensemble.json` record the
+substitution, and the page labels the forecast with both names, as in "Opus 5.5
+(for Opus 5.6)". Any other failure still fails the run. Pass `--resume RUN_DIRECTORY` to reuse
 validated responses and retry missing members. The preview remains a separate
 local build.
 
