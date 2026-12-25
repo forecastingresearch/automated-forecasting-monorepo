@@ -97,6 +97,79 @@ def is_refusal(message):
     return raw in REFUSAL_STOPS or bool(REFUSAL_TEXT.search(message.get("errorMessage") or ""))
 
 
+def refusal_record(usage):
+    """(count, details) of the refusals in `usage`. A malformed count reads as 0
+    and malformed details as none: this feeds failure messages and must not
+    raise over the error being reported."""
+    if not isinstance(usage, dict):
+        return 0, []
+    try:
+        count = max(int(usage.get("refusals") or 0), 0)
+    except (TypeError, ValueError, OverflowError):
+        count = 0
+    details = usage.get("refusal_details")
+    return count, [d for d in details if isinstance(d, dict)] if isinstance(details, (list, tuple)) else []
+
+
+def refusal_summary(usage, *, model=None):
+    """Summarize provider safety refusals recorded in `usage` by model, count,
+    and category; returns None when the call recorded no refusals."""
+    if not isinstance(usage, dict):
+        return None
+    count, details = refusal_record(usage)
+    count = max(count, len(details), 1 if usage.get("refused") else 0)
+    if count <= 0:
+        return None
+    cat_counts = {}
+    for det in details:
+        sd = det.get("stop_details") if isinstance(det.get("stop_details"), dict) else {}
+        cat = det.get("stop_details_category") or sd.get("category") or sd.get("finishReason")
+        if not cat:
+            sr = str(det.get("stop_reason") or "").strip()
+            if sr and sr.lower() != "refusal":
+                cat = sr
+        if cat:
+            key = str(cat).strip()
+            cat_counts[key] = cat_counts.get(key, 0) + 1
+    if not cat_counts:
+        cat_text = "category: unknown"
+    elif len(cat_counts) == 1:
+        cat_text = f"category: {next(iter(cat_counts))}"
+    else:
+        cat_text = "categories: " + ", ".join(
+            f"{k} ({n})" if n > 1 else k for k, n in cat_counts.items()
+        )
+    noun = "reply" if count == 1 else "replies"
+    who = f" from {model}" if model else ""
+    return f"provider refused {count} {noun}{who} ({cat_text})"
+
+
+def format_call_failure(result, *, model=None, reason=None):
+    """Format a harness/workspace call failure, placing provider refusals
+    (model, count, category) ahead of downstream validator or missing-output text."""
+    res = result if isinstance(result, dict) else {}
+    usage = res.get("usage") if isinstance(res.get("usage"), dict) else {}
+    parts = []
+    ref = refusal_summary(usage, model=model)
+    if ref:
+        parts.append(ref)
+    if reason:
+        parts.append(str(reason))
+    rc = res.get("rc")
+    if rc not in (0, None):
+        parts.append(f"pi exit {rc}")
+    fatal = res.get("fatal")
+    if fatal:
+        parts.append(f"fatal: {fatal}")
+    api_err = usage.get("api_error")
+    if api_err and (not fatal or str(api_err) not in str(fatal)):
+        parts.append(f"api_error: {api_err}")
+    trace = res.get("trace")
+    if trace is not None:
+        parts.append(f"trace: {trace}")
+    return "; ".join(parts)
+
+
 def key_of(cell, key_fields):
     return "|".join(str(cell.get(k)) for k in key_fields)
 

@@ -727,7 +727,9 @@ def execute_job(
                         )
                         if not has_output:
                             call_failed = True
-                            error_msg = str(res.get("fatal") or usage.get("api_error") or f"exit rc={res.get('rc')}")
+                            base_err = str(res.get("fatal") or usage.get("api_error") or f"exit rc={res.get('rc')}")
+                            ref = harness.refusal_summary(usage, model=member["model"])
+                            error_msg = f"{ref}; {base_err}" if ref else base_err
                     finished_now = 1 + (remaining_in_model if call_failed else 0)
                     unaccounted_calls = max(0, unaccounted_calls - finished_now)
                     call_finished = True

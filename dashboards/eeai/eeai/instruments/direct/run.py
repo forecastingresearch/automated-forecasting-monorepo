@@ -42,7 +42,7 @@ def ask(member, survey, history, today, run_id, *, panel=None, retries=1, harnes
         synthetic=False, history_scope="none", prior_history_cfg=None,
         workspace_dir=None, sandbox_backend="bwrap", max_turns=None):
     """One workspace call. -> rows, one per question, the first carrying `call`."""
-    from fri_forecaster import baseline, workspace as ws_mod
+    from fri_forecaster import baseline, harness, workspace as ws_mod
     from fri_forecaster.tool_cli import SEARCH_ENV, search_name
 
     search = (env or {}).get(SEARCH_ENV) or search_name()
@@ -116,7 +116,12 @@ def ask(member, survey, history, today, run_id, *, panel=None, retries=1, harnes
         print(f"  retry {member['label']:16} attempt {attempts}: {got}/{want} values"
               f"{'' if 'scenario_probabilities' in part1 else ', no scenario probabilities'}", flush=True)
     if (want and not got) or (not want and not part1):
-        raise RuntimeError(f"no forecasts after {attempts} attempt(s) (pi exit {res.get('rc')}; trace {res.get('trace')})")
+        diag = harness.format_call_failure(
+            res,
+            model=member["model"],
+            reason=f"no forecasts after {attempts} attempt(s)",
+        )
+        raise RuntimeError(diag)
     answer = res.get("answer") or {}
     evidence = [{k: e.get(k) for k in ("tool", "args", "result")} for e in res.get("evidence") or []]
     hits = sum(len((e.get("result") or {}).get("results") or []) for e in evidence if e["tool"] == "web_search")

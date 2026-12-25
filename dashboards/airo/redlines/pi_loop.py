@@ -38,7 +38,7 @@ def call_workspace(model, prompt, *, files, readonly, submit_forecast, submit_va
     `FORECASTER_BLOCK_URL_PATTERNS` and `FORECASTER_SEARCH`) and `PI_CODING_AGENT_DIR`.
     -> (submit_answer, evidence, workspace_dir); fills `usage` in place.
     """
-    from fri_forecaster import workspace as ws_mod
+    from fri_forecaster import harness, workspace as ws_mod
 
     base = os.environ.get("REDLINES_PI_DIR") or os.path.join(tempfile.gettempdir(), "redlines-pi")
     call_workdir = workdir or os.path.join(base, f"ws-{model.replace('/', '_')}-{time.time_ns()}")
@@ -71,6 +71,13 @@ def call_workspace(model, prompt, *, files, readonly, submit_forecast, submit_va
         u = res.get("usage") or {}
         for k in ("turns", "input_tokens", "output_tokens", "cached_tokens"):
             usage[k] = usage.get(k, 0) + (u.get(k) or 0)
+        refusals, refusal_details = harness.refusal_record(u)
+        if refusals:
+            usage["refusals"] = usage.get("refusals", 0) + refusals
+        if u.get("refused"):
+            usage["refused"] = True
+        if refusal_details:
+            usage["refusal_details"] = usage.get("refusal_details", []) + refusal_details
         usage["cost_usd"] = round(usage.get("cost_usd", 0.0) + (u.get("cost_usd") or 0.0), 6)
         usage.update(reasoning_effort=thinking, reasoning_requested=thinking,
                      harness={"name": "pi", "execution_mode": "workspace", "pi_model": pi_model(model),
@@ -78,8 +85,11 @@ def call_workspace(model, prompt, *, files, readonly, submit_forecast, submit_va
                               "seconds": round(res.get("seconds") or 0)})
     if not res.get("answer"):
         limit = f"within {max_iters + 2} turns" if max_iters else "before the run ended (no forced-turn cap)"
-        why = f"; the harness stopped the call: {res['fatal']}" if res.get("fatal") else ""
-        raise RuntimeError(f"submit_forecast not called {limit} (pi exit "
-                           f"{res.get('rc')}){why}; recorded usage={usage}; trace={res.get('trace')}")
+        diag = harness.format_call_failure(
+            res,
+            model=model,
+            reason=f"submit_forecast not called {limit}",
+        )
+        raise RuntimeError(f"{diag}; recorded usage={usage}")
     evidence = [{k: e.get(k) for k in ("tool", "args", "result")} for e in (res.get("evidence") or [])]
     return res["answer"], evidence, res["workspace_dir"]

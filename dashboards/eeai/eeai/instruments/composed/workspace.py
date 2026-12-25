@@ -451,7 +451,7 @@ def ask_workspace(
     Returns the run's rows, one per component (`rows[0]["call"]` carries metadata,
     rationales, scenario probabilities, evidence, usage, and workspace audit pointers).
     """
-    from fri_forecaster import baseline, workspace
+    from fri_forecaster import baseline, harness, workspace
     from fri_forecaster.tool_cli import SEARCH_ENV, search_name
     from .run import _blocked
 
@@ -549,7 +549,12 @@ def ask_workspace(
 
     values = sum(len(ps) for f in forecasts.values() for ps in f.values())
     if not values:
-        raise RuntimeError(f"no forecasts produced in workspace after {attempts} attempt(s)")
+        diag = harness.format_call_failure(
+            res,
+            model=member["model"],
+            reason=f"no forecasts produced in workspace after {attempts} attempt(s)",
+        )
+        raise RuntimeError(diag)
 
     hits = sum(len((e.get("result") or {}).get("results") or []) for e in evidence if e["tool"] == "web_search")
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
