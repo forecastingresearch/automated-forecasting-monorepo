@@ -99,6 +99,14 @@ class PiLoopTest(unittest.TestCase):
         self.assertIn("fatal: 3 replies in a row failed", msg)
         self.assertIn("'refusals': 3", msg)
 
+    def test_malformed_refusal_fields_do_not_fail_an_answered_call(self):
+        run = FakeRun({"rationale": "ok"}, usage={"turns": 5, "refusals": "many", "refusal_details": 5})
+        (answer, _, _), usage = self.call(run)
+        self.assertEqual(answer, {"rationale": "ok"})
+        self.assertEqual(usage["turns"], 6)
+        self.assertNotIn("refusals", usage)
+        self.assertNotIn("refusal_details", usage)
+
     def test_the_calls_env_reaches_pi_without_touching_the_process(self):
         """The URL guard (redlines.tools.BLOCK_ENV) is per call: it goes to
         agent-box's harness.run(env=...), beside PI_CODING_AGENT_DIR, and never

@@ -451,3 +451,29 @@ def test_workspace_job_end_to_end_sandbox_isolation_and_tarball_download(tmp_pat
                 assert "do-not-leak" not in raw_txt
     finally:
         fx.close()
+
+
+def test_a_refused_model_records_the_refusal_ahead_of_the_fatal_error(tmp_path):
+    fx = _LiveWorkspaceServiceFixture(tmp_path)
+    try:
+        client = fx.client(common_name="cos-main-cid")
+        job_id = client.submit(_sample_workspace_spec())["job_id"]
+        assert fx.store.claim_next_job(
+            global_max_concurrent=2, caller_max_concurrent_fn=lambda _c: 2, worker_pid=os.getpid()
+        )
+
+        def refused_runner(model, prompt, **kwargs):
+            return {
+                "rc": 0, "cells": {}, "answer": {}, "evidence": [], "fatal": "3 replies in a row failed",
+                "usage": {"turns": 3, "cost_usd": 0.1, "refusals": 3, "refused": True,
+                          "refusal_details": [{"stop_details_category": "bio"}] * 3},
+            }
+
+        status = execute_job(job_id, store=fx.store, jobs_dir=fx.jobs_dir, env_file=fx.env_file,
+                             eci_dir=fx.eci_dir, baseline_runner=refused_runner)
+        assert status == "failed"
+        assert client.status(job_id)["models"][0]["error"] == (
+            "provider refused 3 replies from anthropic/claude-sonnet-5-5 (category: bio); 3 replies in a row failed"
+        )
+    finally:
+        fx.close()

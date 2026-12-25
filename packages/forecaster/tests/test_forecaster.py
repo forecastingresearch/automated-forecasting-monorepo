@@ -599,6 +599,14 @@ class StreamDiagnosticsTest(unittest.TestCase):
         self.assertEqual(msg.count("API integrators: configure fallback"), 1)
         self.assertIn("trace: /tmp/attempt-1/events.jsonl", msg)
 
+        # Malformed usage never raises over the error being reported
+        for bad in (None, "x", {"refusals": "many"}, {"refusals": [1]}, {"refusals": float("nan")},
+                    {"refusals": float("inf")}, {"refusal_details": 5}, {"refusal_details": [None, "x"]}):
+            with self.subTest(usage=bad):
+                self.assertEqual(harness.format_call_failure({"rc": 0, "usage": bad}, model="m", reason="original"),
+                                 "original")
+        self.assertEqual(harness.format_call_failure(None, reason="original"), "original")
+
         # Non-refusal failure keeps clean downstream error + rc/api_error/trace
         plain = harness.format_call_failure(
             {"rc": 1, "usage": {"api_error": "529 Overloaded"}, "trace": "/tmp/e.jsonl"},

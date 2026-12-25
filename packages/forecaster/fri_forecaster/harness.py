@@ -97,13 +97,27 @@ def is_refusal(message):
     return raw in REFUSAL_STOPS or bool(REFUSAL_TEXT.search(message.get("errorMessage") or ""))
 
 
+def refusal_record(usage):
+    """(count, details) of the refusals in `usage`. A malformed count reads as 0
+    and malformed details as none: this feeds failure messages and must not
+    raise over the error being reported."""
+    if not isinstance(usage, dict):
+        return 0, []
+    try:
+        count = max(int(usage.get("refusals") or 0), 0)
+    except (TypeError, ValueError, OverflowError):
+        count = 0
+    details = usage.get("refusal_details")
+    return count, [d for d in details if isinstance(d, dict)] if isinstance(details, (list, tuple)) else []
+
+
 def refusal_summary(usage, *, model=None):
     """Summarize provider safety refusals recorded in `usage` by model, count,
     and category; returns None when the call recorded no refusals."""
     if not isinstance(usage, dict):
         return None
-    details = [d for d in (usage.get("refusal_details") or []) if isinstance(d, dict)]
-    count = max(int(usage.get("refusals") or 0), len(details), 1 if usage.get("refused") else 0)
+    count, details = refusal_record(usage)
+    count = max(count, len(details), 1 if usage.get("refused") else 0)
     if count <= 0:
         return None
     cat_counts = {}

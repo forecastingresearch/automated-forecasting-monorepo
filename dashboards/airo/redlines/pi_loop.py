@@ -71,12 +71,13 @@ def call_workspace(model, prompt, *, files, readonly, submit_forecast, submit_va
         u = res.get("usage") or {}
         for k in ("turns", "input_tokens", "output_tokens", "cached_tokens"):
             usage[k] = usage.get(k, 0) + (u.get(k) or 0)
-        if u.get("refusals"):
-            usage["refusals"] = usage.get("refusals", 0) + int(u["refusals"])
+        refusals, refusal_details = harness.refusal_record(u)
+        if refusals:
+            usage["refusals"] = usage.get("refusals", 0) + refusals
         if u.get("refused"):
             usage["refused"] = True
-        if u.get("refusal_details"):
-            usage["refusal_details"] = list(usage.get("refusal_details") or []) + list(u["refusal_details"])
+        if refusal_details:
+            usage["refusal_details"] = usage.get("refusal_details", []) + refusal_details
         usage["cost_usd"] = round(usage.get("cost_usd", 0.0) + (u.get("cost_usd") or 0.0), 6)
         usage.update(reasoning_effort=thinking, reasoning_requested=thinking,
                      harness={"name": "pi", "execution_mode": "workspace", "pi_model": pi_model(model),

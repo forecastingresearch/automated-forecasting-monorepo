@@ -379,6 +379,22 @@ def test_an_incomplete_model_is_finished_in_its_own_workspace(tmp_path, monkeypa
     assert seen[-1] == {"ws": seen[0]["ws"], "had_output": True, "continuation": True}
 
 
+def test_a_refused_model_with_no_forecasts_names_the_refusal(tmp_path, monkeypatch):
+    monkeypatch.setenv("EEAI_PI_DIR", str(tmp_path / "pi"))
+    spec = M.load()
+    member = {"key": "m-a", "label": "Model A", "model": "anthropic/m-a", "reasoning": "max"}
+
+    def refused(**kwargs):
+        return {"rc": 0, "evidence": [], "cells": {}, "answer": {}, "fatal": "3 replies in a row failed",
+                "usage": {"refusals": 3, "refused": True, "refusal_details": [{"stop_details_category": "bio"}] * 3}}
+
+    with pytest.raises(RuntimeError) as exc:
+        WA.ask_workspace(member, spec, syn.placeholder_record(spec), date(2026, 12, 10), "the-run",
+                         harness_run=refused, retries=0)
+    assert str(exc.value).startswith("provider refused 3 replies from anthropic/m-a (category: bio); "
+                                     "no forecasts produced in workspace after 1 attempt(s)")
+
+
 def test_a_fourth_scenario_needs_only_the_definition_changed(tmp_path, monkeypatch):
     """From the files the model gets, through validate.py and the simulation, to the page's forecast."""
     spec = M.load()
