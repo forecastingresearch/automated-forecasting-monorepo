@@ -42,14 +42,18 @@
 #   since 2026-10-07 (redlines.autoreg: matched to its provider's API id,
 #   probed with one request, recorded in data/auto_models.json). A model
 #   that cannot be added though its lab's key is held FAILS THE RUN
-#   (2026-11-13): no other model takes its seat. One whose lab's key is not
+#   (2026-11-13): no other model takes its seat. (One seat can change hands
+#   during a run: a model whose provider's safety system refuses a pooled call
+#   gives its seat, for that run, to its lab's next model; code/run_unified.py
+#   execute_calls.) One whose lab's key is not
 #   held is left out of the ensemble until there is a key. A hand row in redlines/registry.py, if one is ever wanted,
 #   takes precedence.
 #
 # ALERTS (2026-10-01; the shared sender since 2026-11-13). Pages: run FAILED
 #   (any early exit, which includes a panel model that could not be run or
-#   whose call failed: nothing stands in for it) and publish FAILED (the run
-#   succeeded). Notices: condition failed, ECI fetch failed, news fetch
+#   whose call failed for any reason but its provider's refusal) and publish
+#   FAILED (the run succeeded). Notices: model substituted (a refused model's
+#   seat went to its lab's next one), condition failed, ECI fetch failed, news fetch
 #   failed, ensemble changed (code/notify.sh -> fri_forecaster.alert, which
 #   reads the installation's channels). A finished run says nothing: a run that never started is the scheduler's
 #   to report (code/production.py), and a dead box is watched from outside.
@@ -232,6 +236,9 @@ while read -r exp dest conds; do
         # A condition outside the published number failed: the day stands, someone should know.
         aside="$(tail -n +"$((seen + 1))" "$LOG" | grep -o '[0-9]* call(s) outside the pooled conditions failed' | tail -1 || true)"
         [ -z "$aside" ] || notify "condition failed" "$exp: $aside; the published number is unaffected. log: $LOG"
+        # A refused model's seat went to its lab's next one: the day stands, on another panel than the index chose.
+        swapped="$(tail -n +"$((seen + 1))" "$LOG" | sed -n 's/^ *SEATED //p' | paste -sd ';' - || true)"
+        [ -z "$swapped" ] || notify "model substituted" "$exp: $swapped. log: $LOG"
     elif [ "$?" -eq 42 ]; then
         NO_TARGETS=1
     elif [ "$dest" = publish ]; then
