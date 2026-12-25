@@ -306,6 +306,8 @@ def frontier_models() -> list[tuple[str, str]]:
 # When 1+ top-k labs lack a configured direct API key, live runs emit a soft
 # missing-key alert and run on the remaining keyed labs from that top-k roster
 # (never backfilling with a 5th lab) with renormalized H=5 ECI weights.
+# A member whose provider refuses its calls gives its seat, for that run, to
+# its own lab's next model (refusal_alternates, reseat below).
 # Historical runs stamped with LEGACY_PANEL_SET ("eci_topk", before 2026-12-08)
 # retain one-seat-per-family selection (RULE_FAMILY) and unweighted medians.
 PANEL_K = _panel.PANEL_K
@@ -450,6 +452,83 @@ def live_panel(k=PANEL_K, snapshot=None, *, rule=PANEL_RULE, half_life=ECI_WEIGH
     return members, provenance
 
 
+# ── A seat the provider refused ──────────────────────────────────────────────
+# When a panel member's provider refuses a pooled call (harness.is_refusal),
+# the member's lab seats its next runnable model for that run, and the panel
+# stamped on the run's rows says so under `substitutions`
+# (code/run_unified.py execute_calls). No other failure moves a seat.
+
+
+def _seat(row, record):
+    """A stamped member: what select_models records for one seat, less its weight."""
+    return {"label": row["label"], "lab": _panel._record_lab(record, {**row, "model": row["litellm_id"]}),
+            "eci": record["eci"], "rank": record["rank"]}
+
+
+def _snapshot_seats(stamp):
+    """[(registry row, index record)] of every model the registry can run, in
+    the order of the snapshot `stamp` names."""
+    path = _eci.snapshot_path(date.fromisoformat(stamp["snapshot"]))
+    by_epoch = {m["epoch_name"]: m for m in MODELS}
+    return [(by_epoch[r["model"]], r) for r in _eci.ranked(path) if r["model"] in by_epoch]
+
+
+def refusal_alternates(stamp, label):
+    """The registry rows that may answer for `label`, in order, if its provider
+    refuses it (fri_forecaster.panel.refusal_alternates), from the snapshot
+    that chose the stamped panel."""
+    seats = _snapshot_seats(stamp)
+    row, record = next(((m, r) for m, r in seats if m["label"] == label), (None, None))
+    if row is None:
+        return []
+    member = {"model": row["litellm_id"], "epoch_name": row["epoch_name"], "lab": _seat(row, record)["lab"]}
+    path = _eci.snapshot_path(date.fromisoformat(stamp["snapshot"]))
+    found = _panel.refusal_alternates([member], _eci.ranked(path), _panel_rows())[member["model"]]
+    by_key = {m["key"]: m for m in MODELS}
+    return [by_key[a["key"]] for a in found]
+
+
+def reseat(stamp, swaps):
+    """The stamped panel after `swaps`, {refused label: (substitute label,
+    refusals)}: each substitute sits at its own ECI, the weights are the
+    panel's H=5 weights over the members as seated, and `substitutions` records
+    who left, who answered, and the refusals between (harness.refusal_entry)."""
+    seats = {m["label"]: _seat(m, r) for m, r in _snapshot_seats(stamp)}
+    members = [seats[swaps[m["label"]][0]] if m["label"] in swaps else m for m in stamp["members"]]
+    members = sorted(members, key=lambda m: (-m["eci"], m["rank"]))
+    half_life = (stamp.get("weighting") or {}).get("half_life", ECI_WEIGHT_HALF_LIFE)
+    weights = _panel.eci_weights([m["eci"] for m in members], half_life=half_life)
+    return {**stamp,
+            "members": [{**m, "weight": round(w, 6)} for m, w in zip(members, weights)],
+            "substitutions": [{"reason": _panel.PROVIDER_REFUSAL, "refused": seats[old], "seated": seats[new],
+                               "refusals": refusals} for old, (new, refusals) in swaps.items()]}
+
+
+def substitute_ecis(stamp, ideal):
+    """{label: ECI} of the substitutes a stamped panel records, checked against
+    its snapshot; {} when it records none. `ideal` is the labels Rule B seats
+    on that snapshot. Raises ValueError unless each substitute stands in for
+    one of them that is no longer seated, is of the same lab, and ranks below
+    it, with the refusals that moved the seat."""
+    out = {}
+    subs = stamp.get("substitutions") or []
+    if not subs:
+        return out
+    seats = {m["label"]: _seat(m, r) for m, r in _snapshot_seats(stamp)}
+    seated = {m.get("label") for m in stamp.get("members") or ()}
+    for sub in subs:
+        old, new = sub.get("refused") or {}, sub.get("seated") or {}
+        if (sub.get("reason") != _panel.PROVIDER_REFUSAL or not sub.get("refusals")
+                or old.get("label") not in ideal or old["label"] in seated
+                or new.get("label") not in seated or new["label"] in ideal or new["label"] in out
+                or old != seats.get(old["label"]) or new != seats.get(new["label"])
+                or old["lab"] != new["lab"] or new["rank"] <= old["rank"]):
+            raise ValueError(f"Recorded substitution {old.get('label')} -> {new.get('label')} "
+                             "disagrees with the snapshot")
+        out[new["label"]] = float(new["eci"])
+    return out
+
+
 def _newest_panel_stamp(rows):
     """The `panel` dict from the newest stamped row in `rows`, or None."""
     stamped = [r for r in (rows or ()) if isinstance(r.get("panel"), dict) and r["panel"].get("snapshot")]
@@ -560,7 +639,8 @@ def published_panel(k=PANEL_K, rows=None):
     run lands; the views must not blank or recolor in between. Same rule,
     same registry: a past run's panel is re-derived from its snapshot, and for
     Rule B runs that ran on a keyed subset of the top-k roster (e.g. 3 of 4
-    labs), returns the seated members recorded on the run."""
+    labs), or that seated a substitute for a member the provider refused,
+    returns the seated members recorded on the run."""
     source = rows if rows is not None else ([_record_first_row()] if _record_first_row() else [])
     snap = (snapshot_of(rows) if rows is not None else None) or record_snapshot()
     rule = panel_rule_for_rows(source)
@@ -570,6 +650,9 @@ def published_panel(k=PANEL_K, rows=None):
         recorded = [m.get("label") for m in stamp["members"] if m.get("label")]
         if recorded:
             by_label = {m["label"]: (m, r) for m, r in members}
+            if stamp.get("substitutions"):
+                stood_in = {s["seated"]["label"] for s in stamp["substitutions"]}
+                by_label.update({m["label"]: (m, r) for m, r in _snapshot_seats(stamp) if m["label"] in stood_in})
             filtered = [by_label[lbl] for lbl in recorded if lbl in by_label]
             if filtered:
                 return filtered

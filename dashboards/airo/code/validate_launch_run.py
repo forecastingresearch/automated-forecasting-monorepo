@@ -103,6 +103,13 @@ def historical_inputs(rows, policies, conditions, run_day, exp=None, scopes=None
         recorded_members = recorded_members_sets.pop()
         if recorded_members:
             labels = {lbl for lbl, _, _ in recorded_members}
+            # A seat its provider refused is held by the same lab's next model,
+            # and the panel says so (registry.reseat); nothing else may put a
+            # label outside the top-k roster on the panel.
+            recorded_subs = {json.dumps((r.get('panel') or {}).get('substitutions') or [], sort_keys=True) for r in rows}
+            if len(recorded_subs) != 1:
+                raise ValueError('Mixed recorded panel substitutions')
+            ideal_eci_by_label.update(registry.substitute_ecis(rows[0]['panel'], set(ideal_eci_by_label)))
             if (len(labels) != len(recorded_members)
                     or not (1 <= len(labels) <= k)
                     or not (labels <= set(ideal_eci_by_label))):
@@ -227,6 +234,7 @@ def historical_inputs(rows, policies, conditions, run_day, exp=None, scopes=None
     provenance = {'snapshot': snapshot.name,
                   'snapshot_sha256': hashlib.sha256(snapshot.read_bytes()).hexdigest(),
                   'models': sorted(labels),
+                  **({'substitutions': subs} if (subs := (rows[0].get('panel') or {}).get('substitutions')) else {}),
                   'search': {cid: c['search'] for cid, c in recovered.items()
                              if any((r.get('condition') or 'none') == cid for r in rows)}}
     if policies.get('slug') in ('combined', 'eciself', 'eciself6mo') and prompt_snapshot:

@@ -17,6 +17,11 @@ THIS panel under Rule B:
                    backfilling with a 5th lab) with renormalized H=5 ECI
                    weights summing to 1.0, failing hard only if 0 keyed labs
                    remain or a keyed top-k model is unrunnable.
+  refusals         a member whose call the provider's safety system refused
+                   (harness.is_refusal) is replaced, for that run, by its own
+                   lab's next runnable model down the same snapshot
+                   (refusal_alternates), weighted by its own ECI and recorded
+                   as a substitution. No other failure seats another model.
 
 Historical pre-Rule-B AIRO runs (`PANEL_SET = "eci_topk"`, before 2026-12-08)
 retain their one-seat-per-family selection (`RULE_FAMILY`) when re-derived by
@@ -43,6 +48,8 @@ RULE_FAMILY = "one_per_family"          # Legacy AIRO rule (<=1 per model family
 RULE_LAB = "one_per_lab"                # Rule B (<=1 per canonical developer lab)
 DEFAULT_RULE = RULE_LAB
 ECI_WEIGHT_HALF_LIFE = 5.0              # Validated ForecastBench ECI-gap half-life (H=5)
+MAX_REFUSAL_ALTERNATES = 2              # Same-lab models tried, in ECI order, after a provider refusal
+PROVIDER_REFUSAL = "provider_refusal"   # The one reason a recorded substitution may give
 
 # ── The runnable models ──────────────────────────────────────────────────────
 # key         a stable slug, what a dashboard keys its own columns on (AIRO's
@@ -481,6 +488,11 @@ def validate_ensemble_keys(ranked, table, k=PANEL_K, snapshot_name="the snapshot
 # the next runnable model either way, because a past run's panel is
 # re-derived from its snapshot with the same rule; a NEW run must call
 # require(), which refuses the panel when it is not that ensemble.
+#
+# THE ONE EXCEPTION is a call the provider's safety system refused: the seat
+# then goes to the same lab's next runnable model (refusal_alternates), and the
+# run records the substitution. A bad key, a timeout, a missing row, or an
+# answer that fails validation still fails the run.
 def unseated(ranked, table, k=PANEL_K, snapshot_name="the snapshot", held=None, rule=RULE_FAMILY):
     """Why a new run may not use select()'s panel. -> (problems, omitted):
     `problems` are the models above the cut that cannot be run though their
@@ -606,6 +618,50 @@ def select(ranked, table, k=PANEL_K, snapshot_name="the snapshot", stale=None, r
     return chosen, warnings
 
 
+def refusal_alternates(members, ranked, table, *, limit=MAX_REFUSAL_ALTERNATES):
+    """Who answers for each member if its provider refuses the call.
+
+    For every member (a dict with `model`, `epoch_name` and `lab`), its own
+    lab's next `limit` models below it in `ranked`, best first, that `table`
+    can run through a direct lab API. Models with no row (gated or not) are
+    passed over, and no lab ever holds two seats.
+    -> {member["model"]: [row fields + pi_model, reasoning, eci, rank,
+    organization, lab]}; no `weight`, so member_weights() derives the panel's
+    weights again from ECI once a substitute is seated."""
+    by_epoch = {m["epoch_name"]: m for m in table}
+    order = {r["model"]: i for i, r in enumerate(ranked)}
+    out = {}
+    for member in members:
+        found = []
+        start = order.get(member.get("epoch_name"))
+        for r in ranked[start + 1:] if start is not None else ():
+            row = by_epoch.get(r["model"])
+            if row is None or keys.route_provider(row["model"]) == "openrouter" or _record_lab(r, row) != member["lab"]:
+                continue
+            found.append({**row, "pi_model": pi_model(row["model"]), "reasoning": reasoning_for(row["model"]),
+                          "eci": r["eci"], "rank": r["rank"], "organization": r.get("organization"),
+                          "lab": member["lab"]})
+            if len(found) == limit:
+                break
+        out[member["model"]] = found
+    return out
+
+
+def substitution(refused, seated, refusals):
+    """The record of one seat that changed hands. `refusals` has one entry per
+    model the provider refused on the way: {model, replies, categories}."""
+    fields = ("label", "model", "lab", "eci", "rank")
+    return {"reason": PROVIDER_REFUSAL,
+            "refused": {f: refused.get(f) for f in fields},
+            "seated": {f: seated.get(f) for f in fields},
+            "refusals": list(refusals)}
+
+
+def substitute_label(seated, refused):
+    """How a reader sees a seat that changed hands: "Opus 5.5 (for Opus 5.6)"."""
+    return f"{seated.get('label') or seated['model']} (for {refused.get('label') or refused['model']})"
+
+
 def panel(k=PANEL_K, snapshot=None, snapshot_dir=None, auto=None, warn=True, require_today=False,
           *, rule=DEFAULT_RULE, half_life=ECI_WEIGHT_HALF_LIFE, require_keys=None,
           require_all_keys=False, held=None, env=None, alert_deployment=None,
@@ -628,8 +684,9 @@ def panel(k=PANEL_K, snapshot=None, snapshot_dir=None, auto=None, warn=True, req
 
     -> (members, provenance). Each member carries `pi_model`, `reasoning`,
     `eci`, `rank`, `organization`, `lab`, and `weight`; `provenance` records
-    the rule, weighting parameters, snapshot, member weights, warnings, and
-    any `missing_keys`.
+    the rule, weighting parameters, snapshot, member weights, warnings,
+    any `missing_keys`, and `refusal_alternates`: who answers for a member
+    whose provider refuses the call, for a runner that seats one (RSI).
     """
     freshness_info = None
     if refresh and snapshot is None:
@@ -752,6 +809,7 @@ def panel(k=PANEL_K, snapshot=None, snapshot_dir=None, auto=None, warn=True, req
     }
     if rule == RULE_LAB:
         provenance["weighting"] = {"method": "eci_gap_exp", "half_life": half_life}
+        provenance["refusal_alternates"] = refusal_alternates(members, ranked, table)
     if freshness_info is not None:
         provenance["freshness"] = {
             "status": freshness_info.get("status"),

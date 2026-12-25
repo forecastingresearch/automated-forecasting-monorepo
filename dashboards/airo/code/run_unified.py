@@ -95,7 +95,7 @@ sys.path.insert(0, ROOT)
 from redlines.llm import load_keys, reasoning_for, research_coverage  # noqa: E402
 from redlines.pi_loop import call_workspace  # noqa: E402
 from redlines.logs import run_file  # noqa: E402
-from redlines import experiments, workspace_mode  # noqa: E402
+from redlines import experiments, registry, workspace_mode  # noqa: E402
 from redlines.experiments import DEFAULT_VARIANT, VARIANTS, check_patterns  # noqa: E402
 from redlines.tools import BLOCK_ENV     # noqa: E402
 from fri_forecaster.tool_cli import (DEFAULT_SEARCH, SEARCH_ENV, SEARCH_KEYS, required_search_keys,  # noqa: E402
@@ -105,7 +105,7 @@ from redlines.instrument import counting_windows  # noqa: E402
 from redlines.config import UNBATCHED                      # noqa: E402
 from redlines.questions import (horizon_label, horizon_sort_key,  # noqa: E402
                                 resolves_on, severity_label)
-from fri_forecaster import baseline as _baseline  # noqa: E402  (on the path through redlines.eci)
+from fri_forecaster import baseline as _baseline, harness  # noqa: E402  (on the path through redlines.eci)
 
 LADDER = os.path.join(ROOT, "data", "autoarc_ladder.json")
 CROSS = os.path.join(ROOT, "data", "autoarc_crosscutting.json")
@@ -1687,51 +1687,149 @@ def run(args, exp, conditions, path, publish):
                       run_id, spec, scenarios, policies, today, False)
 
 
+def set_aside(paths, run_id, dropped, stamps):
+    """Rewrite a run's files after a seat changed hands: the rows of the
+    (condition, label) pairs in `dropped` leave them, and every other row of a
+    condition in `stamps` takes that condition's panel stamp. Other runs' rows
+    stay as they are. -> the rows that left the last of `paths`."""
+    left = []
+    for path in paths:
+        if not os.path.isfile(path):   # a side-only run's slice goes to os.devnull
+            continue
+        kept, left = [], []
+        with open(path) as f:
+            for line in f:
+                r = json.loads(line)
+                if r.get("run_id") != run_id:
+                    kept.append(line)
+                elif (r.get("condition"), r.get("label")) in dropped:
+                    left.append(line)
+                else:
+                    kept.append(json.dumps({**r, "panel": stamps[r["condition"]]}) + "\n"
+                                if r.get("condition") in stamps else line)
+        with open(path + ".tmp", "w") as f:
+            f.writelines(kept)
+        os.replace(path + ".tmp", path)
+    return left
+
+
+def refused_file(cond_out, run_id):
+    """Where the rows of a refused seat are kept: results/refused/<run_id>.jsonl,
+    beside the instrument logs and read by none of the views."""
+    base = os.path.dirname(os.path.abspath(cond_out))
+    if os.path.basename(base).startswith(("conditional_runs", "side_runs")):
+        base = os.path.dirname(base)
+    return os.path.join(base, "refused", f"{run_id}.jsonl")
+
+
 def execute_calls(args, exp, conditions, panels, calls, out, cond_out, groups, by_group, horizons,
                   run_id, spec, scenarios, policies, today, publish, parts=None):
     """`parts`: {scope: (by_group, scenarios, policies)} for the calls that ask
-    a scope in place of the whole survey (run())."""
+    a scope in place of the whole survey (run()).
+
+    A panel member whose provider refused a pooled call gives up its seat for
+    this run: its lab's next model (registry.refusal_alternates) makes ALL of
+    the seat's calls, so one model answers every prompt pooled into the seat's
+    number, and the rows are stamped with the panel as it was seated
+    (registry.reseat). Any other failed pooled call fails the run."""
     lock = threading.Lock()
 
     def part(c):
         return (parts or {}).get(c.get("asks"), (by_group, scenarios, policies))
 
-    done = failed = failed_aside = 0
-    spent = 0.0
-    with open(out, "a") as f, open(cond_out, "a") as fc, \
-            cf.ThreadPoolExecutor(max_workers=args.workers) as ex:
-        futs = {ex.submit(run_one_joint, label, model, groups, part(c)[0], horizons, run_id,
-                          args.retries, spec, part(c)[1], part(c)[2], c, exp["name"], arm,
-                          panels[c["model_set"]][1], today): (c, arm, label)
-                for c, arm, label, model in calls}
-        for fut in cf.as_completed(futs):
-            c, arm, label = futs[fut]
-            tag = f"{arm + ':' + label + ('' if c['id'] == DEFAULT_VARIANT else ':' + c['id']):32}"
-            try:
-                rows = fut.result()
-            except Exception as e:
-                # A call outside the pooled conditions (the sixth) is not in
-                # the published number, so its failure does not fail the day.
-                if c["pooled"]:
-                    failed += 1
-                else:
-                    failed_aside += 1
-                print(f"  FAIL  {tag}: {type(e).__name__}: {str(e)[:120]}"
-                      + ("" if c["pooled"] else "  (not pooled: the day publishes without it)"))
-                continue
-            with lock:
-                for r in rows:
-                    fc.write(json.dumps(r) + "\n")
-                    if r["scenario"] is None and not r.get("side_only"):
-                        f.write(json.dumps(r) + "\n")
-                f.flush(); fc.flush()
-            done += 1
-            got = sum(1 for r in rows if r["forecasts"])
-            ev = sum(len(r["evidence"]) for r in rows)
-            spent = tally_spend(spent, rows)
-            print(f"  done  {tag} {got}/{len(rows)} question x scenario rows answered, {usage_line(rows)}, "
-                  f"{ev} evidence, {coverage_line(rows)}, {rows[0]['attempts']} attempt(s), "
-                  f"{debrief_note(rows)}")
+    done, spent = 0, 0.0
+    asides = []   # (condition, label) of each failed call outside the pooled conditions
+
+    def ask(batch):
+        """Make the calls in `batch` and append their rows. -> (refused,
+        failed): the pooled calls the provider refused, as (call, error), and
+        how many pooled calls failed any other way."""
+        nonlocal done, spent
+        refused, failed = [], 0
+        with open(out, "a") as f, open(cond_out, "a") as fc, \
+                cf.ThreadPoolExecutor(max_workers=args.workers) as ex:
+            futs = {ex.submit(run_one_joint, label, model, groups, part(c)[0], horizons, run_id,
+                              args.retries, spec, part(c)[1], part(c)[2], c, exp["name"], arm,
+                              panels[c["model_set"]][1], today): (c, arm, label, model)
+                    for c, arm, label, model in batch}
+            for fut in cf.as_completed(futs):
+                c, arm, label, _ = futs[fut]
+                tag = f"{arm + ':' + label + ('' if c['id'] == DEFAULT_VARIANT else ':' + c['id']):32}"
+                try:
+                    rows = fut.result()
+                except Exception as e:
+                    # A call outside the pooled conditions (the sixth) is not in
+                    # the published number, so its failure does not fail the day.
+                    if not c["pooled"]:
+                        asides.append((c["id"], label))
+                    elif isinstance(e, harness.ProviderRefusal):
+                        refused.append((futs[fut], e))
+                    else:
+                        failed += 1
+                    print(f"  FAIL  {tag}: {type(e).__name__}: {str(e)[:120]}"
+                          + ("" if c["pooled"] else "  (not pooled: the day publishes without it)"))
+                    continue
+                with lock:
+                    for r in rows:
+                        fc.write(json.dumps(r) + "\n")
+                        if r["scenario"] is None and not r.get("side_only"):
+                            f.write(json.dumps(r) + "\n")
+                    f.flush(); fc.flush()
+                done += 1
+                got = sum(1 for r in rows if r["forecasts"])
+                ev = sum(len(r["evidence"]) for r in rows)
+                spent = tally_spend(spent, rows)
+                print(f"  done  {tag} {got}/{len(rows)} question x scenario rows answered, {usage_line(rows)}, "
+                      f"{ev} evidence, {coverage_line(rows)}, {rows[0]['attempts']} attempt(s), "
+                      f"{debrief_note(rows)}")
+        return refused, failed
+
+    refused, failed = ask(calls)
+    # {model set: {refused label: (the row that answered, the refusals between)}}
+    swaps, dropped, seats = {}, set(), {}
+    for call, error in refused:
+        seats.setdefault((call[0]["model_set"], call[2], call[3]), []).append(error.usage)
+    for (model_set, label, model), usages in seats.items():
+        stamp = panels[model_set][1]
+        # With another pooled call failed the day cannot publish, so nothing
+        # more is spent on it.
+        rows = (registry.refusal_alternates(stamp, label)
+                if model_set == PANEL_SET and stamp.get("members") and not failed else [])
+        seat_calls = [x for x in calls if x[0]["model_set"] == model_set and x[2] == label]
+        refusals = [harness.refusal_entry(model, *usages)]
+        for row in rows:
+            last = refusals[-1]
+            print(f"  SWAP  {label}: {last['model']} refused by its provider, {last['replies']} replies "
+                  f"({', '.join(last['categories']) or 'no category given'}); "
+                  f"asking {row['label']} for all {len(seat_calls)} call(s) of the seat")
+            again, broken = ask([(c, arm, row["label"], row["litellm_id"]) for c, arm, _, _ in seat_calls])
+            ids = {c["id"] for c, _, _, _ in seat_calls}
+            if not again and not broken:
+                swaps.setdefault(model_set, {})[label] = (row, refusals)
+                dropped |= {(i, label) for i in ids}
+                break
+            dropped |= {(i, row["label"]) for i in ids}
+            if broken:
+                failed += broken
+                break
+            refusals.append(harness.refusal_entry(row["litellm_id"], *(e.usage for _, e in again)))
+        if label not in swaps.get(model_set, {}):
+            failed += len(usages)
+    seated = {ms: reseated_panel(panels[ms], swaps[ms]) if ms in swaps else panels[ms] for ms in panels}
+    if dropped:
+        left = set_aside([out, cond_out], run_id, dropped,
+                         {c["id"]: seated[c["model_set"]][1] for c in conditions if c["model_set"] in swaps})
+        if left:
+            aside = refused_file(cond_out, run_id)
+            os.makedirs(os.path.dirname(aside), exist_ok=True)
+            with open(aside, "a") as f:
+                f.writelines(left)
+            print(f"  {len(left)} row(s) of seats that changed hands -> {aside}")
+    for ms, by_label in swaps.items():
+        for label, (row, _) in by_label.items():
+            print(f"  SEATED {row['label']} for {label} (its provider refused it): " + ", ".join(
+                f"{m['label']} (w={m['weight']:.3f})" for m in seated[ms][1]["members"]))
+    failed_aside = sum(aside not in dropped for aside in asides)
     print(f"{done} ok, {failed} failed, ${spent:.2f} priced spend -> {out} (unconditional) + {cond_out} (instrument)"
           + (f"; {failed_aside} call(s) outside the pooled conditions failed (not in the published number)"
              if failed_aside else ""))
@@ -1739,7 +1837,7 @@ def execute_calls(args, exp, conditions, panels, calls, out, cond_out, groups, b
         for c in conditions:
             if c.get("prior_self") and not c.get("rationale_revision"):
                 from redlines.prior_shadow import save_self
-                save_self(out, run_id, c, panels[c["model_set"]][0], "results")
+                save_self(out, run_id, c, seated[c["model_set"]][0], "results")
     if failed or (not publish and failed_aside):
         # A standalone unpublished shadow must report failure to its scheduler;
         # unpooled failures inside a published group still do not fail the day.
@@ -1747,6 +1845,15 @@ def execute_calls(args, exp, conditions, panels, calls, out, cond_out, groups, b
         # needs every model on the date), so the run is a failure, not a
         # partial success, and cron_run.sh does not publish it.
         sys.exit(1)
+
+
+def reseated_panel(panel, swaps):
+    """(models, stamp) of a model set after `swaps`, {refused label: (the row
+    that answered, the refusals between)}."""
+    models, stamp = panel
+    now = {label: (row["label"], row["litellm_id"]) for label, (row, _) in swaps.items()}
+    return ([now.get(label, (label, model)) for label, model in models],
+            registry.reseat(stamp, {label: (row["label"], refusals) for label, (row, refusals) in swaps.items()}))
 
 
 def condition_line(c):

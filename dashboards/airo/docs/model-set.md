@@ -85,6 +85,17 @@ on `/v1/chat/completions` OpenAI refuses function tools for it under any
   over an automatic one. A model whose lab's key is not held is not in the
   ensemble at all, until there is a key. A tie at the cut is broken by Epoch's rank
   order and WARNed.
+- **A seat its provider refuses goes to the lab's next model, for that run.**
+  When a provider's safety system refuses a pooled call of a panel member on
+  every attempt (`harness.ProviderRefusal`), the same lab's next runnable model
+  in the snapshot that chose the panel makes all of the seat's calls, so one
+  model answers every prompt pooled into the seat's number. At most two are
+  tried, and any other failure still fails the run. The substitute sits at its
+  own ECI, the H=5 weights are taken again over the models that answered, and
+  every row's `panel` carries `substitutions`: who was refused, who answered,
+  and the refused replies of each last attempt, with the provider's category.
+  The launch validator checks each one against the snapshot. The refused model's
+  finished calls are kept in `results/refused/<run_id>.jsonl`, which no view reads.
 - Every registry row carries a color, so any row the index promotes can be
   drawn. `model_colors()` lists the panel first, in its own colors, then every
   other model by ECI in the one retired gray (`RETIRED_COLOR`; decided

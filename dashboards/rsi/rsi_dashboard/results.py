@@ -6,7 +6,7 @@ from statistics import median
 
 from fri_forecaster import panel as forecaster_panel, prior_history
 
-from . import prior, summarize, workspace_mode
+from . import prior, substitution, summarize, workspace_mode
 from .conditions import DOMAINS, HISTORICAL_PAIRED
 from .instrument import fields, original_survey, parse, selected_sections, validate
 
@@ -82,16 +82,21 @@ def load_run(folder, source, sections):
         if (prior.PRIOR_SENTENCE in plan["prompt"]) != (prior_snapshot is not None):
             raise ValueError(f"{folder}: frozen prompt disagrees with prior forecast snapshot")
     date.fromisoformat(plan["date"])
-    members = plan["members"]
+    receipts = [read(folder / (m["key"] + ".json")) for m in plan["members"]]
+    try:
+        members = [substitution.seated(plan, m, r) for m, r in zip(plan["members"], receipts)]
+    except ValueError as exc:
+        raise ValueError(f"{folder}: mismatched model receipt: {exc}") from exc
     ids = [m["model"] for m in members]
     if not ids or len(set(ids)) != len(ids) or ids != ensemble["models"]:
         raise ValueError(f"{folder}: inconsistent panel")
+    if ensemble.get("substitutions", []) != [r["substitution"] for r in receipts if r.get("substitution")]:
+        raise ValueError(f"{folder}: ensemble substitutions disagree with model receipts")
     models = []
     prior_sha = prior_snapshot["sha256"] if prior_snapshot is not None else None
     prior_history_sha = prior_history_meta["sha256"] if prior_history_meta is not None else None
-    for member in members:
-        record = read(folder / (member["key"] + ".json"))
-        if record["model"] != member["model"] or record["prompt_sha256"] != digest:
+    for member, record in zip(members, receipts):
+        if record["prompt_sha256"] != digest:
             raise ValueError(f"{folder}: mismatched model receipt")
         if record.get("web_access") != access or record.get("blocked_domains", []) != domains:
             raise ValueError(f"{folder}: mismatched model web access condition")

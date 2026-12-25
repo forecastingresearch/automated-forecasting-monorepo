@@ -16,7 +16,7 @@ from fri_forecaster import alert, baseline, eci, harness, keys, panel, prior_for
 from fri_forecaster.tool_cli import SEARCH_ENV, SEARCH_KEYS, search_name
 from fri_forecaster.tools import BLOCK_ENV, BLOCK_DOMAINS_ENV
 
-from . import prior, summarize, workspace_mode
+from . import prior, substitution, summarize, workspace_mode
 from .conditions import DEFAULT_CONDITION, DOMAINS, HISTORICAL_PAIRED
 from .instrument import SOURCE, fields, parse, selected_sections, validate
 
@@ -74,12 +74,17 @@ def execute(out, plan, harness_run=None, *, sandbox_backend="bwrap"):
     ws_ro_paths = workspace_mode.workspace_readonly(history_scope=history_scope, history_dir=history_dir)
 
     def one(member):
+        """The seat's record. The seat is its panel member's, unless the
+        provider refused that member: then the same lab's next model from the
+        plan's `panel.refusal_alternates` makes the whole call again, in a workspace
+        of its own. The receipt keeps the seat's name either way."""
         key = member["key"]
         receipt = out / f"{key}.json"
         if receipt.exists():
             record = json.loads(receipt.read_text(encoding="utf-8"))
-            if record["model"] != member["model"] or record["prompt_sha256"] != plan["prompt_sha256"]:
+            if record["prompt_sha256"] != plan["prompt_sha256"]:
                 raise ValueError(f"{receipt} does not match this run")
+            substitution.seated(plan, member, record)
             if record.get("web_access") != plan.get("web_access") or record.get("blocked_domains", []) != domains:
                 raise ValueError(f"{receipt} belongs to a different web access condition")
             if record.get("search", "tavily") != search:
@@ -96,6 +101,30 @@ def execute(out, plan, harness_run=None, *, sandbox_backend="bwrap"):
         if any(resolutions.Target(q["id"], "", 1) in settled for s in sections for q in s["questions"]):
             raise ValueError("A target in the frozen RSI plan has resolved. Start a fresh run for the remaining questions.")
 
+        refusals, failures = [], []
+        for model in (member, *substitution.alternates(plan, member)):
+            try:
+                record = ask(model)
+            except harness.ProviderRefusal as exc:
+                refusals.append(harness.refusal_entry(model["model"], exc.usage))
+                failures.append(f"{model['key']}: {exc}")
+                print(f"{failures[-1]}", file=sys.stderr, flush=True)
+                continue
+            except ValueError as exc:
+                raise ValueError("; then ".join([*failures, f"{model['key']}: {exc}"])) from exc
+            if model is not member:
+                record["substitution"] = panel.substitution(member, model, refusals)
+            save(receipt, record)
+            seat = f"{key}: validated" if model is member else f"{key}: validated, answered by {model['model']}"
+            print(seat, flush=True)
+            return record
+        raise ValueError("; then ".join(failures))
+
+    def ask(member):
+        """One whole workspace call to one model -> its record. Raises
+        harness.ProviderRefusal when the call left no valid forecast because
+        the provider refused it, ValueError for any other invalid forecast."""
+        key = member["key"]
         ws_dir = (out / "workspaces" / key).resolve()
         ws_dir.parent.mkdir(parents=True, exist_ok=True)
         submit_validator = workspace_mode.build_submit_validator(
@@ -127,7 +156,9 @@ def execute(out, plan, harness_run=None, *, sandbox_backend="bwrap"):
                 model=member["model"],
                 reason=f"invalid workspace forecast ({exc})",
             )
-            raise ValueError(f"{key}: {diag}") from exc
+            if harness.ended_refused(result):
+                raise harness.ProviderRefusal(diag, result.get("usage")) from exc
+            raise ValueError(diag) from exc
         record = {
             "execution_mode": "workspace",
             "search": search,
@@ -144,14 +175,13 @@ def execute(out, plan, harness_run=None, *, sandbox_backend="bwrap"):
             record["prior_history_sha256"] = prior_history_sha
         if result.get("prior_history") is not None:
             record["prior_history"] = result["prior_history"]
-        save(receipt, record)
-        print(f"{key}: validated", flush=True)
         return record
 
     with ThreadPoolExecutor(max_workers=len(plan["members"])) as pool:
         records = list(pool.map(one, plan["members"]))
+    seated = [substitution.seated(plan, m, r) for m, r in zip(plan["members"], records)]
     aggregation = plan.get("aggregation") or ("eci_weighted_mean" if (plan.get("panel") or {}).get("rule") == panel.RULE_LAB else "median")
-    weights = panel.member_weights(plan["members"], plan.get("panel")) if aggregation == "eci_weighted_mean" else None
+    weights = panel.member_weights(seated, plan.get("panel")) if aggregation == "eci_weighted_mean" else None
     ensemble = {}
     for section in sections:
         for q in section["questions"]:
@@ -167,12 +197,15 @@ def execute(out, plan, harness_run=None, *, sandbox_backend="bwrap"):
               "search": search, "web_access": plan.get("web_access"),
               "blocked_domains": domains, "date": plan["date"], "prompt_sha256": plan["prompt_sha256"],
               "models": [r["model"] for r in records], "answers": ensemble}
+    substitutions = [r["substitution"] for r in records if r.get("substitution")]
+    if substitutions:
+        record["substitutions"] = substitutions
     if prior_history_meta is not None:
         record["prior_history"] = prior_history_meta
     if aggregation == "eci_weighted_mean":
         half_life = ((plan.get("panel") or {}).get("weighting") or {}).get("half_life", panel.ECI_WEIGHT_HALF_LIFE)
         record.update(aggregation=aggregation, half_life=half_life,
-                      weights={m["model"]: round(w, 6) for m, w in zip(plan["members"], weights)})
+                      weights={m["model"]: round(w, 6) for m, w in zip(seated, weights)})
     save(out / "ensemble.json", record)
 
 
@@ -314,6 +347,11 @@ def main():
             if pending and plan["panel"].get("snapshot") != datetime.now(timezone.utc).date().isoformat():
                 parser.exit(1, "The frozen panel is from a different UTC day. Start a fresh run.\n")
             execute(directory, member_plan)
+            swapped = json.loads((directory / "ensemble.json").read_text(encoding="utf-8")).get("substitutions")
+            if swapped and os.environ.get("DASHBOARD_SCHEDULED_FORECAST"):
+                alert.send("rsi", "model substituted", "; ".join(
+                    f"{s['seated']['label']} for {s['refused']['label']} (its provider refused it)" for s in swapped),
+                    severity="notice")
         if not conditions and not args.no_summary:
             try:
                 summarize.summarize_run(out, model_override=args.summary_model)

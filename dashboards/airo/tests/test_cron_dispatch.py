@@ -44,6 +44,7 @@ if [ "$1" = "code/prepare_recent_news.py" ]; then
 fi
 if [ "$1" = "code/run_unified.py" ]; then
     [ -z "${ASIDE_FAILS:-}" ] || echo "23 ok, 0 failed; 1 call(s) outside the pooled conditions failed (not in the published number)"
+    [ -z "${SWAPPED:-}" ] || echo "  SEATED Model B for Model A (its provider refused it): Model B (w=0.400), Model C (w=0.600)"
     for e in ${FAIL:-}; do [ "$3" = "$e" ] && exit 1; done
 fi
 exit 0
@@ -87,7 +88,8 @@ class TestCronDispatch(unittest.TestCase):
     def alerts(self, calls):
         """(severity, title) of each alert sent, in order."""
         sent = []
-        titles = ("run FAILED", "publish FAILED", "condition failed", "ECI fetch failed", "news fetch failed", "ensemble changed")
+        titles = ("run FAILED", "publish FAILED", "condition failed", "ECI fetch failed", "news fetch failed", "ensemble changed",
+                  "model substituted")
         for c in calls:
             if c.startswith("-m fri_forecaster.alert send"):
                 rest = c.split("--title ")[1]
@@ -196,6 +198,13 @@ class TestCronDispatch(unittest.TestCase):
         self.assertEqual(rc, 0, log)
         self.assertEqual(calls[-1], "publish")
         self.assertEqual(self.alerts(calls), [("notice", "condition failed")])
+
+    def test_a_seat_that_changed_hands_publishes_with_a_notice(self):
+        rc, calls, log = self.run_cron("airo publish none\n", SWAPPED="1")
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(calls[-1], "publish")
+        self.assertEqual(self.alerts(calls), [("notice", "model substituted")])
+        self.assertTrue(any("Model B for Model A" in c for c in calls))
 
     def test_a_failed_unpublished_group_does_not(self):
         rc, calls, log = self.run_cron("airo publish none\nside aside a\n", FAIL="side")

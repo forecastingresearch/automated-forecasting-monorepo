@@ -36,6 +36,7 @@ SOFT_ALERT_TITLES = frozenset({
     'ECI trend needs attention',
     'ensemble changed',
     'condition failed',
+    'model substituted',
 })
 WARNING_ALERT_TITLES = frozenset({
     'ensemble changed',
