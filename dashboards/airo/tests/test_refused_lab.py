@@ -1,0 +1,347 @@
+"""A provider refuses one panel model: that model leaves the whole run, and the
+other three are reweighted (fri_forecaster.refusals).
+
+A front-page day runs through the real runner (run()) with a fake loop in which
+one model's `independent` call is refused, on a full four-lab panel from a
+made-up index. What is pinned: every published surface -- the headline, each
+question, the per-prompt lines, the ladders, the tables, the CSVs -- is the
+three's alone; the raw log keeps the refused model's other calls; the launch
+validator accepts the day; and a run that failed before the rule existed is
+finished from what it saved. No model or search is called.
+"""
+import csv
+import datetime as dt
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import types
+from datetime import date
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from fri_forecaster import panel as fpanel, refusals
+from redlines import conditional, eci, experiments, export, prior_history, registry, runlog
+from redlines.views import databank, graph1, graph2, rationales, timeline
+
+from .test_split_schedule import AIRO, FRONT, HEADLINE, POOLED, REPO, ru
+
+SNAPSHOT = date(2026, 12, 20)
+# (label, Epoch name, lab, made-up score); every one is a registry model.
+INDEX = [("Opus 5.5", "Claude Opus 5.5", "Anthropic", 175.0), ("GPT-6 Astra", "GPT-6 Astra", "OpenAI", 174.0),
+         ("Gemini 3.1 Pro", "Gemini 3.1 Pro", "Google DeepMind", 170.0), ("Grok 4.20", "Grok 4.20", "xAI", 162.0)]
+LABELS = [row[0] for row in INDEX]
+OPUS, *THREE = LABELS
+P = dict(zip(LABELS, (0.9, 0.1, 0.2, 0.4)))      # the refused model's answers would move every pooled number
+WEIGHTS = dict(zip(THREE, fpanel.eci_weights([174.0, 170.0, 162.0], half_life=5.0)))
+POOLED_PCT = 100 * sum(WEIGHTS[label] * P[label] for label in THREE)
+REFUSED = [(OPUS, "independent")]
+
+
+@pytest.fixture
+def index(tmp_path, monkeypatch):
+    folder = tmp_path / "eci"
+    folder.mkdir()
+    for path in (REPO / "data").glob("epoch_capabilities_index_*.csv"):
+        shutil.copy(path, folder)                    # the registry reads its models' own scores from these
+    with (REPO / "data" / "epoch_capabilities_index_2026-10-01.csv").open(newline="") as fh:
+        reader = csv.DictReader(fh)
+        rows = {r["Model"]: r for r in reader}
+    base = rows["GPT-6 Astra"]
+    for row in rows.values():
+        row["eci"] = min(float(row["eci"]), 150.0)   # every other model ranks below the four
+    for _, name, lab, score in INDEX:
+        rows[name] = {**base, "Model": name, "Display name": name, "Organization": lab, "eci": score,
+                      "eci_ci_low": score - 3, "eci_ci_high": score + 3}
+    with (folder / f"epoch_capabilities_index_{SNAPSHOT}.csv").open("w", newline="") as fh:
+        writer = csv.DictWriter(fh, reader.fieldnames)
+        writer.writeheader()
+        writer.writerows(sorted(rows.values(), key=lambda r: -float(r["eci"])))
+    monkeypatch.setenv("FORECASTER_ECI_DIR", str(folder))
+    return folder
+
+
+def stamp():
+    """The provenance select_models() writes for this index."""
+    day, path = eci.latest()
+    assert day == SNAPSHOT
+    by_epoch = {m["epoch_name"]: m for m in registry.MODELS}
+    roster = fpanel.rule_b_roster(eci.ranked(path), 4, table=registry._panel_rows())
+    weights = fpanel.eci_weights([r["eci"] for r, _ in roster], half_life=5.0)
+    return {"set": registry.PANEL_SET, "rule": registry.PANEL_RULE, "k": 4, "snapshot": day.isoformat(),
+            "weighting": {"method": "eci_gap_exp", "half_life": 5.0},
+            "members": [{"label": by_epoch[r["model"]]["label"], "lab": lab, "eci": r["eci"], "rank": r["rank"],
+                         "weight": round(w, 6)} for (r, lab), w in zip(roster, weights)]}
+
+
+def model_id(label):
+    return next(m["litellm_id"] for m in registry.MODELS if m["label"] == label)
+
+
+def refused_result(refused=True):
+    return {"rc": 0, "answer": {}, "fatal": "3 replies in a row failed", "usage": {
+        "refused": refused, "refusals": 3 if refused else 0,
+        "refusal_details": [{"stop_reason": "refusal", "stop_details_category": "bio"}] * (3 if refused else 0)}}
+
+
+def run_day(results, stopped, day=FRONT, attempts=None, retries=0, folders=None):
+    """A scheduled run of the published five. `stopped`: {(label, condition): "refused", "api-error" or
+    "recovered" (refused, then answered on the retry)}. -> run()'s exit code."""
+    class Clock(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(day.year, day.month, day.day, 12, tzinfo=tz)
+
+    label_of = {model_id(label): label for label in LABELS}
+    attempts = {} if attempts is None else attempts
+
+    def fake(model, prompt, *, files, usage=None, **kw):
+        spec = json.loads(files["survey.json"])
+        label, condition = label_of[model], spec["variant"]
+        n = attempts[label, condition] = attempts.get((label, condition), 0) + 1
+        how = stopped.get((label, condition))
+        folder = results.parent / "ws" / f"{day}-{label}-{condition}-{n}".replace(" ", "_")
+        folder.mkdir(parents=True)
+        if how in ("refused", "api-error") or how == "recovered" and n == 1:
+            if folders is not None:
+                folders.append((model, files["survey.md"]))
+            res = refused_result(how != "api-error")
+            usage["refusals"] = usage.get("refusals", 0) + res["usage"]["refusals"]
+            usage["refusal_details"] = usage.get("refusal_details", []) + res["usage"]["refusal_details"]
+            raise refusals.call_failure(res, model=model, reason="submit_forecast not called", usages=[usage])
+        (folder / "forecast.json").write_text(json.dumps({
+            "rationale": f"{label} {condition}", "key_sources": [],
+            "forecasts": [{"question_id": c["question_id"], "horizon": c["horizon"],
+                           "probabilities": {k: P[label] for k in spec["probability_keys"]}} for c in spec["cells"]]}))
+        return {"rationale": f"{label} {condition}", "key_sources": []}, [], str(folder)
+
+    run_id = f"{day.isoformat()}T1200Z"
+    args = types.SimpleNamespace(
+        out=str(results / "runs" / f"{run_id}.jsonl"), conditional_out=str(results / "conditional_runs_combined.jsonl"),
+        smoke=False, dry_run=False, models=None, allow_ungrounded=True, news_snapshot=None, prior_publication=None,
+        seed_prior_baseline=False, retries=retries, workers=4, scope=None)
+    panel = [(label, model_id(label)) for label in LABELS]
+    with patch.dict(os.environ, {"DASHBOARD_RESOLUTIONS_DB": str(results / "resolutions.sqlite")}), \
+            patch.object(ru, "datetime", Clock), patch.object(ru, "load_keys", lambda: None), \
+            patch.object(ru, "select_models", lambda model_set, a: (panel, stamp())), \
+            patch.object(ru, "call_workspace", fake):
+        try:
+            return ru.run(args, AIRO, [AIRO["conditions"][c] for c in POOLED], ru.COMBINED, True) or 0
+        except SystemExit as exc:
+            return exc.code
+
+
+def raw(results, log="conditional_runs_combined", day=FRONT):
+    return [json.loads(line) for line in (results / log / f"{day}T1200Z.jsonl").read_text().splitlines()]
+
+
+def validate(results, day=FRONT):
+    out = results / "report.json"
+    proc = subprocess.run([sys.executable, str(REPO / "code" / "validate_launch_run.py"), "--results", str(results),
+                           "--date", day.isoformat(), "--out", str(out)], capture_output=True, text=True, cwd=REPO)
+    assert out.exists(), proc.stdout + proc.stderr
+    return proc.returncode, json.loads(out.read_text())
+
+
+def loader(results):
+    return lambda **kw: runlog.load_runlog(runlog=results / "none.jsonl", runs_dir=results / "runs", **kw)
+
+
+@pytest.fixture
+def results(tmp_path, index):
+    folder = tmp_path / "results"
+    (folder / "runs").mkdir(parents=True)
+    return folder
+
+
+@pytest.fixture
+def dropped(results):
+    assert run_day(results, dict.fromkeys(REFUSED, "refused")) == 0
+    return results
+
+
+def test_the_raw_log_keeps_every_saved_call_and_records_the_drop(dropped):
+    for log in ("runs", "conditional_runs_combined"):
+        rows = raw(dropped, log)
+        calls = {(r["label"], r["condition"]) for r in rows}
+        assert calls == {(label, c) for label in LABELS for c in POOLED} - set(REFUSED)
+        (panel,) = {json.dumps(r["panel"], sort_keys=True) for r in rows}
+    panel = json.loads(panel)
+    assert [m["label"] for m in panel["members"]] == THREE
+    assert {m["label"]: m["weight"] for m in panel["members"]} == pytest.approx(WEIGHTS, abs=1e-6)
+    assert sum(m["weight"] for m in panel["members"]) == pytest.approx(1, abs=2e-6)
+    note = panel["dropped"]
+    assert (note["label"], note["name"], note["model"], note["lab"], note["refusals"], note["category"]) == (
+        OPUS, "Claude Opus 5.5", model_id(OPUS), "Anthropic", 3, "bio")
+    assert note["original_weights"] == {m["label"]: m["weight"] for m in stamp()["members"]}
+    assert note["final_weights"] == {m["label"]: m["weight"] for m in panel["members"]}
+
+
+def test_no_pooled_number_mixes_the_dropped_model_in(dropped):
+    load = loader(dropped)
+    assert {r["label"] for r in load()} == set(THREE)
+    with patch.object(timeline, "load_runlog", load):
+        blob = timeline.build()
+    assert blob["notice"] == (
+        "Claude Opus 5.5 is missing from this update because Anthropic's safety filter stopped it. "
+        "The other three models were reweighted.")
+    assert [m["label"] for m in blob["models"]] == THREE
+    head = next(q for q in blob["questions"] if q["id"] == HEADLINE)
+    assert set(head["median"]) >= {"2035", "2100"}
+    for horizon, values in head["median"].items():
+        assert values == [pytest.approx(POOLED_PCT, abs=0.06)], horizon
+    for condition in POOLED:                                      # each prompt's own line, and its breakdown
+        for horizon, values in head["variants"][condition].items():
+            assert values == [pytest.approx(POOLED_PCT, abs=0.06)], (condition, horizon)
+            assert set(head["variantModels"][condition][horizon][0]) == set(THREE)
+    for q in blob["questions"]:
+        assert {s["label"] for s in q["series"]} <= set(THREE), q["id"]
+    assert blob["snapshots"][-1]["calls"] == 15
+
+    with patch.object(databank, "load_runlog", load):
+        medians = [row["median"] for row in databank.build()["rows"] if row["kind"] == "bottom-line"]
+    assert medians and medians == [pytest.approx(POOLED_PCT, abs=0.01)] * len(medians)
+    for view in (databank, graph1, graph2, rationales):
+        with patch.object(view, "load_runlog", load):
+            assert OPUS not in json.dumps(view.build()), view.__name__
+
+    combined = dropped / "conditional_runs_combined.jsonl"
+    assert {r["label"] for r in conditional.load_conditional(combined)} == set(THREE)
+    assert OPUS in {r["label"] for r in conditional.load_conditional(combined, pooled_only=False)}
+
+    (round_,) = prior_history.rounds_from_rows(load())
+    assert OPUS not in json.dumps(round_)
+
+
+def test_the_downloads_leave_the_dropped_model_out(dropped, tmp_path):
+    rows = lambda *a: runlog.iter_runlog(dropped / "none.jsonl", dropped / "runs")
+    for write in (export.forecasts_csv, export.rationales_csv, export.debriefs_csv):
+        out = tmp_path / f"{write.__name__}.csv"
+        with patch.object(export, "iter_runlog", rows), patch.object(export, "conditional_logs", lambda: []):
+            write(out, dropped / "none.jsonl", dropped / "conditional_runs_combined.jsonl")
+        lines = list(csv.DictReader(out.open()))
+        if write is not export.debriefs_csv:
+            assert {r["model"] for r in lines} == set(THREE), write.__name__
+        if write is export.forecasts_csv:
+            assert {"2035", "2100"} <= {r["horizon"] for r in lines}
+
+
+def test_the_validator_accepts_the_day_and_rejects_a_drop_that_does_not_follow(dropped):
+    code, report = validate(dropped)
+    assert (code, report["errors"]) == (0, [])
+    assert report["models"] == sorted(THREE)
+    ran = report["experiments"]["airo"]
+    assert (ran["pooled_calls"], len(ran["calls"]), ran["dropped"]["label"]) == (15, 15, OPUS)
+    assert ran["dropped_rows"] == sum(r["label"] == OPUS for r in raw(dropped))
+
+    path = dropped / "conditional_runs_combined" / f"{FRONT}T1200Z.jsonl"
+    good = path.read_text()
+    for change in ({"eci": 190.0}, {"label": "Fable 5"}, {"final_weights": {}}):
+        path.write_text("".join(json.dumps(dict(r, panel=dict(r["panel"], dropped={**r["panel"]["dropped"], **change}))) + "\n"
+                                for r in raw(dropped)))
+        assert validate(dropped)[0] == 1, change
+        path.write_text(good)
+
+
+def test_the_dropped_model_keeps_its_earlier_days(results):
+    earlier = date(2026, 12, 18)
+    assert run_day(results, {}, day=earlier) == 0
+    assert run_day(results, dict.fromkeys(REFUSED, "refused")) == 0
+    with patch.object(timeline, "load_runlog", loader(results)):
+        head = next(q for q in timeline.build()["questions"] if q["id"] == HEADLINE)
+    opus = next(s for s in head["series"] if s["label"] == OPUS)
+    assert opus["ps"]["2100"] == [90.0, None]
+    everyone = fpanel.eci_weights([row[3] for row in INDEX], half_life=5.0)
+    assert head["median"]["2100"] == [pytest.approx(100 * sum(w * p for w, p in zip(everyone, P.values())), abs=0.06),
+                                      pytest.approx(POOLED_PCT, abs=0.06)]
+    # The next full day clears the warning.
+    assert run_day(results, {}, day=date(2026, 12, 25)) == 0
+    with patch.object(timeline, "load_runlog", loader(results)):
+        assert "notice" not in timeline.build()
+
+
+def test_a_refused_call_that_recovered_on_its_retry_is_kept(results):
+    attempts = {}
+    assert run_day(results, dict.fromkeys(REFUSED, "recovered"), retries=2, attempts=attempts) == 0
+    assert attempts[REFUSED[0]] == 2
+    assert {r["label"] for r in raw(results)} == set(LABELS)
+    assert not any(r["panel"].get("dropped") for r in raw(results))
+
+
+def test_the_retries_are_spent_before_a_model_is_dropped(results):
+    attempts = {}
+    assert run_day(results, dict.fromkeys(REFUSED, "refused"), retries=2, attempts=attempts) == 0
+    assert attempts[REFUSED[0]] == 3
+    assert raw(results)[0]["panel"]["dropped"]["refusals"] == 9
+
+
+@pytest.mark.parametrize("stopped", [
+    {(OPUS, "independent"): "api-error"},
+    {(OPUS, "independent"): "refused", (OPUS, "recent"): "api-error"},
+    {(OPUS, "independent"): "refused", ("GPT-6 Astra", "none"): "api-error"},
+    {(OPUS, "independent"): "refused", ("GPT-6 Astra", "none"): "refused"},
+])
+def test_any_other_failure_still_fails_the_day(results, stopped):
+    assert run_day(results, stopped) == 1
+    assert not any(r["panel"].get("dropped") for r in raw(results))
+    assert validate(results)[0] == 1
+
+
+def test_a_run_that_failed_before_the_rule_is_finished_from_what_it_saved(results, tmp_path, monkeypatch):
+    folders = []
+    with patch.object(ru, "settle_refused", lambda *a, **kw: False):
+        assert run_day(results, dict.fromkeys(REFUSED, "refused"), retries=2, folders=folders) == 1
+    before = raw(results)
+    started = int(dt.datetime(FRONT.year, FRONT.month, FRONT.day, 12, tzinfo=dt.timezone.utc).timestamp())
+    pi = tmp_path / "pi"
+
+    def save(ns, model, survey, refused=True):
+        folder = pi / f"ws-{model.replace('/', '_')}-{ns}"
+        (folder / "workspace").mkdir(parents=True)
+        (folder / "workspace" / "survey.md").write_text(survey)
+        (folder / "attempt-1").mkdir()
+        reply = {"role": "assistant", "stopReason": "error", "errorMessage": "x"}
+        if refused:
+            reply["rawStopReason"] = "refusal"
+        (folder / "attempt-1" / "events.jsonl").write_text(json.dumps({"type": "message_end", "message": reply}) + "\n")
+        (folder / "attempt-1" / "fatal.json").write_text(json.dumps({"error": "stopped"}))
+
+    monkeypatch.setenv("REDLINES_PI_DIR", str(pi))
+    monkeypatch.setattr(ru, "RUNS_DIR", str(results / "runs"))
+    monkeypatch.setattr(ru, "ROOT", str(tmp_path / "root"))
+    (tmp_path / "root" / "data").mkdir(parents=True)
+    (tmp_path / "root" / "results").symlink_to(results)
+    scenarios = AIRO["conditions"]["none"]["scenarios"]
+    (tmp_path / "root" / scenarios).write_text((REPO / scenarios).read_text())
+    run_id = f"{FRONT}T1200Z"
+
+    assert ru.finish_refused(run_id, AIRO) == 1                  # no saved attempt: nothing is assumed
+    model, survey = folders[0]
+    assert hashlib.sha256(survey.encode()).hexdigest() not in {r["survey_sha256"] for r in before if r["condition"] != "independent"}
+    save((started - 90000) * 10**9, model, survey, refused=False)      # another day's
+    save((started + 900) * 10**9, model, "another prompt", refused=False)
+    for i in (60, 120, 180):
+        save((started + i) * 10**9, model, survey)
+    assert raw(results) == before
+    with patch.object(ru, "call_workspace", side_effect=AssertionError("no model may be called")):
+        assert ru.finish_refused(run_id, AIRO) == 0
+    after = raw(results)
+    assert [{k: v for k, v in r.items() if k != "panel"} for r in after] == [
+        {k: v for k, v in r.items() if k != "panel"} for r in before]
+    assert after[0]["panel"]["dropped"]["refusals"] == 3
+    assert raw(results, "runs")[0]["panel"] == after[0]["panel"]
+    assert validate(results)[0] == 0
+    assert ru.finish_refused(run_id, AIRO) == 0                  # finished once, finished
+    assert raw(results) == after
+
+
+def test_a_later_attempt_that_failed_otherwise_is_not_a_refusal(tmp_path, monkeypatch):
+    from redlines import pi_loop
+    monkeypatch.setenv("REDLINES_PI_DIR", str(tmp_path))
+    for name in ("ws-lab_m-100", "ws-lab_m-200", "ws-lab_m-2-300", "ws-other_m-400"):
+        (tmp_path / name).mkdir()
+    assert sorted(p.name for p in pi_loop.call_folders("lab/m")) == ["ws-lab_m-100", "ws-lab_m-200"]

@@ -14,6 +14,7 @@ in place.
 import os
 import tempfile
 import time
+from pathlib import Path
 
 from .llm import reasoning_for
 
@@ -27,6 +28,21 @@ DEFAULT_TIMEOUT = 3 * 3600
 from fri_forecaster.panel import pi_model  # noqa: E402,F401
 
 
+def _base_dir():
+    return os.environ.get("REDLINES_PI_DIR") or os.path.join(tempfile.gettempdir(), "redlines-pi")
+
+
+def _folder_prefix(model):
+    return f"ws-{model.replace('/', '_')}-"
+
+
+def call_folders(model):
+    """The saved folder of every workspace call to `model`: one per attempt,
+    named by when it started (nanoseconds)."""
+    prefix = _folder_prefix(model)
+    return [p for p in Path(_base_dir()).glob(prefix + "*") if p.name[len(prefix):].isdigit()]
+
+
 def call_workspace(model, prompt, *, files, readonly, submit_forecast, submit_validator=None,
                    max_iters=150, usage=None, env=None, timeout=None, run=None,
                    workdir=None, workspace_dir=None, sandbox_backend="bwrap",
@@ -38,10 +54,10 @@ def call_workspace(model, prompt, *, files, readonly, submit_forecast, submit_va
     `FORECASTER_BLOCK_URL_PATTERNS` and `FORECASTER_SEARCH`) and `PI_CODING_AGENT_DIR`.
     -> (submit_answer, evidence, workspace_dir); fills `usage` in place.
     """
-    from fri_forecaster import harness, workspace as ws_mod
+    from fri_forecaster import harness, refusals as refusals_mod, workspace as ws_mod
 
-    base = os.environ.get("REDLINES_PI_DIR") or os.path.join(tempfile.gettempdir(), "redlines-pi")
-    call_workdir = workdir or os.path.join(base, f"ws-{model.replace('/', '_')}-{time.time_ns()}")
+    base = _base_dir()
+    call_workdir = workdir or os.path.join(base, f"{_folder_prefix(model)}{time.time_ns()}")
     ws_dir = workspace_dir or os.path.join(call_workdir, "workspace")
     if submit_validator is None:
         from . import workspace_mode
@@ -85,11 +101,12 @@ def call_workspace(model, prompt, *, files, readonly, submit_forecast, submit_va
                               "seconds": round(res.get("seconds") or 0)})
     if not res.get("answer"):
         limit = f"within {max_iters + 2} turns" if max_iters else "before the run ended (no forced-turn cap)"
-        diag = harness.format_call_failure(
+        raise refusals_mod.call_failure(
             res,
             model=model,
             reason=f"submit_forecast not called {limit}",
+            usages=None if usage is None else [usage],   # every attempt's so far
+            suffix=f"; recorded usage={usage}",
         )
-        raise RuntimeError(f"{diag}; recorded usage={usage}")
     evidence = [{k: e.get(k) for k in ("tool", "args", "result")} for e in (res.get("evidence") or [])]
     return res["answer"], evidence, res["workspace_dir"]

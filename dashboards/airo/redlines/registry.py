@@ -560,7 +560,9 @@ def published_panel(k=PANEL_K, rows=None):
     run lands; the views must not blank or recolor in between. Same rule,
     same registry: a past run's panel is re-derived from its snapshot, and for
     Rule B runs that ran on a keyed subset of the top-k roster (e.g. 3 of 4
-    labs), returns the seated members recorded on the run."""
+    labs), returns the seated members recorded on the run. A member dropped
+    from the run (fri_forecaster.refusals) still holds its seat, so the
+    dashboard's panel keeps it, but is not among those `rows` are pooled over."""
     source = rows if rows is not None else ([_record_first_row()] if _record_first_row() else [])
     snap = (snapshot_of(rows) if rows is not None else None) or record_snapshot()
     rule = panel_rule_for_rows(source)
@@ -568,6 +570,9 @@ def published_panel(k=PANEL_K, rows=None):
     stamp = _newest_panel_stamp(source)
     if rule == PANEL_RULE and stamp and stamp.get("members"):
         recorded = [m.get("label") for m in stamp["members"] if m.get("label")]
+        if rows is None and stamp.get("dropped"):
+            seated = {*recorded, stamp["dropped"]["label"]}
+            recorded = [m["label"] for m, _ in members if m["label"] in seated]
         if recorded:
             by_label = {m["label"]: (m, r) for m, r in members}
             filtered = [by_label[lbl] for lbl in recorded if lbl in by_label]

@@ -1,4 +1,4 @@
-import { csvText, Dialog, type DialogContent, Download, useHoverHint } from "@fri/dashboard-ui";
+import { csvText, Dialog, type DialogContent, Download, Notice, useHoverHint } from "@fri/dashboard-ui";
 import type { survey } from "@fri/dashboard-ui/schemas";
 import { useCallback, useMemo, useState } from "react";
 import { Cards } from "./Cards.tsx";
@@ -29,6 +29,7 @@ export function App({ survey: blob }: { survey: survey.Survey }) {
     <>
       <Header model={model} />
       <main>
+        <Notice>{model.latest?.arms.find((arm) => arm.notice)?.notice}</Notice>
         <Cards model={model} hint={hint} open={open} />
         <WeeklySummary model={model} open={open} />
         <section id="history">

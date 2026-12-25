@@ -390,6 +390,16 @@ inspect raw logs or host configuration.
    gh workflow run dashboard-status.yml
    ```
 
+### Finish a run whose provider refused one model
+
+AIRO, RSI and EEAI drop a refused model and reweight the rest on their own
+(`packages/forecaster/README.md`). A run that failed for this reason before the
+rule was deployed can be finished from what it saved, without asking the panel
+again: `rsi_dashboard.run --resume RUN_DIRECTORY --saved-only`, or AIRO's
+`code/run_unified.py --finish-refused RUN_ID`. Both refuse any other kind of
+failure. Run them as the service user in the current release's environment, then
+publish with `mode=publish-data`.
+
 ### When something fails
 
 | What you see | What to do |

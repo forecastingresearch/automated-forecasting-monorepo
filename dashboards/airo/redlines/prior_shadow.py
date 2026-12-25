@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 from statistics import median
 from datetime import date
+from fri_forecaster import refusals
 from fri_forecaster.prior_forecast import URL, PATH_ENV, HASH_ENV
 
 SENTENCE = f'The previous AIRO Baseline ensemble forecast is available at {URL}.'
@@ -46,7 +47,7 @@ def freeze(publication, results, directory=None, definitions=None):
             raise ValueError('invalid published run ID')
         for line in (Path(results) / 'runs' / f'{run}.jsonl').open():
             row = json.loads(line)
-            if row.get('condition') != 'none':
+            if row.get('condition') != 'none' or refusals.is_dropped(row.get('panel'), row.get('label')):
                 continue
             if row['run_date'] != snap['date']:
                 raise ValueError('published and raw dates differ')

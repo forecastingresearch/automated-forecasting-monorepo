@@ -29,6 +29,9 @@ import statistics
 from collections import defaultdict
 from datetime import date
 
+from . import eci as _eci  # noqa: F401  (puts packages/forecaster on the path of a bare checkout)
+from fri_forecaster import refusals  # noqa: E402
+
 from .conditional import AGENTIC_SINCE, COMBINED_PROTOCOL, protocol_line
 from .config import REPO_ROOT
 from .instrument import CURRENT_INSTRUMENT, instrument_rows
@@ -350,9 +353,11 @@ def pooled_rows(rows):
     2026-10-21) -- not the Timeline, not pool(), not latest_pooled(), not the
     Policy-levers summary (redlines.conditional.load_conditional). A row
     without the stamp is pooled, so every row before that date is unchanged.
+    A model its provider refused is dropped from its whole run (`panel.dropped`,
+    fri_forecaster.refusals): its other calls' rows are not pooled either.
     The download bundle (load_runlog(panel_only=False)) keeps everything.
     """
-    return [r for r in rows if r.get("pooled", True)]
+    return [r for r in rows if r.get("pooled", True) and not refusals.is_dropped(r.get("panel"), r.get("label"))]
 
 
 def panel_rows(rows):
@@ -391,8 +396,13 @@ def current_rows(rows):
     """Only the current panel's rows -- what a latest-reading view (Graph 1,
     the data bank, the ladder) draws, so a model that left the panel is not
     shown beside the panel at a reading from an earlier run. The Timeline
-    keeps every row and grays the departed."""
+    keeps every row and grays the departed. A model dropped from the newest
+    run (panel.dropped) has not left the panel: it keeps its place in the
+    readings of earlier runs it answered."""
     current = current_panel(rows)
+    newest = max((elicitation_date(r) for r in rows if r.get("panel")), default=None)
+    current |= {r["panel"]["dropped"]["label"] for r in rows
+                if elicitation_date(r) == newest and (r.get("panel") or {}).get("dropped")}
     return [r for r in rows if r["label"] in current]
 
 

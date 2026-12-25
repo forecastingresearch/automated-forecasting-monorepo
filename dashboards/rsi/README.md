@@ -99,7 +99,17 @@ directory. The printed run directory contains the frozen prompt and panel in
 evidence and usage in each model's JSON, and the harness attempts. Once all
 members validate, `ensemble.json` contains the median across models for
 each probability and each percentile. Pass `--resume RUN_DIRECTORY` to reuse
-validated responses and retry missing members. The preview remains a separate
+validated responses and retry missing members.
+
+If one member's provider refuses it, the member is dropped from the run and the
+others are reweighted (`fri_forecaster.refusals`; the rule is in
+`packages/forecaster/README.md`). `ensemble.json` records it under `dropped`,
+and the page says so. `--resume RUN_DIRECTORY --saved-only` applies the rule to
+a run that already failed, from its saved receipts and attempts: no panel
+member is asked again. The weekly summary is still one paid call unless
+`--no-summary` is given.
+
+The preview remains a separate
 local build.
 
 

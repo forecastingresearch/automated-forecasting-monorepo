@@ -797,98 +797,170 @@ class TestRSIWorkspaceRunnerEndToEnd:
         with pytest.raises(ValueError, match="Legacy inline RSI runs are no longer supported"):
             run.execute(legacy_dir, legacy_plan)
 
-    def test_refused_panelist_surfaces_model_count_and_category_before_validator_error(
-        self, tmp_path, monkeypatch
-    ):
-        """When a provider refuses replies and leaves forecast.json blank, RSI reports
-        model, refusal count, and category ahead of the validator's rationale error
-        without retrying the refused call."""
-        survey = run.SOURCE.read_text(encoding="utf-8")
-        sections = parse(survey)
-        day = datetime.now(timezone.utc).date().isoformat()
-        members = [
-            {"key": "claude-opus-5-6", "model": "anthropic/claude-opus-5-6", "label": "Opus 5.6", "eci": 176.0, "weight": 0.6},
-            {"key": "gpt-6.3-astra", "model": "openai/responses/gpt-6.3-astra", "label": "GPT-6.3 Astra", "eci": 175.0, "weight": 0.4},
-        ]
+    PANELISTS = [
+        ("claude-opus-5-6", "anthropic/claude-opus-5-6", "Opus 5.6", "Claude Opus 5.6", "Anthropic", 176.0),
+        ("gpt-6.3-astra", "openai/responses/gpt-6.3-astra", "GPT-6.3 Astra", "GPT-6.3 Astra", "OpenAI", 175.0),
+        ("gemini-4-neon", "gemini/gemini-4-neon", "Gemini 4 Neon", "Gemini 4 Neon", "Google", 171.0),
+        ("muse-wonder", "meta/muse-wonder", "Muse Wonder", "Muse Wonder", "Meta", 162.0),
+    ]
+    OPUS, GPT, GEMINI, MUSE = [p[1] for p in PANELISTS]
+
+    def _four_lab_run(self, tmp_path, monkeypatch, stopped):
+        """A run of a full panel. `stopped`: {model: how its call ends}, "refused",
+        "recovered" (refused once, then submitted) or "api-error". Every other
+        model answers, each with its own probability. -> (run(argv), calls)"""
+        from fri_forecaster import panel
+
+        sections = parse(run.SOURCE.read_text(encoding="utf-8"))
+        weights = panel.eci_weights([p[5] for p in self.PANELISTS], half_life=5.0)
+        members = [{"key": key, "model": model, "label": label, "epoch_name": name, "lab": lab, "eci": eci,
+                    "rank": i + 1, "weight": round(w, 6)}
+                   for i, ((key, model, label, name, lab, eci), w) in enumerate(zip(self.PANELISTS, weights))]
         provenance = {
-            "set": "eci_top4_1perlab",
-            "rule": "one_per_lab",
-            "k": 2,
-            "snapshot": day,
+            "set": "eci_top4_1perlab", "rule": "one_per_lab", "k": 4,
+            "snapshot": datetime.now(timezone.utc).date().isoformat(),
             "weighting": {"method": "eci_gap_exp", "half_life": 5.0},
-            "members": [
-                {"label": m["label"], "model": m["model"], "eci": m["eci"], "weight": m["weight"]}
-                for m in members
-            ],
+            "members": [{k: v for k, v in m.items() if k != "key"} for m in members],
         }
         monkeypatch.delenv("RSI_RESULTS", raising=False)
         monkeypatch.setattr(run.panel, "panel", lambda **kw: (members, provenance))
         monkeypatch.setattr(run.keys, "load_keys", lambda: ["EXA_API_KEY"])
-
         calls = []
 
-        def refused_harness(**kw):
-            calls.append(kw["model"])
+        def scripted(**kw):
+            model = next(p[1] for p in self.PANELISTS if p[1].split("/")[-1] == kw["model"].split("/")[-1])   # pi's id
+            calls.append(model)
+            how = stopped.get(model)
+            usage = {"turns": 24, "cost_usd": 1.0, "refusals": 0, "refused": False}
+            ended = {"cells": {}, "answer": {}, "evidence": [], "rc": 0,
+                     "trace": str(Path(kw["workdir"]) / "events.jsonl")}
+            refused = {"stop_reason": "refusal", "stop_details_category": "bio"}
+            if how == "refused":
+                reply = {"type": "message_end", "message": {"role": "assistant", "stopReason": "error",
+                                                            "rawStopReason": "refusal", "errorMessage": "refused"}}
+                fatal = "3 replies in a row failed or were cut off at the output limit (the last was refused by the provider)"
+                attempt = Path(kw["workdir"]) / "attempt-1"
+                attempt.mkdir(parents=True)
+                (attempt / "events.jsonl").write_text((json.dumps(reply) + "\n") * 3)
+                (attempt / "fatal.json").write_text(json.dumps({"error": fatal}))
+                return {**ended, "fatal": fatal,
+                        "usage": {**usage, "refusals": 3, "refused": True, "refusal_details": [refused] * 3}}
+            if how == "api-error":
+                return {**ended, "fatal": "3 replies in a row failed", "usage": {**usage, "api_error": "overloaded"}}
             tools_by_name = {t["name"]: t for t in kw["extra_tools"]}
-            ws_dir = Path(tools_by_name["read"]["handler"]["kwargs"]["workspace_dir"])
-            ro = tools_by_name["write"]["handler"]["kwargs"]["readonly"]
-            if kw["model"] == "anthropic/claude-opus-5-6":
-                # Leave forecast.json untouched (all rationales "" and all numeric fields null).
-                return {
-                    "cells": {},
-                    "answer": {},
-                    "fatal": (
-                        "3 replies in a row failed or were cut off at the output limit "
-                        "(the last was refused by the provider); the last error: API integrators: configure fallback"
-                    ),
-                    "usage": {
-                        "turns": 24,
-                        "cost_usd": 2.90,
-                        "refusals": 3,
-                        "refused": True,
-                        "api_error": "API integrators: configure fallback",
-                        "refusal_details": [
-                            {"reply": 22, "stop_reason": "refusal", "stop_details_category": "bio"},
-                            {"reply": 23, "stop_reason": "refusal", "stop_details_category": "bio"},
-                            {"reply": 24, "stop_reason": "refusal", "stop_details_category": "bio"},
-                        ],
-                    },
-                    "evidence": [],
-                    "rc": 0,
-                    "trace": str(tmp_path / "opus-attempt-1" / "events.jsonl"),
-                }
+            answer = synthetic(sections)
+            answer["answers"]["Q5.1"] = {"probability": 20 * (1 + [p[1] for p in self.PANELISTS].index(model))}
             ws_mod.tool_write(
-                {"path": "forecast.json", "content": json.dumps(synthetic(sections), indent=2) + "\n"},
-                workspace_dir=str(ws_dir),
-                readonly=ro,
+                {"path": "forecast.json", "content": json.dumps(answer, indent=2) + "\n"},
+                workspace_dir=tools_by_name["read"]["handler"]["kwargs"]["workspace_dir"],
+                readonly=tools_by_name["write"]["handler"]["kwargs"]["readonly"],
             )
-            return {
-                "cells": {},
-                "answer": {"rationale": "ok"},
-                "usage": {"turns": 10, "cost_usd": 1.0, "refusals": 0, "refused": False},
-                "evidence": [],
-                "rc": 0,
-                "trace": str(tmp_path / "gpt-attempt-1" / "events.jsonl"),
-            }
+            if how == "recovered":
+                usage.update(refusals=1, refusal_details=[refused])
+            return {**ended, "answer": {"rationale": "ok"}, "usage": usage}
 
-        monkeypatch.setattr(harness, "run", refused_harness)
-        monkeypatch.setattr(
-            sys,
-            "argv",
-            ["rsi_dashboard.run", "--out", str(tmp_path / "out"), "--allow-no-prior", "--no-summary"],
-        )
-        with pytest.raises(ValueError) as exc_info:
+        monkeypatch.setattr(harness, "run", scripted)
+
+        def go(*argv):
+            monkeypatch.setattr(sys, "argv", ["rsi_dashboard.run", "--no-summary", *map(str, argv)])
             run.main()
 
-        msg = str(exc_info.value)
-        assert msg.startswith(
+        out = tmp_path / "out"
+        return (lambda *argv: go(*(argv or ("--out", out, "--allow-no-prior")))), calls, lambda: next(out.iterdir())
+
+    def _assert_settled_without_opus(self, run_dir):
+        from fri_forecaster import panel
+
+        ensemble = json.loads((run_dir / "ensemble.json").read_text())
+        expected = panel.eci_weights([175.0, 171.0, 162.0], half_life=5.0)
+        assert ensemble["models"] == [self.GPT, self.GEMINI, self.MUSE]
+        assert list(ensemble["weights"].values()) == pytest.approx(expected, abs=1e-6)
+        assert sum(ensemble["weights"].values()) == pytest.approx(1, abs=2e-6)
+        assert ensemble["answers"]["Q5.1"]["probability"] == pytest.approx(
+            sum(w * p for w, p in zip(expected, (40, 60, 80))), abs=0.01)
+        dropped = ensemble["dropped"]
+        assert (dropped["name"], dropped["model"], dropped["refusals"]) == ("Claude Opus 5.6", self.OPUS, 3)
+        assert sum(dropped["original_weights"].values()) == pytest.approx(1, abs=2e-6)
+        assert list(dropped["final_weights"].values()) == pytest.approx(expected, abs=1e-6)
+
+        survey = run.SOURCE.read_text(encoding="utf-8")
+        loaded = results.load_run(run_dir, survey, parse(survey))
+        assert [m["label"] for m in loaded["models"]] == ["GPT-6.3 Astra", "Gemini 4 Neon", "Muse Wonder"]
+        assert loaded["notice"] == (
+            "Claude Opus 5.6 is missing from this update because Anthropic's safety filter stopped it. "
+            "The other three models were reweighted.")
+        return ensemble
+
+    def test_a_refused_lab_is_dropped_and_the_other_three_reweighted(self, tmp_path, monkeypatch):
+        go, calls, run_dir = self._four_lab_run(tmp_path, monkeypatch, {self.OPUS: "refused"})
+        go()
+        assert calls.count(self.OPUS) == 1                       # RSI's retries stay as they are: none
+        ensemble = self._assert_settled_without_opus(run_dir())
+        assert ensemble["dropped"]["category"] == "bio"
+        assert len(json.loads((run_dir() / "plan.json").read_text())["members"]) == 4   # the frozen plan is untouched
+
+        # A tampered record of the drop does not load.
+        ensemble["dropped"]["final_weights"]["GPT-6.3 Astra"] = 0.9
+        (run_dir() / "ensemble.json").write_text(json.dumps(ensemble))
+        survey = run.SOURCE.read_text(encoding="utf-8")
+        with pytest.raises(ValueError, match="disagrees with the frozen plan"):
+            results.load_run(run_dir(), survey, parse(survey))
+
+    def test_the_summary_neither_reads_nor_uses_a_dropped_model(self, tmp_path, monkeypatch):
+        from rsi_dashboard import summarize
+
+        go, _, run_dir = self._four_lab_run(tmp_path, monkeypatch, {self.OPUS: "refused"})
+        go()
+        seen = {}
+
+        def summary_harness(**kw):
+            seen.update(kw)
+            raise RuntimeError("stop here")
+
+        with pytest.raises(RuntimeError, match="stop here"):
+            summarize.summarize_run(run_dir(), harness_run=summary_harness)
+        assert "gpt-6.3-astra" in seen["model"]
+        assert "Muse Wonder" in seen["prompt"] and "Opus" not in seen["prompt"]
+
+    def test_a_failed_run_is_finished_from_its_saved_calls_without_asking_anyone(self, tmp_path, monkeypatch):
+        from fri_forecaster import refusals
+
+        go, calls, run_dir = self._four_lab_run(tmp_path, monkeypatch, {self.OPUS: "refused"})
+        with monkeypatch.context() as before:                    # the run as it failed before this rule
+            def fail(provenance, failed, answered):
+                raise failed[0][1]
+            before.setattr(refusals, "settle", fail)
+            with pytest.raises(refusals.ProviderRefusal) as failed:
+                go()
+        assert str(failed.value).startswith(
             "claude-opus-5-6: provider refused 3 replies from anthropic/claude-opus-5-6 (category: bio); "
-            "invalid workspace forecast (Each section requires a rationale)"
-        )
-        assert "fatal: 3 replies in a row failed" in msg
-        assert "trace:" in msg
-        assert calls.count("anthropic/claude-opus-5-6") == 1
-        run_dir, = (tmp_path / "out").iterdir()
-        assert (run_dir / "gpt-6.3-astra.json").exists()
-        assert not (run_dir / "claude-opus-5-6.json").exists()
-        assert not (run_dir / "ensemble.json").exists()
+            "invalid workspace forecast (Each section requires a rationale)")
+        assert not (run_dir() / "ensemble.json").exists()
+        del calls[:]
+        plan = json.loads((run_dir() / "plan.json").read_text())
+        plan["panel"]["snapshot"] = "2026-12-01"                  # another day: only a model call needs today's panel
+        (run_dir() / "plan.json").write_text(json.dumps(plan))
+        monkeypatch.setattr(run.keys, "load_keys", lambda: [])
+        go("--resume", run_dir(), "--saved-only")
+        assert calls == []
+        self._assert_settled_without_opus(run_dir())
+
+    def test_a_refused_model_that_recovered_is_kept(self, tmp_path, monkeypatch):
+        go, _, run_dir = self._four_lab_run(tmp_path, monkeypatch, {self.OPUS: "recovered"})
+        go()
+        ensemble = json.loads((run_dir() / "ensemble.json").read_text())
+        assert len(ensemble["models"]) == 4 and "dropped" not in ensemble
+        survey = run.SOURCE.read_text(encoding="utf-8")
+        assert "notice" not in results.load_run(run_dir(), survey, parse(survey))
+
+    @pytest.mark.parametrize("stopped, error, match", [
+        ({OPUS: "api-error"}, ValueError, "invalid workspace forecast"),
+        ({OPUS: "refused", GPT: "api-error"}, ValueError, "gpt-6.3-astra: invalid workspace forecast"),
+        ({OPUS: "refused", GPT: "refused"}, RuntimeError, "refused 2 panel members"),
+    ])
+    def test_any_other_failure_still_fails_the_run(self, tmp_path, monkeypatch, stopped, error, match):
+        go, _, run_dir = self._four_lab_run(tmp_path, monkeypatch, stopped)
+        with pytest.raises(error, match=match):
+            go()
+        assert (run_dir() / "muse-wonder.json").exists()
+        assert not (run_dir() / "ensemble.json").exists()

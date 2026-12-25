@@ -4,7 +4,7 @@ import json
 from datetime import date
 from statistics import median
 
-from fri_forecaster import panel as forecaster_panel, prior_history
+from fri_forecaster import panel as forecaster_panel, prior_history, refusals
 
 from . import prior, summarize, workspace_mode
 from .conditions import DOMAINS, HISTORICAL_PAIRED
@@ -82,7 +82,13 @@ def load_run(folder, source, sections):
         if (prior.PRIOR_SENTENCE in plan["prompt"]) != (prior_snapshot is not None):
             raise ValueError(f"{folder}: frozen prompt disagrees with prior forecast snapshot")
     date.fromisoformat(plan["date"])
-    members = plan["members"]
+    panel_meta, dropped = plan.get("panel"), ensemble.get("dropped")
+    if dropped:
+        # The ensemble names who left the panel and why; the rest is recomputed from the frozen plan.
+        panel_meta = refusals.drop(panel_meta, dropped["label"], refusals=dropped["refusals"], category=dropped["category"])
+        if panel_meta["dropped"] != dropped:
+            raise ValueError(f"{folder}: the dropped panel member disagrees with the frozen plan")
+    members = refusals.remaining(panel_meta, plan["members"])
     ids = [m["model"] for m in members]
     if not ids or len(set(ids)) != len(ids) or ids != ensemble["models"]:
         raise ValueError(f"{folder}: inconsistent panel")
@@ -118,6 +124,8 @@ def load_run(folder, source, sections):
         raise ValueError(f"{folder}: ensemble disagrees with model receipts")
     run_record = {"id": folder.parent.name if plan.get("conditions") else folder.name,
                   "web_access": access or "legacy", "date": plan["date"], "answers": answers, "models": models}
+    if dropped:
+        run_record["notice"] = refusals.notice(panel_meta)
     summary_path = folder / summarize.SUMMARY_FILE
     if summary_path.is_file():
         run_record["weekly_summary"] = summarize.validate_summary_record(

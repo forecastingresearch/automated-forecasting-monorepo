@@ -142,6 +142,11 @@ python3 -m eeai run --synthetic --out DIR     # made-up answers, to look at the 
 python3 -m eeai build --runs DIR --site DIR
 ```
 
+If one model's provider refuses it and every other model has answered in full, the
+run drops it and reweights the others (`fri_forecaster.refusals`; the rule is in
+`packages/forecaster/README.md`). Every row then records the reweighted panel and
+who left it, and the page says so. This covers both instruments.
+
 A run using the default search backend requires `EXA_API_KEY`. Keys are read as the harness
 reads them (`fri_forecaster/keys.py`).
 

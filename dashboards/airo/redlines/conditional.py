@@ -58,6 +58,9 @@ import random
 import statistics as st
 from collections import defaultdict
 
+from . import eci as _eci  # noqa: F401  (puts packages/forecaster on the path of a bare checkout)
+from fri_forecaster import refusals  # noqa: E402
+
 from .config import REPO_ROOT
 from .logs import iter_rows, log_files
 from .superseded import is_superseded
@@ -270,7 +273,8 @@ def load_conditional(path=CONDITIONAL_LOG, experiment=None, protocol=None, poole
     `pooled_only` drops the rows that are not in the published number (the
     sixth call since 2026-10-19 evening, stamped `pooled: false`;
     redlines.runlog.pooled_rows), so the tabs' per-model means stay the
-    mean of the five prompts; False reads everything."""
+    mean of the five prompts, and those of a model dropped from its run
+    (fri_forecaster.refusals); False reads everything."""
     return list(iter_conditional(path, experiment, protocol, pooled_only))
 
 
@@ -284,7 +288,7 @@ def iter_conditional(path=CONDITIONAL_LOG, experiment=None, protocol=None, poole
                 continue
             if not isinstance(r.get("forecasts"), list) or is_superseded(r):
                 continue
-            if pooled_only and not r.get("pooled", True):
+            if pooled_only and (not r.get("pooled", True) or refusals.is_dropped(r.get("panel"), r.get("label"))):
                 continue
             yield r
 

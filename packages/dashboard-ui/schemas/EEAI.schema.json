@@ -161,6 +161,9 @@
   "synthetic": {
    "type": "boolean"
   },
+  "notice": {
+   "type": "string"
+  },
   "download": {
    "anyOf": [
     {

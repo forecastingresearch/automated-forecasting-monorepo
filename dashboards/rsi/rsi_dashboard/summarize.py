@@ -12,7 +12,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from fri_forecaster import harness, keys, panel
+from fri_forecaster import harness, keys, panel, refusals
 
 from . import prior, workspace_mode
 from .instrument import fields, parse, selected_sections
@@ -221,11 +221,10 @@ def _require_direct_lab_model(model_id):
         )
 
 
-def _select_summary_model(plan, model_override=None):
+def _select_summary_model(members, model_override=None):
     if model_override:
         _require_direct_lab_model(model_override)
         return model_override, model_override
-    members = plan.get("members") or []
     if not members:
         raise ValueError("Run plan has no panel members to select a summarizer model")
     top = members[0]
@@ -250,8 +249,10 @@ def summarize_run(run_dir, *, model_override=None, harness_run=None, force=False
         sections = selected_sections(sections, plan["excluded_questions"])
     valid_qids = {q["id"] for s in sections for q in s["questions"]}
 
+    # A member dropped from the run neither feeds the summary nor writes it.
+    members = refusals.remaining(ensemble, plan["members"])
     member_records = []
-    for member in plan["members"]:
+    for member in members:
         rec = json.loads((out / f"{member['key']}.json").read_text(encoding="utf-8"))
         member_records.append({
             "model": member["model"],
@@ -281,7 +282,7 @@ def summarize_run(run_dir, *, model_override=None, harness_run=None, force=False
         plan["date"], sections, ensemble["answers"], member_records, prior_payload=prior_payload,
     )
     prompt_sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-    model_id, model_label = _select_summary_model(plan, model_override=model_override)
+    model_id, model_label = _select_summary_model(members, model_override=model_override)
 
     tool = summary_tool()
     runner = harness_run or harness.run

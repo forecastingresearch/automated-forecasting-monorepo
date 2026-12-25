@@ -155,6 +155,25 @@ refused replies that ended a run of pi's, each answered by a reset or a nudge)
 and `refusal_resets` once any of them is counted (`flat.json`), and `fatal.json`
 has `refusals` and `last_refused`.
 
+### When a provider refuses a panel member (`fri_forecaster.refusals`)
+
+One rule for AIRO, RSI and EEAI. When a required call is still without a valid
+forecast after the dashboard's own retries, and its last attempt ended on a
+reply the provider refused, that lab leaves the whole run: every question and
+condition is pooled over the same three labs, at their ECI weights renormalized
+to sum to 1. No other model takes the seat. The next run asks the full panel.
+
+- Any other failure (a timeout, an API error, an invalid answer, a missing key)
+  fails the run as before. So do two refused labs, a refusal on a panel that is
+  already short, and a refusal beside another model's failure.
+- A model that was refused and then submitted is kept.
+- The panel provenance gains `dropped`: the model, its lab, the refusal count
+  and category, and every weight before and after. Its saved answers stay in the
+  raw record and enter nothing else. The page shows one sentence (`notice()`).
+
+The forecasting service (`fri-forecastd`) does not use this: its jobs still
+succeed or fail model by model.
+
 ### Custom tools (`extra_tools`)
 
 Dashboards can declare additional Python tools on `harness.run(..., extra_tools=...)`

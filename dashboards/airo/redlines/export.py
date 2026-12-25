@@ -57,7 +57,7 @@ from .conditional import CONDITIONAL_LOG
 from .logs import iter_rows, log_exists, log_files, log_names
 from .questions import all_questions
 from .runlog import RUNLOG, RUNS_DIR
-from .runlog import iter_runlog, panel_rows
+from .runlog import iter_runlog, panel_rows, refusals
 from .instrument import CURRENT_INSTRUMENT
 
 from .config import REPO_ROOT
@@ -278,14 +278,16 @@ def conditional_logs():
 def _published_rows(conditional_log=CONDITIONAL_LOG, combined_log=COMBINED_LOG):
     """The rows both CSVs are built from: EVERY row of the run log (every
     model that ever ran, stamped or not) plus the conditional rows of every
-    instrument log. Nothing is filtered here; the panel_set column lets a
-    reader apply the dashboard's own rule (panel rows only)."""
-    yield from iter_runlog()
+    instrument log, less the rows of a model dropped from its run
+    (fri_forecaster.refusals), which only the raw logs keep. Nothing else is
+    filtered here; the panel_set column lets a reader apply the dashboard's
+    own rule (panel rows only)."""
+    yield from (r for r in iter_runlog() if not refusals.is_dropped(r.get("panel"), r.get("label")))
     logs = [Path(combined_log), Path(conditional_log)]
     logs += [p for p in conditional_logs() if p not in logs]
     for p in logs:
         for r in iter_rows(p):
-            if r.get("scenario"):
+            if r.get("scenario") and not refusals.is_dropped(r.get("panel"), r.get("label")):
                 r["forecasts"] = r.get("forecasts") or []
                 yield r
 
@@ -390,6 +392,11 @@ in the raw run files, but every dashboard view skips them, because the same
 day re-asked the same models and the later draw replaces the earlier one.
 Filter on run_id (and model) to see what the dashboard shows:
 {superseded}
+
+Dropped models: when a provider's safety filter stops one model in a run, that
+model is left out of the whole run and the others are reweighted. The answers
+it did give are in the raw run files only, not in these CSVs; `panel.dropped`
+on that run's raw rows names it, the reason and the weights before and after.
 
 Columns worth knowing:
 - instrument_version: the question-definition version actually recorded on

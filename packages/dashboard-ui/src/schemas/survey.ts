@@ -67,6 +67,8 @@ export const Arm = s.object({
   models: s.array(Model),
   /** Set on a historical ensemble made another way; shown beside its numbers. */
   method: s.optional(s.string),
+  /** A model missing from this run because its provider refused it. */
+  notice: s.optional(s.string),
   /** Optional LLM synthesis of key developments from the panel's weekly rationales. */
   weekly_summary: s.optional(WeeklySummary),
 });
