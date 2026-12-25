@@ -15,10 +15,11 @@ REPO = Path(__file__).resolve().parent.parent
 class FakeRun:
     """Records the harness.run call and plays back a finished pi workspace call."""
 
-    def __init__(self, answer, usage=None):
+    def __init__(self, answer, usage=None, fatal=None):
         self.answer = answer
         self.usage = usage or {"turns": 5, "input_tokens": 100, "output_tokens": 20,
                                "cached_tokens": 900, "cost_usd": 0.25}
+        self.fatal = fatal
         self.kw = None
 
     def __call__(self, **kw):
@@ -26,6 +27,7 @@ class FakeRun:
         work = kw["workdir"]
         os.makedirs(work, exist_ok=True)
         return {"rc": 0, "seconds": 61.0, "answer": self.answer, "forced": False, "workdir": work,
+                "fatal": self.fatal,
                 "evidence": [{"tool": "web_search", "args": {"query": "q"}, "result": {"results": []}, "error": None}],
                 "usage": dict(self.usage), "trace": os.path.join(work, "events.jsonl")}
 
@@ -73,6 +75,29 @@ class PiLoopTest(unittest.TestCase):
     def test_no_answer_raises_for_the_retry(self):
         with self.assertRaises(RuntimeError):
             self.call(FakeRun({}))
+
+    def test_refused_call_surfaces_model_count_and_category_first(self):
+        usage_in = {
+            "turns": 12, "input_tokens": 100, "output_tokens": 50, "cached_tokens": 500, "cost_usd": 1.44,
+            "refusals": 3, "refused": True,
+            "refusal_details": [
+                {"reply": 10, "stop_reason": "refusal", "stop_details_category": "bio"},
+                {"reply": 11, "stop_reason": "refusal", "stop_details_category": "bio"},
+                {"reply": 12, "stop_reason": "refusal", "stop_details_category": "bio"},
+            ],
+        }
+        run = FakeRun({}, usage=usage_in, fatal="3 replies in a row failed (the last was refused by the provider)")
+        with self.assertRaises(RuntimeError) as ctx:
+            self.call(run, model="anthropic/claude-opus-5-6")
+        msg = str(ctx.exception)
+        self.assertTrue(
+            msg.startswith(
+                "provider refused 3 replies from anthropic/claude-opus-5-6 (category: bio); "
+                "submit_forecast not called within 42 turns"
+            )
+        )
+        self.assertIn("fatal: 3 replies in a row failed", msg)
+        self.assertIn("'refusals': 3", msg)
 
     def test_the_calls_env_reaches_pi_without_touching_the_process(self):
         """The URL guard (redlines.tools.BLOCK_ENV) is per call: it goes to

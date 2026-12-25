@@ -528,6 +528,88 @@ class StreamDiagnosticsTest(unittest.TestCase):
             self.assertEqual(res["usage"]["refusal_details"][0]["stop_details_category"], "frontier_llm")
             self.assertEqual(res["usage"]["refusal_details"][0]["response_id"], "msg_stream_99")
 
+    def test_refusal_summary_and_format_call_failure(self):
+        self.assertIsNone(harness.refusal_summary({}, model="anthropic/m1"))
+        self.assertIsNone(harness.refusal_summary({"refusals": 0, "refused": False}, model="anthropic/m1"))
+
+        bio_usage = {
+            "refusals": 3,
+            "refused": True,
+            "api_error": "API integrators: configure fallback",
+            "refusal_details": [
+                {"reply": 22, "stop_reason": "refusal", "stop_details_category": "bio"},
+                {"reply": 23, "stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "bio"}},
+                {"reply": 24, "stop_reason": "refusal", "stop_details_category": "bio"},
+            ],
+        }
+        self.assertEqual(
+            harness.refusal_summary(bio_usage, model="anthropic/claude-opus-5-6"),
+            "provider refused 3 replies from anthropic/claude-opus-5-6 (category: bio)",
+        )
+        # OpenAI content_filter and Gemini SAFETY fallbacks
+        self.assertEqual(
+            harness.refusal_summary(
+                {"refusals": 1, "refused": True, "refusal_details": [{"stop_reason": "content_filter"}]},
+                model="openai/gpt-6.3-astra",
+            ),
+            "provider refused 1 reply from openai/gpt-6.3-astra (category: content_filter)",
+        )
+        self.assertEqual(
+            harness.refusal_summary(
+                {"refusals": 1, "refused": True, "refusal_details": [{"stop_details": {"finishReason": "SAFETY"}}]},
+                model="gemini/gemini-4-neon",
+            ),
+            "provider refused 1 reply from gemini/gemini-4-neon (category: SAFETY)",
+        )
+        # Mixed categories and unknown category
+        self.assertEqual(
+            harness.refusal_summary(
+                {
+                    "refusals": 3,
+                    "refused": True,
+                    "refusal_details": [
+                        {"stop_details_category": "bio"},
+                        {"stop_details_category": "cyber"},
+                        {"stop_details_category": "bio"},
+                    ],
+                },
+                model="anthropic/claude-opus-5-6",
+            ),
+            "provider refused 3 replies from anthropic/claude-opus-5-6 (categories: bio (2), cyber)",
+        )
+        self.assertEqual(
+            harness.refusal_summary({"refusals": 2, "refused": True}, model="anthropic/claude-opus-5-6"),
+            "provider refused 2 replies from anthropic/claude-opus-5-6 (category: unknown)",
+        )
+
+        # format_call_failure puts refusal ahead of validator text and avoids duplicating api_error already in fatal
+        res = {
+            "rc": 0,
+            "fatal": "3 replies in a row failed (the last was refused); the last error: API integrators: configure fallback",
+            "usage": bio_usage,
+            "trace": "/tmp/attempt-1/events.jsonl",
+        }
+        msg = harness.format_call_failure(
+            res,
+            model="anthropic/claude-opus-5-6",
+            reason="invalid workspace forecast (Each section requires a rationale)",
+        )
+        self.assertTrue(msg.startswith("provider refused 3 replies from anthropic/claude-opus-5-6 (category: bio); "))
+        self.assertLess(msg.index("category: bio"), msg.index("Each section requires a rationale"))
+        self.assertEqual(msg.count("API integrators: configure fallback"), 1)
+        self.assertIn("trace: /tmp/attempt-1/events.jsonl", msg)
+
+        # Non-refusal failure keeps clean downstream error + rc/api_error/trace
+        plain = harness.format_call_failure(
+            {"rc": 1, "usage": {"api_error": "529 Overloaded"}, "trace": "/tmp/e.jsonl"},
+            model="openai/m1",
+            reason="invalid workspace forecast (missing Q1.1)",
+        )
+        self.assertEqual(
+            plain,
+            "invalid workspace forecast (missing Q1.1); pi exit 1; api_error: 529 Overloaded; trace: /tmp/e.jsonl",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

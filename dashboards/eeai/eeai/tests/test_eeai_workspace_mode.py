@@ -700,3 +700,53 @@ class TestEEAIWorkspaceRunnerEndToEnd:
         assert rc_hist == 0
         out_hist = capsys.readouterr().out
         assert "(workspace, history=ensemble)" in out_hist
+
+    def test_refused_panelist_surfaces_model_count_and_category(self, tmp_path):
+        survey, history = S.load(), past_values.history()
+        member = {
+            "key": "claude-opus-5-6",
+            "model": "anthropic/claude-opus-5-6",
+            "label": "Opus 5.6",
+            "reasoning": "high",
+        }
+
+        def refused_harness(**kw):
+            return {
+                "cells": {},
+                "answer": {},
+                "fatal": "3 replies in a row failed (the last was refused by the provider)",
+                "usage": {
+                    "turns": 14,
+                    "cost_usd": 1.44,
+                    "refusals": 3,
+                    "refused": True,
+                    "refusal_details": [
+                        {"reply": 12, "stop_reason": "refusal", "stop_details_category": "bio"},
+                        {"reply": 13, "stop_reason": "refusal", "stop_details_category": "bio"},
+                        {"reply": 14, "stop_reason": "refusal", "stop_details_category": "bio"},
+                    ],
+                },
+                "evidence": [],
+                "rc": 0,
+                "trace": str(tmp_path / "attempt-1" / "events.jsonl"),
+            }
+
+        with pytest.raises(RuntimeError) as exc_info:
+            run.ask(
+                member,
+                survey,
+                history,
+                TODAY,
+                "2026-12-25T1600Z-direct",
+                retries=0,
+                harness_run=refused_harness,
+                workspace_dir=tmp_path / "ws",
+                sandbox_backend="bwrap",
+            )
+        msg = str(exc_info.value)
+        assert msg.startswith(
+            "provider refused 3 replies from anthropic/claude-opus-5-6 (category: bio); "
+            "no forecasts after 1 attempt(s)"
+        )
+        assert "fatal: 3 replies in a row failed" in msg
+        assert "trace:" in msg

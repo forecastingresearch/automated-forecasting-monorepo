@@ -11,7 +11,7 @@ from statistics import median
 import sys
 
 from dashboard import resolutions
-from fri_forecaster import alert, baseline, eci, keys, panel, prior_forecast, prior_history, workspace
+from fri_forecaster import alert, baseline, eci, harness, keys, panel, prior_forecast, prior_history, workspace
 
 from fri_forecaster.tool_cli import SEARCH_ENV, SEARCH_KEYS, search_name
 from fri_forecaster.tools import BLOCK_ENV, BLOCK_DOMAINS_ENV
@@ -122,7 +122,12 @@ def execute(out, plan, harness_run=None, *, sandbox_backend="bwrap"):
         try:
             response = workspace_mode.load_workspace_forecast(ws_dir, sections)
         except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError(f"{key}: invalid workspace forecast ({exc}); trace: {result.get('trace')}") from exc
+            diag = harness.format_call_failure(
+                result,
+                model=member["model"],
+                reason=f"invalid workspace forecast ({exc})",
+            )
+            raise ValueError(f"{key}: {diag}") from exc
         record = {
             "execution_mode": "workspace",
             "search": search,

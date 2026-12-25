@@ -796,3 +796,99 @@ class TestRSIWorkspaceRunnerEndToEnd:
         legacy_plan = json.loads((legacy_dir / "plan.json").read_text(encoding="utf-8"))
         with pytest.raises(ValueError, match="Legacy inline RSI runs are no longer supported"):
             run.execute(legacy_dir, legacy_plan)
+
+    def test_refused_panelist_surfaces_model_count_and_category_before_validator_error(
+        self, tmp_path, monkeypatch
+    ):
+        """When a provider refuses replies and leaves forecast.json blank, RSI reports
+        model, refusal count, and category ahead of the validator's rationale error
+        without retrying the refused call."""
+        survey = run.SOURCE.read_text(encoding="utf-8")
+        sections = parse(survey)
+        day = datetime.now(timezone.utc).date().isoformat()
+        members = [
+            {"key": "claude-opus-5-6", "model": "anthropic/claude-opus-5-6", "label": "Opus 5.6", "eci": 176.0, "weight": 0.6},
+            {"key": "gpt-6.3-astra", "model": "openai/responses/gpt-6.3-astra", "label": "GPT-6.3 Astra", "eci": 175.0, "weight": 0.4},
+        ]
+        provenance = {
+            "set": "eci_top4_1perlab",
+            "rule": "one_per_lab",
+            "k": 2,
+            "snapshot": day,
+            "weighting": {"method": "eci_gap_exp", "half_life": 5.0},
+            "members": [
+                {"label": m["label"], "model": m["model"], "eci": m["eci"], "weight": m["weight"]}
+                for m in members
+            ],
+        }
+        monkeypatch.delenv("RSI_RESULTS", raising=False)
+        monkeypatch.setattr(run.panel, "panel", lambda **kw: (members, provenance))
+        monkeypatch.setattr(run.keys, "load_keys", lambda: ["EXA_API_KEY"])
+
+        calls = []
+
+        def refused_harness(**kw):
+            calls.append(kw["model"])
+            tools_by_name = {t["name"]: t for t in kw["extra_tools"]}
+            ws_dir = Path(tools_by_name["read"]["handler"]["kwargs"]["workspace_dir"])
+            ro = tools_by_name["write"]["handler"]["kwargs"]["readonly"]
+            if kw["model"] == "anthropic/claude-opus-5-6":
+                # Leave forecast.json untouched (all rationales "" and all numeric fields null).
+                return {
+                    "cells": {},
+                    "answer": {},
+                    "fatal": (
+                        "3 replies in a row failed or were cut off at the output limit "
+                        "(the last was refused by the provider); the last error: API integrators: configure fallback"
+                    ),
+                    "usage": {
+                        "turns": 24,
+                        "cost_usd": 2.90,
+                        "refusals": 3,
+                        "refused": True,
+                        "api_error": "API integrators: configure fallback",
+                        "refusal_details": [
+                            {"reply": 22, "stop_reason": "refusal", "stop_details_category": "bio"},
+                            {"reply": 23, "stop_reason": "refusal", "stop_details_category": "bio"},
+                            {"reply": 24, "stop_reason": "refusal", "stop_details_category": "bio"},
+                        ],
+                    },
+                    "evidence": [],
+                    "rc": 0,
+                    "trace": str(tmp_path / "opus-attempt-1" / "events.jsonl"),
+                }
+            ws_mod.tool_write(
+                {"path": "forecast.json", "content": json.dumps(synthetic(sections), indent=2) + "\n"},
+                workspace_dir=str(ws_dir),
+                readonly=ro,
+            )
+            return {
+                "cells": {},
+                "answer": {"rationale": "ok"},
+                "usage": {"turns": 10, "cost_usd": 1.0, "refusals": 0, "refused": False},
+                "evidence": [],
+                "rc": 0,
+                "trace": str(tmp_path / "gpt-attempt-1" / "events.jsonl"),
+            }
+
+        monkeypatch.setattr(harness, "run", refused_harness)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["rsi_dashboard.run", "--out", str(tmp_path / "out"), "--allow-no-prior", "--no-summary"],
+        )
+        with pytest.raises(ValueError) as exc_info:
+            run.main()
+
+        msg = str(exc_info.value)
+        assert msg.startswith(
+            "claude-opus-5-6: provider refused 3 replies from anthropic/claude-opus-5-6 (category: bio); "
+            "invalid workspace forecast (Each section requires a rationale)"
+        )
+        assert "fatal: 3 replies in a row failed" in msg
+        assert "trace:" in msg
+        assert calls.count("anthropic/claude-opus-5-6") == 1
+        run_dir, = (tmp_path / "out").iterdir()
+        assert (run_dir / "gpt-6.3-astra.json").exists()
+        assert not (run_dir / "claude-opus-5-6.json").exists()
+        assert not (run_dir / "ensemble.json").exists()
