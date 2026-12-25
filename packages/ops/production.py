@@ -64,6 +64,7 @@ SOFT_ALERT_TITLES = frozenset({
     'ECI trend needs attention',
     'ensemble changed',
     'condition failed',
+    'model substituted',
 })
 ALERT_STATUS_WINDOW_HOURS = 168
 ALERT_STATUS_LIMIT = 50

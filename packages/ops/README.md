@@ -223,7 +223,10 @@ receipts retain their original status. A job can send a more specific alert
 for a refused key or an incomplete submission. The ensemble is the top four by ECI of the models the installation
 holds an API key for; a model whose lab's key is not held is left out until
 there is one. A run fails when any member of that ensemble cannot be reached:
-one that cannot be run, or one whose calls fail. No other model stands in.
+one that cannot be run, or one whose calls fail. No other model stands in, with
+one exception in the AIRO and RSI runs: a model whose provider's safety system
+refuses the call gives its seat, for that run, to the same lab's next model by
+ECI (at most two are tried), and the run records the substitution.
 ForecastBench pages **upload FAILED** on authentication, validation or upload
 failure, and sends a notice when submissions are confirmed uploaded. Fix an
 upload failure with the upload-only command in `submissions/forecastbench/README.md`;
@@ -233,7 +236,8 @@ pace for an 18:00 UTC target. It pages **upload still pending** at 20:00 UTC if 
 yet to confirm its upload. The scheduled round uploads before running
 conditions kept only for scoring.
 
-Notices: **condition failed** (outside the published number), **ECI fetch
+Notices: **model substituted** (AIRO and RSI: a refused model's seat went to its
+lab's next one), **condition failed** (outside the published number), **ECI fetch
 failed** (the forecast job stops), **news fetch failed**, **ensemble
 changed**. Apart from the ForecastBench upload confirmation, nothing is sent on
 success, and nothing on the box can report that
