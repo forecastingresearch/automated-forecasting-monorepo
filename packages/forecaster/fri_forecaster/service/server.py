@@ -611,6 +611,7 @@ class ForecastApp:
             "month": summary["month"],
             "budget": {
                 "auto_approve_usd": caller.auto_approve_usd,
+                "spend_approval_exempt": caller.spend_approval_exempt,
                 "monthly_budget_usd": caller.monthly_budget_usd,
                 "committed_spend_usd": summary["committed_spend_usd"],
                 "actual_spend_usd": summary["actual_spend_usd"],
@@ -660,6 +661,7 @@ class ForecastApp:
         est = estimate_job_cost(spec, panel_size=len(check["roster"]) or spec["ensemble"]["k"], historical_cost_per_call_usd=hist)
         month_spend = self.store.monthly_spend(caller.caller_id)
         est_usd = est["estimated_cost_usd"]
+        needs_approval = (not caller.spend_approval_exempt) and (est_usd > caller.auto_approve_usd + 1e-9)
 
         return 200, {
             "ok": check["ok"] and (month_spend + est_usd <= caller.monthly_budget_usd),
@@ -678,10 +680,11 @@ class ForecastApp:
             "cost_breakdown": est["breakdown"],
             "budget": {
                 "auto_approve_usd": caller.auto_approve_usd,
+                "spend_approval_exempt": caller.spend_approval_exempt,
                 "monthly_budget_usd": caller.monthly_budget_usd,
                 "month_spend_usd": month_spend,
-                "requires_confirmation": est_usd > caller.auto_approve_usd + 1e-9,
-                "requires_browser_approval": est_usd > caller.auto_approve_usd + 1e-9,
+                "requires_confirmation": needs_approval,
+                "requires_browser_approval": needs_approval,
                 "within_monthly_budget": (month_spend + est_usd) <= caller.monthly_budget_usd,
             },
         }
@@ -797,7 +800,7 @@ class ForecastApp:
         est = estimate_job_cost(spec, panel_size=len(panel_info["members"]), historical_cost_per_call_usd=hist)
         est_usd = est["estimated_cost_usd"]
 
-        needs_approval = est_usd > caller.auto_approve_usd + 1e-9
+        needs_approval = (not caller.spend_approval_exempt) and (est_usd > caller.auto_approve_usd + 1e-9)
         approver_id: str | None = None
         if needs_approval:
             if caller.identity_kind == "human":

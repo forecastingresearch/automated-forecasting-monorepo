@@ -310,6 +310,7 @@ class CallerPolicy:
     auto_approve_usd: float
     monthly_budget_usd: float
     approver_email: str | None = None
+    spend_approval_exempt: bool = False
 
 
 @dataclass(frozen=True)
@@ -323,6 +324,7 @@ class AuthenticatedCaller:
     monthly_budget_usd: float
     matched_pattern: str
     approver_email: str | None = None
+    spend_approval_exempt: bool = False
 
     def has_scope(self, scope: str) -> bool:
         return scope in self.scopes
@@ -368,6 +370,9 @@ def _parse_policy(pattern: str, raw: dict) -> CallerPolicy:
             ):
                 raise ValueError(f"Caller {pattern!r}: approver_email must be a valid email address")
             approver_email = cleaned
+    exempt_raw = raw.get("spend_approval_exempt", False)
+    if not isinstance(exempt_raw, bool):
+        raise ValueError(f"Caller {pattern!r}: spend_approval_exempt must be a boolean")
     return CallerPolicy(
         pattern=pattern.strip(),
         name=name,
@@ -376,6 +381,7 @@ def _parse_policy(pattern: str, raw: dict) -> CallerPolicy:
         auto_approve_usd=auto_approve,
         monthly_budget_usd=monthly_budget,
         approver_email=approver_email,
+        spend_approval_exempt=exempt_raw,
     )
 
 
@@ -490,4 +496,5 @@ class CallerRegistry:
             monthly_budget_usd=policy.monthly_budget_usd,
             matched_pattern=policy.pattern,
             approver_email=policy.approver_email,
+            spend_approval_exempt=policy.spend_approval_exempt,
         )

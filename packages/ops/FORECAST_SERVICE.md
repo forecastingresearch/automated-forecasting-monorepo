@@ -84,6 +84,10 @@ service behind an outbound-only Cloudflare Tunnel and Cloudflare Access.
      approval behind Cloudflare Access by the configured `approver_email` for
      service tokens, or by the submitting human for human callers; service
      tokens without `approver_email` are rejected above `auto_approve_usd`),
+     optional `"spend_approval_exempt": true` (default `false`; skips the
+     browser spend-approval hold for that caller while keeping
+     `auto_approve_usd` as the runtime cost-cap floor, `monthly_budget_usd`,
+     and `max_concurrent_jobs` unchanged),
      `$500/month` budget cap, `2` max concurrent
      ad-hoc jobs, scopes `["submit", "read_own", "cancel_own", "raw_prompt"]`.
 

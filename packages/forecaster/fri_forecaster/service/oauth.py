@@ -886,12 +886,17 @@ class MCPOAuthService:
         if self.config.is_https:
             cookie_parts.append("Secure")
 
+        approval_row = (
+            '  <div><span class="label">Spend approval:</span> Exempt (up to monthly budget cap)</div>'
+            if caller.spend_approval_exempt
+            else f'  <div><span class="label">Auto-approve limit:</span> ${caller.auto_approve_usd:.0f} per job</div>'
+        )
         body_html = f"""
 <h1>Authorize FRI Forecaster MCP</h1>
 <p><strong>{html.escape(client_name)}</strong> is requesting access to run and monitor automated forecasts on your behalf.</p>
 <div class="meta">
   <div><span class="label">Account:</span> {html.escape(caller.caller_id)}</div>
-  <div><span class="label">Auto-approve limit:</span> ${caller.auto_approve_usd:.0f} per job</div>
+{approval_row}
   <div><span class="label">Monthly budget cap:</span> ${caller.monthly_budget_usd:.0f} / month</div>
   <div><span class="label">Concurrent jobs:</span> {caller.max_concurrent_jobs}</div>
 </div>
@@ -1197,6 +1202,7 @@ class MCPOAuthService:
             monthly_budget_usd=caller.monthly_budget_usd,
             matched_pattern=caller.matched_pattern,
             approver_email=caller.approver_email,
+            spend_approval_exempt=caller.spend_approval_exempt,
         )
 
     # --- Short-Lived HMAC-SHA256 Signed Artifact Download URLs ---

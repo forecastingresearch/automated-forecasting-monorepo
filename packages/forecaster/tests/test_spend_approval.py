@@ -2770,6 +2770,403 @@ class SpendApprovalGuardTest(unittest.TestCase):
         self.assertIn("POST /approve/<redacted>", logged)
         self.assertIn("unhandled error on GET /approve/<redacted>", logged)
 
+    # ------------------------------------------------------------------
+    # 17. Per-caller spend_approval_exempt policy flag
+    # ------------------------------------------------------------------
+
+    def test_spend_approval_exempt_policy_parsing_and_default(self) -> None:
+        reg = CallerRegistry(
+            data={
+                "callers": {
+                    "default@forecastingresearch.org": {
+                        "name": "default-caller",
+                        "scopes": ["submit", "read_own"],
+                    },
+                    "exempt@forecastingresearch.org": {
+                        "name": "exempt-caller",
+                        "scopes": ["submit", "read_own"],
+                        "spend_approval_exempt": True,
+                    },
+                    "explicit-false@forecastingresearch.org": {
+                        "name": "false-caller",
+                        "scopes": ["submit", "read_own"],
+                        "spend_approval_exempt": False,
+                    },
+                }
+            }
+        )
+        self.assertFalse(reg.authorize_payload({"email": "default@forecastingresearch.org"}).spend_approval_exempt)
+        self.assertTrue(reg.authorize_payload({"email": "exempt@forecastingresearch.org"}).spend_approval_exempt)
+        self.assertFalse(reg.authorize_payload({"email": "explicit-false@forecastingresearch.org"}).spend_approval_exempt)
+
+        for bad_val in ("true", "false", 1, 0, None):
+            with self.assertRaises(ValueError):
+                CallerRegistry(
+                    data={
+                        "callers": {
+                            "bad@forecastingresearch.org": {
+                                "name": "bad",
+                                "scopes": ["submit"],
+                                "spend_approval_exempt": bad_val,
+                            }
+                        }
+                    }
+                )
+
+    def _add_exempt_callers(self) -> None:
+        raw = json.loads(self.callers_path.read_text(encoding="utf-8"))
+        raw["callers"]["exempt-svc.access"] = {
+            "name": "exempt-svc",
+            "scopes": ["submit", "read_own", "cancel_own", "raw_prompt", "workspace"],
+            "max_concurrent_jobs": 2,
+            "auto_approve_usd": 50.0,
+            "monthly_budget_usd": 500.0,
+            "spend_approval_exempt": True,
+        }
+        raw["callers"]["exempt-lead@forecastingresearch.org"] = {
+            "name": "exempt-lead",
+            "scopes": ["submit", "read_own", "cancel_own"],
+            "max_concurrent_jobs": 1,
+            "auto_approve_usd": 50.0,
+            "monthly_budget_usd": 200.0,
+            "spend_approval_exempt": True,
+        }
+        raw["callers"]["exempt-tight-cap@forecastingresearch.org"] = {
+            "name": "exempt-tight-cap",
+            "scopes": ["submit", "read_own", "cancel_own"],
+            "max_concurrent_jobs": 1,
+            "auto_approve_usd": 50.0,
+            "monthly_budget_usd": 60.0,
+            "spend_approval_exempt": True,
+        }
+        self.callers_path.write_text(json.dumps(raw), encoding="utf-8")
+        # Force reload even if filesystem mtime granularity matches the prior write.
+        self.callers._mtime = None
+        self.callers.reload()
+
+    def test_spend_approval_exempt_skips_approval_while_non_exempt_is_held(self) -> None:
+        self._add_exempt_callers()
+        big_spec = _make_spec(60, title="Over-50 exempt test")  # $52.00 > $50.00
+
+        # 1) Exempt service token (even without approver_email): usage, estimate, and submit go straight to queued.
+        svc_jwt = self._access_jwt(common_name="exempt-svc.access")
+        code_u, _, raw_u = _raw_http(self.port, "GET", "/v1/usage", headers={"Cf-Access-Jwt-Assertion": svc_jwt})
+        self.assertEqual(code_u, 200)
+        usage_svc = json.loads(raw_u.decode("utf-8"))
+        self.assertTrue(usage_svc["budget"]["spend_approval_exempt"])
+        self.assertEqual(usage_svc["budget"]["auto_approve_usd"], 50.0)
+
+        code_e, _, raw_e = _raw_http(
+            self.port,
+            "POST",
+            "/v1/jobs/estimate",
+            headers={"Cf-Access-Jwt-Assertion": svc_jwt, "Content-Type": "application/json"},
+            body=json.dumps(big_spec).encode("utf-8"),
+        )
+        self.assertEqual(code_e, 200)
+        est_svc = json.loads(raw_e.decode("utf-8"))
+        self.assertGreater(est_svc["estimated_cost_usd"], 50.0)
+        self.assertTrue(est_svc["budget"]["spend_approval_exempt"])
+        self.assertFalse(est_svc["budget"]["requires_confirmation"])
+        self.assertFalse(est_svc["budget"]["requires_browser_approval"])
+        self.assertEqual(est_svc["budget"]["auto_approve_usd"], 50.0)
+
+        code_s, _, raw_s = _raw_http(
+            self.port,
+            "POST",
+            "/v1/jobs",
+            headers={"Cf-Access-Jwt-Assertion": svc_jwt, "Content-Type": "application/json"},
+            body=json.dumps(big_spec).encode("utf-8"),
+        )
+        self.assertEqual(code_s, 202)
+        sub_svc = json.loads(raw_s.decode("utf-8"))
+        self.assertEqual(sub_svc["status"], "queued")
+        self.assertEqual(sub_svc["queue_position"], 1)
+        self.assertNotIn("approve_url", sub_svc)
+        self.assertNotIn("requires_approval", sub_svc)
+
+        # Also verify another mode (raw_prompt >$50 via max_turns scaling) goes straight to queued.
+        raw_prompt_spec = {
+            "schema_version": "1",
+            "project": "spend-guard",
+            "title": "Over-50 raw prompt exempt",
+            "mode": "raw_prompt",
+            "prompt": "Forecast these cells.",
+            "cell_schema": {"type": "object", "properties": {"id": {"type": "string"}, "p": {"type": "number"}}},
+            "key_fields": ["id"],
+            "allowed_keys": [f"c{i}" for i in range(60)],
+            "ensemble": {"rule": "rule_b", "require_all_keys": False},
+            "research": {"backend": "exa", "min_research": 0},
+            "execution": {"batch_mode": "batched", "max_turns": 400},
+        }
+        code_rp, _, raw_rp = _raw_http(
+            self.port,
+            "POST",
+            "/v1/jobs",
+            headers={"Cf-Access-Jwt-Assertion": svc_jwt, "Content-Type": "application/json"},
+            body=json.dumps(raw_prompt_spec).encode("utf-8"),
+        )
+        self.assertEqual(code_rp, 202, raw_rp)
+        sub_rp = json.loads(raw_rp.decode("utf-8"))
+        self.assertGreater(sub_rp["estimated_cost_usd"], 50.0)
+        self.assertEqual(sub_rp["status"], "queued")
+        self.assertNotIn("approve_url", sub_rp)
+
+        # 2) Exempt human caller via MCP OAuth bearer token (overrides *@forecastingresearch.org wildcard).
+        lead_at = self._issue_mcp_bearer("exempt-lead@forecastingresearch.org")
+        code_mu, resp_mu = self._mcp_call(lead_at, "tools/call", {"name": "forecast_usage", "arguments": {}})
+        self.assertEqual(code_mu, 200)
+        self.assertTrue(resp_mu["result"]["structuredContent"]["budget"]["spend_approval_exempt"])
+
+        code_me, resp_me = self._mcp_call(
+            lead_at,
+            "tools/call",
+            {
+                "name": "estimate_forecast",
+                "arguments": {"project": "bio-survey", "title": "Exempt MCP est", "questions": _make_questions(60)},
+            },
+        )
+        self.assertEqual(code_me, 200)
+        est_lead = resp_me["result"]["structuredContent"]
+        self.assertGreater(est_lead["estimated_cost_usd"], 50.0)
+        self.assertTrue(est_lead["budget"]["spend_approval_exempt"])
+        self.assertFalse(est_lead["budget"]["requires_confirmation"])
+        self.assertFalse(est_lead["budget"]["requires_browser_approval"])
+
+        sub_lead = self._submit_over_50_via_mcp("exempt-lead@forecastingresearch.org", title="Exempt MCP submit")
+        self.assertEqual(sub_lead["status"], "queued")
+        self.assertNotIn("approve_url", sub_lead)
+        self.assertNotIn("requires_approval", sub_lead)
+        self.assertIn("running asynchronously", sub_lead["next_step"])
+
+        # 3) Non-exempt human under *@forecastingresearch.org is STILL held in pending_approval.
+        alice_at = self._issue_mcp_bearer("alice@forecastingresearch.org")
+        code_ae, resp_ae = self._mcp_call(
+            alice_at,
+            "tools/call",
+            {
+                "name": "estimate_forecast",
+                "arguments": {"project": "bio-survey", "title": "Non-exempt MCP est", "questions": _make_questions(60)},
+            },
+        )
+        self.assertEqual(code_ae, 200)
+        est_alice = resp_ae["result"]["structuredContent"]
+        self.assertFalse(est_alice["budget"]["spend_approval_exempt"])
+        self.assertTrue(est_alice["budget"]["requires_confirmation"])
+        self.assertTrue(est_alice["budget"]["requires_browser_approval"])
+
+        sub_alice = self._submit_over_50_via_mcp("alice@forecastingresearch.org", title="Non-exempt MCP submit")
+        self.assertEqual(sub_alice["status"], "pending_approval")
+        self.assertTrue(sub_alice["requires_approval"])
+        self.assertIn("approve_url", sub_alice)
+
+    def test_spend_approval_exempt_oauth_consent_text(self) -> None:
+        self._add_exempt_callers()
+        for email, expect_exempt in (
+            ("exempt-lead@forecastingresearch.org", True),
+            ("alice@forecastingresearch.org", False),
+        ):
+            state = f"state-{email}"
+            nonce = f"nonce-{email}"
+            with self.mcp_oauth._tx() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO oauth_pending_auth (
+                        state_hash, client_id, redirect_uri, client_state, code_challenge,
+                        scope, resource, oidc_nonce, created_at, expires_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        hashlib.sha256(state.encode("utf-8")).hexdigest(),
+                        "fri_mcp_testclient",
+                        "http://127.0.0.1:9999/cb",
+                        "cstate",
+                        "challenge123",
+                        "forecast:read forecast:write",
+                        "https://mcp.fri-edge.org/mcp",
+                        nonce,
+                        self.now_val[0],
+                        self.now_val[0] + 600,
+                    ),
+                )
+            id_token = self.oidc_key.sign_jwt(
+                {
+                    "iss": self.oidc_issuer,
+                    "aud": self.oidc_client_id,
+                    "exp": self.now_val[0] + 3600,
+                    "nbf": self.now_val[0] - 5,
+                    "nonce": nonce,
+                    "email": email,
+                    "email_verified": True,
+                }
+            )
+            with mock.patch.object(self.mcp_oauth, "_oidc_exchange", return_value={"id_token": id_token}):
+                resp = self.mcp_oauth.handle_oidc_callback({"state": [state], "code": ["oidc-code"]})
+            self.assertEqual(resp.status, 200)
+            html_body = resp.html_body or ""
+            if expect_exempt:
+                self.assertIn("Spend approval:", html_body)
+                self.assertIn("Exempt (up to monthly budget cap)", html_body)
+                self.assertNotIn("Auto-approve limit:", html_body)
+            else:
+                self.assertIn("Auto-approve limit:", html_body)
+                self.assertIn("$50 per job", html_body)
+
+    def test_spend_approval_exempt_still_enforces_monthly_budget_cap(self) -> None:
+        self._add_exempt_callers()
+        # 100 questions -> $84.00 > $60.00 monthly_budget_usd for exempt-tight-cap
+        over_cap_spec = _make_spec(100, title="Over monthly cap for exempt caller")
+        jwt = self._access_jwt(email="exempt-tight-cap@forecastingresearch.org")
+
+        code_e, _, raw_e = _raw_http(
+            self.port,
+            "POST",
+            "/v1/jobs/estimate",
+            headers={"Cf-Access-Jwt-Assertion": jwt, "Content-Type": "application/json"},
+            body=json.dumps(over_cap_spec).encode("utf-8"),
+        )
+        self.assertEqual(code_e, 200)
+        est = json.loads(raw_e.decode("utf-8"))
+        self.assertFalse(est["ok"])
+        self.assertFalse(est["budget"]["within_monthly_budget"])
+        self.assertTrue(est["budget"]["spend_approval_exempt"])
+        self.assertFalse(est["budget"]["requires_confirmation"])
+        self.assertFalse(est["budget"]["requires_browser_approval"])
+
+        code_s, _, raw_s = _raw_http(
+            self.port,
+            "POST",
+            "/v1/jobs",
+            headers={"Cf-Access-Jwt-Assertion": jwt, "Content-Type": "application/json"},
+            body=json.dumps(over_cap_spec).encode("utf-8"),
+        )
+        self.assertEqual(code_s, 402)
+        err = json.loads(raw_s.decode("utf-8"))
+        self.assertEqual(err["error"], "monthly_budget_exceeded")
+
+        # Also rejected via MCP
+        at = self._issue_mcp_bearer("exempt-tight-cap@forecastingresearch.org")
+        code_m, resp_m = self._mcp_call(
+            at,
+            "tools/call",
+            {
+                "name": "submit_forecast",
+                "arguments": {"project": "bio-survey", "title": "Over cap MCP", "questions": _make_questions(100)},
+            },
+        )
+        self.assertEqual(code_m, 200)
+        self.assertTrue(resp_m["result"]["isError"])
+        self.assertEqual(resp_m["result"]["structuredContent"]["error"], "monthly_budget_exceeded")
+
+    def test_spend_approval_exempt_runtime_cost_cap_unchanged(self) -> None:
+        self._add_exempt_callers()
+        worker = ForecastWorker(store=self.store, jobs_dir=self.jobs_dir, callers=self.callers)
+        self.assertEqual(worker._caller_auto_approve_usd("exempt-svc.access"), 50.0)
+        self.assertEqual(worker._caller_auto_approve_usd("exempt-lead@forecastingresearch.org"), 50.0)
+
+        panel_info = {
+            "rule": "rule_b",
+            "members": [
+                {
+                    "key": "anthropic_opus",
+                    "label": "Claude",
+                    "epoch_name": "Claude Opus 5.5",
+                    "lab": "Anthropic",
+                    "pi_model": "anthropic/claude-opus-5-5",
+                    "model": "anthropic/claude-opus-5-5",
+                    "eci": 168.0,
+                    "weight": 1.0,
+                }
+            ],
+        }
+        spec = _make_spec(2, title="Exempt runtime stop check")
+        spec["execution"]["batch_mode"] = "per_question"
+        spec["execution"]["max_turns"] = 100
+        spec["execution"]["max_retries"] = 2
+        spec["execution"]["per_call_timeout_sec"] = 10800
+
+        # Case A: $5 job for exempt caller still enforces $50 auto_approve floor -> $75 runtime stop.
+        job_small, _ = self.store.create_job(
+            caller_id="exempt-svc.access",
+            caller_name="exempt-svc",
+            spec=spec,
+            panel_info=panel_info,
+            estimated_cost_usd=5.0,
+            monthly_budget_usd=500.0,
+            initial_status="queued",
+        )
+        self.store.claim_next_job(global_max_concurrent=4, caller_max_concurrent_fn=lambda _c: 4, worker_pid=81111)
+        small_calls = [0]
+
+        def fake_small_run(*_args, **kwargs):
+            small_calls[0] += 1
+            key = kwargs["allowed_keys"][0]
+            qid, _, horizon = key.partition("|")
+            return {
+                "rc": 0,
+                "seconds": 0.01,
+                "usage": {"turns": 2, "input_tokens": 100, "output_tokens": 50, "cost_usd": 80.0},
+                "evidence": [],
+                "cells": {key: {"question_id": qid, "horizon": horizon, "probability": 0.5}},
+                "answer": {},
+            }
+
+        status_small = execute_job(
+            job_small["job_id"],
+            store=self.store,
+            jobs_dir=self.jobs_dir,
+            env_file=self.env_file,
+            eci_dir=self.eci_dir,
+            baseline_runner=fake_small_run,
+            runtime_cost_cap_multiplier=1.5,
+            callers=self.callers,
+        )
+        self.assertEqual(status_small, "canceled")
+        self.assertEqual(small_calls[0], 1)
+        done_small = self.store.get_job(job_small["job_id"])
+        self.assertIn("Runtime cost cap exceeded ($80.00 > $75.00 cap", done_small["error"])
+
+        # Case B: $100 job for exempt caller still enforces 1.5x estimate -> $150 runtime stop.
+        job_large, _ = self.store.create_job(
+            caller_id="exempt-lead@forecastingresearch.org",
+            caller_name="exempt-lead",
+            spec=spec,
+            panel_info=panel_info,
+            estimated_cost_usd=100.0,
+            monthly_budget_usd=500.0,
+            initial_status="queued",
+        )
+        self.store.claim_next_job(global_max_concurrent=4, caller_max_concurrent_fn=lambda _c: 4, worker_pid=81112)
+        large_calls = [0]
+
+        def fake_large_run(*_args, **kwargs):
+            large_calls[0] += 1
+            key = kwargs["allowed_keys"][0]
+            qid, _, horizon = key.partition("|")
+            return {
+                "rc": 0,
+                "seconds": 0.01,
+                "usage": {"turns": 2, "input_tokens": 100, "output_tokens": 50, "cost_usd": 160.0},
+                "evidence": [],
+                "cells": {key: {"question_id": qid, "horizon": horizon, "probability": 0.5}},
+                "answer": {},
+            }
+
+        status_large = execute_job(
+            job_large["job_id"],
+            store=self.store,
+            jobs_dir=self.jobs_dir,
+            env_file=self.env_file,
+            eci_dir=self.eci_dir,
+            baseline_runner=fake_large_run,
+            runtime_cost_cap_multiplier=1.5,
+            callers=self.callers,
+        )
+        self.assertEqual(status_large, "canceled")
+        self.assertEqual(large_calls[0], 1)
+        done_large = self.store.get_job(job_large["job_id"])
+        self.assertIn("Runtime cost cap exceeded ($160.00 > $150.00 cap", done_large["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
