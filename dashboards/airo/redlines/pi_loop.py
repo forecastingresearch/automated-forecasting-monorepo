@@ -37,6 +37,9 @@ def call_workspace(model, prompt, *, files, readonly, submit_forecast, submit_va
     Never mounts or accepts `prior_history`. Preserves per-call `env` (including
     `FORECASTER_BLOCK_URL_PATTERNS` and `FORECASTER_SEARCH`) and `PI_CODING_AGENT_DIR`.
     -> (submit_answer, evidence, workspace_dir); fills `usage` in place.
+    Raises harness.ProviderRefusal when the call submitted nothing because the
+    provider refused the model's last reply, RuntimeError when it submitted
+    nothing for any other reason.
     """
     from fri_forecaster import harness, workspace as ws_mod
 
@@ -78,6 +81,8 @@ def call_workspace(model, prompt, *, files, readonly, submit_forecast, submit_va
             usage["refused"] = True
         if refusal_details:
             usage["refusal_details"] = usage.get("refusal_details", []) + refusal_details
+        for served, n in (u.get("served_models") or {}).items():
+            usage.setdefault("served_models", {})[served] = usage.get("served_models", {}).get(served, 0) + n
         usage["cost_usd"] = round(usage.get("cost_usd", 0.0) + (u.get("cost_usd") or 0.0), 6)
         usage.update(reasoning_effort=thinking, reasoning_requested=thinking,
                      harness={"name": "pi", "execution_mode": "workspace", "pi_model": pi_model(model),
@@ -90,6 +95,9 @@ def call_workspace(model, prompt, *, files, readonly, submit_forecast, submit_va
             model=model,
             reason=f"submit_forecast not called {limit}",
         )
-        raise RuntimeError(f"{diag}; recorded usage={usage}")
+        message = f"{diag}; recorded usage={usage}"
+        if harness.ended_refused(res):
+            raise harness.ProviderRefusal(message, res.get("usage"))
+        raise RuntimeError(message)
     evidence = [{k: e.get(k) for k in ("tool", "args", "result")} for e in (res.get("evidence") or [])]
     return res["answer"], evidence, res["workspace_dir"]
