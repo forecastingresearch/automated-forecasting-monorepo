@@ -111,6 +111,44 @@ def refusal_record(usage):
     return count, [d for d in details if isinstance(d, dict)] if isinstance(details, (list, tuple)) else []
 
 
+class ProviderRefusal(RuntimeError):
+    """A call that ended with no forecast because the provider's safety system
+    refused the model's last reply. `usage` is that call's."""
+
+    def __init__(self, message, usage=None):
+        super().__init__(message)
+        self.usage = usage or {}
+
+
+def ended_refused(result):
+    """Did the call's LAST reply come back refused? A refusal the call got past
+    is not one: what failed after it is some other failure."""
+    usage = result.get("usage") if isinstance(result, dict) else None
+    return isinstance(usage, dict) and usage.get("refused") is True
+
+
+def refusal_entry(model, *usages):
+    """{model, replies, categories}: one model's refusals over the usage of its
+    refused calls, for the record of a substitution (panel.substitution)."""
+    replies, cats = 0, set()
+    for usage in usages:
+        count, details = refusal_record(usage)
+        replies += max(count, len(details), 1)
+        cats |= {_refusal_category(d) for d in details} - {None}
+    return {"model": model, "replies": replies, "categories": sorted(cats)}
+
+
+def _refusal_category(detail):
+    """The category the provider gave for one refused reply, or None."""
+    sd = detail.get("stop_details") if isinstance(detail.get("stop_details"), dict) else {}
+    cat = detail.get("stop_details_category") or sd.get("category") or sd.get("finishReason")
+    if not cat:
+        sr = str(detail.get("stop_reason") or "").strip()
+        if sr and sr.lower() != "refusal":
+            cat = sr
+    return str(cat).strip() if cat else None
+
+
 def refusal_summary(usage, *, model=None):
     """Summarize provider safety refusals recorded in `usage` by model, count,
     and category; returns None when the call recorded no refusals."""
@@ -122,15 +160,9 @@ def refusal_summary(usage, *, model=None):
         return None
     cat_counts = {}
     for det in details:
-        sd = det.get("stop_details") if isinstance(det.get("stop_details"), dict) else {}
-        cat = det.get("stop_details_category") or sd.get("category") or sd.get("finishReason")
-        if not cat:
-            sr = str(det.get("stop_reason") or "").strip()
-            if sr and sr.lower() != "refusal":
-                cat = sr
+        cat = _refusal_category(det)
         if cat:
-            key = str(cat).strip()
-            cat_counts[key] = cat_counts.get(key, 0) + 1
+            cat_counts[cat] = cat_counts.get(cat, 0) + 1
     if not cat_counts:
         cat_text = "category: unknown"
     elif len(cat_counts) == 1:
@@ -370,6 +402,9 @@ def parse_events(lines):
     tool_execution_end: they are joined by toolCallId. A reply the provider
     refused (is_refusal) is an api_error like any failed reply, and is counted
     apart: `refusals`, and `refused` when the last reply of the call was one.
+    `served_models` counts the replies the provider says another model id than
+    the one asked answered (pi's `responseModel`: a fallback on the provider's
+    own side, or a dated id); it is absent when there were none.
     `provider_stream_diagnostic` records (appended from pi_tools.ts's
     `provider_stream_event` hook) enrich refusal diagnostics with `stop_details`
     (incl. `stop_details_category`) and `input_transformations`."""
@@ -419,6 +454,9 @@ def parse_events(lines):
             usage["output_tokens"] += int(u.get("output") or 0)
             usage["cached_tokens"] += int(u.get("cacheRead") or 0)
             usage["cost_usd"] = round(usage["cost_usd"] + float(((u.get("cost") or {}).get("total")) or 0), 6)
+            if msg.get("responseModel"):
+                served = usage.setdefault("served_models", {})
+                served[msg["responseModel"]] = served.get(msg["responseModel"], 0) + 1
             if msg.get("stopReason") == "error":
                 usage["api_error"] = (msg.get("errorMessage") or "error")[:300]
             refused = is_refusal(msg)
