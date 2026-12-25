@@ -148,7 +148,12 @@ are kept. A reply that ends in a provider error does not count toward
 
 `usage["refusals"]` counts the replies a provider refused and `usage["refused"]`
 says whether the call's last reply was one, for any caller (`harness.is_refusal`);
-`usage["api_error"]` still carries the message. Under `flat_context` the
+`usage["api_error"]` still carries the message. `harness.ended_refused(result)`
+tells a call that a refusal ended from every other failure, and
+`panel.refusal_alternates` names the same lab's next models, which the AIRO and
+RSI runners ask in its place (EEAI and the submissions fail the run instead).
+`usage["served_models"]` counts the replies the provider attributes to another
+model id than the one asked, such as its own server-side fallback. Under `flat_context` the
 result's `delivery` also has `empty_calls`, `empty_call_resets`, `resend_calls`,
 `stall_resets`, `refusals` (the
 refused replies that ended a run of pi's, each answered by a reset or a nudge)
