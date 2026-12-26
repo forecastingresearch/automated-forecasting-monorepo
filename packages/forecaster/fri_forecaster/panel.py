@@ -480,7 +480,9 @@ def validate_ensemble_keys(ranked, table, k=PANEL_K, snapshot_name="the snapshot
 # not held is not in it at all, until there is a key. select() still seats
 # the next runnable model either way, because a past run's panel is
 # re-derived from its snapshot with the same rule; a NEW run must call
-# require(), which refuses the panel when it is not that ensemble.
+# require(), which refuses the panel when it is not that ensemble. A member
+# that is seated and then refused by its own provider mid-run is a different
+# case: refusals.py drops it and reweights the rest, again with no stand-in.
 def unseated(ranked, table, k=PANEL_K, snapshot_name="the snapshot", held=None, rule=RULE_FAMILY):
     """Why a new run may not use select()'s panel. -> (problems, omitted):
     `problems` are the models above the cut that cannot be run though their

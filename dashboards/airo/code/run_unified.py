@@ -84,6 +84,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -93,19 +94,19 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT)
 
 from redlines.llm import load_keys, reasoning_for, research_coverage  # noqa: E402
-from redlines.pi_loop import call_workspace  # noqa: E402
+from redlines.pi_loop import call_folders, call_workspace  # noqa: E402
 from redlines.logs import run_file  # noqa: E402
 from redlines import experiments, workspace_mode  # noqa: E402
 from redlines.experiments import DEFAULT_VARIANT, VARIANTS, check_patterns  # noqa: E402
 from redlines.tools import BLOCK_ENV     # noqa: E402
 from fri_forecaster.tool_cli import (DEFAULT_SEARCH, SEARCH_ENV, SEARCH_KEYS, required_search_keys,  # noqa: E402
                                      search_name)
-from redlines.registry import MODEL_SETS, PANEL_SET, live_panel, panel_provenance  # noqa: E402
+from redlines.registry import MODELS, MODEL_SETS, PANEL_SET, live_panel, panel_provenance  # noqa: E402
 from redlines.instrument import counting_windows  # noqa: E402
 from redlines.config import UNBATCHED                      # noqa: E402
 from redlines.questions import (horizon_label, horizon_sort_key,  # noqa: E402
                                 resolves_on, severity_label)
-from fri_forecaster import baseline as _baseline  # noqa: E402  (on the path through redlines.eci)
+from fri_forecaster import baseline as _baseline, refusals  # noqa: E402  (on the path through redlines.eci)
 
 LADDER = os.path.join(ROOT, "data", "autoarc_ladder.json")
 CROSS = os.path.join(ROOT, "data", "autoarc_crosscutting.json")
@@ -1414,9 +1415,14 @@ def main():
                     help="print each condition's prompt and exit; no model is called")
     ap.add_argument("--date", type=date.fromisoformat,
                     help="with --dry-run: the prompts as of this UTC date (default: today)")
+    ap.add_argument("--finish-refused", metavar="RUN_ID",
+                    help="settle a saved published run in which a provider refused one model: drop that model, "
+                         "reweight the rest and exit. No model is called")
     # Deprecated no-op kept for compatibility; blind workspace mode is always active.
     ap.add_argument("--workspace", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
+    if args.finish_refused:
+        return finish_refused(args.finish_refused, experiments.load(args.experiment))
     if args.date and not args.dry_run:
         sys.exit("--date is for --dry-run: a run is made on the day it is made")
     try:
@@ -1696,7 +1702,8 @@ def execute_calls(args, exp, conditions, panels, calls, out, cond_out, groups, b
     def part(c):
         return (parts or {}).get(c.get("asks"), (by_group, scenarios, policies))
 
-    done = failed = failed_aside = 0
+    done = failed_aside = 0
+    failures = []   # the pooled calls that ended without a forecast: (condition, label, exception)
     spent = 0.0
     with open(out, "a") as f, open(cond_out, "a") as fc, \
             cf.ThreadPoolExecutor(max_workers=args.workers) as ex:
@@ -1713,7 +1720,7 @@ def execute_calls(args, exp, conditions, panels, calls, out, cond_out, groups, b
                 # A call outside the pooled conditions (the sixth) is not in
                 # the published number, so its failure does not fail the day.
                 if c["pooled"]:
-                    failed += 1
+                    failures.append((c, label, e))
                 else:
                     failed_aside += 1
                 print(f"  FAIL  {tag}: {type(e).__name__}: {str(e)[:120]}"
@@ -1732,6 +1739,9 @@ def execute_calls(args, exp, conditions, panels, calls, out, cond_out, groups, b
             print(f"  done  {tag} {got}/{len(rows)} question x scenario rows answered, {usage_line(rows)}, "
                   f"{ev} evidence, {coverage_line(rows)}, {rows[0]['attempts']} attempt(s), "
                   f"{debrief_note(rows)}")
+    failed = len(failures)
+    if failures and publish:
+        failed = 0 if settle_refused(run_id, panels, calls, failures, (out, cond_out)) else failed
     print(f"{done} ok, {failed} failed, ${spent:.2f} priced spend -> {out} (unconditional) + {cond_out} (instrument)"
           + (f"; {failed_aside} call(s) outside the pooled conditions failed (not in the published number)"
              if failed_aside else ""))
@@ -1744,9 +1754,105 @@ def execute_calls(args, exp, conditions, panels, calls, out, cond_out, groups, b
         # A standalone unpublished shadow must report failure to its scheduler;
         # unpooled failures inside a published group still do not fail the day.
         # An incomplete panel cannot be published (code/validate_launch_run.py
-        # needs every model on the date), so the run is a failure, not a
-        # partial success, and cron_run.sh does not publish it.
+        # needs every model on the date but one settle_refused dropped), so the
+        # run is a failure, not a partial success, and cron_run.sh does not
+        # publish it.
         sys.exit(1)
+
+
+def settle_refused(run_id, panels, calls, failures, paths):
+    """A published run with failed pooled calls: when they are all one model's
+    and its provider refused them, drop that model from the whole run
+    (fri_forecaster.refusals) and restamp the run's rows. True when the run is
+    complete without it; False leaves it failed, every row as it was."""
+    sets = {c["model_set"] for c, *_ in calls if c["pooled"]}
+    try:
+        if len(sets) != 1:
+            raise ValueError(f"the pooled conditions asked {len(sets)} model sets")
+        stamp = panels[sets.pop()][1]
+        bad = {label for _, label, _ in failures}
+        settled = refusals.settle(stamp, [(label, e) for _, label, e in failures],
+                                  {label for c, _, label, _ in calls if c["pooled"] and label not in bad})
+    except Exception as e:
+        print(f"  the run stays failed: {type(e).__name__}: {str(e)[:600]}")
+        return False
+    # AIRO's stamp keeps labels only; the page names the model in full.
+    settled["dropped"]["name"] = next(m["epoch_name"] for m in MODELS if m["label"] == settled["dropped"]["label"])
+    restamp(paths, run_id, settled)
+    return True
+
+
+def restamp(paths, run_id, panel):
+    """Record `panel` on every row of the run, the dropped model's saved rows
+    included: they stay in the raw log, and nothing pools them
+    (redlines.runlog.pooled_rows). Each file is replaced whole or not at all."""
+    for path in paths:
+        if not os.path.isfile(path):   # os.devnull, on a side-only day
+            continue
+        tmp = f"{path}.tmp"
+        with open(path) as src, open(tmp, "w") as dst:
+            for line in src:
+                row = json.loads(line)
+                dst.write((json.dumps(dict(row, panel=panel)) if row.get("run_id") == run_id else line.rstrip("\n")) + "\n")
+        shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+
+
+def finish_refused(run_id, exp):
+    """Settle a published run that failed because its provider refused one
+    model, from what it saved: no model is asked. The missing pooled calls are
+    found from the run's rows, and each is judged on its newest saved attempt
+    (redlines/pi_loop.py keeps one folder per attempt), matched on the survey
+    file it was handed."""
+    slug = set_slug(load_policies(os.path.join(ROOT, next(iter(exp["conditions"].values()))["scenarios"])))
+    paths = (os.path.join(RUNS_DIR, f"{run_id}.jsonl"),
+             os.path.join(ROOT, "results", f"conditional_runs_{slug}", f"{run_id}.jsonl"))
+    if not os.path.isfile(paths[1]):
+        sys.exit(f"--finish-refused: no saved run {paths[1]}")
+    saved, surveys, stamps = set(), {}, {}
+    with open(paths[1]) as f:
+        for line in f:
+            r = json.loads(line)
+            stamps[json.dumps(r["panel"], sort_keys=True)] = r["panel"]
+            saved.add((r["condition"], r["label"]))
+            surveys.setdefault(r["condition"], set()).add(r["survey_sha256"])
+    # A saved attempt names its call only by the survey it was handed, so no two conditions may share one.
+    if len(stamps) != 1 or any(len(s) != 1 for s in surveys.values()) or len(set.union(*surveys.values())) != len(surveys):
+        sys.exit("--finish-refused: the run's rows disagree on their panel, or its surveys do not tell its conditions apart")
+    stamp = next(iter(stamps.values()))
+    if stamp.get("dropped"):
+        print(f"run {run_id} is already complete without {stamp['dropped']['label']}")
+        return 0
+    pooled = [c for c in exp["conditions"].values() if c["pooled"] and c["publish"]]
+    unasked = [c["id"] for c in pooled if c["id"] not in surveys]
+    if unasked:
+        sys.exit(f"--finish-refused: no model answered {', '.join(unasked)}")
+    model_of = {m["label"]: m["litellm_id"] for m in MODELS}
+    calls = [(c, None, m["label"], model_of[m["label"]]) for c in pooled for m in stamp["members"]]
+    missing = [(c, label, model) for c, _, label, model in calls if (c["id"], label) not in saved]
+    if not missing:
+        print(f"run {run_id}: every pooled call is saved; nothing to finish")
+        return 0
+    started = datetime.strptime(run_id, "%Y-%m-%dT%H%MZ").replace(tzinfo=timezone.utc).timestamp()
+    failures = [(c, label, saved_failure(model, next(iter(surveys[c["id"]])), started)) for c, label, model in missing]
+    sets = {c["model_set"] for c in pooled}
+    return 0 if settle_refused(run_id, {s: (None, stamp) for s in sets}, calls, failures, paths) else 1
+
+
+def saved_failure(model, survey_sha, started):
+    """The exception a call ended on, from the attempts it saved the day it ran."""
+    found = []
+    for folder in call_folders(model):
+        ns = int(folder.name.rsplit("-", 1)[1])
+        survey = folder / "workspace" / workspace_mode.SURVEY_MD_FILE
+        if started <= ns / 1e9 < started + 86400 and survey.is_file() \
+                and hashlib.sha256(survey.read_bytes()).hexdigest() == survey_sha:
+            found.append((ns, folder))
+    if not found:
+        return FileNotFoundError(f"{model}: no saved attempt at the missing call")
+    results = [refusals.saved_result(folder) for _, folder in sorted(found)]
+    return refusals.call_failure(results[-1], model=model, reason="submit_forecast not called",
+                                 usages=[r["usage"] for r in results])
 
 
 def condition_line(c):

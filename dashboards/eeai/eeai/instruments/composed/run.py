@@ -20,6 +20,8 @@ or validate.py still finds problems (`incomplete` in its call). The run then
 exits 1. --resume asks it again in the same workspace, so it keeps its files
 but not its earlier conversation. Its new rows replace the old ones, which
 move to answers.replaced.jsonl; the call says what it `replaces`.
+A model its provider refused is not incomplete: with every other model in full it is dropped
+from the run and the others reweighted (fri_forecaster.refusals).
 A call the harness stops because it cannot go on (a full context, reply after
 reply failing) says so: `fatal` in its usage. The call gets the model's own
 turn limit (config.COMPOSED_MAX_TURNS) and no time limit; everything else is the
@@ -134,6 +136,7 @@ def main(args):
     else:
         run_id = args.resume
         path, have = R.reopen(runs, run_id, [spec["instrument"]])
+        R.refuse_settled(run_id, have)
         today = date.fromisoformat(have[0]["run_date"])
         # The models still to answer search where the first ones did.
         search = next(r["call"] for r in have if r.get("call")).get("search", "tavily")
@@ -177,7 +180,7 @@ def main(args):
             try:
                 call = fut.result()[0]["call"]
             except Exception as exc:
-                failed.append(m["label"])
+                failed.append((m["label"], exc))
                 print(f"  FAILED {m['label']:16} {type(exc).__name__}: {str(exc)[:300]}", flush=True)
                 continue
             spent += call["cost_usd"]
@@ -188,8 +191,9 @@ def main(args):
                   f"{call['search_hits']} search hits, ${call['cost_usd']:.2f}"
                   + (f"; {'; '.join(call['incomplete'])}" if call["incomplete"] else ""), flush=True)
     print(f"{path}: {len(members) - len(failed) - len(unfinished)} of {len(members)} models in full, ${spent:.2f}"
-          + (f"; FAILED: {', '.join(failed)}" if failed else "")
+          + (f"; FAILED: {', '.join(label for label, _ in failed)}" if failed else "")
           + (f"; INCOMPLETE: {', '.join(unfinished)}" if unfinished else ""), flush=True)
-    if failed or unfinished:
-        print(f"Ask them again in their workspaces: --resume {run_id}", flush=True)
-    return 1 if failed or unfinished else 0
+    if not unfinished and R.settle(path, have[0].get("panel") if args.resume else provenance, failed):
+        return 0
+    print(f"Ask them again in their workspaces: --resume {run_id}", flush=True)
+    return 1

@@ -111,6 +111,21 @@ def refusal_record(usage):
     return count, [d for d in details if isinstance(d, dict)] if isinstance(details, (list, tuple)) else []
 
 
+def refusal_categories(details):
+    """The category of each refusal in `details` that names one, in order."""
+    out = []
+    for det in details:
+        sd = det.get("stop_details") if isinstance(det.get("stop_details"), dict) else {}
+        cat = det.get("stop_details_category") or sd.get("category") or sd.get("finishReason")
+        if not cat:
+            sr = str(det.get("stop_reason") or "").strip()
+            if sr and sr.lower() != "refusal":
+                cat = sr
+        if cat:
+            out.append(str(cat).strip())
+    return out
+
+
 def refusal_summary(usage, *, model=None):
     """Summarize provider safety refusals recorded in `usage` by model, count,
     and category; returns None when the call recorded no refusals."""
@@ -121,16 +136,8 @@ def refusal_summary(usage, *, model=None):
     if count <= 0:
         return None
     cat_counts = {}
-    for det in details:
-        sd = det.get("stop_details") if isinstance(det.get("stop_details"), dict) else {}
-        cat = det.get("stop_details_category") or sd.get("category") or sd.get("finishReason")
-        if not cat:
-            sr = str(det.get("stop_reason") or "").strip()
-            if sr and sr.lower() != "refusal":
-                cat = sr
-        if cat:
-            key = str(cat).strip()
-            cat_counts[key] = cat_counts.get(key, 0) + 1
+    for cat in refusal_categories(details):
+        cat_counts[cat] = cat_counts.get(cat, 0) + 1
     if not cat_counts:
         cat_text = "category: unknown"
     elif len(cat_counts) == 1:

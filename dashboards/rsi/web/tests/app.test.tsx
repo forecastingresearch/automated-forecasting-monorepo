@@ -66,6 +66,26 @@ describe("the synthetic preview", () => {
   });
 });
 
+describe("a model missing from a run", () => {
+  const notice = "One model is missing from this update.";
+  const blob = (at: number) => {
+    const copy = structuredClone(fixture("SURVEY.history"));
+    copy.runs.at(at)!.notice = notice;
+    return copy;
+  };
+
+  it("is said once above the cards while that run is the latest", () => {
+    render(<App survey={blob(-1)} />);
+    expect(screen.getAllByText(notice)).toHaveLength(1);
+    expect(document.querySelector("main")!.firstElementChild!.textContent).toBe(notice);
+  });
+
+  it("is not said once a later run has the full panel", () => {
+    render(<App survey={blob(0)} />);
+    expect(screen.queryByText(notice)).toBeNull();
+  });
+});
+
 describe("with a history of runs", () => {
   it("shows the latest run in the header, cards and table", () => {
     show("SURVEY.history");

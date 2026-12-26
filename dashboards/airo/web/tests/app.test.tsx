@@ -420,6 +420,15 @@ describe("the panels kept off the page", () => {
     expect(document.body.textContent).toContain("Awaiting a complete four-model run");
   });
 
+  it("a model missing from the newest run is said on every tab", () => {
+    const b = blobs("current");
+    render(<App data={airoData({ ...b, TIMELINE: { ...b.TIMELINE!, notice: "One model is missing." } })} />);
+    for (const tab of ["Capability", "Policy levers", "FAQ", "Forecasts"]) {
+      fireEvent.click(screen.getByRole("button", { name: tab }));
+      expect(screen.getAllByText("One model is missing.")).toHaveLength(1);
+    }
+  });
+
   it("the calibration chart draws Graph 3's three series", () => {
     const series = g3Series(data("tracked").G3)!;
     expect(series.map((s) => s.key)).toEqual(["panel", "super", "tools"]);

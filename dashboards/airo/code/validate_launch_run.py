@@ -46,7 +46,7 @@ from redlines.instrument import CURRENT_INSTRUMENT, counting_windows
 from redlines.logs import iter_rows, log_files
 from redlines.registry import LEGACY_PANEL_RULE, LEGACY_PANEL_SET, PANEL_RULE, PANEL_SET, panel as select_panel
 from redlines.superseded import is_superseded
-from fri_forecaster import panel as forecaster_panel  # noqa: E402  (on sys.path via redlines.eci)
+from fri_forecaster import panel as forecaster_panel, refusals  # noqa: E402  (on sys.path via redlines.eci)
 
 
 def recorded_scopes(rows, exp, conditions, run_day):
@@ -98,8 +98,15 @@ def historical_inputs(rows, policies, conditions, run_day, exp=None, scopes=None
             tuple((m.get('label'), m.get('eci'), m.get('weight')) for m in ((r.get('panel') or {}).get('members') or ()))
             for r in rows
         }
-        if len(recorded_members_sets) != 1:
+        if len(recorded_members_sets) != 1 or len({json.dumps(r['panel'].get('dropped'), sort_keys=True) for r in rows}) != 1:
             raise ValueError('Mixed recorded Rule B panel members')
+        # A member its provider refused: the record must follow from the full
+        # panel, and the full panel from the snapshot.
+        dropped = rows[0]['panel'].get('dropped')
+        refusals.verify(rows[0]['panel'])
+        if dropped and (dropped['label'] not in ideal_eci_by_label
+                        or abs(float(dropped['eci']) - ideal_eci_by_label[dropped['label']]) > 1e-6):
+            raise ValueError('The dropped panel member disagrees with snapshot top-k roster')
         recorded_members = recorded_members_sets.pop()
         if recorded_members:
             labels = {lbl for lbl, _, _ in recorded_members}
@@ -308,6 +315,12 @@ def main():
         side_rows = [r for r in iter_rows(args.results / f'side_runs_{slug}')
                      if r.get('run_date') == args.date.isoformat()
                      and r.get('instrument_version') == CURRENT_INSTRUMENT and not is_superseded(r)]
+        # The answers of a model dropped from the run stay in the log and are
+        # in nothing published: the grid is the remaining models'.
+        aside = [r for r in rows + side_rows if refusals.is_dropped(r.get('panel'), r.get('label'))]
+        rows, side_rows = ([r for r in rs if not refusals.is_dropped(r.get('panel'), r.get('label'))]
+                           for rs in (rows, side_rows))
+        dropped = next((r['panel']['dropped'] for r in rows + side_rows if (r.get('panel') or {}).get('dropped')), None)
         try:
             scopes = recorded_scopes(rows + side_rows, exp, conds, args.date)
             policies, conds, labels, provenance = historical_inputs(rows + side_rows, policies, conds, args.date,
@@ -616,6 +629,7 @@ def main():
                                        + sum(part[v]['cells'] * len(part[v]['scenario_ids']) for v in unpooled_ok)),
             # What each condition's calls asked that day: the whole survey, or a scope.
             'scopes': {cid: c['asks'] for cid, c in conds.items()},
+            **({'dropped': dropped, 'dropped_rows': len(aside)} if dropped else {}),
             'expected_calls': len(labels) * len(conds), 'pooled_calls': len(labels) * len(pooled),
             'unpooled_calls': unpooled_calls, 'side_only': side_only,
             'calls': call_report + [{'call_id': r['call_id'], 'label': r['label'],

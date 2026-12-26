@@ -20,6 +20,7 @@ export { Download } from "./components/Download.tsx";
 export { type HoverHint, useHoverHint } from "./components/HoverHint.tsx";
 export { Legend, type LegendItem } from "./components/Legend.tsx";
 export { type ModelRow, ModelTable } from "./components/ModelTable.tsx";
+export { Notice } from "./components/Notice.tsx";
 export { Eyebrow, Panel, Stat } from "./components/Panel.tsx";
 export { type RationaleColumn, Rationales } from "./components/Rationales.tsx";
 export { Toggle, type ToggleOption } from "./components/Toggle.tsx";

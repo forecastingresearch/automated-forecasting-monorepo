@@ -28,6 +28,7 @@ from .instruments.direct import forecasts as direct_forecasts, questions as S
 from .instruments.human import human as human_survey
 from .outcomes import past_values
 from .slots import slots
+from fri_forecaster import refusals
 
 
 def _asked_at(run_id, run_date):
@@ -39,9 +40,9 @@ def _asked_at(run_id, run_date):
         return f"{run_date}T00:00:00Z"
 
 
-def build(survey=None, history=None, runs=None, outcomes=None, detailed=None):
+def build(survey=None, history=None, runs=None, outcomes=None, detailed=None, composed_panel=None):
     """-> the page's data. runs: the direct instrument's. detailed: {composed question id: its forecast
-    (instruments/composed/forecasts.py)}. A card whose slot (slots.py) has no forecast says so."""
+    (instruments/composed/forecasts.py)}, and composed_panel the panel that made it. A card whose slot (slots.py) has no forecast says so."""
     outcomes = outcomes or {}
     detailed = detailed or {}
     survey = survey or S.load()
@@ -145,6 +146,10 @@ def build(survey=None, history=None, runs=None, outcomes=None, detailed=None):
                                "problems": r.get("problems") or []}
                               for r in sorted(rows, key=lambda r: rank.get(r["label"], 99))]
         blob["questions"].append(item)
+    # A model missing from the latest run of either instrument because its provider refused it.
+    notices = [n for p in (panel if latest else None, composed_panel) if (n := refusals.notice(p))]
+    if notices:
+        blob["notice"] = " ".join(dict.fromkeys(notices))
     # Made-up model results make the page placeholder data too (and a publication refuses it).
     blob["synthetic"] = blob["synthetic"] or any(d.get("synthetic") for d in detailed.values())
     return blob
@@ -183,7 +188,8 @@ def main(args):
             if card.instrument == "composed":
                 detailed[card.question] = composed_forecasts.forecast(
                     card.question, sims[-1], answers, history.get(q["history"], []), [h["id"] for h in q["horizons"]])
-    blob = build(survey, history=history, runs=runs, outcomes=outcomes, detailed=detailed)
+    blob = build(survey, history=history, runs=runs, outcomes=outcomes, detailed=detailed,
+                 composed_panel=next((r["panel"] for r in answers if r.get("panel")), None))
     blob["outcome_snapshot_id"] = snapshot_id
     vintage, human = human_survey.load()
     blob["human"] = human

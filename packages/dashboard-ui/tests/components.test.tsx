@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Card, Dialog, type DialogContent, Download, Eyebrow, Legend, ModelTable, opensDialog, Panel, Rationales, Stat, Toggle, useHoverHint } from "../src/index.ts";
+import { Card, Dialog, type DialogContent, Download, Eyebrow, Legend, ModelTable, Notice, opensDialog, Panel, Rationales, Stat, Toggle, useHoverHint } from "../src/index.ts";
 
 afterEach(() => {
   cleanup();
@@ -24,6 +24,15 @@ describe("Card, Panel, Eyebrow, Stat", () => {
         '<article class="card first"><div class="label">Public fast year</div><span>12%</span></article>' +
         '<div class="ui-stat"><div class="ui-stat-label">Brier</div><div class="ui-stat-value" style="color: red;">0.12</div></div></div>',
     );
+  });
+});
+
+describe("Notice", () => {
+  it("shows the warning, and nothing at all without one", () => {
+    const { container, rerender } = render(<Notice>One model is missing.</Notice>);
+    expect(screen.getByRole("status").textContent).toBe("One model is missing.");
+    rerender(<Notice>{undefined}</Notice>);
+    expect(container.innerHTML).toBe("");
   });
 });
 

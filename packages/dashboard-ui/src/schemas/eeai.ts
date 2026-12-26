@@ -86,6 +86,8 @@ export const EEAI = s.object({
     decimals: s.number,
   })),
   synthetic: s.boolean,
+  /** A model missing from the latest forecasts because its provider refused it. */
+  notice: s.optional(s.string),
   download: s.nullable(s.string),
   runs: s.array(s.object({
     run_id: s.string,

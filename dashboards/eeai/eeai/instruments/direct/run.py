@@ -6,6 +6,7 @@
     python3 -m eeai run --synthetic --out DIR   # no calls: made-up answers, for the page and tests
 
 Rows go to the run's folder (eeai/runs.py) as each call lands, so one failed model does not lose the others; the run exits 1 if any call failed.
+One model its provider refused is dropped instead, and the others reweighted (fri_forecaster.refusals).
 A call's first row carries what belongs to the whole call under `call`: the
 Part 1 answers, the sources, the research evidence, what it cost, the prompt.
 
@@ -42,7 +43,7 @@ def ask(member, survey, history, today, run_id, *, panel=None, retries=1, harnes
         synthetic=False, history_scope="none", prior_history_cfg=None,
         workspace_dir=None, sandbox_backend="bwrap", max_turns=None):
     """One workspace call. -> rows, one per question, the first carrying `call`."""
-    from fri_forecaster import baseline, harness, workspace as ws_mod
+    from fri_forecaster import baseline, refusals, workspace as ws_mod
     from fri_forecaster.tool_cli import SEARCH_ENV, search_name
 
     search = (env or {}).get(SEARCH_ENV) or search_name()
@@ -111,17 +112,20 @@ def ask(member, survey, history, today, run_id, *, panel=None, retries=1, harnes
         if parse_errors:
             part1_problems = list(parse_errors) + list(part1_problems)
         need_scenario = any(p["id"] == "scenario_probabilities" for p in survey["part1"])
-        if (got >= COMPLETE * want and (not need_scenario or "scenario_probabilities" in part1)) or attempts > retries:
+        complete = got >= COMPLETE * want and (not need_scenario or "scenario_probabilities" in part1)
+        if complete or attempts > retries:
             break
         print(f"  retry {member['label']:16} attempt {attempts}: {got}/{want} values"
               f"{'' if 'scenario_probabilities' in part1 else ', no scenario probabilities'}", flush=True)
-    if (want and not got) or (not want and not part1):
-        diag = harness.format_call_failure(
+    # A model its provider stopped part way has no valid forecast either: its part would mix
+    # panels of different sizes (fri_forecaster.refusals).
+    if (want and not got) or (not want and not part1) or (not complete and refusals.ended_refused(res)):
+        raise refusals.call_failure(
             res,
             model=member["model"],
-            reason=f"no forecasts after {attempts} attempt(s)",
+            reason=f"no forecasts after {attempts} attempt(s)" if not got else f"only {got}/{want} values after {attempts} attempt(s)",
+            usages=usage,
         )
-        raise RuntimeError(diag)
     answer = res.get("answer") or {}
     evidence = [{k: e.get(k) for k in ("tool", "args", "result")} for e in res.get("evidence") or []]
     hits = sum(len((e.get("result") or {}).get("results") or []) for e in evidence if e["tool"] == "web_search")
@@ -250,6 +254,7 @@ def main(args):
         # prompt and workspace files), and only the models it does not have yet.
         run_id = args.resume
         path, have = R.reopen(runs, run_id, S.instruments(survey))
+        R.refuse_settled(run_id, have)
         today = date.fromisoformat(have[0]["run_date"])
         original_call = next(r["call"] for r in have if r.get("call"))
         search = original_call.get("search", "tavily")
@@ -339,7 +344,7 @@ def main(args):
                     continue
                 call = rows[0]["call"]
             except Exception as exc:
-                failed.append(m["label"])
+                failed.append((m["label"], exc))
                 print(f"  FAILED {m['label']:16} {type(exc).__name__}: {str(exc)[:300]}", flush=True)
                 continue
             spent += call["cost_usd"]
@@ -349,5 +354,5 @@ def main(args):
     if skipped and not failed:
         return resolutions.no_open_targets()
     print(f"{path}: {len(members) - len(failed)} of {len(members)} calls, ${spent:.2f}"
-          + (f"; FAILED: {', '.join(failed)}" if failed else ""), flush=True)
-    return 1 if failed else 0
+          + (f"; FAILED: {', '.join(label for label, _ in failed)}" if failed else ""), flush=True)
+    return 0 if R.settle(path, have[0].get("panel") if args.resume else provenance, failed) else 1

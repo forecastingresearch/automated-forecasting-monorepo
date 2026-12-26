@@ -11,7 +11,7 @@ from statistics import median
 import sys
 
 from dashboard import resolutions
-from fri_forecaster import alert, baseline, eci, harness, keys, panel, prior_forecast, prior_history, workspace
+from fri_forecaster import alert, baseline, eci, keys, panel, prior_forecast, prior_history, refusals, workspace
 
 from fri_forecaster.tool_cli import SEARCH_ENV, SEARCH_KEYS, search_name
 from fri_forecaster.tools import BLOCK_ENV, BLOCK_DOMAINS_ENV
@@ -29,7 +29,10 @@ def save(path, record):
     tmp.replace(path)
 
 
-def execute(out, plan, harness_run=None, *, sandbox_backend="bwrap"):
+def execute(out, plan, harness_run=None, *, sandbox_backend="bwrap", saved_only=False):
+    """Ask every member that has no receipt yet, and pool the answers. A member
+    its provider refused is dropped from the run (fri_forecaster.refusals).
+    `saved_only`: ask nobody; a member without a receipt is judged on its saved attempt."""
     access = plan.get("web_access", "full-web")
     domains = DOMAINS[access]
     if plan.get("blocked_domains", []) != domains:
@@ -92,42 +95,46 @@ def execute(out, plan, harness_run=None, *, sandbox_backend="bwrap"):
                 raise ValueError(f"{receipt} belongs to a different prior history snapshot")
             validate(sections, record["response"])
             return record
-        settled = resolutions.resolved_targets()
+        settled = resolutions.resolved_targets() if not saved_only else ()
         if any(resolutions.Target(q["id"], "", 1) in settled for s in sections for q in s["questions"]):
             raise ValueError("A target in the frozen RSI plan has resolved. Start a fresh run for the remaining questions.")
 
         ws_dir = (out / "workspaces" / key).resolve()
-        ws_dir.parent.mkdir(parents=True, exist_ok=True)
-        submit_validator = workspace_mode.build_submit_validator(
-            ws_dir,
-            readonly=ws_ro_paths,
-            sandbox_backend=sandbox_backend,
-        )
-        result = workspace.run(
-            member["model"],
-            plan["prompt"],
-            workdir=str(out / "attempts" / key),
-            workspace_dir=str(ws_dir),
-            files=base_ws_files,
-            readonly=workspace_mode.BASE_READONLY,
-            preserve_existing=True,
-            prior_history=prior_history_cfg,
-            history_model=member,
-            submit_forecast=tool,
-            submit_validator=submit_validator,
-            sandbox_backend=sandbox_backend,
-            env=env,
-            harness_run=harness_run,
-        )
+        if saved_only:
+            result = refusals.saved_result(out / "attempts" / key)
+        else:
+            ws_dir.parent.mkdir(parents=True, exist_ok=True)
+            submit_validator = workspace_mode.build_submit_validator(
+                ws_dir,
+                readonly=ws_ro_paths,
+                sandbox_backend=sandbox_backend,
+            )
+            result = workspace.run(
+                member["model"],
+                plan["prompt"],
+                workdir=str(out / "attempts" / key),
+                workspace_dir=str(ws_dir),
+                files=base_ws_files,
+                readonly=workspace_mode.BASE_READONLY,
+                preserve_existing=True,
+                prior_history=prior_history_cfg,
+                history_model=member,
+                submit_forecast=tool,
+                submit_validator=submit_validator,
+                sandbox_backend=sandbox_backend,
+                env=env,
+                harness_run=harness_run,
+            )
         try:
             response = workspace_mode.load_workspace_forecast(ws_dir, sections)
         except (KeyError, TypeError, ValueError) as exc:
-            diag = harness.format_call_failure(
+            raise refusals.call_failure(
                 result,
                 model=member["model"],
                 reason=f"invalid workspace forecast ({exc})",
-            )
-            raise ValueError(f"{key}: {diag}") from exc
+                prefix=f"{key}: ",
+                error=ValueError,
+            ) from exc
         record = {
             "execution_mode": "workspace",
             "search": search,
@@ -149,9 +156,17 @@ def execute(out, plan, harness_run=None, *, sandbox_backend="bwrap"):
         return record
 
     with ThreadPoolExecutor(max_workers=len(plan["members"])) as pool:
-        records = list(pool.map(one, plan["members"]))
+        futures = [(member, pool.submit(one, member)) for member in plan["members"]]
+    label = lambda m: m.get("label") or m["model"]
+    failed = [(label(m), f.exception()) for m, f in futures if f.exception()]
+    if failed and plan.get("conditions"):
+        raise failed[0][1]   # a historical paired run pools two conditions: it is not settled one at a time
+    settled_panel = refusals.settle(plan.get("panel"), failed, [label(m) for m, f in futures if not f.exception()])
+    dropped = (settled_panel or {}).get("dropped")
+    members = refusals.remaining(settled_panel, plan["members"])
+    records = [f.result() for _, f in futures if not f.exception()]
     aggregation = plan.get("aggregation") or ("eci_weighted_mean" if (plan.get("panel") or {}).get("rule") == panel.RULE_LAB else "median")
-    weights = panel.member_weights(plan["members"], plan.get("panel")) if aggregation == "eci_weighted_mean" else None
+    weights = panel.member_weights(members, plan.get("panel")) if aggregation == "eci_weighted_mean" else None
     ensemble = {}
     for section in sections:
         for q in section["questions"]:
@@ -172,7 +187,9 @@ def execute(out, plan, harness_run=None, *, sandbox_backend="bwrap"):
     if aggregation == "eci_weighted_mean":
         half_life = ((plan.get("panel") or {}).get("weighting") or {}).get("half_life", panel.ECI_WEIGHT_HALF_LIFE)
         record.update(aggregation=aggregation, half_life=half_life,
-                      weights={m["model"]: round(w, 6) for m, w in zip(plan["members"], weights)})
+                      weights={m["model"]: round(w, 6) for m, w in zip(members, weights)})
+    if dropped:
+        record["dropped"] = dropped
     save(out / "ensemble.json", record)
 
 
@@ -193,6 +210,9 @@ def main():
     parser.add_argument("--no-summary", action="store_true", help="skip generating weekly_summary.json after the ensemble completes")
     parser.add_argument("--summary-model", help="override direct lab API model for weekly_summary.json")
     parser.add_argument("--resume", type=Path, help="complete a previously started run from its frozen plan")
+    parser.add_argument("--saved-only", action="store_true",
+                        help="with --resume: ask no panel member; settle the run from its receipts and saved attempts "
+                             "(one member refused by its provider is dropped and the others reweighted)")
     parser.add_argument("--condition", choices=[*DOMAINS, "both"], help=f"default {DEFAULT_CONDITION}; both pairs historical full-web and fri-blocked")
     # Deprecated no-op kept for rolling-deploy compatibility with older workers; workspace mode is always active.
     parser.add_argument("--workspace", action="store_true", help=argparse.SUPPRESS)
@@ -201,6 +221,8 @@ def main():
     args = parser.parse_args()
     if args.resume and (args.condition or args.history_scope is not None or args.max_history_rounds is not None):
         parser.error("a resumed run uses its frozen conditions and history settings")
+    if args.saved_only and not args.resume:
+        parser.error("--saved-only finishes an earlier run: give it with --resume")
     if args.max_history_rounds is not None and args.max_history_rounds < 1:
         parser.error("--max-history-rounds must be >= 1")
     if any(os.environ.get(key, "").strip() for key in (BLOCK_ENV, BLOCK_DOMAINS_ENV)):
@@ -299,7 +321,7 @@ def main():
         print(out, flush=True)
         key = SEARCH_KEYS.get(plan.get("search", "tavily"))
         have_keys = keys.load_keys()
-        if key and key not in have_keys:
+        if key and key not in have_keys and not args.saved_only:
             parser.exit(1, f"{key} is required for Baseline research tools\n")
         conditions = plan.get("conditions")
         for access in conditions or [plan.get("web_access")]:
@@ -310,10 +332,10 @@ def main():
                 directory.mkdir(exist_ok=True)
                 member_plan = dict(plan, web_access=access, blocked_domains=DOMAINS[access])
                 save(directory / "plan.json", member_plan)
-            pending = any(not (directory / (m["key"] + ".json")).exists() for m in plan["members"])
+            pending = not args.saved_only and any(not (directory / (m["key"] + ".json")).exists() for m in plan["members"])
             if pending and plan["panel"].get("snapshot") != datetime.now(timezone.utc).date().isoformat():
                 parser.exit(1, "The frozen panel is from a different UTC day. Start a fresh run.\n")
-            execute(directory, member_plan)
+            execute(directory, member_plan, saved_only=args.saved_only)
         if not conditions and not args.no_summary:
             try:
                 summarize.summarize_run(out, model_override=args.summary_model)

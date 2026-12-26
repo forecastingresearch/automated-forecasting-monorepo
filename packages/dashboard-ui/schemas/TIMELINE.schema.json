@@ -171,6 +171,9 @@
     "countingWindows"
    ]
   },
+  "notice": {
+   "type": "string"
+  },
   "latest": {
    "type": "string"
   },

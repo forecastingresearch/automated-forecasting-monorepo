@@ -165,6 +165,9 @@
      "method": {
       "type": "string"
      },
+     "notice": {
+      "type": "string"
+     },
      "weekly_summary": {
       "type": "object",
       "properties": {

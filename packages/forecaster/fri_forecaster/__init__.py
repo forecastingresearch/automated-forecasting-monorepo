@@ -13,6 +13,7 @@ Factored out of AIRO (forecastingresearch/airo, commit 3be3b93) on 2026-10-05.
     alert.py         alerts: callers say what happened, the installation says where it goes
     variants.py      the prompt variants (AIRO's conditions): one instruction each
     panel.py, eci.py the panel: the top models by Epoch's index
+    refusals.py      a panel member its provider refused: drop that lab, reweight the rest
     baseline.py      the Baseline condition: how a dashboard asks the panel
     workspace.py     Forecast-in-Environment workspace tools & sandboxed Python
     prior_history.py read-only scoped prior forecast + rationale history layer

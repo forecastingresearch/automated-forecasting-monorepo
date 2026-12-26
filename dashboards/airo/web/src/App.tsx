@@ -1,3 +1,4 @@
+import { Notice } from "@fri/dashboard-ui";
 import { useState } from "react";
 import { Toggle } from "./atoms.tsx";
 import { CapabilityPanel } from "./Capability.tsx";
@@ -132,6 +133,8 @@ export function App({ data }: { data: AiroData }) {
           Whitepaper
         </a>
       </div>
+
+      <Notice>{TL?.notice}</Notice>
 
       {mainTab === "conditional" && <ConditionalPanel />}
       {/* The Capability tab is CapabilityPanel alone for launch. AxesPanel

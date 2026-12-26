@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config
-from fri_forecaster import panel as forecaster_panel
+from fri_forecaster import panel as forecaster_panel, refusals
 
 ANSWERS = "answers.jsonl"
 REPLACED = "answers.replaced.jsonl"
@@ -109,6 +109,37 @@ def replace(path, key, rows):
     tmp.replace(path)
 
 
+def settle(path, panel, failed):
+    """Close a run whose calls have all ended. failed: [(label, exception)]. True when it is
+    complete: nothing failed, or the one model that did was refused by its provider, and is
+    dropped (fri_forecaster.refusals): every row then records the reweighted panel."""
+    if not failed:
+        return True
+    rows = read(path) if Path(path).is_file() else []
+    short = {r["label"] for r in rows if (r.get("call") or {}).get("incomplete")}
+    try:
+        settled = refusals.settle(panel, failed, {r["label"] for r in rows} - short)
+    except Exception as exc:
+        print(f"not complete: {type(exc).__name__}: {str(exc)[:600]}", flush=True)
+        return False
+    path = Path(path)
+    left = refusals.remaining(settled, rows)
+    if len(left) < len(rows):   # what an earlier, incomplete call of the dropped model saved
+        append(path.with_name(REPLACED), [r for r in rows if r not in left])
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    append(tmp, [dict(r, panel=settled) for r in left])
+    tmp.replace(path)
+    return True
+
+
+def refuse_settled(run_id, rows):
+    """--resume has nothing to add to a run a refused model was dropped from."""
+    dropped = next((r["panel"]["dropped"] for r in rows if (r.get("panel") or {}).get("dropped")), None)
+    if dropped:
+        sys.exit(f"--resume {run_id}: it is complete without {dropped['label']}, whose provider refused it")
+
+
 # ── complete runs ────────────────────────────────────────────────────────────
 
 def is_eci_weighted(panel_meta):
@@ -121,13 +152,17 @@ def is_eci_weighted(panel_meta):
 
 def _panel_size_complete(panel_meta):
     """True when the panel has all k members, or (for Rule B) all keyed labs
-    from the ideal top-k roster with unkeyed seats explicitly recorded."""
+    from the ideal top-k roster with unkeyed seats explicitly recorded, or all
+    but one its provider refused, recorded as `dropped`."""
     members = panel_meta.get("members") or []
     k = panel_meta.get("k")
     if not members:
         return False
     if len(members) == k:
         return True
+    if panel_meta.get("dropped"):
+        refusals.verify(panel_meta)
+        return len(members) + 1 == k
     if is_eci_weighted(panel_meta):
         missing = panel_meta.get("missing_keys") or []
         return bool(missing) and len(members) + len(missing) == k
