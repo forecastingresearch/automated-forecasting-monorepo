@@ -870,7 +870,7 @@ class TestRSIWorkspaceRunnerEndToEnd:
         out = tmp_path / "out"
         return (lambda *argv: go(*(argv or ("--out", out, "--allow-no-prior")))), calls, lambda: next(out.iterdir())
 
-    def _assert_settled_without_opus(self, run_dir):
+    def _assert_settled_without_opus(self, run_dir, *, expected_reasons):
         from fri_forecaster import panel
 
         ensemble = json.loads((run_dir / "ensemble.json").read_text())
@@ -888,16 +888,22 @@ class TestRSIWorkspaceRunnerEndToEnd:
         survey = run.SOURCE.read_text(encoding="utf-8")
         loaded = results.load_run(run_dir, survey, parse(survey))
         assert [m["label"] for m in loaded["models"]] == ["GPT-6.3 Astra", "Gemini 4 Neon", "Muse Wonder"]
-        assert loaded["notice"] == (
-            "Claude Opus 5.6 is missing from this update because Anthropic's safety filter stopped it. "
-            "The other three models were reweighted.")
+        assert loaded["refusal_warnings"] == [{
+            "model": "Claude Opus 5.6",
+            "refused_prompts": 1,
+            "total_prompts": 1,
+            "reasons": expected_reasons,
+            "provider": "Anthropic",
+            "refusal_count": 3,
+        }]
+        assert "notice" not in loaded
         return ensemble
 
     def test_a_refused_lab_is_dropped_and_the_other_three_reweighted(self, tmp_path, monkeypatch):
         go, calls, run_dir = self._four_lab_run(tmp_path, monkeypatch, {self.OPUS: "refused"})
         go()
         assert calls.count(self.OPUS) == 1                       # RSI's retries stay as they are: none
-        ensemble = self._assert_settled_without_opus(run_dir())
+        ensemble = self._assert_settled_without_opus(run_dir(), expected_reasons=["bio"])
         assert ensemble["dropped"]["category"] == "bio"
         assert len(json.loads((run_dir() / "plan.json").read_text())["members"]) == 4   # the frozen plan is untouched
 
@@ -907,6 +913,32 @@ class TestRSIWorkspaceRunnerEndToEnd:
         survey = run.SOURCE.read_text(encoding="utf-8")
         with pytest.raises(ValueError, match="disagrees with the frozen plan"):
             results.load_run(run_dir(), survey, parse(survey))
+
+    def test_a_refused_lab_with_provider_explanation_loads_and_surfaces_reasons(self, tmp_path, monkeypatch):
+        from fri_forecaster import refusals
+
+        go, _, run_dir = self._four_lab_run(tmp_path, monkeypatch, {self.OPUS: "refused"})
+        go()
+        d = run_dir()
+        plan = json.loads((d / "plan.json").read_text())
+        ensemble = json.loads((d / "ensemble.json").read_text())
+        settled = refusals.drop(plan["panel"], ensemble["dropped"]["label"],
+                                refusals=ensemble["dropped"]["refusals"],
+                                category=ensemble["dropped"]["category"],
+                                details=["Blocked by bio safety classifier"])
+        ensemble["dropped"] = settled["dropped"]
+        (d / "ensemble.json").write_text(json.dumps(ensemble))
+
+        survey = run.SOURCE.read_text(encoding="utf-8")
+        loaded = results.load_run(d, survey, parse(survey))
+        assert loaded["refusal_warnings"] == [{
+            "model": "Claude Opus 5.6",
+            "refused_prompts": 1,
+            "total_prompts": 1,
+            "reasons": ["bio", "Blocked by bio safety classifier"],
+            "provider": "Anthropic",
+            "refusal_count": 3,
+        }]
 
     def test_the_summary_neither_reads_nor_uses_a_dropped_model(self, tmp_path, monkeypatch):
         from rsi_dashboard import summarize
@@ -945,7 +977,7 @@ class TestRSIWorkspaceRunnerEndToEnd:
         monkeypatch.setattr(run.keys, "load_keys", lambda: [])
         go("--resume", run_dir(), "--saved-only")
         assert calls == []
-        self._assert_settled_without_opus(run_dir())
+        self._assert_settled_without_opus(run_dir(), expected_reasons=[])
 
     def test_a_refused_model_that_recovered_is_kept(self, tmp_path, monkeypatch):
         go, _, run_dir = self._four_lab_run(tmp_path, monkeypatch, {self.OPUS: "recovered"})
@@ -953,7 +985,8 @@ class TestRSIWorkspaceRunnerEndToEnd:
         ensemble = json.loads((run_dir() / "ensemble.json").read_text())
         assert len(ensemble["models"]) == 4 and "dropped" not in ensemble
         survey = run.SOURCE.read_text(encoding="utf-8")
-        assert "notice" not in results.load_run(run_dir(), survey, parse(survey))
+        loaded = results.load_run(run_dir(), survey, parse(survey))
+        assert "refusal_warnings" not in loaded and "notice" not in loaded
 
     @pytest.mark.parametrize("stopped, error, match", [
         ({OPUS: "api-error"}, ValueError, "invalid workspace forecast"),

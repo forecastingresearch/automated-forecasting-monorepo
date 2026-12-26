@@ -6,6 +6,7 @@ import { SURVEY } from "./survey.ts";
 
 export * as airo from "./airo.ts";
 export * as eeai from "./eeai.ts";
+export { RefusalWarning } from "./refusal.ts";
 export * as survey from "./survey.ts";
 
 export const BLOBS: Record<string, Schema<unknown>> = { SURVEY, EEAI, ...AIRO };

@@ -1,4 +1,4 @@
-import { csvText, Dialog, type DialogContent, Download, Notice, useHoverHint } from "@fri/dashboard-ui";
+import { csvText, Dialog, type DialogContent, Download, mergeRefusalWarnings, RefusalWarnings, useHoverHint } from "@fri/dashboard-ui";
 import type { survey } from "@fri/dashboard-ui/schemas";
 import { useCallback, useMemo, useState } from "react";
 import { Cards } from "./Cards.tsx";
@@ -24,12 +24,16 @@ export function App({ survey: blob }: { survey: survey.Survey }) {
     [hide, model],
   );
   const impliedRows = implied(model);
+  const refusalWarnings = useMemo(
+    () => mergeRefusalWarnings(model.latest?.arms.map((arm) => arm.refusal_warnings)),
+    [model.latest],
+  );
 
   return (
     <>
       <Header model={model} />
       <main>
-        <Notice>{model.latest?.arms.find((arm) => arm.notice)?.notice}</Notice>
+        <RefusalWarnings warnings={refusalWarnings} />
         <Cards model={model} hint={hint} open={open} />
         <WeeklySummary model={model} open={open} />
         <section id="history">

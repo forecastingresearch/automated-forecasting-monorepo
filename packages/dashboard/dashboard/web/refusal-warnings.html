@@ -1,0 +1,166 @@
+<style>
+.ui-refusal-toasts{display:flex;flex-direction:column;gap:10px;margin:18px 0 0}
+.ui-refusal-toast{background:var(--warn-bg);border:1px solid var(--warn-line);border-radius:10px;color:var(--warn-ink);font-size:14px;line-height:1.45;margin:0;padding:10px 14px}
+.ui-refusal-toast .ui-refusal-learn-more{display:inline;background:none;border:0;color:inherit;cursor:pointer;font:inherit;font-weight:600;padding:0;text-decoration:underline;text-underline-offset:2px}
+.ui-refusal-toast .ui-refusal-learn-more:focus-visible{outline:2px solid var(--focus,var(--link));outline-offset:2px;border-radius:3px}
+body:has(#refusal-warning-dialog[open]){overflow:hidden}
+#refusal-warning-dialog{width:min(560px,calc(100% - 24px));max-height:85dvh;margin:auto;padding:0;border:1px solid var(--line-strong,var(--line));border-radius:14px;background:var(--panel,#fff);color:var(--ink);box-shadow:0 20px 60px rgba(16,43,35,.28);overflow:auto;overscroll-behavior:contain}
+#refusal-warning-dialog::backdrop{background:var(--scrim,rgb(16 43 35 / 58%))}
+.ui-refusal-dialog-shell{padding:20px 24px 24px}
+.ui-refusal-dialog-top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
+.ui-refusal-dialog-eyebrow{font-family:var(--font-mono,"DM Mono",ui-monospace,monospace);font-size:11.5px;font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-soft)}
+#refusal-warning-dialog .ui-refusal-close{border:1px solid var(--line);background:var(--well,var(--bg));color:var(--ink);font:500 13px var(--font-mono,"DM Mono",ui-monospace,monospace);padding:7px 12px;border-radius:6px;cursor:pointer}
+#refusal-warning-dialog .ui-refusal-close:hover{background:var(--hover,var(--line-soft))}
+#refusal-warning-dialog .ui-refusal-close:focus-visible{outline:2px solid var(--focus,var(--link));outline-offset:2px}
+.ui-refusal-dialog-title{font-size:22px;line-height:1.2;margin:0 0 8px}
+.ui-refusal-dialog-summary{color:var(--ink-soft);font-size:14.5px;margin:0 0 18px}
+.ui-refusal-dialog-heading{font-size:14px;font-weight:600;margin:0 0 8px;color:var(--ink)}
+.ui-refusal-reasons{margin:0 0 16px;padding-left:20px;font-size:14px;line-height:1.5;color:var(--ink)}
+.ui-refusal-reasons li{margin-bottom:4px;overflow-wrap:anywhere}
+.ui-refusal-fallback{margin:0 0 16px;font-size:14px;color:var(--ink-soft)}
+.ui-refusal-meta{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;margin:0;padding-top:12px;border-top:1px solid var(--line-soft,var(--line));font-size:13px}
+.ui-refusal-meta dt{color:var(--ink-soft);font-weight:600}
+.ui-refusal-meta dd{margin:0;color:var(--ink);overflow-wrap:anywhere}
+@media (max-width:520px){.ui-refusal-dialog-shell{padding:16px 16px 20px}.ui-refusal-meta{grid-template-columns:1fr;gap:2px}}
+</style>
+<dialog id="refusal-warning-dialog" class="ui-refusal-dialog" aria-labelledby="refusal-warning-title" aria-describedby="refusal-warning-summary">
+  <div class="ui-refusal-dialog-shell">
+    <div class="ui-refusal-dialog-top">
+      <span id="refusal-warning-eyebrow" class="ui-refusal-dialog-eyebrow"></span>
+      <button id="refusal-warning-close" type="button" class="ui-refusal-close" autofocus>Close</button>
+    </div>
+    <h2 id="refusal-warning-title" class="ui-refusal-dialog-title"></h2>
+    <p id="refusal-warning-summary" class="ui-refusal-dialog-summary"></p>
+    <h3 class="ui-refusal-dialog-heading">Recorded filters / refusal reasons</h3>
+    <div id="refusal-warning-body"></div>
+  </div>
+</dialog>
+<script>
+const refusalWarnings = (() => {
+  const FALLBACK = "No specific safety filter or refusal reason was recorded by the provider for this run.";
+  const dialog = document.getElementById("refusal-warning-dialog");
+  const eyebrow = document.getElementById("refusal-warning-eyebrow");
+  const title = document.getElementById("refusal-warning-title");
+  const summary = document.getElementById("refusal-warning-summary");
+  const body = document.getElementById("refusal-warning-body");
+  let opener = null;
+  dialog.querySelector("#refusal-warning-close").onclick = () => dialog.close();
+  dialog.addEventListener("click", event => { if (event.target === dialog) dialog.close(); });
+  dialog.addEventListener("close", () => {
+    const target = opener;
+    opener = null;
+    target?.focus({ preventScroll: true });
+  });
+
+  function cleanReasons(reasons) {
+    if (!Array.isArray(reasons)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const raw of reasons) {
+      if (typeof raw !== "string") continue;
+      const text = raw.replace(/[\x00-\x1f\x7f]+/g, " ").trim();
+      if (!text || text.toLowerCase() === "unknown" || seen.has(text)) continue;
+      seen.add(text);
+      out.push(text);
+    }
+    return out;
+  }
+
+  function dedupe(warnings) {
+    if (!Array.isArray(warnings) || !warnings.length) return [];
+    const byModel = new Map();
+    for (const raw of warnings) {
+      if (!raw || typeof raw.model !== "string") continue;
+      const model = raw.model.trim();
+      if (!model || !Number.isFinite(raw.refused_prompts) || !Number.isFinite(raw.total_prompts)) continue;
+      if (raw.refused_prompts <= 0 || raw.total_prompts <= 0) continue;
+      const reasons = cleanReasons(raw.reasons);
+      const calls = Array.isArray(raw.refused_calls) ? raw.refused_calls.filter(c => typeof c === "string" && c.trim()) : [];
+      const existing = byModel.get(model);
+      if (!existing) {
+        const entry = { model, refused_prompts: raw.refused_prompts, total_prompts: raw.total_prompts, reasons };
+        if (typeof raw.provider === "string" && raw.provider.trim()) entry.provider = raw.provider.trim();
+        if (calls.length) entry.refused_calls = [...new Set(calls)];
+        if (typeof raw.refusal_count === "number" && raw.refusal_count > 0) entry.refusal_count = raw.refusal_count;
+        byModel.set(model, entry);
+      } else {
+        existing.reasons = [...new Set([...existing.reasons, ...reasons])];
+        if (!existing.provider && typeof raw.provider === "string" && raw.provider.trim()) existing.provider = raw.provider.trim();
+        if (calls.length) existing.refused_calls = [...new Set([...(existing.refused_calls || []), ...calls])];
+      }
+    }
+    return [...byModel.values()];
+  }
+
+  function sentence(item) {
+    return `One model (${item.model}) refused ${item.refused_prompts} of its ${item.total_prompts} prompts in the most recent run.`;
+  }
+
+  function open(item, trigger) {
+    opener = trigger;
+    eyebrow.textContent = item.provider ? `Provider refusal · ${item.provider}` : "Provider refusal";
+    title.textContent = item.model;
+    summary.textContent = sentence(item);
+    body.replaceChildren();
+    if (item.reasons.length) {
+      const ul = document.createElement("ul");
+      ul.className = "ui-refusal-reasons";
+      for (const reason of item.reasons) {
+        const li = document.createElement("li");
+        li.textContent = reason;
+        ul.append(li);
+      }
+      body.append(ul);
+    } else {
+      const p = document.createElement("p");
+      p.className = "ui-refusal-fallback";
+      p.textContent = FALLBACK;
+      body.append(p);
+    }
+    const meta = [];
+    if (item.provider) meta.push(["Provider", item.provider]);
+    if (item.refused_calls && item.refused_calls.length) meta.push(["Refused prompts", item.refused_calls.join(", ")]);
+    if (item.refusal_count) meta.push(["Refused provider replies", String(item.refusal_count)]);
+    if (meta.length) {
+      const dl = document.createElement("dl");
+      dl.className = "ui-refusal-meta";
+      for (const [k, v] of meta) {
+        const dt = document.createElement("dt");
+        dt.textContent = k;
+        const dd = document.createElement("dd");
+        dd.textContent = v;
+        dl.append(dt, dd);
+      }
+      body.append(dl);
+    }
+    if (!dialog.open) dialog.showModal();
+    dialog.scrollTop = 0;
+  }
+
+  function render(warnings) {
+    const items = dedupe(warnings);
+    if (!items.length) return null;
+    const stack = document.createElement("div");
+    stack.className = "ui-refusal-toasts";
+    for (const item of items) {
+      const toast = document.createElement("div");
+      toast.className = "ui-refusal-toast";
+      toast.setAttribute("role", "status");
+      const span = document.createElement("span");
+      span.append(document.createTextNode(sentence(item) + " "));
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ui-refusal-learn-more";
+      btn.setAttribute("aria-haspopup", "dialog");
+      btn.textContent = "Learn more";
+      btn.addEventListener("click", () => open(item, btn));
+      span.append(btn);
+      toast.append(span);
+      stack.append(toast);
+    }
+    return stack;
+  }
+
+  return { render, open, dedupe, sentence };
+})();
+</script>

@@ -6,6 +6,7 @@
 // (tests/test_blob_contracts.py) checks the builders against the JSON Schema
 // printed from this file, so a builder change that breaks it fails CI.
 import * as s from "../schema.ts";
+import { RefusalWarning } from "./refusal.ts";
 
 // One forecast: a median, and an 80% range where the question asks for one.
 const cell = s.object({
@@ -86,8 +87,8 @@ export const EEAI = s.object({
     decimals: s.number,
   })),
   synthetic: s.boolean,
-  /** A model missing from the latest forecasts because its provider refused it. */
-  notice: s.optional(s.string),
+  /** Refusal warnings for models that refused prompts in the latest forecasts. */
+  refusal_warnings: s.optional(s.array(RefusalWarning)),
   download: s.nullable(s.string),
   runs: s.array(s.object({
     run_id: s.string,

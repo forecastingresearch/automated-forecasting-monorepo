@@ -1852,7 +1852,7 @@ def finish_refused(run_id, exp):
         sys.exit("--finish-refused: the run's rows disagree on their panel, or its surveys do not tell its conditions apart")
     stamp = next(iter(stamps.values()))
     if refusals.outcome(stamp):
-        print(f"run {run_id} is already settled (no change): {refusals.notice(stamp)}")
+        print(f"run {run_id} is already settled (no change): {refusals.format_warning(refusals.warning(stamp))}")
         return 0
     pooled = [c for c in exp["conditions"].values() if c["pooled"] and c["publish"]]
     unasked = [c["id"] for c in pooled if c["id"] not in surveys]

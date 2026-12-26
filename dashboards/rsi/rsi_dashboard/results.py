@@ -85,7 +85,9 @@ def load_run(folder, source, sections):
     panel_meta, dropped = plan.get("panel"), ensemble.get("dropped")
     if dropped:
         # The ensemble names who left the panel and why; the rest is recomputed from the frozen plan.
-        panel_meta = refusals.drop(panel_meta, dropped["label"], refusals=dropped["refusals"], category=dropped["category"])
+        extra = {"details": dropped["details"]} if "details" in dropped else {}
+        panel_meta = refusals.drop(panel_meta, dropped["label"], refusals=dropped["refusals"],
+                                   category=dropped["category"], **extra)
         if panel_meta["dropped"] != dropped:
             raise ValueError(f"{folder}: the dropped panel member disagrees with the frozen plan")
     members = refusals.remaining(panel_meta, plan["members"])
@@ -125,7 +127,9 @@ def load_run(folder, source, sections):
     run_record = {"id": folder.parent.name if plan.get("conditions") else folder.name,
                   "web_access": access or "legacy", "date": plan["date"], "answers": answers, "models": models}
     if dropped:
-        run_record["notice"] = refusals.notice(panel_meta)
+        warnings = refusals.warnings([panel_meta])
+        if warnings:
+            run_record["refusal_warnings"] = warnings
     summary_path = folder / summarize.SUMMARY_FILE
     if summary_path.is_file():
         run_record["weekly_summary"] = summarize.validate_summary_record(

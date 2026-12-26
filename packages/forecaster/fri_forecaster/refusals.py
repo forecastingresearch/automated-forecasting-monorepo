@@ -23,7 +23,7 @@ A dashboard wires it in three places:
     settle(provenance, failed, answered) once every call has ended; a dashboard
                                          that asks a model in several calls also
                                          says what each asked and finished
-    notice(provenance)                   for the page
+    warnings(provenances, ...)           structured refusal warnings for the page
 
 The forecasting service (fri_forecaster.service) does not use this module: a
 job there fails or completes model by model, as it always has.
@@ -36,16 +36,17 @@ import re
 from . import harness, panel
 
 REASON = "provider_refusal"
-_COUNT = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five"}
-_ORDINAL = {2: "second", 3: "third", 4: "fourth", 5: "fifth"}
+_MAX_REASON_LEN = 240
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]+")
 
 
 class ProviderRefusal(RuntimeError):
     """A call that ended without a forecast because the provider refused the reply."""
 
-    def __init__(self, message, *, model=None, refusals=1, category="unknown"):
+    def __init__(self, message, *, model=None, refusals=1, category="unknown", details=None):
         super().__init__(message)
         self.model, self.refusals, self.category = model, refusals, category
+        self.details = list(details) if details else []
 
 
 def ended_refused(result):
@@ -68,8 +69,10 @@ def call_failure(result, *, model=None, reason=None, usages=None, prefix="", suf
     usages = [u for u in (usages if usages is not None else [result["usage"]]) if isinstance(u, dict)]
     records = [harness.refusal_record(u) for u in usages]
     categories = dict.fromkeys(c for _, details in records for c in harness.refusal_categories(details))
+    explanations = list(dict.fromkeys(
+        e for _, details in records for e in harness.refusal_explanations(details)))
     return ProviderRefusal(message, model=model, refusals=max(1, sum(max(n, len(d)) for n, d in records)),
-                           category=", ".join(categories) or "unknown")
+                           category=", ".join(categories) or "unknown", details=explanations or None)
 
 
 def _member(provenance, label, verb):
@@ -88,10 +91,15 @@ def _member(provenance, label, verb):
     return out[0]
 
 
-def _record(member, model, refusals, category):
-    return {"label": member["label"], "name": member.get("epoch_name") or member["label"],
-            "model": member.get("model") or model, "lab": member.get("lab"), "eci": member["eci"],
-            "reason": REASON, "refusals": refusals, "category": category}
+def _record(member, model, refusals, category, details=None):
+    rec = {"label": member["label"], "name": member.get("epoch_name") or member["label"],
+           "model": member.get("model") or model, "lab": member.get("lab"), "eci": member["eci"],
+           "reason": REASON, "refusals": refusals, "category": category}
+    if details is not None:
+        if not isinstance(details, (list, tuple)) or not details or any(not isinstance(d, str) or not d.strip() for d in details):
+            raise panel.PanelError("refusal details must be a non-empty list of strings")
+        rec["details"] = list(details)
+    return rec
 
 
 def _weights(provenance, members):
@@ -99,7 +107,8 @@ def _weights(provenance, members):
     return [round(w, 6) for w in panel.eci_weights([m["eci"] for m in members], half_life=half_life)]
 
 
-def drop(provenance, label, *, model=None, refusals=1, category="unknown"):
+def drop(provenance, label, *, model=None, refusals=1, category="unknown",
+         refused_calls=None, asked_calls=None, details=None):
     """The run's panel provenance without `label`: its members reweighted, and
     `dropped` saying who left, why, and every weight before and after.
     Raises panel.PanelError when the panel cannot lose a member."""
@@ -109,15 +118,27 @@ def drop(provenance, label, *, model=None, refusals=1, category="unknown"):
     left = [m for m in members if m is not gone]
     new = copy.deepcopy({k: v for k, v in provenance.items() if k != "members"})
     new["members"] = [{**copy.deepcopy(m), "weight": w} for m, w in zip(left, _weights(provenance, left))]
-    new["dropped"] = {
-        **_record(gone, model, refusals, category),
+    record = {
+        **_record(gone, model, refusals, category, details=details),
         "original_weights": {m["label"]: w for m, w in zip(members, _weights(provenance, members))},
         "final_weights": {m["label"]: m["weight"] for m in new["members"]},
     }
+    if refused_calls is not None or asked_calls is not None:
+        refused_list = list(refused_calls or ())
+        asked_list = list(asked_calls or ())
+        if (not refused_list or not asked_list
+                or len(set(refused_list)) != len(refused_list)
+                or len(set(asked_list)) != len(asked_list)
+                or not (set(refused_list) <= set(asked_list))):
+            raise panel.PanelError(
+                f"cannot drop {label}: refused_calls must be a non-empty subset of asked_calls, each named once")
+        record["refused_calls"] = refused_list
+        record["asked_calls"] = asked_list
+    new["dropped"] = record
     return new
 
 
-def keep(provenance, label, *, refused_calls, averaged_calls, model=None, refusals=1, category="unknown"):
+def keep(provenance, label, *, refused_calls, averaged_calls, model=None, refusals=1, category="unknown", details=None):
     """The run's panel provenance with every member and weight as it was, and
     `partial` saying whose number averages which of its calls, and which its
     provider refused. Raises panel.PanelError when that is not what happened."""
@@ -128,7 +149,7 @@ def keep(provenance, label, *, refused_calls, averaged_calls, model=None, refusa
     if not refused_calls or not averaged_calls or len(set(calls)) != len(calls):
         raise panel.PanelError(f"cannot keep {label}: it needs a refused call and a finished one, each named once")
     new = copy.deepcopy(provenance)
-    new["partial"] = {**_record(member, model, refusals, category),
+    new["partial"] = {**_record(member, model, refusals, category, details=details),
                       "refused_calls": refused_calls, "averaged_calls": averaged_calls}
     return new
 
@@ -175,7 +196,9 @@ def settle(provenance, failed, answered, *, asked=None, finished=None):
                                + ": " + "; ".join(str(exc) for _, exc in failed)) from failed[0][1]
     label, refused = labels[0], [exc for _, exc in failed]
     categories = dict.fromkeys(c for exc in refused for c in exc.category.split(", "))
-    why = {"model": refused[0].model, "refusals": sum(exc.refusals for exc in refused), "category": ", ".join(categories)}
+    details = list(dict.fromkeys(d for exc in refused for d in (getattr(exc, "details", None) or ())))
+    why = {"model": refused[0].model, "refusals": sum(exc.refusals for exc in refused),
+           "category": ", ".join(categories), **({"details": details} if details else {})}
     if _finished_everything(label, asked, finished):
         complete = _complete_calls(label, asked, finished)
         done_set = set(complete)
@@ -187,7 +210,13 @@ def settle(provenance, failed, answered, *, asked=None, finished=None):
                 f"cannot keep {label}: {len(refused_calls)} call(s) unfinished ({', '.join(refused_calls)}) "
                 f"but {len(refused)} refused")
     else:
-        new = drop(provenance, label, **why)
+        call_info = {}
+        if asked:
+            complete = _complete_calls(label, asked, finished)
+            unfinished = [c for c in asked if c not in set(complete)]
+            if unfinished and len(unfinished) == len(refused):
+                call_info = {"refused_calls": unfinished, "asked_calls": list(asked)}
+        new = drop(provenance, label, **call_info, **why)
     missing = [m["label"] for m in new["members"] if m["label"] != label and m["label"] not in set(answered)]
     if missing:
         raise panel.PanelError(f"{label} was refused by its provider and {', '.join(missing)} did not answer in full: "
@@ -212,11 +241,15 @@ def verify(provenance):
     label = record.get("label")
     try:
         original = {k: v for k, v in provenance.items() if k not in ("dropped", "partial")}
-        why = {"model": record["model"], "refusals": record["refusals"], "category": record["category"]}
+        why = {"model": record["model"], "refusals": record["refusals"], "category": record["category"],
+               **({"details": record["details"]} if "details" in record else {})}
         if provenance.get("dropped"):
             original["members"] = provenance["members"] + [{"label": label, "eci": record["eci"], "model": record["model"],
                                                             "lab": record["lab"], "epoch_name": record["name"]}]
-            again = drop(original, label, **why)
+            call_info = {}
+            if "refused_calls" in record or "asked_calls" in record:
+                call_info = {"refused_calls": record.get("refused_calls"), "asked_calls": record.get("asked_calls")}
+            again = drop(original, label, **call_info, **why)
         else:
             original["members"] = [{**m, "epoch_name": m.get("epoch_name") or record["name"],
                                     "model": m.get("model") or record["model"]} if m["label"] == label else m
@@ -255,21 +288,198 @@ def remaining(provenance, members):
     return [m for m in members if not is_dropped(provenance, m.get("label"))]
 
 
-def notice(provenance):
-    """The page's one-line warning about a refused member, or None."""
+def _clean_text(value):
+    if not isinstance(value, str):
+        return ""
+    cleaned = _CONTROL_RE.sub(" ", value).strip()
+    if len(cleaned) > _MAX_REASON_LEN:
+        cleaned = cleaned[:_MAX_REASON_LEN].rstrip()
+    return cleaned
+
+
+def _reasons(record):
+    """Deduplicated safe plain-text filter/reason strings recorded on `record`."""
+    out = []
+    raw_cat = record.get("category")
+    if isinstance(raw_cat, str):
+        for part in raw_cat.split(","):
+            text = _clean_text(part)
+            if text and text.lower() != "unknown":
+                out.append(text)
+    raw_details = record.get("details")
+    if isinstance(raw_details, (list, tuple)):
+        for part in raw_details:
+            text = _clean_text(part)
+            if text and text.lower() != "unknown":
+                out.append(text)
+    return list(dict.fromkeys(out))
+
+
+def _record_warning(record, *, is_dropped_record, calls=None, total_prompts=None):
+    """Build one structured RefusalWarning dict from a dropped or partial record, or None."""
+    if not isinstance(record, dict):
+        return None
+    model = _clean_text(record.get("name") or record.get("label") or record.get("model") or "")
+    if not model:
+        return None
+    call_set = set(calls) if calls is not None else None
+    shown_calls = []
+    if not is_dropped_record:
+        all_refused = [str(c) for c in (record.get("refused_calls") or ()) if c]
+        all_averaged = [str(c) for c in (record.get("averaged_calls") or ()) if c]
+        all_asked = all_averaged + all_refused
+        if call_set is not None:
+            scoped_refused = [c for c in all_refused if c in call_set]
+            if not scoped_refused:
+                return None
+            scoped_asked = [c for c in all_asked if c in call_set]
+            refused_n = len(scoped_refused)
+            total_n = max(refused_n, len(scoped_asked))
+            shown_calls = scoped_refused
+        else:
+            refused_n = len(all_refused)
+            total_n = max(refused_n, len(all_asked))
+            shown_calls = all_refused
+        if refused_n <= 0 or total_n <= 0:
+            return None
+    else:
+        rec_refused = [str(c) for c in (record.get("refused_calls") or ()) if c]
+        rec_asked = [str(c) for c in (record.get("asked_calls") or ()) if c]
+        if rec_refused and rec_asked:
+            if call_set is not None:
+                scoped_refused = [c for c in rec_refused if c in call_set]
+                scoped_asked = [c for c in rec_asked if c in call_set]
+                if scoped_refused and scoped_asked:
+                    refused_n = len(scoped_refused)
+                    total_n = max(refused_n, len(scoped_asked))
+                    shown_calls = scoped_refused
+                else:
+                    refused_n = len(rec_refused)
+                    total_n = max(refused_n, len(rec_asked))
+                    shown_calls = rec_refused
+            else:
+                refused_n = len(rec_refused)
+                total_n = max(refused_n, len(rec_asked))
+                shown_calls = rec_refused
+        else:
+            if total_prompts is not None:
+                total_n = max(1, int(total_prompts))
+            elif call_set:
+                total_n = max(1, len(call_set))
+            else:
+                total_n = 1
+            refused_n = total_n
+    item = {
+        "model": model,
+        "refused_prompts": int(refused_n),
+        "total_prompts": int(total_n),
+        "reasons": _reasons(record),
+    }
+    provider = _clean_text(record.get("lab") or "")
+    if provider:
+        item["provider"] = provider
+    if shown_calls and total_n > 1:
+        item["refused_calls"] = shown_calls
+    count = record.get("refusals")
+    if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+        item["refusal_count"] = count
+    return item
+
+
+def warning(provenance, *, calls=None, total_prompts=None):
+    """One structured refusal warning for a settled provenance dict, or None."""
+    provenance = provenance if isinstance(provenance, dict) else {}
     record = outcome(provenance)
     if not record:
         return None
-    lab = record.get("lab")
-    whose = f"{lab}'s" if lab else "its provider's"
-    if not provenance.get("dropped"):
-        n, out = len(record["averaged_calls"]), len(record["refused_calls"])
-        rest = f"the {_ORDINAL.get(n + 1, 'last')}" if out == 1 else f"the other {_COUNT.get(out, out)}"
-        return (f"{record['name']}'s number averages {_COUNT.get(n, n)} of its {_COUNT.get(n + out, n + out)} prompts this time "
-                f"because {whose} safety filter stopped {rest}.")
-    n = len(provenance["members"])
-    return (f"{record['name']} is missing from this update because {whose} safety filter stopped it. "
-            f"The other {_COUNT.get(n, n)} models were reweighted.")
+    return _record_warning(
+        record,
+        is_dropped_record=bool(provenance.get("dropped")),
+        calls=calls,
+        total_prompts=total_prompts,
+    )
+
+
+def merge_warnings(items):
+    """Combine refusal warnings so each refusing model appears at most once."""
+    by_model = {}
+    order = []
+    for raw in items or ():
+        if not isinstance(raw, dict):
+            continue
+        model = _clean_text(raw.get("model") or "")
+        if not model:
+            continue
+        refused_n = int(raw.get("refused_prompts") or 0)
+        total_n = int(raw.get("total_prompts") or 0)
+        if refused_n <= 0 or total_n <= 0:
+            continue
+        reasons = [t for r in (raw.get("reasons") or ()) if (t := _clean_text(r)) and t.lower() != "unknown"]
+        refused_call_list = [str(c) for c in (raw.get("refused_calls") or ()) if c]
+        provider = _clean_text(raw.get("provider") or "")
+        count = raw.get("refusal_count")
+        count = count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else None
+        if model not in by_model:
+            order.append(model)
+            entry = {
+                "model": model,
+                "refused_prompts": refused_n,
+                "total_prompts": total_n,
+                "reasons": list(dict.fromkeys(reasons)),
+            }
+            if provider:
+                entry["provider"] = provider
+            if refused_call_list:
+                entry["refused_calls"] = list(dict.fromkeys(refused_call_list))
+            if count is not None:
+                entry["refusal_count"] = count
+            by_model[model] = entry
+        else:
+            entry = by_model[model]
+            entry["refused_prompts"] += refused_n
+            entry["total_prompts"] += total_n
+            entry["reasons"] = list(dict.fromkeys([*entry["reasons"], *reasons]))
+            if provider and not entry.get("provider"):
+                entry["provider"] = provider
+            if refused_call_list:
+                entry["refused_calls"] = list(dict.fromkeys([*(entry.get("refused_calls") or ()), *refused_call_list]))
+            if count is not None:
+                entry["refusal_count"] = (entry.get("refusal_count") or 0) + count
+    return [by_model[m] for m in order]
+
+
+def warnings(provenances, *, calls=None, total_prompts=None):
+    """Structured refusal warnings across one or more settled panel provenances,
+    at most one per refusing model. Callers with repeated rows from a single run
+    should deduplicate identical panels first."""
+    collected = []
+    for provenance in provenances or ():
+        if not isinstance(provenance, dict):
+            continue
+        if isinstance(provenance.get("refused"), list):
+            for entry in provenance["refused"]:
+                if isinstance(entry, dict):
+                    item = _record_warning(
+                        entry,
+                        is_dropped_record=bool(entry.get("dropped", True)),
+                        calls=calls,
+                        total_prompts=total_prompts,
+                    )
+                    if item:
+                        collected.append(item)
+            continue
+        item = warning(provenance, calls=calls, total_prompts=total_prompts)
+        if item:
+            collected.append(item)
+    return merge_warnings(collected)
+
+
+def format_warning(item):
+    """The standard one-line toast message (without the Learn more control)."""
+    if not item:
+        return None
+    return (f"One model ({item['model']}) refused {item['refused_prompts']} of its "
+            f"{item['total_prompts']} prompts in the most recent run.")
 
 
 def saved_result(workdir):

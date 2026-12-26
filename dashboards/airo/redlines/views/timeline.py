@@ -61,7 +61,7 @@ from ..rail import grouping as rail_grouping, panel_questions as rail_questions
 from ..registry import aggregate_values, model_colors, published_panel, row_weights
 from ..runlog import (answered_horizons, grounding, load_runlog, pool,
                       pooled_rows, rows_by_day, series_rows)
-from ..runlog import refusals, instrument_info, run_notice, complete_panel_rows, current_panel, elicitation_date, SERIES_START
+from ..runlog import refusals, instrument_info, run_refusal_warnings, complete_panel_rows, current_panel, elicitation_date, SERIES_START
 from ..conditional import LOSS_LEG, ladder_rungs
 from ..config import REPO_ROOT
 from ..experiments import PUBLISHED, VARIANTS, load as load_experiment
@@ -462,7 +462,7 @@ def build():
         # one, and typed into the chunk so nothing caught it at the swap.
         "provenance": load_ladder().get("provenance", {}),
         "questions": questions,
-        **run_notice(by_day_rows[days[-1]] if days else []),
+        **run_refusal_warnings(by_day_rows[days[-1]] if days else []),
         # The expected-deaths rows' axis: the deaths ladder's rungs, the shared
         # severity axis, and the Extinction reference mark.
         "rungs": [{"short": r["short"], "label": r["legs"][LOSS_LEG]["label"], "deaths": r["deaths"]}

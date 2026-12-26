@@ -26,8 +26,15 @@ PANEL = {"set": panel.PANEL_SET_RULE_B, "rule": panel.RULE_LAB, "k": 4, "snapsho
                          zip(LABS, panel.eci_weights([row[4] for row in LABS], half_life=5.0)))]}
 THREE = ["Model B", "Model C", "Model D"]
 WEIGHTS = dict(zip(THREE, panel.eci_weights([174.0, 170.0, 162.0], half_life=5.0)))
-NOTICE = ("Full Model A is missing from this update because Lab A's safety filter stopped it. "
-          "The other three models were reweighted.")
+def expected_warning(attempts):
+    return {
+        "model": "Full Model A",
+        "refused_prompts": 1,
+        "total_prompts": 1,
+        "reasons": ["bio"],
+        "provider": "Lab A",
+        "refusal_count": 3 * attempts,
+    }
 
 
 @pytest.fixture(params=["direct", "composed"])
@@ -159,7 +166,11 @@ def test_the_page_pools_the_three_and_says_why(eeai):
                                site=str(eeai.tmp / "site"), publication=True))
     text = (eeai.tmp / "blob.json").read_text()
     blob = json.loads(text)
-    assert blob["notice"] == NOTICE and NOTICE in (eeai.tmp / "site" / "index.html").read_text()
+    attempts = 1 if eeai.composed else 2
+    assert blob["refusal_warnings"] == [expected_warning(attempts)]
+    assert "notice" not in blob
+    html = (eeai.tmp / "site" / "index.html").read_text()
+    assert "refusal-warning-dialog" in html and "Full Model A" in html
     assert text.count("Model A") == 1                             # the warning, and no contribution
     if not eeai.composed:
         assert blob["latest"]["models"] == THREE
@@ -174,7 +185,35 @@ def test_a_model_that_recovered_is_kept(eeai):
     assert eeai.ask({"m-a": "recovered"}) == 0
     rows = R.read(eeai.path)
     assert len({r["label"] for r in rows}) == 4 and not any(r["panel"].get("dropped") for r in rows)
-    assert "notice" not in build.build(S.load(), history=past_values.history(), runs=[] if eeai.composed else [(eeai.run_id, rows)])
+    built = build.build(S.load(), history=past_values.history(), runs=[] if eeai.composed else [(eeai.run_id, rows)])
+    assert "refusal_warnings" not in built and "notice" not in built
+
+
+def test_eeai_warnings_merge_same_model_and_keep_multiple_models_separate():
+    from fri_forecaster import refusals
+    drop_a = refusals.drop(PANEL, "Model A", refusals=3, category="bio")
+    drop_a_2 = refusals.drop(PANEL, "Model A", refusals=2, category="cyber")
+    drop_b = refusals.drop(PANEL, "Model B", refusals=1, category="unknown")
+
+    direct_rows = [{"label": m["label"], "run_date": DAY.isoformat(), "question_id": "gdp_growth",
+                    "forecasts": {}, "rationale": "", "panel": drop_a, "call": None}
+                   for m in MEMBERS if m["label"] != "Model A"]
+    # Same model refused in both direct and composed -> single merged warning (2 of 2, both reasons).
+    same = build.build(S.load(), history=past_values.history(),
+                       runs=[(f"{DAY}T0000Z-direct", direct_rows)], composed_panel=drop_a_2)
+    assert same["refusal_warnings"] == [{
+        "model": "Full Model A", "refused_prompts": 2, "total_prompts": 2,
+        "reasons": ["bio", "cyber"], "provider": "Lab A", "refusal_count": 5,
+    }]
+    # Different models refused in direct vs composed -> two separate warnings (one per model, honest empty reasons for unknown).
+    both = build.build(S.load(), history=past_values.history(),
+                       runs=[(f"{DAY}T0000Z-direct", direct_rows)], composed_panel=drop_b)
+    assert both["refusal_warnings"] == [
+        {"model": "Full Model A", "refused_prompts": 1, "total_prompts": 1,
+         "reasons": ["bio"], "provider": "Lab A", "refusal_count": 3},
+        {"model": "Full Model B", "refused_prompts": 1, "total_prompts": 1,
+         "reasons": [], "provider": "Lab B", "refusal_count": 1},
+    ]
 
 
 @pytest.mark.parametrize("stopped, argv", [

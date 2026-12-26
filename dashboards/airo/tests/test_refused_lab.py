@@ -182,8 +182,32 @@ def kept(results, monkeypatch):
 
 KEPT_P = {**P, OPUS: 0.75}
 KEPT_PCT = 100 * sum(EVERYONE[label] * KEPT_P[label] for label in LABELS)
-KEPT_NOTICE = ("Claude Opus 5.5's number averages four of its five prompts this time because Anthropic's safety filter "
-               "stopped the fifth.")
+KEPT_WARNING = {
+    "model": "Claude Opus 5.5",
+    "refused_prompts": 1,
+    "total_prompts": 5,
+    "reasons": ["bio"],
+    "provider": "Anthropic",
+    "refused_calls": ["independent"],
+    "refusal_count": 3,
+}
+DROPPED_TIMELINE_WARNING = {
+    "model": "Claude Opus 5.5",
+    "refused_prompts": 1,
+    "total_prompts": 5,
+    "reasons": ["bio"],
+    "provider": "Anthropic",
+    "refused_calls": ["none"],
+    "refusal_count": 3,
+}
+DROPPED_SINGLE_WARNING = {
+    "model": "Claude Opus 5.5",
+    "refused_prompts": 1,
+    "total_prompts": 1,
+    "reasons": ["bio"],
+    "provider": "Anthropic",
+    "refusal_count": 3,
+}
 
 
 def test_a_kept_model_is_recorded_and_nobody_is_reweighted(kept):
@@ -203,7 +227,8 @@ def test_a_kept_models_number_is_the_mean_of_its_finished_prompts(kept):
     load = loader(kept)
     with patch.object(timeline, "load_runlog", load):
         blob = timeline.build()
-    assert blob["notice"] == KEPT_NOTICE
+    assert blob["refusal_warnings"] == [KEPT_WARNING]
+    assert "notice" not in blob
     assert {m["label"] for m in blob["models"]} == set(LABELS) and blob["snapshots"][-1]["calls"] == 19
     head = next(q for q in blob["questions"] if q["id"] == HEADLINE)
     opus = next(s for s in head["series"] if s["label"] == OPUS)
@@ -343,39 +368,49 @@ def test_the_warning_goes_only_on_the_views_that_show_the_refused_run(results):
     combined, conditions = results / "conditional_runs_combined.jsonl", "data/combined_conditions.json"
     line = conditional.protocol_line(conditional.COMBINED_PROTOCOL)
 
-    def notices():
+    def warnings():
         with patch.object(timeline, "load_runlog", loader(results)), \
                 patch.object(conditional_view, "SOURCES", ((combined, REPO / conditions, "policy", line),)), \
                 patch.object(capability_view, "latest_conditional", lambda log, *a, **kw: conditional.latest_conditional(combined, *a, **kw)), \
                 patch.object(capability_view, "log_exists", lambda log: Path(log).stem == combined.stem):
             blobs = timeline.build(), conditional_view.build(), capability_view.build()
         assert all(blob["instrumentInfo"]["available"] for blob in blobs)
-        return [(blob["instrumentInfo"]["runDate"], blob.get("notice")) for blob in blobs]
+        assert all("notice" not in blob for blob in blobs)
+        return [(blob["instrumentInfo"]["runDate"], blob.get("refusal_warnings")) for blob in blobs]
 
-    dropped_notice = (
-        "Claude Opus 5.5 is missing from this update because Anthropic's safety filter stopped it. "
-        "The other three models were reweighted.")
-    # A dropped full-survey run affects all three views; a clean front-page day clears Forecasts only.
+    # A dropped full-survey run affects all three views (1 of 5 on Timeline, 1 of 1 on single-prompt Policy/Capability);
+    # a clean front-page day clears Forecasts only.
     full, front = "2026-12-29", "2027-01-01"
     assert run_day(results, dict.fromkeys(REFUSED, "refused"), day=date.fromisoformat(full)) == 0
-    assert notices() == [(full, dropped_notice)] * 3
+    assert warnings() == [
+        (full, [DROPPED_TIMELINE_WARNING]),
+        (full, [DROPPED_SINGLE_WARNING]),
+        (full, [DROPPED_SINGLE_WARNING]),
+    ]
     assert run_day(results, {}, day=date.fromisoformat(front)) == 0
-    assert notices() == [(front, None), (full, dropped_notice), (full, dropped_notice)]
+    assert warnings() == [
+        (front, None),
+        (full, [DROPPED_SINGLE_WARNING]),
+        (full, [DROPPED_SINGLE_WARNING]),
+    ]
     # A clean full survey clears Policy levers and Capability; a later front-page refusal marks Forecasts only.
     survey, later = "2027-01-26", "2027-01-29"
     assert run_day(results, {}, day=date.fromisoformat(survey)) == 0
-    assert notices() == [(survey, None)] * 3
+    assert warnings() == [(survey, None)] * 3
     assert run_day(results, dict.fromkeys(PARTIAL, "refused"), day=date.fromisoformat(later)) == 0
-    assert notices() == [(later, KEPT_NOTICE), (survey, None), (survey, None)]
+    assert warnings() == [(later, [KEPT_WARNING]), (survey, None), (survey, None)]
     # On a split full-survey day, a headline-only refusal does not affect single-prompt Policy/Capability views.
     split_partial = "2027-02-23"
     assert run_day(results, dict.fromkeys(PARTIAL, "refused"), day=date.fromisoformat(split_partial)) == 0
-    assert notices() == [(split_partial, KEPT_NOTICE), (split_partial, None), (split_partial, None)]
-    # When a view does include rows from a refused prompt (e.g. an all-5-prompts full survey), it shows the notice.
+    assert warnings() == [(split_partial, [KEPT_WARNING]), (split_partial, None), (split_partial, None)]
+    # When a view does include rows from a refused prompt (e.g. an all-5-prompts full survey), it shows the warning.
     partial_panel = raw(results, day=date.fromisoformat(split_partial))[0]["panel"]
-    assert runlog.run_notice([{"panel": partial_panel, "condition": "none"},
-                              {"panel": partial_panel, "condition": "independent"}]) == {"notice": KEPT_NOTICE}
-    assert runlog.run_notice([{"panel": partial_panel, "condition": "none"}]) == {}
+    assert runlog.run_refusal_warnings([{"panel": partial_panel, "condition": "none"},
+                                        {"panel": partial_panel, "condition": "independent"}]) == {
+        "refusal_warnings": [{**KEPT_WARNING, "total_prompts": 2}],
+    }
+    assert runlog.run_refusal_warnings([{"panel": partial_panel, "condition": "none"}]) == {}
+    assert not hasattr(runlog, "run_notice")
 
 
 def test_the_raw_log_keeps_every_saved_call_and_records_the_drop(dropped):
@@ -400,9 +435,8 @@ def test_no_pooled_number_mixes_the_dropped_model_in(dropped):
     assert {r["label"] for r in load()} == set(THREE)
     with patch.object(timeline, "load_runlog", load):
         blob = timeline.build()
-    assert blob["notice"] == (
-        "Claude Opus 5.5 is missing from this update because Anthropic's safety filter stopped it. "
-        "The other three models were reweighted.")
+    assert blob["refusal_warnings"] == [DROPPED_TIMELINE_WARNING]
+    assert "notice" not in blob
     assert [m["label"] for m in blob["models"]] == THREE
     head = next(q for q in blob["questions"] if q["id"] == HEADLINE)
     assert set(head["median"]) >= {"2035", "2100"}
@@ -475,7 +509,8 @@ def test_the_dropped_model_keeps_its_earlier_days(results):
     # The next full day clears the warning.
     assert run_day(results, {}, day=date(2026, 12, 25)) == 0
     with patch.object(timeline, "load_runlog", loader(results)):
-        assert "notice" not in timeline.build()
+        tl = timeline.build()
+        assert "refusal_warnings" not in tl and "notice" not in tl
 
 
 def test_a_refused_call_that_recovered_on_its_retry_is_kept(results):

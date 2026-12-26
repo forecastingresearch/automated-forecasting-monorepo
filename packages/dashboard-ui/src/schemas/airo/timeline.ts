@@ -1,5 +1,6 @@
 // window.__TIMELINE__ (see ../airo.ts).
 import * as s from "../../schema.ts";
+import { RefusalWarning } from "../refusal.ts";
 
 export const TIMELINE = s.object({
   snapshots: s.array(s.object({
@@ -35,8 +36,8 @@ export const TIMELINE = s.object({
       harm_years: s.number,
     }))),
   }),
-  /** A model missing from the newest date, or short of a prompt, because its provider refused it. */
-  notice: s.optional(s.string),
+  /** Refusal warnings for models that refused prompts in the newest date. */
+  refusal_warnings: s.optional(s.array(RefusalWarning)),
   latest: s.string,
   grounding: s.string,
   models: s.array(s.object({

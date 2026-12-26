@@ -1,4 +1,4 @@
-import { Notice } from "@fri/dashboard-ui";
+import { type RefusalWarning, RefusalWarnings } from "@fri/dashboard-ui";
 import { useState } from "react";
 import { Toggle } from "./atoms.tsx";
 import { CapabilityPanel } from "./Capability.tsx";
@@ -25,12 +25,12 @@ export function App({ data }: { data: AiroData }) {
   const [modal, setModal] = useState(false);
   const [mainTab, setMainTab] = useState<Tab>(initialTab);
   const { TL, G2, DB, COND, CAP } = data;
-  // The refused-model warning of the run each tab's numbers come from: the tabs
+  // The refused-model warnings of the run each tab's numbers come from: the tabs
   // can show different runs. The FAQ shows no run's forecasts.
-  const notices: Record<Tab, string | undefined> = {
-    forecasts: TL?.notice,
-    capability: CAP?.notice,
-    conditional: COND?.notice,
+  const warnings: Record<Tab, readonly RefusalWarning[] | undefined> = {
+    forecasts: TL?.refusal_warnings,
+    capability: CAP?.refusal_warnings,
+    conditional: COND?.refusal_warnings,
     faq: undefined,
   };
 
@@ -142,7 +142,7 @@ export function App({ data }: { data: AiroData }) {
         </a>
       </div>
 
-      <Notice>{notices[mainTab]}</Notice>
+      <RefusalWarnings warnings={warnings[mainTab]} />
 
       {mainTab === "conditional" && <ConditionalPanel />}
       {/* The Capability tab is CapabilityPanel alone for launch. AxesPanel
