@@ -33,7 +33,8 @@ NOTICE = ("Full Model A is missing from this update because Lab A's safety filte
 @pytest.fixture(params=["direct", "composed"])
 def eeai(request, tmp_path, monkeypatch):
     """-> ask(stopped, *argv): one `eeai run` of the full panel, on made-up answers. `stopped`:
-    {key: "refused", "partial" (refused with part of its answers saved), "nearly" (one value short), "whole" (every
+    {key: "refused", "partial" (refused with part of its answers saved), "nearly" (one value short),
+    "nearly-recovered" (one value short, then answered in full on the retry), "whole" (every
     value saved, never submitted), "recovered" or "api-error"}."""
     composed = request.param == "composed"
     fake = composed_synthetic if composed else synthetic
@@ -59,12 +60,12 @@ def eeai(request, tmp_path, monkeypatch):
             out = answer(**kw)
             if how == "recovered":
                 out["usage"] = {**out["usage"], **refused, "refused": False}     # its last reply was the submission
-            if how in ("nearly", "whole"):
+            if how in ("nearly", "whole") or how == "nearly-recovered" and calls.count(key) == 1:
                 f = Path(kw["submit_validator"]["kwargs"]["workspace_dir"])
-                if how == "nearly" and composed:
+                if how != "whole" and composed:
                     f = f / "output" / "forecasts.csv"
                     f.write_text("".join(f.read_text().splitlines(keepends=True)[:-1]))
-                elif how == "nearly":
+                elif how != "whole":
                     f = f / "forecast.json"
                     data = json.loads(f.read_text())
                     leaf = data["questions"]
@@ -115,7 +116,7 @@ def test_a_refused_lab_leaves_the_whole_run(eeai, how):
     assert sum(m["weight"] for m in stamp["members"]) == pytest.approx(1, abs=2e-6)
     dropped = stamp["dropped"]
     assert (dropped["label"], dropped["category"]) == ("Model A", "bio")
-    attempts = 1 if eeai.composed or how == "nearly" else 2   # the direct instrument's one retry is spent on a call under 90% full
+    attempts = 1 if eeai.composed else 2   # the direct instrument's one retry is spent first
     assert (eeai.calls.count("m-a"), dropped["refusals"]) == (attempts, 3 * attempts)
     R.check_publishable(eeai.run_id, real(rows))
     tampered = [dict(r, panel=dict(stamp, dropped=dict(dropped, eci=160.0))) for r in real(rows)]
@@ -131,6 +132,17 @@ def test_a_refused_model_whose_files_hold_every_value_is_kept(eeai):
     assert eeai.ask({"m-a": "whole"}) == 0
     rows = R.read(eeai.path)
     assert {r["label"] for r in rows} == {m["label"] for m in MEMBERS} and not any(r["panel"].get("dropped") for r in rows)
+
+
+def test_a_refused_model_one_value_short_uses_its_retry(eeai):
+    if eeai.composed:
+        pytest.skip("synthetic composed runs are not retried")
+    assert eeai.ask({"m-a": "nearly-recovered"}) == 0
+    assert eeai.calls.count("m-a") == 2
+    rows = R.read(eeai.path)
+    assert {r["label"] for r in rows} == {m["label"] for m in MEMBERS} and not any(r["panel"].get("dropped") for r in rows)
+    call = next(r["call"] for r in rows if r["label"] == "Model A" and r["call"])
+    assert (call["attempts"], call["values"]) == (2, call["values_asked"])
 
 
 def test_the_page_pools_the_three_and_says_why(eeai):
