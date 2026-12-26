@@ -113,13 +113,15 @@ def ask(member, survey, history, today, run_id, *, panel=None, retries=1, harnes
             part1_problems = list(parse_errors) + list(part1_problems)
         need_scenario = any(p["id"] == "scenario_probabilities" for p in survey["part1"])
         complete = got >= COMPLETE * want and (not need_scenario or "scenario_probabilities" in part1)
-        if complete or attempts > retries:
+        # A refused call is kept only with every value (below), so short of that it uses its retry.
+        stopped_short = refusals.ended_refused(res) and got < want
+        if (complete and not stopped_short) or attempts > retries:
             break
         print(f"  retry {member['label']:16} attempt {attempts}: {got}/{want} values"
               f"{'' if 'scenario_probabilities' in part1 else ', no scenario probabilities'}", flush=True)
     # A model its provider stopped is kept only on a forecast for every value asked, not the
     # COMPLETE share that ends the retries (fri_forecaster.refusals).
-    if (want and not got) or (not want and not part1) or (refusals.ended_refused(res) and not (complete and got >= want)):
+    if (want and not got) or (not want and not part1) or (refusals.ended_refused(res) and (stopped_short or not complete)):
         raise refusals.call_failure(
             res,
             model=member["model"],
