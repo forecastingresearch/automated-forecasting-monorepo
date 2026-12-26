@@ -95,7 +95,9 @@ def _record(member, model, refusals, category, details=None):
     rec = {"label": member["label"], "name": member.get("epoch_name") or member["label"],
            "model": member.get("model") or model, "lab": member.get("lab"), "eci": member["eci"],
            "reason": REASON, "refusals": refusals, "category": category}
-    if details:
+    if details is not None:
+        if not isinstance(details, (list, tuple)) or not details or any(not isinstance(d, str) or not d.strip() for d in details):
+            raise panel.PanelError("refusal details must be a non-empty list of strings")
         rec["details"] = list(details)
     return rec
 

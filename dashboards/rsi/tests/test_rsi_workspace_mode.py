@@ -914,6 +914,32 @@ class TestRSIWorkspaceRunnerEndToEnd:
         with pytest.raises(ValueError, match="disagrees with the frozen plan"):
             results.load_run(run_dir(), survey, parse(survey))
 
+    def test_a_refused_lab_with_provider_explanation_loads_and_surfaces_reasons(self, tmp_path, monkeypatch):
+        from fri_forecaster import refusals
+
+        go, _, run_dir = self._four_lab_run(tmp_path, monkeypatch, {self.OPUS: "refused"})
+        go()
+        d = run_dir()
+        plan = json.loads((d / "plan.json").read_text())
+        ensemble = json.loads((d / "ensemble.json").read_text())
+        settled = refusals.drop(plan["panel"], ensemble["dropped"]["label"],
+                                refusals=ensemble["dropped"]["refusals"],
+                                category=ensemble["dropped"]["category"],
+                                details=["Blocked by bio safety classifier"])
+        ensemble["dropped"] = settled["dropped"]
+        (d / "ensemble.json").write_text(json.dumps(ensemble))
+
+        survey = run.SOURCE.read_text(encoding="utf-8")
+        loaded = results.load_run(d, survey, parse(survey))
+        assert loaded["refusal_warnings"] == [{
+            "model": "Claude Opus 5.6",
+            "refused_prompts": 1,
+            "total_prompts": 1,
+            "reasons": ["bio", "Blocked by bio safety classifier"],
+            "provider": "Anthropic",
+            "refusal_count": 3,
+        }]
+
     def test_the_summary_neither_reads_nor_uses_a_dropped_model(self, tmp_path, monkeypatch):
         from rsi_dashboard import summarize
 

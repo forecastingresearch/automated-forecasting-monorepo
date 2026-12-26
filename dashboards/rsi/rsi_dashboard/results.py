@@ -85,7 +85,9 @@ def load_run(folder, source, sections):
     panel_meta, dropped = plan.get("panel"), ensemble.get("dropped")
     if dropped:
         # The ensemble names who left the panel and why; the rest is recomputed from the frozen plan.
-        panel_meta = refusals.drop(panel_meta, dropped["label"], refusals=dropped["refusals"], category=dropped["category"])
+        extra = {"details": dropped["details"]} if "details" in dropped else {}
+        panel_meta = refusals.drop(panel_meta, dropped["label"], refusals=dropped["refusals"],
+                                   category=dropped["category"], **extra)
         if panel_meta["dropped"] != dropped:
             raise ValueError(f"{folder}: the dropped panel member disagrees with the frozen plan")
     members = refusals.remaining(panel_meta, plan["members"])
