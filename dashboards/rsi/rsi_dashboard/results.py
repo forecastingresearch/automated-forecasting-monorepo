@@ -125,7 +125,9 @@ def load_run(folder, source, sections):
     run_record = {"id": folder.parent.name if plan.get("conditions") else folder.name,
                   "web_access": access or "legacy", "date": plan["date"], "answers": answers, "models": models}
     if dropped:
-        run_record["notice"] = refusals.notice(panel_meta)
+        warnings = refusals.warnings([panel_meta])
+        if warnings:
+            run_record["refusal_warnings"] = warnings
     summary_path = folder / summarize.SUMMARY_FILE
     if summary_path.is_file():
         run_record["weekly_summary"] = summarize.validate_summary_record(

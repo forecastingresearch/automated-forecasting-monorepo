@@ -140,11 +140,29 @@ def test_a_refused_lab_that_finished_every_cell_is_kept_at_its_weight():
     refusals.verify(after)
     assert refusals.refused_calls(after) == ["short"] and refusals.refused_calls(before) == []
     assert not refusals.is_dropped(after, "Opus 9")
-    assert refusals.notice(after) == ("Full Opus 9's number averages two of its three prompts this time because "
-                                      "Anthropic's safety filter stopped the third.")
-    both = settle(finished("long"), [("Opus 9", refusal()), ("Opus 9", refusal())])
-    assert refusals.notice(both) == ("Full Opus 9's number averages one of its three prompts this time because "
-                                     "Anthropic's safety filter stopped the other two.")
+    assert refusals.warning(after) == {
+        "model": "Full Opus 9",
+        "refused_prompts": 1,
+        "total_prompts": 3,
+        "reasons": ["bio"],
+        "provider": "Anthropic",
+        "refused_calls": ["short"],
+        "refusal_count": 3,
+    }
+    assert refusals.format_warning(refusals.warning(after)) == (
+        "One model (Full Opus 9) refused 1 of its 3 prompts in the most recent run.")
+    both = settle(finished("long"), [("Opus 9", refusal()), ("Opus 9", refusal(category="cyber"))])
+    assert refusals.warning(both) == {
+        "model": "Full Opus 9",
+        "refused_prompts": 2,
+        "total_prompts": 3,
+        "reasons": ["bio", "cyber"],
+        "provider": "Anthropic",
+        "refused_calls": ["short", "other"],
+        "refusal_count": 6,
+    }
+    assert refusals.format_warning(refusals.warning(both)) == (
+        "One model (Full Opus 9) refused 2 of its 3 prompts in the most recent run.")
 
 
 @pytest.mark.parametrize("done", [
@@ -240,11 +258,73 @@ def test_verify_rejects_a_record_that_does_not_follow():
 
 
 def test_the_page_warning():
-    assert refusals.notice(provenance()) is None
-    assert refusals.notice(None) is None
-    assert refusals.notice(refusals.drop(provenance(), "Opus 9")) == (
-        "Full Opus 9 is missing from this update because Anthropic's safety filter stopped it. "
-        "The other three models were reweighted.")
+    assert not hasattr(refusals, "notice")
+    assert refusals.warning(provenance()) is None
+    assert refusals.warning(None) is None
+    assert refusals.warnings([provenance(), None]) == []
+
+    # Dropped single-prompt model with unknown category -> honest empty reasons list.
+    dropped_unknown = refusals.drop(provenance(), "Opus 9")
+    assert refusals.warning(dropped_unknown) == {
+        "model": "Full Opus 9",
+        "refused_prompts": 1,
+        "total_prompts": 1,
+        "reasons": [],
+        "provider": "Anthropic",
+        "refusal_count": 1,
+    }
+    assert refusals.format_warning(refusals.warning(dropped_unknown)) == (
+        "One model (Full Opus 9) refused 1 of its 1 prompts in the most recent run.")
+
+    # Dropped multi-prompt model tracks exact refused vs asked calls and scopes by view calls.
+    dropped_multi = settle(finished("short", "other"))
+    assert dropped_multi["dropped"]["refused_calls"] == ["long"]
+    assert dropped_multi["dropped"]["asked_calls"] == ["long", "short", "other"]
+    refusals.verify(dropped_multi)
+    assert refusals.warning(dropped_multi, calls={"long", "short", "other"}) == {
+        "model": "Full Opus 9",
+        "refused_prompts": 1,
+        "total_prompts": 3,
+        "reasons": ["bio"],
+        "provider": "Anthropic",
+        "refused_calls": ["long"],
+        "refusal_count": 3,
+    }
+    assert refusals.warning(dropped_multi, calls={"long"}) == {
+        "model": "Full Opus 9",
+        "refused_prompts": 1,
+        "total_prompts": 1,
+        "reasons": ["bio"],
+        "provider": "Anthropic",
+        "refusal_count": 3,
+    }
+
+    # Merging across multiple panels: distinct models stay separate; same model combines without duplicate.
+    opus_drop = refusals.drop(provenance(), "Opus 9", refusals=3, category="bio")
+    gpt_drop = refusals.drop(provenance(), "GPT-9", refusals=2, category="content_filter")
+    opus_drop_2 = refusals.drop(provenance(), "Opus 9", refusals=1, category="cyber, unknown")
+    assert refusals.warnings([opus_drop, gpt_drop]) == [
+        {"model": "Full Opus 9", "refused_prompts": 1, "total_prompts": 1,
+         "reasons": ["bio"], "provider": "Anthropic", "refusal_count": 3},
+        {"model": "Full GPT-9", "refused_prompts": 1, "total_prompts": 1,
+         "reasons": ["content_filter"], "provider": "OpenAI", "refusal_count": 2},
+    ]
+    assert refusals.warnings([opus_drop, opus_drop_2]) == [
+        {"model": "Full Opus 9", "refused_prompts": 2, "total_prompts": 2,
+         "reasons": ["bio", "cyber"], "provider": "Anthropic", "refusal_count": 4},
+    ]
+
+    # Provider stop_details_explanation flows through safely and verifies cleanly.
+    res = result(refusals=1, category="bio")
+    res["usage"]["refusal_details"][0]["stop_details_explanation"] = "Blocked by\tbio safety policy\n"
+    exc = refusals.call_failure(res, model="lab/Opus 9", reason="no forecast")
+    after = refusals.settle(provenance(), [("Opus 9", exc)], OTHERS)
+    refusals.verify(after)
+    assert refusals.warning(after)["reasons"] == ["bio", "Blocked by bio safety policy"]
+
+    # Tampered drop call lists fail verify().
+    with pytest.raises(ValueError):
+        refusals.verify(dict(dropped_multi, dropped={**dropped_multi["dropped"], "refused_calls": ["missing"]}))
 
 
 def message(reason="stop", **extra):

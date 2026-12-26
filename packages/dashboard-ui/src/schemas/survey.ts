@@ -3,6 +3,7 @@
 // results.load_runs. Published data outlives the frontend that first drew it,
 // so keys that older publications lack are optional here.
 import * as s from "../schema.ts";
+import { RefusalWarning } from "./refusal.ts";
 
 /** One answer: a probability (0-100), or a P10/P50/P90 triple. */
 export const Answer = s.object({
@@ -67,8 +68,8 @@ export const Arm = s.object({
   models: s.array(Model),
   /** Set on a historical ensemble made another way; shown beside its numbers. */
   method: s.optional(s.string),
-  /** A model missing from this run because its provider refused it. */
-  notice: s.optional(s.string),
+  /** Refusal warnings for models that refused prompts in this run. */
+  refusal_warnings: s.optional(s.array(RefusalWarning)),
   /** Optional LLM synthesis of key developments from the panel's weekly rationales. */
   weekly_summary: s.optional(WeeklySummary),
 });

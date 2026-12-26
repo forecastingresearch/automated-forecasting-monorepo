@@ -34,7 +34,7 @@ from ..logs import log_exists
 from ..conditional import (LOSS_LEG, group_rows, group_view, latest_conditional, method_notes, newest_protocol, protocol_line)
 from ..config import REPO_ROOT
 from ..runlog import elicitation_date
-from ..runlog import instrument_info, run_notice
+from ..runlog import instrument_info, run_refusal_warnings
 from ..questions import all_questions, load_ladder
 from ..registry import aggregate_values, model_colors, row_weights
 from .conditional import DEFAULT_HORIZONS, _variant, current_forecast_rows
@@ -298,7 +298,7 @@ def build(horizons=DEFAULT_HORIZONS, variants=VARIANTS):
     return {
         "title": "Forecasts conditional on AI capability",
         "instrumentInfo": out_variants[0]["instrumentInfo"] if out_variants else instrument_info([]),
-        **run_notice(shown),
+        **run_refusal_warnings(shown),
         "generatedAt": max(stamps, default=None),
         "eci": {
             **observed,

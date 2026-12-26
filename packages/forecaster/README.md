@@ -182,7 +182,7 @@ Either way the next run asks the full panel.
 - For a dropped one it gains `dropped`: the model, its lab, the refusal count
   and category, and every weight before and after. Its saved answers stay in the
   raw record and enter nothing else.
-- The page shows one sentence for either (`notice()`).
+- The page shows one standardized warning toast per refusing model (`warnings()`), with a `Learn more` modal listing the recorded filters/reasons.
 
 The forecasting service (`fri-forecastd`) does not use this: its jobs still
 succeed or fail model by model.

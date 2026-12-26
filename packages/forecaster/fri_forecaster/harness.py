@@ -126,6 +126,17 @@ def refusal_categories(details):
     return out
 
 
+def refusal_explanations(details):
+    """Any provider-supplied plain-text refusal explanation in `details`, in order."""
+    out = []
+    for det in details:
+        sd = det.get("stop_details") if isinstance(det.get("stop_details"), dict) else {}
+        text = det.get("stop_details_explanation") or sd.get("explanation")
+        if isinstance(text, str) and text.strip():
+            out.append(text.strip())
+    return out
+
+
 def refusal_summary(usage, *, model=None):
     """Summarize provider safety refusals recorded in `usage` by model, count,
     and category; returns None when the call recorded no refusals."""

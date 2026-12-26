@@ -67,22 +67,48 @@ describe("the synthetic preview", () => {
 });
 
 describe("a model missing from a run", () => {
-  const notice = "One model is missing from this update.";
+  const warning = { model: "Claude Opus 5.6", refused_prompts: 1, total_prompts: 1, reasons: ["bio"], provider: "Anthropic", refusal_count: 3 };
+  const expectedText = "One model (Claude Opus 5.6) refused 1 of its 1 prompts in the most recent run. Learn more";
   const blob = (at: number) => {
     const copy = structuredClone(fixture("SURVEY.history"));
-    copy.runs.at(at)!.notice = notice;
+    copy.runs.at(at)!.refusal_warnings = [warning];
     return copy;
   };
 
-  it("is said once above the cards while that run is the latest", () => {
+  it("shows one standardized toast above the cards while that run is the latest, with Learn more modal", () => {
     render(<App survey={blob(-1)} />);
-    expect(screen.getAllByText(notice)).toHaveLength(1);
-    expect(document.querySelector("main")!.firstElementChild!.textContent).toBe(notice);
+    const toasts = screen.getAllByRole("status");
+    expect(toasts.map((node) => node.textContent)).toEqual([expectedText]);
+    expect(document.querySelector("main")!.firstElementChild!.textContent).toBe(expectedText);
+    fireEvent.click(screen.getByRole("button", { name: "Learn more" }));
+    const modal = document.querySelector<HTMLDialogElement>(".ui-refusal-dialog")!;
+    expect(modal.open).toBe(true);
+    expect(modal.textContent).toContain("Claude Opus 5.6");
+    expect(modal.textContent).toContain("bio");
+    fireEvent.click(modal.querySelector(".ui-refusal-close")!);
+    expect(modal.open).toBe(false);
   });
 
-  it("is not said once a later run has the full panel", () => {
+  it("merges paired arms without duplicating a model and shows separate toasts for multiple models", () => {
+    const copy = structuredClone(fixture("SURVEY.history"));
+    const latest = copy.runs.at(-1)!;
+    const secondArm = { ...structuredClone(latest), web_access: "fri-blocked" };
+    latest.refusal_warnings = [warning];
+    secondArm.refusal_warnings = [
+      { model: "Claude Opus 5.6", refused_prompts: 1, total_prompts: 1, reasons: ["cyber"] },
+      { model: "GPT-6 Astra", refused_prompts: 1, total_prompts: 1, reasons: [] },
+    ];
+    copy.runs.push(secondArm);
+    render(<App survey={copy} />);
+    expect(screen.getAllByRole("status").map((node) => node.textContent)).toEqual([
+      "One model (Claude Opus 5.6) refused 2 of its 2 prompts in the most recent run. Learn more",
+      "One model (GPT-6 Astra) refused 1 of its 1 prompts in the most recent run. Learn more",
+    ]);
+  });
+
+  it("is not shown once a later run has the full panel", () => {
     render(<App survey={blob(0)} />);
-    expect(screen.queryByText(notice)).toBeNull();
+    expect(screen.queryAllByRole("status")).toEqual([]);
   });
 });
 

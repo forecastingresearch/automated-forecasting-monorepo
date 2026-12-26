@@ -277,27 +277,27 @@ def instrument_info(rows):
     }
 
 
-def run_notice(rows):
-    """The page's warning about the run behind `rows`, as a blob field, or {}.
+def run_refusal_warnings(rows):
+    """Structured refusal warnings for the run behind `rows`, as a blob field, or {}.
 
-    A model missing from that run, or short of a prompt, because its provider
-    refused it (fri_forecaster.refusals). Each view passes the rows it
-    displays, so the page never says it over another run's numbers. A partial
-    refusal applies only when a refused prompt belongs to those rows (so a
-    headline-only refusal does not mark single-prompt policy or capability
-    views).
+    Deduplicates identical panel records across rows of the same run so a model's
+    prompt counts are never multiplied by the number of question rows. Each view
+    passes the rows it displays, so a headline-only partial refusal does not mark
+    single-prompt policy or capability views.
     """
     conditions = {r.get("condition") or r.get("variant") or "none" for r in rows}
+    panels, seen = [], set()
     for r in rows:
         panel = r.get("panel")
-        notice = refusals.notice(panel)
-        if not notice:
+        if not isinstance(panel, dict) or not (refusals.outcome(panel) or isinstance(panel.get("refused"), list)):
             continue
-        refused = refusals.refused_calls(panel)
-        if refused and not (set(refused) & conditions):
+        key = json.dumps(panel, sort_keys=True)
+        if key in seen:
             continue
-        return {"notice": notice}
-    return {}
+        seen.add(key)
+        panels.append(panel)
+    warnings = refusals.warnings(panels, calls=conditions)
+    return {"refusal_warnings": warnings} if warnings else {}
 
 
 def grounding(rows):

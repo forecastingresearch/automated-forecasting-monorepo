@@ -420,25 +420,55 @@ describe("the panels kept off the page", () => {
     expect(document.body.textContent).toContain("Awaiting a complete four-model run");
   });
 
-  it("a refused model is said only on the tabs that show its run", () => {
+  it("a refused model is shown as a standardized toast with Learn more modal only on tabs whose run refused", () => {
     const b = blobs("current");
     const said = (tab: string) => {
       fireEvent.click(screen.getByRole("button", { name: tab }));
-      return screen.queryAllByRole("status").map((p) => p.textContent);
+      return screen.queryAllByRole("status").map((node) => node.textContent);
     };
-    // The newest run was refused; the policy and capability runs are older and were not.
-    const TIMELINE = { ...b.TIMELINE!, notice: "Newest run." };
+    const frontWarnings = [
+      { model: "Claude Opus 5.6", refused_prompts: 1, total_prompts: 5, reasons: ["bio"], provider: "Anthropic", refused_calls: ["independent"], refusal_count: 3 },
+      { model: "GPT-6 Astra", refused_prompts: 2, total_prompts: 5, reasons: [], provider: "OpenAI" },
+    ];
+    // The newest run had refusals; the policy and capability runs are older and did not.
+    const TIMELINE = { ...b.TIMELINE!, refusal_warnings: frontWarnings };
     const { unmount } = render(<App data={airoData({ ...b, TIMELINE })} />);
     expect(said("Capability")).toEqual([]);
     expect(said("Policy levers")).toEqual([]);
     expect(said("FAQ")).toEqual([]);
-    expect(said("Forecasts")).toEqual(["Newest run."]);
+    expect(said("Forecasts")).toEqual([
+      "One model (Claude Opus 5.6) refused 1 of its 5 prompts in the most recent run. Learn more",
+      "One model (GPT-6 Astra) refused 2 of its 5 prompts in the most recent run. Learn more",
+    ]);
+    // Open Learn more modal for Opus, verify reasons, then switch tabs and verify it clears.
+    const buttons = screen.getAllByRole("button", { name: "Learn more" });
+    fireEvent.click(buttons[0]!);
+    const dialog = document.querySelector<HTMLDialogElement>(".ui-refusal-dialog")!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.textContent).toContain("Claude Opus 5.6");
+    expect(dialog.textContent).toContain("bio");
+    fireEvent.click(dialog.querySelector(".ui-refusal-close")!);
+    expect(dialog.open).toBe(false);
+    // Open Learn more modal for GPT (no recorded reasons -> honest fallback).
+    fireEvent.click(buttons[1]!);
+    expect(dialog.open).toBe(true);
+    expect(dialog.textContent).toContain("No specific safety filter or refusal reason was recorded");
+    fireEvent.click(dialog.querySelector(".ui-refusal-close")!);
     unmount();
     // The policy and capability run was refused; the newest run was not.
-    const notice = "Policy run.";
-    render(<App data={airoData({ ...b, CONDITIONAL: { ...b.CONDITIONAL!, notice }, CAPABILITY: { ...b.CAPABILITY!, notice } })} />);
-    expect(said("Capability")).toEqual([notice]);
-    expect(said("Policy levers")).toEqual([notice]);
+    const policyWarnings = [{ model: "Claude Opus 5.6", refused_prompts: 1, total_prompts: 1, reasons: ["bio"] }];
+    render(
+      <App
+        data={airoData({
+          ...b,
+          CONDITIONAL: { ...b.CONDITIONAL!, refusal_warnings: policyWarnings },
+          CAPABILITY: { ...b.CAPABILITY!, refusal_warnings: policyWarnings },
+        })}
+      />,
+    );
+    const expected = ["One model (Claude Opus 5.6) refused 1 of its 1 prompts in the most recent run. Learn more"];
+    expect(said("Capability")).toEqual(expected);
+    expect(said("Policy levers")).toEqual(expected);
     expect(said("FAQ")).toEqual([]);
     expect(said("Forecasts")).toEqual([]);
   });

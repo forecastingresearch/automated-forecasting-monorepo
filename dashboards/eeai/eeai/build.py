@@ -147,10 +147,10 @@ def build(survey=None, history=None, runs=None, outcomes=None, detailed=None, co
                                "problems": r.get("problems") or []}
                               for r in sorted(rows, key=lambda r: rank.get(r["label"], 99))]
         blob["questions"].append(item)
-    # A model missing from the latest run of either instrument because its provider refused it.
-    notices = [n for p in (panel if latest else None, composed_panel) if (n := refusals.notice(p))]
-    if notices:
-        blob["notice"] = " ".join(dict.fromkeys(notices))
+    # Refusal warnings for any model that refused in the latest run of either instrument.
+    warnings = refusals.warnings([panel if latest else None, composed_panel])
+    if warnings:
+        blob["refusal_warnings"] = warnings
     # Made-up model results make the page placeholder data too (and a publication refuses it).
     blob["synthetic"] = blob["synthetic"] or any(d.get("synthetic") for d in detailed.values())
     return blob

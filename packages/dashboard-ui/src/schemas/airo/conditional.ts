@@ -1,5 +1,6 @@
 // window.__CONDITIONAL__ (see ../airo.ts).
 import * as s from "../../schema.ts";
+import { RefusalWarning } from "../refusal.ts";
 
 export const CONDITIONAL = s.object({
   title: s.string,
@@ -14,8 +15,8 @@ export const CONDITIONAL = s.object({
       harm_years: s.number,
     }))),
   }),
-  /** A model missing from the run shown here, or short of a prompt, because its provider refused it. */
-  notice: s.optional(s.string),
+  /** Refusal warnings for models that refused prompts in the run shown here. */
+  refusal_warnings: s.optional(s.array(RefusalWarning)),
   generatedAt: s.nullable(s.string),
   source: s.object({
     panel: s.string,

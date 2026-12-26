@@ -42,15 +42,149 @@
   font-weight: 500;
 }
 
-/* --- Notice --- */
-.ui-notice {
+/* --- Refusal warnings & modal --- */
+.ui-refusal-toasts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0 0 20px;
+}
+.ui-refusal-toast {
   background: var(--warn-bg);
   border: 1px solid var(--warn-line);
   border-radius: 10px;
   color: var(--warn-ink);
   font-size: 14px;
-  margin: 0 0 20px;
+  line-height: 1.45;
+  margin: 0;
   padding: 10px 14px;
+}
+.ui-refusal-toast .ui-refusal-learn-more {
+  display: inline;
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  padding: 0;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ui-refusal-toast .ui-refusal-learn-more:focus-visible {
+  outline: 2px solid var(--focus, var(--link));
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+body:has(.ui-refusal-dialog[open]) {
+  overflow: hidden;
+}
+.ui-refusal-dialog {
+  width: min(560px, calc(100% - 24px));
+  max-height: 85dvh;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--line-strong, var(--line));
+  border-radius: 14px;
+  background: var(--panel, #fff);
+  color: var(--ink);
+  box-shadow: 0 20px 60px rgba(16, 43, 35, 0.28);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.ui-refusal-dialog::backdrop {
+  background: var(--scrim);
+}
+.ui-refusal-dialog-shell {
+  padding: 20px 24px 24px;
+}
+.ui-refusal-dialog-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.ui-refusal-dialog-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+.ui-refusal-dialog .ui-refusal-close {
+  border: 1px solid var(--line);
+  background: var(--well, var(--bg));
+  color: var(--ink);
+  font: 500 13px var(--font-mono);
+  padding: 7px 12px;
+  border-radius: var(--radius-small);
+  cursor: pointer;
+}
+.ui-refusal-dialog .ui-refusal-close:hover {
+  background: var(--hover);
+}
+.ui-refusal-dialog .ui-refusal-close:focus-visible {
+  outline: 2px solid var(--focus, var(--link));
+  outline-offset: 2px;
+}
+.ui-refusal-dialog-title {
+  font: 600 22px/1.2 var(--font-heading);
+  margin: 0 0 8px;
+}
+.ui-refusal-dialog-summary {
+  color: var(--ink-soft);
+  font-size: 14.5px;
+  margin: 0 0 18px;
+}
+.ui-refusal-dialog-heading {
+  font: 600 14px/1.3 var(--font-ui);
+  margin: 0 0 8px;
+  color: var(--ink);
+}
+.ui-refusal-reasons {
+  margin: 0 0 16px;
+  padding-left: 20px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+.ui-refusal-reasons li {
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
+}
+.ui-refusal-fallback {
+  margin: 0 0 16px;
+  font-size: 14px;
+  color: var(--ink-soft);
+}
+.ui-refusal-meta {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 14px;
+  margin: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft, var(--line));
+  font-size: 13px;
+}
+.ui-refusal-meta dt {
+  color: var(--ink-soft);
+  font-weight: 600;
+}
+.ui-refusal-meta dd {
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 520px) {
+  .ui-refusal-dialog-shell {
+    padding: 16px 16px 20px;
+  }
+  .ui-refusal-meta {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
 }
 
 /* --- Toggle --- */

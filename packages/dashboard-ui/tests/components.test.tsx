@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Card, Dialog, type DialogContent, Download, Eyebrow, Legend, ModelTable, Notice, opensDialog, Panel, Rationales, Stat, Toggle, useHoverHint } from "../src/index.ts";
+import { Card, Dialog, type DialogContent, Download, Eyebrow, Legend, mergeRefusalWarnings, ModelTable, opensDialog, Panel, Rationales, type RefusalWarning, RefusalWarnings, Stat, Toggle, useHoverHint } from "../src/index.ts";
 
 afterEach(() => {
   cleanup();
@@ -27,12 +27,86 @@ describe("Card, Panel, Eyebrow, Stat", () => {
   });
 });
 
-describe("Notice", () => {
-  it("shows the warning, and nothing at all without one", () => {
-    const { container, rerender } = render(<Notice>One model is missing.</Notice>);
-    expect(screen.getByRole("status").textContent).toBe("One model is missing.");
-    rerender(<Notice>{undefined}</Notice>);
+describe("RefusalWarnings", () => {
+  const opus: RefusalWarning = {
+    model: "Claude Opus 5.6",
+    refused_prompts: 1,
+    total_prompts: 5,
+    reasons: ["bio", "<script>alert(1)</script>"],
+    provider: "Anthropic",
+    refused_calls: ["independent"],
+    refusal_count: 3,
+  };
+  const gpt: RefusalWarning = {
+    model: "GPT-6 Astra",
+    refused_prompts: 1,
+    total_prompts: 1,
+    reasons: [],
+    provider: "OpenAI",
+  };
+
+  it("renders nothing when there are no warnings", () => {
+    const { container, rerender } = render(<RefusalWarnings warnings={undefined} />);
     expect(container.innerHTML).toBe("");
+    rerender(<RefusalWarnings warnings={[]} />);
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("renders one standardized toast per refusing model, deduplicated, with an accessible Learn more modal", () => {
+    const { rerender } = render(<RefusalWarnings warnings={[opus, opus, gpt]} />);
+    const toasts = screen.getAllByRole("status");
+    expect(toasts.map((node) => node.textContent)).toEqual([
+      "One model (Claude Opus 5.6) refused 1 of its 5 prompts in the most recent run. Learn more",
+      "One model (GPT-6 Astra) refused 1 of its 1 prompts in the most recent run. Learn more",
+    ]);
+
+    const buttons = screen.getAllByRole("button", { name: "Learn more" });
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]!.getAttribute("aria-haspopup")).toBe("dialog");
+
+    // Open Opus modal: lists recorded reasons as safe plain text (no script injection).
+    fireEvent.click(buttons[0]!);
+    const dialog = document.querySelector<HTMLDialogElement>(".ui-refusal-dialog")!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector(".ui-refusal-dialog-title")!.textContent).toBe("Claude Opus 5.6");
+    expect([...dialog.querySelectorAll(".ui-refusal-reasons li")].map((li) => li.textContent)).toEqual(["bio", "<script>alert(1)</script>"]);
+    expect(dialog.querySelector("script")).toBeNull();
+    expect(document.activeElement).toBe(dialog.querySelector(".ui-refusal-close"));
+
+    // Close returns focus to the Learn more button that opened it.
+    fireEvent.click(dialog.querySelector(".ui-refusal-close")!);
+    expect(dialog.open).toBe(false);
+    expect(document.activeElement).toBe(buttons[0]);
+
+    // Open GPT modal: honest fallback when no specific filter/reason was recorded.
+    fireEvent.click(buttons[1]!);
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector(".ui-refusal-dialog-title")!.textContent).toBe("GPT-6 Astra");
+    expect(dialog.querySelector(".ui-refusal-reasons")).toBeNull();
+    expect(dialog.querySelector(".ui-refusal-fallback")!.textContent).toContain("No specific safety filter or refusal reason was recorded");
+
+    // Backdrop click closes modal and restores focus.
+    fireEvent.click(dialog);
+    expect(dialog.open).toBe(false);
+    expect(document.activeElement).toBe(buttons[1]);
+
+    // Clearing warnings removes all toasts and dialog.
+    rerender(<RefusalWarnings warnings={undefined} />);
+    expect(screen.queryAllByRole("status")).toEqual([]);
+    expect(document.querySelector(".ui-refusal-dialog")).toBeNull();
+  });
+
+  it("merges warnings across arms/instruments without duplicating a model", () => {
+    expect(
+      mergeRefusalWarnings([
+        [{ model: "Claude Opus 5.6", refused_prompts: 1, total_prompts: 1, reasons: ["bio"], refusal_count: 3 }],
+        [{ model: "Claude Opus 5.6", refused_prompts: 1, total_prompts: 1, reasons: ["cyber", "unknown"], refusal_count: 2 }],
+        [{ model: "GPT-6 Astra", refused_prompts: 1, total_prompts: 1, reasons: ["content_filter"] }],
+      ]),
+    ).toEqual([
+      { model: "Claude Opus 5.6", refused_prompts: 2, total_prompts: 2, reasons: ["bio", "cyber"], refusal_count: 5 },
+      { model: "GPT-6 Astra", refused_prompts: 1, total_prompts: 1, reasons: ["content_filter"] },
+    ]);
   });
 });
 

@@ -161,8 +161,46 @@
   "synthetic": {
    "type": "boolean"
   },
-  "notice": {
-   "type": "string"
+  "refusal_warnings": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "model": {
+      "type": "string"
+     },
+     "refused_prompts": {
+      "type": "number"
+     },
+     "total_prompts": {
+      "type": "number"
+     },
+     "reasons": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "provider": {
+      "type": "string"
+     },
+     "refused_calls": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "refusal_count": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "model",
+     "refused_prompts",
+     "total_prompts",
+     "reasons"
+    ]
+   }
   },
   "download": {
    "anyOf": [
