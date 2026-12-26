@@ -393,10 +393,14 @@ day re-asked the same models and the later draw replaces the earlier one.
 Filter on run_id (and model) to see what the dashboard shows:
 {superseded}
 
-Dropped models: when a provider's safety filter stops one model in a run, that
-model is left out of the whole run and the others are reweighted. The answers
-it did give are in the raw run files only, not in these CSVs; `panel.dropped`
-on that run's raw rows names it, the reason and the weights before and after.
+Refused models: when a provider's safety filter stops one of a model's prompts
+in a run, and its other prompts still answered everything the run asked, its
+number is the mean of those, at its usual weight. Its rows are in these CSVs
+and the stopped prompt has none; `panel.partial` on that run's raw rows names
+the prompts averaged and stopped. If something was left unanswered, the model
+is left out of the whole run and the others are reweighted: the answers it did
+give are in the raw run files only, not in these CSVs, and `panel.dropped`
+names it, the reason and the weights before and after.
 
 Columns worth knowing:
 - instrument_version: the question-definition version actually recorded on

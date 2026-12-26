@@ -98,10 +98,11 @@ def historical_inputs(rows, policies, conditions, run_day, exp=None, scopes=None
             tuple((m.get('label'), m.get('eci'), m.get('weight')) for m in ((r.get('panel') or {}).get('members') or ()))
             for r in rows
         }
-        if len(recorded_members_sets) != 1 or len({json.dumps(r['panel'].get('dropped'), sort_keys=True) for r in rows}) != 1:
+        if len(recorded_members_sets) != 1 or len({json.dumps([r['panel'].get(k) for k in ('dropped', 'partial')], sort_keys=True) for r in rows}) != 1:
             raise ValueError('Mixed recorded Rule B panel members')
-        # A member its provider refused: the record must follow from the full
-        # panel, and the full panel from the snapshot.
+        # A member its provider refused, dropped or kept on its finished
+        # prompts: the record must follow from the full panel, and the full
+        # panel from the snapshot.
         dropped = rows[0]['panel'].get('dropped')
         refusals.verify(rows[0]['panel'])
         if dropped and (dropped['label'] not in ideal_eci_by_label
@@ -431,7 +432,21 @@ def main():
                     'files_sha256': workspace_mode.readonly_files_sha256(ws_files),
                 }
         scenario_ids = whole['scenario_ids']
-        expected = {(label, v, q, c) for label in labels for v in pooled
+        # A model kept on its finished prompts (fri_forecaster.refusals): the
+        # record names every pooled prompt once, the refused ones have no row
+        # (the grid below), and the averaged ones ask every cell and every
+        # quantity any prompt asked. Nothing else may be missing.
+        partial = next((r['panel']['partial'] for r in rows + side_rows if (r.get('panel') or {}).get('partial')), None)
+        refused = {(partial['label'], v) for v in partial['refused_calls']} if partial else set()
+        if partial:
+            def cells_of(vs):
+                return ({(q, c) for v in vs for q in part[v]['qs'] for c in part[v]['scenario_ids']}
+                        | {e['key'] for v in vs for e in ru.set_elicits(part[v]['policies'])})
+            named = partial['refused_calls'] + partial['averaged_calls']
+            check(not side_only and sorted(named) == sorted(pooled)
+                  and cells_of(partial['averaged_calls']) == cells_of(pooled), 'partial_member_covers_every_cell',
+                  {'experiment': name, 'partial': partial})
+        expected = {(label, v, q, c) for label in labels for v in pooled if (label, v) not in refused
                     for q in part[v]['qs'] for c in part[v]['scenario_ids']}
         keys = Counter((r['label'], r.get('condition') or 'none', r['question_id'], (r.get('scenario') or {}).get('id'))
                        for r in rows)
@@ -625,12 +640,13 @@ def main():
         report['experiments'][name] = {'scenario_set': slug, 'file_sha256': digest.hexdigest(),
             'replay_inputs': provenance,
             'prompt_sha256': prompt_sha, 'rows': len(rows), 'probabilities': len(probabilities),
-            'expected_probabilities': (len(labels) * sum(part[v]['cells'] * len(part[v]['scenario_ids']) for v in pooled)
+            'expected_probabilities': (sum(part[v]['cells'] * len(part[v]['scenario_ids']) for l in labels for v in pooled if (l, v) not in refused)
                                        + sum(part[v]['cells'] * len(part[v]['scenario_ids']) for v in unpooled_ok)),
             # What each condition's calls asked that day: the whole survey, or a scope.
             'scopes': {cid: c['asks'] for cid, c in conds.items()},
             **({'dropped': dropped, 'dropped_rows': len(aside)} if dropped else {}),
-            'expected_calls': len(labels) * len(conds), 'pooled_calls': len(labels) * len(pooled),
+            **({'partial': partial} if partial else {}),
+            'expected_calls': len(labels) * len(conds) - len(refused), 'pooled_calls': len(labels) * len(pooled) - len(refused),
             'unpooled_calls': unpooled_calls, 'side_only': side_only,
             'calls': call_report + [{'call_id': r['call_id'], 'label': r['label'],
                                      'condition': r.get('condition') or 'none',

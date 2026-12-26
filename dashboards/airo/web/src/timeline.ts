@@ -91,6 +91,8 @@ export interface TlVariant {
   text: string | null | undefined;
 }
 
+const hasAnswers = (models: Record<string, number | null> | null | undefined) => Object.values(models || {}).some((v) => v != null);
+
 /**
  * The public conditions a question was asked under at `horizon`, with their
  * medians from the methodology change on. `info` is the blob's `variants`
@@ -112,7 +114,8 @@ export function tlVariants(
       models: q.variantModels?.[id]?.[horizon] || [],
       text: texts[id]?.text,
     }))
-    .filter((v) => v.vals.some((val) => val != null));
+    // A prompt one model was refused has answers that date and no ensemble value.
+    .filter((v) => v.vals.some((val, i) => val != null || (snapshots[i]!.date >= TL_CONDITION_START && hasAnswers(v.models[i]))));
 }
 
 // Tooltip model summaries use the median across public conditions. The chart's
@@ -156,7 +159,7 @@ export function tlForecastMatrix(q: TlQuestion, horizon: string, index: number, 
         },
       ]
     : tlVariants(q, horizon, snapshots)
-        .filter((v) => v.vals[index] != null)
+        .filter((v) => v.vals[index] != null || hasAnswers(v.models[index]))
         .map((v) => ({ id: v.id, label: v.label, color: v.color, median: v.vals[index], answers: v.models[index] || {} }));
   const labels = [...new Set([...q.series.map((s) => s.label), ...rows.flatMap((r) => Object.keys(r.answers))])].filter((label) => rows.some((r) => r.answers[label] != null));
   const models = labels.map((label) => {

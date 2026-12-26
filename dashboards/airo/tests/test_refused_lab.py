@@ -1,12 +1,14 @@
-"""A provider refuses one panel model: that model leaves the whole run, and the
-other three are reweighted (fri_forecaster.refusals).
+"""A provider refuses one panel model's prompt: the model is averaged over the
+prompts it finished, or leaves the whole run and the other three are reweighted
+(fri_forecaster.refusals).
 
 A front-page day runs through the real runner (run()) with a fake loop in which
-one model's `independent` call is refused, on a full four-lab panel from a
-made-up index. What is pinned: every published surface -- the headline, each
-question, the per-prompt lines, the ladders, the tables, the CSVs -- is the
-three's alone; the raw log keeps the refused model's other calls; the launch
-validator accepts the day; and a run that failed before the rule existed is
+one model's call is refused, on a full four-lab panel from a made-up index. The
+baseline alone asks the severity ladders, so refusing it leaves cells unanswered
+and drops the model (`dropped`); refusing `independent` leaves none, and keeps it
+(`kept`). What is pinned for each: every published surface -- the headline, each
+question, the per-prompt lines, the ladders, the tables, the CSVs -- the raw log,
+the launch validator, and a run that failed before the rule existed being
 finished from what it saved. No model or search is called.
 """
 import csv
@@ -39,7 +41,11 @@ OPUS, *THREE = LABELS
 P = dict(zip(LABELS, (0.9, 0.1, 0.2, 0.4)))      # the refused model's answers would move every pooled number
 WEIGHTS = dict(zip(THREE, fpanel.eci_weights([174.0, 170.0, 162.0], half_life=5.0)))
 POOLED_PCT = 100 * sum(WEIGHTS[label] * P[label] for label in THREE)
-REFUSED = [(OPUS, "independent")]
+REFUSED = [(OPUS, "none")]                        # leaves the ladders unanswered
+PARTIAL = [(OPUS, "independent")]                 # the other four asked everything it did
+KEPT = [c for c in POOLED if c != "independent"]
+SHIFT = {}                                        # {(label, condition): added to that call's answers}
+EVERYONE = dict(zip(LABELS, fpanel.eci_weights([row[3] for row in INDEX], half_life=5.0)))
 
 
 @pytest.fixture
@@ -116,7 +122,8 @@ def run_day(results, stopped, day=FRONT, attempts=None, retries=0, folders=None)
         (folder / "forecast.json").write_text(json.dumps({
             "rationale": f"{label} {condition}", "key_sources": [],
             "forecasts": [{"question_id": c["question_id"], "horizon": c["horizon"],
-                           "probabilities": {k: P[label] for k in spec["probability_keys"]}} for c in spec["cells"]]}))
+                           "probabilities": {k: P[label] + SHIFT.get((label, condition), 0) for k in spec["probability_keys"]}} for c in spec["cells"]],
+            **{e["key"]: {f: 150 + i for i, f in enumerate(e["fields"])} for e in spec.get("elicits") or ()}}))
         return {"rationale": f"{label} {condition}", "key_sources": []}, [], str(folder)
 
     run_id = f"{day.isoformat()}T1200Z"
@@ -162,6 +169,128 @@ def results(tmp_path, index):
 def dropped(results):
     assert run_day(results, dict.fromkeys(REFUSED, "refused")) == 0
     return results
+
+
+@pytest.fixture
+def kept(results, monkeypatch):
+    """Opus answers 0.9, 0.8, 0.7 and 0.6 on the four prompts it finished: 0.75."""
+    for i, condition in enumerate(KEPT):
+        monkeypatch.setitem(SHIFT, (OPUS, condition), -0.1 * i)
+    assert run_day(results, dict.fromkeys(PARTIAL, "refused")) == 0
+    return results
+
+
+KEPT_P = {**P, OPUS: 0.75}
+KEPT_PCT = 100 * sum(EVERYONE[label] * KEPT_P[label] for label in LABELS)
+KEPT_NOTICE = ("Claude Opus 5.5's number averages four of its five prompts this time because Anthropic's safety filter "
+               "stopped the fifth.")
+
+
+def test_a_kept_model_is_recorded_and_nobody_is_reweighted(kept):
+    for log in ("runs", "conditional_runs_combined"):
+        rows = raw(kept, log)
+        assert {(r["label"], r["condition"]) for r in rows} == {(label, c) for label in LABELS for c in POOLED} - set(PARTIAL)
+        (panel,) = {json.dumps(r["panel"], sort_keys=True) for r in rows}
+    panel = json.loads(panel)
+    assert panel["members"] == stamp()["members"] and "dropped" not in panel
+    note = panel["partial"]
+    assert (note["label"], note["name"], note["model"], note["refusals"], note["category"]) == (
+        OPUS, "Claude Opus 5.5", model_id(OPUS), 3, "bio")
+    assert (note["refused_calls"], sorted(note["averaged_calls"])) == (["independent"], sorted(KEPT))
+
+
+def test_a_kept_models_number_is_the_mean_of_its_finished_prompts(kept):
+    load = loader(kept)
+    with patch.object(timeline, "load_runlog", load):
+        blob = timeline.build()
+    assert blob["notice"] == KEPT_NOTICE
+    assert {m["label"] for m in blob["models"]} == set(LABELS) and blob["snapshots"][-1]["calls"] == 19
+    head = next(q for q in blob["questions"] if q["id"] == HEADLINE)
+    opus = next(s for s in head["series"] if s["label"] == OPUS)
+    for horizon in ("2035", "2100"):
+        assert opus["ps"][horizon] == [pytest.approx(75)]
+        assert sorted(opus["draws"][horizon][0]) == pytest.approx([60, 70, 80, 90])
+        assert head["median"][horizon] == [pytest.approx(KEPT_PCT, abs=0.01)]
+        # The refused prompt: the other three's answers, and no aggregate among four-model ones.
+        assert head["variants"]["independent"][horizon] == [None]
+        assert set(head["variantModels"]["independent"][horizon][0]) == set(THREE)
+        for i, condition in enumerate(KEPT):
+            want = 100 * sum(EVERYONE[x] * (P[x] - (0.1 * i if x == OPUS else 0)) for x in LABELS)
+            assert head["variants"][condition][horizon] == [pytest.approx(want, abs=0.01)]
+    for q in blob["questions"]:
+        assert {s["label"] for s in q["series"]} == set(LABELS), q["id"]
+
+    with patch.object(databank, "load_runlog", load):
+        rows = [row for row in databank.build()["rows"] if row["kind"] == "bottom-line"]
+    headline = 100 * sum(EVERYONE[x] * KEPT_P[x] for x in LABELS)
+    assert rows and any(row["median"] == pytest.approx(headline, abs=0.01) for row in rows)
+    for view in (databank, graph2, rationales):
+        with patch.object(view, "load_runlog", load):
+            assert OPUS in json.dumps(view.build()), view.__name__
+    rows = conditional.load_conditional(kept / "conditional_runs_combined.jsonl")
+    assert {r["condition"] for r in rows if r["label"] == OPUS} == set(KEPT)
+    (round_,) = prior_history.rounds_from_rows(load())
+    assert OPUS in json.dumps(round_)
+
+
+def test_the_downloads_carry_a_kept_models_finished_prompts(kept, tmp_path):
+    out = tmp_path / "forecasts.csv"
+    rows = lambda *a: runlog.iter_runlog(kept / "none.jsonl", kept / "runs")
+    with patch.object(export, "iter_runlog", rows), patch.object(export, "conditional_logs", lambda: []):
+        export.forecasts_csv(out, kept / "none.jsonl", kept / "conditional_runs_combined.jsonl")
+    lines = [r for r in csv.DictReader(out.open()) if r["question_id"] == HEADLINE and r["horizon"] == "2035"]
+    assert {r["model"] for r in lines} == set(LABELS)
+    assert len([r for r in lines if r["model"] == OPUS]) == 4 and len(lines) == 19
+
+
+def test_the_validator_accepts_exactly_the_recorded_partial_member(kept):
+    code, report = validate(kept)
+    assert (code, report["errors"]) == (0, [])
+    ran = report["experiments"]["airo"]
+    assert (report["models"], ran["pooled_calls"], len(ran["calls"])) == (sorted(LABELS), 19, 19)
+    assert ran["probabilities"] == ran["expected_probabilities"]
+    assert ran["partial"]["refused_calls"] == ["independent"] and "dropped" not in ran
+
+    path = kept / "conditional_runs_combined" / f"{FRONT}T1200Z.jsonl"
+    good = raw(kept)
+
+    def fails(rows):
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return validate(kept)[0] == 1
+
+    def recorded(**change):
+        return [dict(r, panel=dict(r["panel"], partial={**r["panel"]["partial"], **change})) for r in good]
+
+    without = lambda label, condition: [r for r in good if (r["label"], r["condition"]) != (label, condition)]
+    assert fails(without(OPUS, "recent"))                         # a second missing prompt, not recorded
+    assert fails(without("GPT-6 Astra", "independent"))           # another model's missing prompt
+    assert fails([{**r, "panel": {k: v for k, v in r["panel"].items() if k != "partial"}} for r in good])
+    assert fails(recorded(label="GPT-6 Astra"))
+    assert fails(recorded(averaged_calls=KEPT[:-1]))              # a prompt it says nothing about
+    assert fails(recorded(refused_calls=["recent"], averaged_calls=[c for c in POOLED if c != "recent"]))
+    # The baseline refused, and recorded as kept: the ladders have no answer from it.
+    others = [c for c in POOLED if c != "none"]
+    assert fails([r for r in recorded(refused_calls=["none"], averaged_calls=others) if (r["label"], r["condition"]) != (OPUS, "none")])
+    path.write_text("".join(json.dumps(r) + "\n" for r in good))
+    assert validate(kept)[0] == 0
+
+
+def test_a_full_survey_day_keeps_or_drops_by_what_was_left_unanswered(results):
+    full = date(2026, 12, 29)
+    assert experiments.scope_on(AIRO, AIRO["conditions"]["none"], full) == experiments.FULL
+    assert run_day(results, dict.fromkeys(PARTIAL, "refused"), day=full) == 0
+    rows = raw(results, day=full)
+    assert any(r["scenario"] for r in rows) and rows[0]["panel"]["partial"]["label"] == OPUS
+    asked, finished = ru.saved_cells(results / "conditional_runs_combined" / f"{full}T1200Z.jsonl", f"{full}T1200Z", POOLED)
+    assert any(cell[0] == "elicited" for cell in asked["none"])
+    assert finished[OPUS]["none"] == asked["none"] > asked["independent"]
+    load = loader(results)
+    with patch.object(graph1, "load_runlog", load):
+        assert OPUS in json.dumps(graph1.build())
+    assert validate(results, day=full)[1]["errors"] == []
+    later = date(2027, 1, 26)                                     # the next full-survey day
+    assert run_day(results, dict.fromkeys(REFUSED, "refused"), day=later) == 0
+    assert raw(results, day=later)[0]["panel"]["dropped"]["label"] == OPUS
 
 
 def test_the_raw_log_keeps_every_saved_call_and_records_the_drop(dropped):
@@ -284,17 +413,19 @@ def test_the_retries_are_spent_before_a_model_is_dropped(results):
     {(OPUS, "independent"): "refused", (OPUS, "recent"): "api-error"},
     {(OPUS, "independent"): "refused", ("GPT-6 Astra", "none"): "api-error"},
     {(OPUS, "independent"): "refused", ("GPT-6 Astra", "none"): "refused"},
+    {(OPUS, "independent"): "refused", ("GPT-6 Astra", "recent"): "refused"},      # both could be kept: a person's choice
 ])
 def test_any_other_failure_still_fails_the_day(results, stopped):
     assert run_day(results, stopped) == 1
-    assert not any(r["panel"].get("dropped") for r in raw(results))
+    assert not any(refusals.outcome(r["panel"]) for r in raw(results))
     assert validate(results)[0] == 1
 
 
-def test_a_run_that_failed_before_the_rule_is_finished_from_what_it_saved(results, tmp_path, monkeypatch):
+@pytest.mark.parametrize("condition, record", [("none", "dropped"), ("independent", "partial")])
+def test_a_run_that_failed_before_the_rule_is_finished_from_what_it_saved(results, tmp_path, monkeypatch, condition, record):
     folders = []
     with patch.object(ru, "settle_refused", lambda *a, **kw: False):
-        assert run_day(results, dict.fromkeys(REFUSED, "refused"), retries=2, folders=folders) == 1
+        assert run_day(results, {(OPUS, condition): "refused"}, retries=2, folders=folders) == 1
     before = raw(results)
     started = int(dt.datetime(FRONT.year, FRONT.month, FRONT.day, 12, tzinfo=dt.timezone.utc).timestamp())
     pi = tmp_path / "pi"
@@ -321,7 +452,7 @@ def test_a_run_that_failed_before_the_rule_is_finished_from_what_it_saved(result
 
     assert ru.finish_refused(run_id, AIRO) == 1                  # no saved attempt: nothing is assumed
     model, survey = folders[0]
-    assert hashlib.sha256(survey.encode()).hexdigest() not in {r["survey_sha256"] for r in before if r["condition"] != "independent"}
+    assert hashlib.sha256(survey.encode()).hexdigest() not in {r["survey_sha256"] for r in before if r["condition"] != condition}
     save((started - 90000) * 10**9, model, survey, refused=False)      # another day's
     save((started + 900) * 10**9, model, "another prompt", refused=False)
     for i in (60, 120, 180):
@@ -332,7 +463,7 @@ def test_a_run_that_failed_before_the_rule_is_finished_from_what_it_saved(result
     after = raw(results)
     assert [{k: v for k, v in r.items() if k != "panel"} for r in after] == [
         {k: v for k, v in r.items() if k != "panel"} for r in before]
-    assert after[0]["panel"]["dropped"]["refusals"] == 3
+    assert after[0]["panel"][record]["refusals"] == 3
     assert raw(results, "runs")[0]["panel"] == after[0]["panel"]
     assert validate(results)[0] == 0
     assert ru.finish_refused(run_id, AIRO) == 0                  # finished once, finished

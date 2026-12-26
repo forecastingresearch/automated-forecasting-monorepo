@@ -1754,7 +1754,7 @@ def execute_calls(args, exp, conditions, panels, calls, out, cond_out, groups, b
         # A standalone unpublished shadow must report failure to its scheduler;
         # unpooled failures inside a published group still do not fail the day.
         # An incomplete panel cannot be published (code/validate_launch_run.py
-        # needs every model on the date but one settle_refused dropped), so the
+        # needs every call of the date but those settle_refused settled), so the
         # run is a failure, not a partial success, and cron_run.sh does not
         # publish it.
         sys.exit(1)
@@ -1762,29 +1762,57 @@ def execute_calls(args, exp, conditions, panels, calls, out, cond_out, groups, b
 
 def settle_refused(run_id, panels, calls, failures, paths):
     """A published run with failed pooled calls: when they are all one model's
-    and its provider refused them, drop that model from the whole run
-    (fri_forecaster.refusals) and restamp the run's rows. True when the run is
-    complete without it; False leaves it failed, every row as it was."""
+    and its provider refused them, keep that model on its finished prompts or
+    drop it from the whole run, as fri_forecaster.refusals.settle rules, and
+    restamp the run's rows. True when that completes the run; False leaves it
+    failed, every row as it was."""
     sets = {c["model_set"] for c, *_ in calls if c["pooled"]}
     try:
         if len(sets) != 1:
             raise ValueError(f"the pooled conditions asked {len(sets)} model sets")
         stamp = panels[sets.pop()][1]
         bad = {label for _, label, _ in failures}
+        asked, finished = saved_cells(paths[1], run_id, [c["id"] for c, *_ in calls if c["pooled"]])
         settled = refusals.settle(stamp, [(label, e) for _, label, e in failures],
-                                  {label for c, _, label, _ in calls if c["pooled"] and label not in bad})
+                                  {label for c, _, label, _ in calls if c["pooled"] and label not in bad},
+                                  asked=asked, finished=finished)
     except Exception as e:
         print(f"  the run stays failed: {type(e).__name__}: {str(e)[:600]}")
         return False
     # AIRO's stamp keeps labels only; the page names the model in full.
-    settled["dropped"]["name"] = next(m["epoch_name"] for m in MODELS if m["label"] == settled["dropped"]["label"])
+    record = refusals.outcome(settled)
+    record["name"] = next(m["epoch_name"] for m in MODELS if m["label"] == record["label"])
     restamp(paths, run_id, settled)
     return True
 
 
+def saved_cells(path, run_id, conditions):
+    """What each pooled condition of a run asked, and what each model finished,
+    from the run's rows: ({condition: cells}, {label: {condition: cells}}). A
+    cell is one probability, (question, scenario, horizon), or one quantity
+    asked beside the grid. A finished call has a row for every question it was
+    asked, answered or not, so the other models' rows say what a refused call
+    was asked; and conditions ask different parts of the survey (scopes), so
+    cells are compared, never counted."""
+    asked, finished = {c: set() for c in conditions}, {}
+    with open(path) as f:
+        for line in f:
+            r = json.loads(line)
+            if r.get("run_id") != run_id or r["condition"] not in asked:
+                continue
+            got = finished.setdefault(r["label"], {}).setdefault(r["condition"], set())
+            at = (r["question_id"], (r.get("scenario") or {}).get("id"))
+            asked[r["condition"]] |= {(*at, h) for h in r.get("asked_horizons") or () if h in r["resolves_on"]}
+            got |= {(*at, x["horizon"]) for x in r.get("forecasts") or () if 0 <= x["probability"] <= 1}
+            elicited = r.get("elicited") or {}
+            asked[r["condition"]] |= {("elicited", key) for key in elicited.get("targets") or ()}
+            got |= {("elicited", key) for key in elicited.get("targets") or () if elicited.get(key)}
+    return asked, finished
+
+
 def restamp(paths, run_id, panel):
-    """Record `panel` on every row of the run, the dropped model's saved rows
-    included: they stay in the raw log, and nothing pools them
+    """Record `panel` on every row of the run, a dropped model's saved rows
+    included: those stay in the raw log, and nothing pools them
     (redlines.runlog.pooled_rows). Each file is replaced whole or not at all."""
     for path in paths:
         if not os.path.isfile(path):   # os.devnull, on a side-only day
@@ -1820,8 +1848,8 @@ def finish_refused(run_id, exp):
     if len(stamps) != 1 or any(len(s) != 1 for s in surveys.values()) or len(set.union(*surveys.values())) != len(surveys):
         sys.exit("--finish-refused: the run's rows disagree on their panel, or its surveys do not tell its conditions apart")
     stamp = next(iter(stamps.values()))
-    if stamp.get("dropped"):
-        print(f"run {run_id} is already complete without {stamp['dropped']['label']}")
+    if refusals.outcome(stamp):
+        print(f"run {run_id} is already settled: {refusals.notice(stamp)}")
         return 0
     pooled = [c for c in exp["conditions"].values() if c["pooled"] and c["publish"]]
     unasked = [c["id"] for c in pooled if c["id"] not in surveys]

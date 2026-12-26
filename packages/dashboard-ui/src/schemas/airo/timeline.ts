@@ -35,7 +35,7 @@ export const TIMELINE = s.object({
       harm_years: s.number,
     }))),
   }),
-  /** A model missing from the newest date because its provider refused it. */
+  /** A model missing from the newest date, or short of a prompt, because its provider refused it. */
   notice: s.optional(s.string),
   latest: s.string,
   grounding: s.string,

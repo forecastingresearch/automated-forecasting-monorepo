@@ -33,7 +33,8 @@ NOTICE = ("Full Model A is missing from this update because Lab A's safety filte
 @pytest.fixture(params=["direct", "composed"])
 def eeai(request, tmp_path, monkeypatch):
     """-> ask(stopped, *argv): one `eeai run` of the full panel, on made-up answers. `stopped`:
-    {key: "refused", "partial" (refused with part of its answers saved), "recovered" or "api-error"}."""
+    {key: "refused", "partial" (refused with part of its answers saved), "nearly" (one value short), "whole" (every
+    value saved, never submitted), "recovered" or "api-error"}."""
     composed = request.param == "composed"
     fake = composed_synthetic if composed else synthetic
     monkeypatch.setattr(composed_run if composed else direct_run, "select_members", 
@@ -58,6 +59,20 @@ def eeai(request, tmp_path, monkeypatch):
             out = answer(**kw)
             if how == "recovered":
                 out["usage"] = {**out["usage"], **refused, "refused": False}     # its last reply was the submission
+            if how in ("nearly", "whole"):
+                f = Path(kw["submit_validator"]["kwargs"]["workspace_dir"])
+                if how == "nearly" and composed:
+                    f = f / "output" / "forecasts.csv"
+                    f.write_text("".join(f.read_text().splitlines(keepends=True)[:-1]))
+                elif how == "nearly":
+                    f = f / "forecast.json"
+                    data = json.loads(f.read_text())
+                    leaf = data["questions"]
+                    while isinstance(next(iter(leaf.values())), dict):
+                        leaf = next(iter(leaf.values()))
+                    leaf.pop(next(k for k, v in leaf.items() if isinstance(v, (int, float))))
+                    f.write_text(json.dumps(data))
+                return {**ended, "usage": {"turns": 3, "cost_usd": 0.1, **refused}}
             if how == "partial":
                 kwargs = kw["submit_validator"]["kwargs"]
                 if composed:
@@ -89,7 +104,7 @@ def real(rows):
     return [{k: v for k, v in r.items() if k != "synthetic"} for r in rows]
 
 
-@pytest.mark.parametrize("how", ["refused", "partial"])
+@pytest.mark.parametrize("how", ["refused", "partial", "nearly"])
 def test_a_refused_lab_leaves_the_whole_run(eeai, how):
     assert eeai.ask({"m-a": how}) == 0
     rows = R.read(eeai.path)
@@ -100,7 +115,7 @@ def test_a_refused_lab_leaves_the_whole_run(eeai, how):
     assert sum(m["weight"] for m in stamp["members"]) == pytest.approx(1, abs=2e-6)
     dropped = stamp["dropped"]
     assert (dropped["label"], dropped["category"]) == ("Model A", "bio")
-    attempts = 1 if eeai.composed else 2                          # the direct instrument's one retry is spent first
+    attempts = 1 if eeai.composed or how == "nearly" else 2   # the direct instrument's one retry is spent on a call under 90% full
     assert (eeai.calls.count("m-a"), dropped["refusals"]) == (attempts, 3 * attempts)
     R.check_publishable(eeai.run_id, real(rows))
     tampered = [dict(r, panel=dict(stamp, dropped=dict(dropped, eci=160.0))) for r in real(rows)]
@@ -108,6 +123,14 @@ def test_a_refused_lab_leaves_the_whole_run(eeai, how):
         R.check_publishable(eeai.run_id, tampered)
     with pytest.raises(SystemExit, match="complete without Model A"):
         eeai.ask({}, "--resume", eeai.run_id)
+
+
+def test_a_refused_model_whose_files_hold_every_value_is_kept(eeai):
+    if eeai.composed:
+        pytest.skip("made-up composed files do not validate, so there is no whole one to keep")
+    assert eeai.ask({"m-a": "whole"}) == 0
+    rows = R.read(eeai.path)
+    assert {r["label"] for r in rows} == {m["label"] for m in MEMBERS} and not any(r["panel"].get("dropped") for r in rows)
 
 
 def test_the_page_pools_the_three_and_says_why(eeai):

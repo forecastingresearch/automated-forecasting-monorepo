@@ -1,4 +1,4 @@
-"""fri_forecaster.refusals: one lab's refusal drops it from the run and reweights the rest."""
+"""fri_forecaster.refusals: a refused lab is averaged over what it finished, or dropped and the rest reweighted."""
 import json
 
 import pytest
@@ -114,6 +114,94 @@ def test_a_panel_that_is_not_full_and_eci_weighted_cannot_lose_a_member(prov):
 def test_the_others_must_have_answered():
     with pytest.raises(panel.PanelError, match="Muse 9 did not answer in full"):
         refusals.settle(provenance(), [("Opus 9", refusal())], OTHERS[:2])
+
+
+# Three calls; `long` alone asks the ladder, as AIRO's baseline prompt does.
+ASKED = {"long": {("q", "2030"), ("q", "2100"), ("ladder", "2030")},
+         "short": {("q", "2030"), ("q", "2100")}, "other": {("q", "2030"), ("q", "2100")}}
+
+
+def finished(*calls, label="Opus 9", **changed):
+    return {label: {c: changed.get(c, ASKED[c]) for c in calls}}
+
+
+def settle(done, failed=None, answered=OTHERS):
+    return refusals.settle(provenance(), failed or [("Opus 9", refusal())], answered, asked=ASKED, finished=done)
+
+
+def test_a_refused_lab_that_finished_every_cell_is_kept_at_its_weight():
+    before = provenance()
+    after = settle(finished("long", "other"))
+    assert after["members"] == before["members"] and not after.get("dropped")
+    assert after["partial"] == {
+        "label": "Opus 9", "name": "Full Opus 9", "model": "lab/Opus 9", "lab": "Anthropic", "eci": 175.0,
+        "reason": "provider_refusal", "refusals": 3, "category": "bio",
+        "refused_calls": ["short"], "averaged_calls": ["long", "other"]}
+    refusals.verify(after)
+    assert refusals.refused_calls(after) == ["short"] and refusals.refused_calls(before) == []
+    assert not refusals.is_dropped(after, "Opus 9")
+    assert refusals.notice(after) == ("Full Opus 9's number averages two of its three prompts this time because "
+                                      "Anthropic's safety filter stopped the third.")
+    both = settle(finished("long"), [("Opus 9", refusal()), ("Opus 9", refusal())])
+    assert refusals.notice(both) == ("Full Opus 9's number averages one of its three prompts this time because "
+                                     "Anthropic's safety filter stopped the other two.")
+
+
+@pytest.mark.parametrize("done", [
+    finished("short", "other"),                               # two of three calls, and no ladder
+    finished("long", "other", long={("q", "2030"), ("ladder", "2030")}, other={("q", "2030")}),   # one horizon short
+    finished(),
+    {},
+    None,
+])
+def test_one_cell_without_a_finished_forecast_drops_the_lab(done):
+    after = settle(done)
+    assert after["dropped"]["label"] == "Opus 9" and not after.get("partial")
+    assert [m["label"] for m in after["members"]] == OTHERS
+
+
+def test_cells_may_be_covered_by_different_calls():
+    done = finished("long", "other", long={("q", "2030"), ("ladder", "2030")})
+    assert settle(done)["partial"]["averaged_calls"] == ["long", "other"]
+
+
+def test_two_refused_labs_fail_even_when_both_could_be_kept():
+    done = {**finished("long", "other"), **finished("long", "short", label="GPT-9")}
+    with pytest.raises(panel.PanelError, match=r"refused 2 panel members .*\(Opus 9, GPT-9 did finish"):
+        settle(done, [("Opus 9", refusal()), ("GPT-9", refusal("GPT-9"))], OTHERS[1:])
+    with pytest.raises(panel.PanelError, match=r"\(Opus 9 did finish"):
+        settle(finished("long", "other"), [("Opus 9", refusal()), ("GPT-9", refusal("GPT-9"))], OTHERS[1:])
+
+
+def test_keeping_a_lab_forgives_nothing_else():
+    with pytest.raises(panel.PanelError, match="Muse 9 did not answer in full"):
+        settle(finished("long", "other"), answered=OTHERS[:2])
+    with pytest.raises(TimeoutError):
+        settle(finished("long", "other"), [("Opus 9", refusal()), ("Opus 9", TimeoutError("gone"))])
+    with pytest.raises(panel.PanelError, match="only a full, ECI-weighted panel"):
+        refusals.settle(provenance(tuple(ECI)[:3]), [("Opus 9", refusal())], OTHERS[:2], asked=ASKED, finished=finished("long"))
+
+
+@pytest.mark.parametrize("change", [
+    {"averaged_calls": []}, {"refused_calls": []}, {"averaged_calls": ["long", "short"]}, {"averaged_calls": ["long", "long"]},
+    {"label": "Nobody"}, {"eci": 170.0}, {"reason": "timeout"}, {"extra": 1},
+])
+def test_verify_rejects_a_partial_record_that_does_not_follow(change):
+    after = settle(finished("long", "other"))
+    with pytest.raises(ValueError):
+        refusals.verify(dict(after, partial={**after["partial"], **change}))
+
+
+def test_verify_rejects_a_kept_lab_at_another_weight_or_beside_a_drop():
+    after = settle(finished("long", "other"))
+    lighter = json.loads(json.dumps(after))
+    lighter["members"][0]["weight"] = 0.2
+    with pytest.raises(ValueError, match="do not follow"):
+        refusals.verify(lighter)
+    with pytest.raises(ValueError):
+        refusals.verify(dict(refusals.drop(provenance(), "GPT-9"), partial=after["partial"]))
+    with pytest.raises(panel.PanelError, match="already refused in"):
+        refusals.drop(after, "GPT-9")
 
 
 def test_a_second_drop_is_refused():

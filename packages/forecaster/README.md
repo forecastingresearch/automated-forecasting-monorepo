@@ -157,19 +157,32 @@ has `refusals` and `last_refused`.
 
 ### When a provider refuses a panel member (`fri_forecaster.refusals`)
 
-One rule for AIRO, RSI and EEAI. When a required call is still without a valid
-forecast after the dashboard's own retries, and its last attempt ended on a
-reply the provider refused, that lab leaves the whole run: every question and
-condition is pooled over the same three labs, at their ECI weights renormalized
-to sum to 1. No other model takes the seat. The next run asks the full panel.
+One rule for AIRO, RSI and EEAI (`settle()`). It applies when a required call is
+still without a valid forecast after the dashboard's own retries, and its last
+attempt ended on a reply the provider refused.
+
+- **Keep.** If the model's finished calls together hold a forecast for every
+  question, horizon and scenario the run asked, its number is the mean of those
+  calls, at its normal ECI weight. Nobody is reweighted. Only AIRO asks a model
+  in several calls (its five prompts), so only AIRO can keep one this way. Its
+  prompts ask different parts of the survey, so the cells are compared, not the
+  calls counted.
+- **Drop.** If any cell has no finished forecast from it, the lab leaves the whole
+  run: every question and condition is pooled over the same three labs, at their
+  ECI weights renormalized to sum to 1. No other model takes the seat.
+
+Either way the next run asks the full panel.
 
 - Any other failure (a timeout, an API error, an invalid answer, a missing key)
   fails the run as before. So do two refused labs, a refusal on a panel that is
   already short, and a refusal beside another model's failure.
 - A model that was refused and then submitted is kept.
-- The panel provenance gains `dropped`: the model, its lab, the refusal count
+- For a kept model the panel provenance gains `partial`: the model, its lab, the
+  refusal count and category, and which calls were averaged and which refused.
+- For a dropped one it gains `dropped`: the model, its lab, the refusal count
   and category, and every weight before and after. Its saved answers stay in the
-  raw record and enter nothing else. The page shows one sentence (`notice()`).
+  raw record and enter nothing else.
+- The page shows one sentence for either (`notice()`).
 
 The forecasting service (`fri-forecastd`) does not use this: its jobs still
 succeed or fail model by model.
