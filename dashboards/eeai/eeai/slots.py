@@ -2,8 +2,9 @@
 
 A question has three places: its card, the direct forecast in its dialog, and
 the human forecast beside it. Each place is filled by one forecast of one
-instrument. When that forecast does not exist, the page says so; no other
-instrument takes its place.
+instrument. When a composed card forecast does not exist yet, the card shows
+the direct forecast without the detailed tag, and switches once a simulated
+composed run exists.
 
 Questions not named in CARDS have the direct instrument's forecast on their card.
 """

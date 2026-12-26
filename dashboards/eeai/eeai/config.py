@@ -49,7 +49,7 @@ CONDITION = "baseline"
 
 # The composed instrument: its definition, and the 2025 record (not tracked).
 COMPONENTS = INSTRUMENTS / "composed" / "components.json"
-COMPOSED_BASELINES = INSTRUMENTS / "composed" / "data" / "baselines.csv"
+COMPOSED_BASELINES = Path(os.environ.get("EEAI_COMPOSED_BASELINES") or INSTRUMENTS / "composed" / "data" / "baselines.csv")
 COMPOSED_SOURCE = INSTRUMENTS / "composed" / "data" / "source"
 # The name its run files carry. It dates from when it was called the economy model.
 COMPOSED_EXPERIMENT = "eeai-model"

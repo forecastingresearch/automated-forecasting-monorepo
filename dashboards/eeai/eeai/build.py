@@ -95,10 +95,11 @@ def build(survey=None, history=None, runs=None, outcomes=None, detailed=None, co
         places = slots(q)
         item["survey_question"] = places.human.question
         item["human_question"] = places.human.question if places.human_on_chart else None
-        # "detailed": the card shows the composed instrument's forecast; `detailed` is null until there is one.
+        # "detailed": the card shows the composed instrument's forecast once a
+        # simulated composed run exists; until then it shows the direct forecast.
         composed = places.card.instrument == "composed"
-        item["basis"] = "detailed" if composed else None
         item["detailed"] = detailed.get(places.card.question) if composed else None
+        item["basis"] = "detailed" if item["detailed"] is not None else None
         item["resolution_text"] = S.resolution_text(q["resolution"])
         series = history.get(q["history"], [])
         item["history"] = [[d, v] for d, v in series]

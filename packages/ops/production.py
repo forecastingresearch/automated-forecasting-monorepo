@@ -182,6 +182,10 @@ def validate_jobs(jobs):
             raise ValueError(f'{owner} has no registered refresh command')
         if job['kind'] not in ('forecast', 'forecastbench', 'news-poll', 'refresh', 'smoke'):
             raise ValueError('Unknown job kind')
+        if 'instrument' in job:
+            if job['kind'] != 'forecast' or not isinstance(job['instrument'], str) or not job['instrument']:
+                raise ValueError('Job instrument applies only to forecast jobs')
+            DASHBOARDS[owner].forecast_instrument(job['instrument'])
         schedules = sum(k in job for k in ('at', 'daily_utc', 'weekly_utc'))
         if schedules == 0 and job['kind'] == 'refresh':
             continue  # The scheduler uses the daily refresh default.
@@ -384,6 +388,8 @@ class Runtime:
                    FORECASTER_PANEL_LOCK=panel_lock)
         if self.name == 'eeai':
             env['EEAI_RESULTS'] = str(self.state / 'economic-data')
+            env['EEAI_COMPOSED_BASELINES'] = str(self.state / 'composed' / 'baselines.csv')
+            env['EEAI_PI_DIR'] = str(self.state / 'workspaces')
         elif self.name == 'rsi':
             env['RSI_RESULTS'] = str(self.state / 'results')
         root = self.state / 'economic-data' if self.name == 'eeai' else self.state
@@ -394,10 +400,10 @@ class Runtime:
         jobs = validate_jobs(json.loads((code / JOBS).read_text()))
         return [job for job in jobs if job.get('dashboard', 'airo') == self.name]
 
-    def project_command(self, code, args, site, results=None):
+    def project_command(self, code, args, site, results=None, **fmt):
         results = results or self.state / 'results'
         results.mkdir(parents=True, exist_ok=True)
-        return [code / '.venv/bin/python', *(arg.format(results=results, site=site) for arg in args)]
+        return [code / '.venv/bin/python', *(arg.format(results=results, site=site, **fmt) for arg in args)]
 
     def build_data(self, code, site, env, **kwargs):
         if self.name == 'airo':
@@ -1075,8 +1081,15 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         env = os.environ.copy()
         env.update(PATH=self.config['path'], TMPDIR=str(self.root / 'tmp'))
         run(['python3', '-m', 'venv', code / '.venv'], env=env)
+        extras_by_project = {d.project: d.extras for d in DASHBOARDS.values() if d.extras}
+
+        def editable(project):
+            target = str(code / project)
+            extras = extras_by_project.get(project, ())
+            return f"{target}[{','.join(extras)}]" if extras else target
+
         projects = PROJECTS if self.name == 'airo' else (FORECASTER, 'packages/dashboard', self.dashboard.project)
-        run([code / '.venv/bin/pip', 'install', *(arg for project in projects for arg in ('-e', code / project))], env=env)
+        run([code / '.venv/bin/pip', 'install', *(arg for project in projects for arg in ('-e', editable(project)))], env=env)
         run(['npm', 'ci', '--prefix', code / FORECASTER], env=env)
         (release / 'python-packages.txt').write_text(output([code / '.venv/bin/pip', 'freeze']))
         # A release whose failures would reach nobody does not go live.
@@ -1262,11 +1275,45 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
         except FileNotFoundError:
             return False
 
-    def execute_job(self, key, job, scheduled_minute=None, *, retry=None, latest_start=None, scheduled_at=None):
+    def resolve_resume_attempt(self, resume, job):
+        """Find the saved attempt directory and partial run_id for a failed or interrupted survey job."""
+        root_key = resume
+        seen = set()
+        while True:
+            if root_key in seen:
+                raise ValueError(f'Circular resume reference: {resume}')
+            seen.add(root_key)
+            prior_path = self.root / 'runs' / (root_key + '.json')
+            if not prior_path.is_file():
+                break
+            prior = json.loads(prior_path.read_text())
+            if prior.get('status') in ('succeeded', 'running'):
+                raise ValueError(f"Cannot resume {root_key}: status is {prior.get('status')}")
+            if prior.get('instrument') != job.get('instrument'):
+                raise ValueError(f"Cannot resume {root_key}: instrument mismatch")
+            parent = prior.get('resume_of')
+            if not parent:
+                break
+            root_key = parent
+        attempt_dir = self.state / 'attempts' / root_key
+        if not attempt_dir.is_dir():
+            raise ValueError(f'No saved attempt directory for {resume}')
+        artifacts = sorted(p for p in attempt_dir.iterdir()
+                           if (p.is_dir() and (p / 'answers.jsonl').is_file()) or (p.is_file() and p.suffix == '.jsonl'))
+        if len(artifacts) != 1:
+            raise ValueError(f'Expected one partial run to resume under {attempt_dir}')
+        artifact, = artifacts
+        run_id = artifact.stem if artifact.is_file() else artifact.name
+        return attempt_dir, run_id
+
+    def execute_job(self, key, job, scheduled_minute=None, *, retry=None, resume=None, latest_start=None, scheduled_at=None):
         if not re.fullmatch(r'[a-zA-Z0-9_-]+', key):
             raise ValueError('Unsafe run key')
         if retry and (job['kind'] != 'refresh' or not re.fullmatch(r'[a-zA-Z0-9_-]+', retry) or retry == key):
             raise ValueError('Invalid refresh retry ID')
+        if resume and (job['kind'] != 'forecast' or self.name == 'airo'
+                       or not re.fullmatch(r'[a-zA-Z0-9_-]+', resume) or resume == key):
+            raise ValueError('Invalid forecast resume ID')
         with ExitStack() as pins:
             with self.lock():
                 receipt = self.root / 'runs' / (key + '.json')
@@ -1287,6 +1334,9 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                                'started': now.isoformat(), 'finished': now.isoformat()}
                     write_json(receipt, skipped)
                     return True
+                survey_job = job['kind'] == 'forecast' and self.name != 'airo'
+                instrument_spec = self.dashboard.forecast_instrument(job.get('instrument')) if survey_job else None
+                resume_target = self.resolve_resume_attempt(resume, job) if resume else None
                 site = self.root / 'sites' / ('job-' + key)
                 prior_site = (release / 'site').resolve()
                 pin_paths = [release, site]
@@ -1294,9 +1344,12 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                     pin_paths.append(prior_site)
                 pass_fds = [pins.enter_context(self.pin(path)) for path in pin_paths]
                 env = self.environment(code, site)
-                survey_job = job['kind'] == 'forecast' and self.name != 'airo'
                 started = {'key': key, 'job': job['id'], 'release': release.name,
                            'status': 'running', 'started': now.isoformat()}
+                if survey_job and job.get('instrument'):
+                    started['instrument'] = job['instrument']
+                if resume:
+                    started['resume_of'] = resume
                 refresh = self.name == 'eeai' and job['kind'] == 'refresh'
                 if refresh:
                     started.update(kind='refresh', stage='preflight')
@@ -1351,8 +1404,13 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                         env['FRI_PANEL_REFRESHED'] = '1'
                         env['DASHBOARD_SCHEDULED_FORECAST'] = '1'
                     if survey_job:
-                        incoming = self.state / 'attempts' / key
-                        argv = self.project_command(code, self.dashboard.forecast, site, incoming)
+                        if resume_target:
+                            incoming, resume_run_id = resume_target
+                            argv = [*self.project_command(code, instrument_spec.forecast, site, incoming),
+                                    '--resume', resume_run_id]
+                        else:
+                            incoming = self.state / 'attempts' / key
+                            argv = self.project_command(code, instrument_spec.forecast, site, incoming)
                     launched = True
                     try:
                         run(argv, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, pass_fds=pass_fds)
@@ -1365,12 +1423,17 @@ exec "$PY" -m forecastbench.status --root "$rounds/$due" "$@"
                     self.forecastbench_status(job['due'], require_uploaded=True, code=code, pass_fds=pass_fds)
                 stage = 'publish FAILED'   # the run succeeded; what follows only publishes it
                 if survey_job:
-                    # The runners produce one file (EEAI) or directory (RSI).
+                    # The runners produce one file (EEAI) or directory (RSI/EEAI v0.2).
                     # Failed attempts stay private; later builds read completed runs only.
                     artifacts = list(incoming.iterdir())
                     if len(artifacts) != 1:
                         raise RuntimeError('Expected one completed survey run')
                     artifact, = artifacts
+                    if instrument_spec.post_run:
+                        run_id = artifact.stem if artifact.is_file() else artifact.name
+                        post_argv = self.project_command(code, instrument_spec.post_run, site, incoming, run_id=run_id)
+                        with (self.root / 'logs' / (key + '.log')).open('a') as log:
+                            run(post_argv, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, pass_fds=pass_fds)
                     results = self.state / 'results'
                     results.mkdir(parents=True, exist_ok=True)
                     target = results / artifact.name
@@ -2252,6 +2315,8 @@ def main():
     publication.add_argument('--keep-publication', action='store_true', help='Retain the entire website while deploying code and schedules')
     publication.add_argument('--publish-data', action='store_true', help='Rebuild and validate forecast data as part of deployment; never launches forecast jobs')
     parser.add_argument('--run-id', help='unique durable receipt ID (required for a paid manual run)')
+    parser.add_argument('--instrument', help='run-dashboard: optional forecast instrument (e.g. composed for EEAI)')
+    parser.add_argument('--resume', metavar='RUN_ID', help='run-dashboard: resume a failed or incomplete forecast attempt without paying for finished models again')
     parser.add_argument('--verify', action='store_true', help='refresh: require verification of the served publication')
     parser.add_argument('--dry-run', action='store_true', help='probe/sync-secrets: check without calling models or writing env file')
     parser.add_argument('--best-effort', action='store_true', help='sync-secrets: keep existing local env file and exit 0 if Secret Manager is unavailable')
@@ -2267,6 +2332,8 @@ def main():
         parser.error('EEAI refresh requires --verify')
     if args.command != 'refresh' and (args.verify or args.retry):
         parser.error('--verify and --retry apply to EEAI refresh')
+    if args.command != 'run-dashboard' and (args.instrument or args.resume):
+        parser.error('--instrument and --resume apply to run-dashboard')
     read_only = config.get('dashboard') == 'eeai' and args.command in ('doctor', 'status')
     if args.dry_run and args.command not in ('probe', 'sync-secrets'):
         parser.error('--dry-run applies to probe and sync-secrets')
@@ -2288,8 +2355,15 @@ def main():
     elif args.command == 'run-dashboard':
         if not args.run_id:
             parser.error('run-dashboard requires --run-id')
+        job = {'id': runtime.name, 'kind': 'forecast'}
+        if args.instrument:
+            try:
+                runtime.dashboard.forecast_instrument(args.instrument)
+            except ValueError as exc:
+                parser.error(str(exc))
+            job['instrument'] = args.instrument
         with runtime.lane_lock('forecast'):
-            runtime.execute_job(args.run_id, {'id': runtime.name, 'kind': 'forecast'})
+            runtime.execute_job(args.run_id, job, resume=args.resume)
         receipt = json.loads((runtime.root / 'runs' / (args.run_id + '.json')).read_text())
         print(json.dumps(receipt, indent=2))
         if receipt.get('status') not in ('succeeded', 'skipped'):

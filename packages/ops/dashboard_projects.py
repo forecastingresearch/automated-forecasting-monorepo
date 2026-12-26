@@ -3,6 +3,12 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
+class ForecastInstrument:
+    forecast: tuple            # argv after the release Python; {results} and {site} are paths
+    post_run: tuple = ()       # optional argv after the release Python; {results}, {run_id} and {site} are paths
+
+
+@dataclass(frozen=True)
 class Dashboard:
     project: str
     web: str                   # relative to project, contains the frontend manifest
@@ -16,6 +22,16 @@ class Dashboard:
     refresh: tuple = ()        # optional data-only command after the release Python
     rebuilt: str = ''          # regex of state/results files that the build makes again; not copied to the bucket
     questions: str = ''        # regex of the question and scenario files in project data/; copied to the bucket
+    extras: tuple = ()         # optional pip extras to install in production (e.g. ('composed',))
+    instruments: tuple = ()    # optional additional forecast instruments: ((name, ForecastInstrument), ...)
+
+    def forecast_instrument(self, name=None):
+        if name is None:
+            return ForecastInstrument(self.forecast)
+        for inst_name, spec in self.instruments:
+            if inst_name == name:
+                return spec
+        raise ValueError(f'Unknown forecast instrument {name!r} for {self.project}')
 
 
 AIRO_FILES = ('forecasts.csv', 'rationales.csv', 'debriefs.csv', 'redlines-data.zip')
@@ -35,7 +51,14 @@ DASHBOARDS = {
                       ('-m', 'eeai', 'run', '--out', '{results}'),
                       ('eeai-data.zip',), ('eeai-data.zip',),
                       (('eeai/web/img', 'web/img'), ('eeai/web/fonts', 'web/fonts')), block='EEAI',
-                      refresh=('-m', 'eeai', 'refresh')),
+                      refresh=('-m', 'eeai', 'refresh'),
+                      extras=('composed',),
+                      instruments=(
+                          ('composed', ForecastInstrument(
+                              forecast=('-m', 'eeai', 'run', '--instrument', 'composed', '--out', '{results}'),
+                              post_run=('-m', 'eeai', 'simulate', '{run_id}', '--runs', '{results}'),
+                          )),
+                      )),
     'rsi': Dashboard('dashboards/rsi', 'rsi_dashboard/web',
                      ('-m', 'rsi_dashboard', '--publication', '--results', '{results}', '--site', '{site}'),
                      ('-m', 'rsi_dashboard.run', '--condition', 'sees-last-forecast', '--out', '{results}'), block='SURVEY'),
