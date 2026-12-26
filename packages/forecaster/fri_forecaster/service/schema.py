@@ -34,16 +34,11 @@ ALLOWED_ENSEMBLE_RULES = frozenset({"rule_b", "explicit"})
 DEFAULT_QUANTILES = (0.1, 0.25, 0.5, 0.75, 0.9)
 # Empirical turn-count baselines used only for preflight cost estimation when
 # `execution.max_turns` is unlimited (None) or explicitly raised above typical usage.
-# All four service modes default to unlimited steps (`max_turns = None`).
-# Based on forecast-prod history (0/1,291 attempts hit a turn limit; observed maxima:
-# questions=30, raw_prompt=38, quorum=83, workspace=126).
+# All four service modes default to unlimited turns and no per-call timeout
+# (`max_turns = None`, `per_call_timeout_sec = None`).
 ESTIMATE_REFERENCE_TURNS = 100
 ESTIMATE_WORKSPACE_REFERENCE_TURNS = 150
 ESTIMATE_QUORUM_REFERENCE_TURNS = 120
-# Backward-compatible alias retained for dashboard callers (AIRO/RSI) that pass
-# an explicit workspace turn limit; not used as a default by the job service.
-DEFAULT_WORKSPACE_MAX_TURNS = ESTIMATE_WORKSPACE_REFERENCE_TURNS
-DEFAULT_PER_CALL_TIMEOUT_SEC = 10800  # 3 hours (never impose short arbitrary timeouts)
 DEFAULT_MAX_RETRIES = 2
 
 MAX_WORKSPACE_SEED_FILES = 200
@@ -381,14 +376,9 @@ def validate_job_spec(raw: Any) -> dict:
     else:
         errors.append("execution.max_turns must be null, 0 (unlimited), or a positive integer")
         max_turns = None
-    if mode == "workspace":
-        per_call_timeout_sec = exec_raw.get("per_call_timeout_sec", None)
-        if per_call_timeout_sec is not None and (not _is_int(per_call_timeout_sec) or per_call_timeout_sec < 60):
-            errors.append("execution.per_call_timeout_sec must be null (no arbitrary timeout) or an integer >= 60")
-    else:
-        per_call_timeout_sec = exec_raw.get("per_call_timeout_sec", DEFAULT_PER_CALL_TIMEOUT_SEC)
-        if not _is_int(per_call_timeout_sec) or per_call_timeout_sec < 60:
-            errors.append("execution.per_call_timeout_sec must be an integer >= 60")
+    per_call_timeout_sec = exec_raw.get("per_call_timeout_sec", None)
+    if per_call_timeout_sec is not None and (not _is_int(per_call_timeout_sec) or per_call_timeout_sec < 60):
+        errors.append("execution.per_call_timeout_sec must be null (no timeout) or an integer >= 60")
     max_retries = exec_raw.get("max_retries", DEFAULT_MAX_RETRIES)
     if not _is_int(max_retries) or max_retries < 0 or max_retries > 5:
         errors.append("execution.max_retries must be an integer between 0 and 5")
@@ -400,11 +390,7 @@ def validate_job_spec(raw: Any) -> dict:
     execution = {
         "batch_mode": batch_mode,
         "max_turns": max_turns,
-        "per_call_timeout_sec": (
-            int(per_call_timeout_sec)
-            if _is_int(per_call_timeout_sec)
-            else (None if mode == "workspace" else DEFAULT_PER_CALL_TIMEOUT_SEC)
-        ),
+        "per_call_timeout_sec": int(per_call_timeout_sec) if _is_int(per_call_timeout_sec) else None,
         "max_retries": int(max_retries) if _is_int(max_retries) else DEFAULT_MAX_RETRIES,
     }
 

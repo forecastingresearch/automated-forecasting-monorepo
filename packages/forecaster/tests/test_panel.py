@@ -177,10 +177,11 @@ class TestBaseline(unittest.TestCase):
         self.assertEqual(seen["research_tools"], ("web_search", "read_page"))
         self.assertEqual({k: seen[k] for k in baseline.LOOP},
                          {"min_research": 0, "floor_counts": "returned", "withhold_final": True,
-                          "warn_missing_keys": False, "max_turns": 100})
+                          "warn_missing_keys": False})
+        self.assertEqual((seen["max_turns"], seen["timeout"]), (0, None))
         self.assertEqual(set(seen["tool_parameters"]), {"web_search", "read_page", "submit_cells", "submit_forecast"})
         self.assertNotIn("extra_tools", seen)
-        # A dashboard may raise the turn limit; the rest of the loop stays the condition's.
+        # Explicit caps still forward cleanly when a caller needs them (e.g. probes).
         with tempfile.TemporaryDirectory() as tmp:
             baseline.run("openai/responses/gpt-6-astra", "P", workdir=tmp, cell_schema={"type": "object"},
                          key_fields=["question_id"], allowed_keys=["a"], submit_cells=tool, submit_forecast=tool,

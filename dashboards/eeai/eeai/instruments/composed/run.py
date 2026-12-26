@@ -23,9 +23,8 @@ move to answers.replaced.jsonl; the call says what it `replaces`.
 A model its provider refused is not incomplete: with every other model in full it is dropped
 from the run and the others reweighted (fri_forecaster.refusals).
 A call the harness stops because it cannot go on (a full context, reply after
-reply failing) says so: `fatal` in its usage. The call gets the model's own
-turn limit (config.COMPOSED_MAX_TURNS) and no time limit; everything else is the
-Baseline condition, as in the direct instrument.
+reply failing) says so: `fatal` in its usage. The call has no turn or time
+limit; everything else is the Baseline condition, as in the direct instrument.
 """
 import concurrent.futures as cf
 import os
@@ -55,7 +54,7 @@ def ask(member, spec, record, today, run_id, *, panel=None, retries=1, harness_r
     -> rows, one per component, the first carrying `call`."""
     return workspace.ask_workspace(member, spec, record, today, run_id, panel=panel, retries=retries,
                             harness_run=harness_run, env=env, synthetic=synthetic, workspace_dir=workspace_dir,
-                            max_turns=config.COMPOSED_MAX_TURNS, timeout=None, resume=resume)
+                            resume=resume)
 
 
 def workspace_for(root, member, resume=False):

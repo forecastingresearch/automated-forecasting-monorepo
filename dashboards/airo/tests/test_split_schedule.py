@@ -571,14 +571,13 @@ class TestTheRuns(SplitDays):
         self.assertEqual(full["condition_sha256"], before[(full["label"], "none")]["condition_sha256"])
 
     def test_the_tools_ask_only_what_the_scope_asks(self):
-        from redlines import workspace_mode
         for call in self.seen[FRONT]:
             spec = call["survey_spec"]
             want = [HEADLINE] if spec["variant"] != "none" else [HEADLINE, *LADDER]
             self.assertEqual({c["question_id"] for c in spec["cells"]}, set(want))
             self.assertEqual(spec["probability_keys"], ["unconditional"])
             self.assertEqual(spec["elicits"], [])      # no ECI forecast
-            self.assertEqual(call["max_iters"], workspace_mode.DEFAULT_MAX_TURNS)
+            self.assertIsNone(call["max_iters"])
 
     def test_a_rerun_of_a_day_asks_what_the_first_run_asked(self):
         with tempfile.TemporaryDirectory() as d:

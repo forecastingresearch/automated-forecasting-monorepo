@@ -50,7 +50,6 @@ BASE_READONLY = (
     HISTORY_CSV_FILE,
     VALIDATE_SCRIPT,
 )
-DEFAULT_MAX_TURNS = 150
 DEFAULT_PYTHON_TIMEOUT = ws_mod.DEFAULT_PYTHON_TIMEOUT
 MAX_SEED_BYTES = service_schema.MAX_WORKSPACE_SEED_BYTES
 
@@ -708,7 +707,6 @@ def build_service_job_spec(
     block_domains: Sequence[str] = ("forecastingresearch.org", "forecastingresearch.substack.com"),
     title: str | None = None,
     idempotency_key: str | None = None,
-    max_turns: int = DEFAULT_MAX_TURNS,
 ) -> dict[str, Any]:
     """Build a validated `ForecastJobSpec v1` (`mode='workspace'`) for running EEAI on `fri-forecastd`."""
     from datetime import datetime, timezone
@@ -766,9 +764,6 @@ def build_service_job_spec(
         "research": {
             "backend": research_backend,
             "block_domains": list(block_domains),
-        },
-        "execution": {
-            "max_turns": int(max_turns),
         },
         "prompt": prompt,
         "submit_forecast": workspace_submission_tool(),

@@ -78,7 +78,6 @@ def main():
     load_keys()
     if not os.environ.get("ANTHROPIC_API_KEY") or not os.environ.get("TAVILY_API_KEY"):
         raise SystemExit("probe requires ANTHROPIC_API_KEY and TAVILY_API_KEY")
-    ru.MINIMAL_MAX_TURNS = 8
     # Only the arm's explicit per-call settings may reach its tools. In
     # particular Recent must not inherit a cache or URL guard from a shell.
     for key in (news_shadow.PATH_ENV, news_shadow.HASH_ENV, ru.BLOCK_ENV):

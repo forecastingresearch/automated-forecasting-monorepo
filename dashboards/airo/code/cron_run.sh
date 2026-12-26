@@ -179,8 +179,8 @@ except Exception:
 # draw no interval on a single-draw day; the dots and the median are the
 # reading.
 # THE LOOP is agent-box's pi (since combined-v9, 2026-10-16, and the only
-# one since 2026-10-22; redlines/pi_loop.py, three hours a call,
-# REDLINES_PI_TIMEOUT), so the env file must give FORECASTER_PI (pi 0.99.2's
+# one since 2026-10-22; redlines/pi_loop.py, no turn or time limit by
+# default), so the env file must give FORECASTER_PI (pi 0.99.2's
 # cli.js) and a PATH with node on it (cron's own PATH has none).
 # THE RUNS: one run_unified per due group (an experiment's conditions that
 # ask one scenario set and write to one place), ten calls at a time. The

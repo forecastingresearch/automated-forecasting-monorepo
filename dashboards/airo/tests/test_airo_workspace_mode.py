@@ -366,6 +366,8 @@ class TestAIROWorkspaceSetupAndValidation:
         assert spec["project"] == "airo"
         assert spec["mode"] == "workspace"
         assert spec["ensemble"]["rule"] == "rule_b"
+        assert spec["execution"]["max_turns"] is None
+        assert spec["execution"]["per_call_timeout_sec"] is None
         assert spec["workspace"]["allow_python"] is True
         assert spec["workspace"]["validate_script"] == "validate.py"
         assert spec["workspace"]["validate_args"] == ["--json"]

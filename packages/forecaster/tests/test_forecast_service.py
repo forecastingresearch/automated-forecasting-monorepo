@@ -587,9 +587,10 @@ class TestRuleBAndSchema(unittest.TestCase):
         }
         for mode, base in mode_specs.items():
             with self.subTest(mode=mode):
-                # Omitted -> unlimited (None)
+                # Omitted -> unlimited turns and no per-call timeout (None)
                 norm = validate_job_spec(base)
                 self.assertIsNone(norm["execution"]["max_turns"])
+                self.assertIsNone(norm["execution"]["per_call_timeout_sec"])
                 # Explicit null and 0 -> unlimited (None)
                 for raw_zero in (None, 0):
                     s = json.loads(json.dumps(base))
@@ -610,6 +611,15 @@ class TestRuleBAndSchema(unittest.TestCase):
                     s["execution"] = {"max_turns": bad_val}
                     with self.assertRaises(SpecValidationError):
                         validate_job_spec(s)
+                # per_call_timeout_sec: null allowed, >=60 allowed, <60 rejected
+                s = json.loads(json.dumps(base))
+                s["execution"] = {"per_call_timeout_sec": None}
+                self.assertIsNone(validate_job_spec(s)["execution"]["per_call_timeout_sec"])
+                s["execution"] = {"per_call_timeout_sec": 3600}
+                self.assertEqual(validate_job_spec(s)["execution"]["per_call_timeout_sec"], 3600)
+                s["execution"] = {"per_call_timeout_sec": 30}
+                with self.assertRaises(SpecValidationError):
+                    validate_job_spec(s)
 
     def test_worker_passes_unlimited_explicit_high_and_legacy_stored_max_turns(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -761,9 +771,11 @@ class TestRuleBAndSchema(unittest.TestCase):
                     )
                     self.assertIsNotNone(claimed)
                     seen_mt: list[int] = []
+                    seen_timeout: list[int | None] = []
 
                     def fake_runner(model, prompt, **kwargs):
                         seen_mt.append(kwargs["max_turns"])
+                        seen_timeout.append(kwargs["timeout"])
                         if spec["mode"] in ("workspace", "quorum"):
                             return {
                                 "rc": 0,
@@ -797,6 +809,8 @@ class TestRuleBAndSchema(unittest.TestCase):
                     )
                     self.assertEqual(st, "succeeded")
                     self.assertEqual(seen_mt, [expected_mt])
+                    expected_to = spec["execution"].get("per_call_timeout_sec")
+                    self.assertEqual(seen_timeout, [expected_to])
 
 
 # ── 3. HTTP Daemon, Security, Isolation, Budget & Thin CLI End-to-End Tests ──

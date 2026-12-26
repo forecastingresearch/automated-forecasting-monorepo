@@ -44,7 +44,7 @@ class TestSharedWithAiro(unittest.TestCase):
     def test_airo_minimal_instrument_is_the_baseline_condition(self):
         sys.path.insert(0, str(REPO / "code"))
         import run_unified as ru
-        self.assertEqual((ru.MINIMAL_SYSTEM, ru.MINIMAL_MAX_TURNS), (baseline.SYSTEM, baseline.MAX_TURNS))
+        self.assertEqual(ru.MINIMAL_SYSTEM, baseline.SYSTEM)
 
 
 if __name__ == "__main__":

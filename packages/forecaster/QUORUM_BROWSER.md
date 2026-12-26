@@ -87,8 +87,8 @@ results (`ImageContent` blocks via `_pi_images` in `pi_tools.ts`).
      4-model ensemble running concurrently (`ThreadPoolExecutor`) across up to 2 concurrent
      jobs, peak browser RAM is ~2–3.5 GiB. Ensure the `forecast-prod` VM has >= 8 GiB RAM
      (or set `MemoryMax` / swap appropriately, and keep `max_concurrent_jobs <= 2`).
-   - **Timeouts:** Per-model call timeout defaults to `10800s` (3 hours), matching standard
-     runs; individual browser tool calls time out at `90s` (`quorum_observe`,
+   - **Timeouts:** Per-model calls default to no timeout (`per_call_timeout_sec = null`),
+     matching all other modes; individual browser tool calls time out at `90s` (`quorum_observe`,
      `quorum_interact`, `quorum_read_reference`).
 
 3. **Verify health before running a live job:**

@@ -141,7 +141,7 @@ class TestWorkspaceJobSpecSchema:
             "questions": [{"id": "q1", "question": "Will X happen?", "answer_type": "binary"}],
         }
         norm = validate_job_spec(q_spec)
-        assert norm["execution"]["per_call_timeout_sec"] == 10800
+        assert norm["execution"]["per_call_timeout_sec"] is None
         assert norm["execution"]["max_turns"] is None
 
 

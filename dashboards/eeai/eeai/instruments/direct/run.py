@@ -41,7 +41,7 @@ def _prior_history_sha256(cfg):
 
 def ask(member, survey, history, today, run_id, *, panel=None, retries=1, harness_run=None, env=None,
         synthetic=False, history_scope="none", prior_history_cfg=None,
-        workspace_dir=None, sandbox_backend="bwrap", max_turns=None):
+        workspace_dir=None, sandbox_backend="bwrap"):
     """One workspace call. -> rows, one per question, the first carrying `call`."""
     from fri_forecaster import baseline, refusals, workspace as ws_mod
     from fri_forecaster.tool_cli import SEARCH_ENV, search_name
@@ -99,7 +99,6 @@ def ask(member, survey, history, today, run_id, *, panel=None, retries=1, harnes
             submit_forecast=workspace_mode.workspace_submission_tool(),
             submit_validator=submit_validator,
             sandbox_backend=sandbox_backend,
-            max_turns=max_turns or workspace_mode.DEFAULT_MAX_TURNS,
             env=env,
             harness_run=harness_run,
         )

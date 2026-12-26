@@ -33,8 +33,8 @@ def prompt_direct(args):
         f"{name} ({len(content.encode('utf-8')):,} bytes)" for name, content in files.items()
     ) + " #####")
     print("##### TOOLS: " + ", ".join(t["name"] for t in baseline.research_tools())
-          + ", read, write, edit, ls, grep, run_python, submit_forecast; no system prompt; turn limit "
-          + f"{workspace_mode.DEFAULT_MAX_TURNS} #####")
+          + ", read, write, edit, ls, grep, run_python, submit_forecast; no system prompt; "
+          + "no turn or time limit #####")
     print("##### PANEL: " + ", ".join(
         f"{m['label']} ({m['pi_model']}, lab {m.get('lab') or '?'}, ECI {m['eci']:.1f}, "
         f"w={m['weight']:.1%}, thinking {m['reasoning']})" for m in members
@@ -57,7 +57,7 @@ def prompt_composed(args):
         for p in sorted(p for p in ws.rglob("*") if p.is_file()):
             print(f"##### {p.relative_to(ws).as_posix()}: {p.stat().st_size:,} bytes #####")
         print(f"##### README.md #####\n{(ws / 'README.md').read_text(encoding='utf-8')}")
-    print(f"##### per model: one workspace call, turn limit {config.COMPOSED_MAX_TURNS}, no time limit; "
+    print(f"##### per model: one workspace call, no turn or time limit; "
           f"each run_python call stops after {workspace.WORKSPACE_PYTHON_TIMEOUT:g} s #####")
     return 0
 

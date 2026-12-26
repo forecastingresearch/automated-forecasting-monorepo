@@ -117,11 +117,11 @@ class TestRun(unittest.TestCase):
         # synthetic rationales are placeholders, which validate.py rejects; the run says so
         self.assertFalse(call["validation"]["ok"])
 
-    def test_the_call_gets_the_models_own_limits(self):
+    def test_the_call_has_no_turn_or_time_limit(self):
         seen = []
         self._rows(MEMBERS[0], self._spy(seen))
         (kw,) = seen
-        self.assertEqual((kw["max_turns"], kw["timeout"]), (config.COMPOSED_MAX_TURNS, None))
+        self.assertEqual((kw["max_turns"], kw["timeout"]), (0, None))
         self.assertEqual(kw["system"], " ")
         self.assertEqual(kw["min_research"], 0)
 

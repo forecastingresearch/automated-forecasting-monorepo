@@ -72,6 +72,29 @@ class PiLoopTest(unittest.TestCase):
         self.assertEqual(usage["harness"]["name"], "pi")
         self.assertEqual(usage["harness"]["execution_mode"], "workspace")
 
+    def test_default_workspace_call_has_no_turn_or_time_limit(self):
+        run = FakeRun({"rationale": "r", "key_sources": []})
+        tmp = tempfile.mkdtemp()
+        prev = os.environ.pop("REDLINES_PI_TIMEOUT", None)
+        try:
+            pi_loop.call_workspace(
+                "openai/responses/gpt-6-astra",
+                "Complete the AIRO forecasting survey inside your workspace.",
+                files={"README.md": "# AIRO\n", "survey.md": "survey\n", "survey.json": "{}\n",
+                       "validate.py": "print('OK')\n", "forecast.json": "{}\n"},
+                readonly=workspace_mode.BASE_READONLY,
+                submit_forecast=workspace_mode.workspace_submission_tool(),
+                submit_validator=lambda: [],
+                workdir=tmp,
+                workspace_dir=os.path.join(tmp, "ws"),
+                run=run,
+            )
+        finally:
+            if prev is not None:
+                os.environ["REDLINES_PI_TIMEOUT"] = prev
+        self.assertEqual(run.kw["max_turns"], 0)
+        self.assertIsNone(run.kw["timeout"])
+
     def test_no_answer_raises_for_the_retry(self):
         with self.assertRaises(RuntimeError):
             self.call(FakeRun({}))

@@ -243,6 +243,8 @@ class TestEEAIWorkspaceFilesAndValidator:
         validated = validate_job_spec(spec)
         assert validated["mode"] == "workspace"
         assert validated["project"] == "eeai"
+        assert validated["execution"]["max_turns"] is None
+        assert validated["execution"]["per_call_timeout_sec"] is None
         assert validated["workspace"]["validate_script"] == "validate.py"
         assert validated["workspace"]["prior_history"]["scope"] == "none"
         _assert_prompt_is_pointer_only(validated["prompt"], expect_prior_dir=False)
