@@ -117,9 +117,9 @@ def ask(member, survey, history, today, run_id, *, panel=None, retries=1, harnes
             break
         print(f"  retry {member['label']:16} attempt {attempts}: {got}/{want} values"
               f"{'' if 'scenario_probabilities' in part1 else ', no scenario probabilities'}", flush=True)
-    # A model its provider stopped part way has no valid forecast either: its part would mix
-    # panels of different sizes (fri_forecaster.refusals).
-    if (want and not got) or (not want and not part1) or (not complete and refusals.ended_refused(res)):
+    # A model its provider stopped is kept only on a forecast for every value asked, not the
+    # COMPLETE share that ends the retries (fri_forecaster.refusals).
+    if (want and not got) or (not want and not part1) or (refusals.ended_refused(res) and not (complete and got >= want)):
         raise refusals.call_failure(
             res,
             model=member["model"],

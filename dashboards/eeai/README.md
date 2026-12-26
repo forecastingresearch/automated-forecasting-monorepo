@@ -145,7 +145,9 @@ python3 -m eeai build --runs DIR --site DIR
 If one model's provider refuses it and every other model has answered in full, the
 run drops it and reweights the others (`fri_forecaster.refusals`; the rule is in
 `packages/forecaster/README.md`). Every row then records the reweighted panel and
-who left it, and the page says so. This covers both instruments.
+who left it, and the page says so. This covers both instruments, each settled on its
+own run. Each asks a model once, so a refused model is kept only if its saved files
+already hold every value asked; one that stopped part way is dropped.
 
 A run using the default search backend requires `EXA_API_KEY`. Keys are read as the harness
 reads them (`fri_forecaster/keys.py`).

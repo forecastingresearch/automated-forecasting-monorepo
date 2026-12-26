@@ -182,13 +182,16 @@ def condition_legend(variants):
     return [{"id": c, "text": VARIANTS.get(variants.get(c) or config[c]["variant"])} for c in ids]
 
 
-def _prob_row(q, rail, by_day, days, horizons, var_cells=None, day_weights=None):
+def _prob_row(q, rail, by_day, days, horizons, var_cells=None, day_weights=None, refused=None):
     """One cross-cutting question: per model, lists aligned to `days` of the
     pooled point, its draws and their min-max; and the ensemble aggregate
     (unweighted median on legacy dates, Rule B H=5 ECI-weighted mean on Rule B
     dates). No interval since 2026-10-21 (project lead): a date's draws are
     its prompt variants, not re-asks, so a t-interval over them is not a 95%
-    CI. `rerun` (the replicate-wise range of panel medians) is kept for the
+    CI. `refused`: {date: the prompts one model's provider refused}
+    (fri_forecaster.refusals); such a prompt has no aggregate that date, since
+    three models' would sit among four models', and its answers still show.
+    `rerun` (the replicate-wise range of panel medians) is kept for the
     table and tests."""
     series, declined = [], defaultdict(list)
     for label, color in MODEL_COLORS:
@@ -247,7 +250,7 @@ def _prob_row(q, rail, by_day, days, horizons, var_cells=None, day_weights=None)
         for v, hs in per.items():
             for h in horizons:
                 ms = hs.get(h)
-                agg = aggregate_values(ms, w) if ms else None
+                agg = aggregate_values(ms, w) if ms and v not in (refused or {}).get(d, ()) else None
                 variants.setdefault(v, blank())[h][i] = round(agg, 3) if agg is not None else None
                 variant_models.setdefault(v, blank())[h][i] = ms
     extra = {"variants": variants, "variantModels": variant_models} if variants else {}
@@ -401,6 +404,7 @@ def build():
 
     var_cells = condition_cells(rows)
     day_weights = {d: row_weights(drows) for d, drows in by_day_rows.items()}
+    refused = {d: {c for r in drows for c in refusals.refused_calls(r.get("panel"))} for d, drows in by_day_rows.items()}
     # Cross-cutting questions as themselves; each incident cause as ONE
     # expected-loss row (since 2026-08-27, matching Graph 1 and the
     # Policy-levers tab), emitted at its first rung and never again.
@@ -431,13 +435,12 @@ def build():
             done.add(q["cause"])
             questions.append(_loss_row(q["cause"], rungs, current_by_day, days, horizons, spec, day_weights))
             continue
-        questions.append(_prob_row(q, per_q[q["id"]], by_day, days, horizons, var_cells, day_weights))
+        questions.append(_prob_row(q, per_q[q["id"]], by_day, days, horizons, var_cells, day_weights, refused))
     for q in questions:
         for s in q["series"]:
             s["legacy"] = s["label"] not in current
 
-    notice = refusals.notice(next((r["panel"] for r in by_day_rows[days[-1]] if (r.get("panel") or {}).get("dropped")), None)
-                             if days else None)
+    notice = next(filter(None, (refusals.notice(r.get("panel")) for r in by_day_rows[days[-1]])), None) if days else None
     return {
         "snapshots": snapshots,
         "instrumentInfo": instrument_info(rows),
@@ -460,8 +463,9 @@ def build():
         # one, and typed into the chunk so nothing caught it at the swap.
         "provenance": load_ladder().get("provenance", {}),
         "questions": questions,
-        # The page's one warning: a model missing from the newest date because
-        # its provider refused it (fri_forecaster.refusals).
+        # The page's one warning: a model missing from the newest date, or
+        # short of a prompt, because its provider refused it
+        # (fri_forecaster.refusals).
         **({"notice": notice} if notice else {}),
         # The expected-deaths rows' axis: the deaths ladder's rungs, the shared
         # severity axis, and the Extinction reference mark.

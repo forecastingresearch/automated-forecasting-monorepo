@@ -90,6 +90,26 @@ describe("timeline", () => {
     ]);
   });
 
+  it("shows a prompt one model was refused with its answers and no ensemble value", () => {
+    const at = (v: number | null) => ({ "2030": [v] });
+    const q = {
+      median: at(5),
+      series: ["A", "B"].map((label) => ({ label, ps: at(5) })),
+      variants: { none: at(4), independent: at(null) },
+      variantModels: { none: { "2030": [{ A: 3, B: 5 }] }, independent: { "2030": [{ B: 7 }] } },
+    };
+    const matrix = tlForecastMatrix(q, "2030", 0, [{ date: "2026-12-25" }]);
+    expect(matrix.rows.map((r) => [r.id, r.median])).toEqual([
+      ["none", 4],
+      ["independent", null],
+    ]);
+    expect(matrix.rows[1]!.answers).toEqual({ B: 7 });
+    expect(matrix.models).toEqual([
+      { label: "A", median: 3 },
+      { label: "B", median: 6 },
+    ]);
+  });
+
   it("hides the Rule B line before Dec 11 and places it at the midpoint between last pre-cutoff and first post-cutoff runs", () => {
     const day = (date: string) => Date.parse(date + "T00:00:00Z") / 864e5;
     expect(TL_RULE_B_START).toBe("2026-12-11");

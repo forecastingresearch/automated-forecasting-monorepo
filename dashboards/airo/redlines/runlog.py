@@ -353,8 +353,10 @@ def pooled_rows(rows):
     2026-10-21) -- not the Timeline, not pool(), not latest_pooled(), not the
     Policy-levers summary (redlines.conditional.load_conditional). A row
     without the stamp is pooled, so every row before that date is unchanged.
-    A model its provider refused is dropped from its whole run (`panel.dropped`,
-    fri_forecaster.refusals): its other calls' rows are not pooled either.
+    A model its provider refused, with something asked that it never answered,
+    is dropped from its whole run (`panel.dropped`, fri_forecaster.refusals):
+    its other calls' rows are not pooled either. One that did answer everything
+    in its other calls is kept (`panel.partial`), and pool() takes their mean.
     The download bundle (load_runlog(panel_only=False)) keeps everything.
     """
     return [r for r in rows if r.get("pooled", True) and not refusals.is_dropped(r.get("panel"), r.get("label"))]

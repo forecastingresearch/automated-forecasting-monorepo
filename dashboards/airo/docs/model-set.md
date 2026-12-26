@@ -85,13 +85,19 @@ on `/v1/chat/completions` OpenAI refuses function tools for it under any
   over an automatic one. A model whose lab's key is not held is not in the
   ensemble at all, until there is a key. A tie at the cut is broken by Epoch's rank
   order and WARNed.
-- **A member its own provider refuses leaves the whole run (since 2026-12-25).**
-  When a pooled call is still refused after its retries, `run_unified.py` drops
-  that model from every question and condition of the run and renormalizes the
-  other three weights (`fri_forecaster.refusals`; the rule is in
-  `packages/forecaster/README.md`). Its other calls stay in the raw logs, and
-  `panel.dropped` on the run's rows says who left and why. No view, CSV or
-  pooled number reads them (`runlog.pooled_rows`). A run that failed before it
+- **A member its own provider refuses is averaged over the prompts it finished,
+  or leaves the whole run (since 2026-12-25).** The rule is in
+  `packages/forecaster/README.md` (`fri_forecaster.refusals`); `run_unified.py`
+  applies it when a pooled call is still refused after its retries. If the
+  model's other prompts answered every question, horizon and scenario the run
+  asked, its number is their mean, at its usual weight, and `panel.partial` on
+  the run's rows names the prompts averaged and refused. The refused prompt has
+  no ensemble value that date. If anything has no answer from it (the baseline
+  alone asks the severity ladders and the full survey, so a refused baseline
+  always does), the model is dropped from every question and condition and the
+  other three weights are renormalized. Its other calls then stay in the raw
+  logs, `panel.dropped` says who left and why, and no view, CSV or pooled number
+  reads them (`runlog.pooled_rows`). A run that failed before it
   could be settled is finished from what it saved, with no model call, by
   `python3 code/run_unified.py --finish-refused RUN_ID`.
 - Every registry row carries a color, so any row the index promotes can be
