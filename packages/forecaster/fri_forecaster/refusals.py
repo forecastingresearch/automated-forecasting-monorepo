@@ -133,10 +133,17 @@ def keep(provenance, label, *, refused_calls, averaged_calls, model=None, refusa
     return new
 
 
+def _complete_calls(label, asked, finished):
+    """The calls in `asked` that `label` finished in full (no partial/truncated call)."""
+    done = (finished or {}).get(label) or {}
+    return [c for c, cells in (asked or {}).items() if cells and cells <= set(done.get(c) or ())]
+
+
 def _finished_everything(label, asked, finished):
     """Do `label`'s finished calls hold a forecast for every cell the run asked?"""
     cells = set().union(*(asked or {}).values())
-    return bool(cells) and cells <= set().union(*((finished or {}).get(label) or {}).values())
+    complete = _complete_calls(label, asked, finished)
+    return bool(cells) and cells <= set().union(*(asked[c] for c in complete))
 
 
 def settle(provenance, failed, answered, *, asked=None, finished=None):
@@ -170,9 +177,15 @@ def settle(provenance, failed, answered, *, asked=None, finished=None):
     categories = dict.fromkeys(c for exc in refused for c in exc.category.split(", "))
     why = {"model": refused[0].model, "refusals": sum(exc.refusals for exc in refused), "category": ", ".join(categories)}
     if _finished_everything(label, asked, finished):
-        done = finished[label]
-        new = keep(provenance, label, refused_calls=[c for c in asked if c not in done],
-                   averaged_calls=[c for c in asked if c in done], **why)
+        complete = _complete_calls(label, asked, finished)
+        done_set = set(complete)
+        refused_calls = [c for c in asked if c not in done_set]
+        new = keep(provenance, label, refused_calls=refused_calls,
+                   averaged_calls=complete, **why)
+        if len(refused_calls) != len(refused):
+            raise panel.PanelError(
+                f"cannot keep {label}: {len(refused_calls)} call(s) unfinished ({', '.join(refused_calls)}) "
+                f"but {len(refused)} refused")
     else:
         new = drop(provenance, label, **why)
     missing = [m["label"] for m in new["members"] if m["label"] != label and m["label"] not in set(answered)]
@@ -205,11 +218,13 @@ def verify(provenance):
                                                             "lab": record["lab"], "epoch_name": record["name"]}]
             again = drop(original, label, **why)
         else:
-            original["members"] = [{**m, "epoch_name": record["name"], "model": record["model"]} if m["label"] == label else m
+            original["members"] = [{**m, "epoch_name": m.get("epoch_name") or record["name"],
+                                    "model": m.get("model") or record["model"]} if m["label"] == label else m
                                    for m in provenance["members"]]
             again = keep(original, label, refused_calls=record["refused_calls"], averaged_calls=record["averaged_calls"], **why)
             again["members"] = [{**m, "weight": w} for m, w in zip(provenance["members"], _weights(original, original["members"]))]
         ok = outcome(again) == record and again["members"] == provenance["members"] \
+            and isinstance(record["refusals"], int) and not isinstance(record["refusals"], bool) and record["refusals"] >= 1 \
             and not (provenance.get("dropped") and provenance.get("partial"))
     except (KeyError, TypeError, AttributeError, panel.PanelError) as exc:
         raise ValueError(f"invalid record of a refused panel member: {exc}") from exc

@@ -161,8 +161,25 @@ def test_one_cell_without_a_finished_forecast_drops_the_lab(done):
 
 
 def test_cells_may_be_covered_by_different_calls():
-    done = finished("long", "other", long={("q", "2030"), ("ladder", "2030")})
-    assert settle(done)["partial"]["averaged_calls"] == ["long", "other"]
+    split = {"a": {("q", "2030"), ("ladder", "2030")}, "b": {("q", "2030"), ("q", "2100")}, "c": {("q", "2030")}}
+    done = {"Opus 9": {"a": split["a"], "b": split["b"]}}
+    after = refusals.settle(provenance(), [("Opus 9", refusal())], OTHERS, asked=split, finished=done)
+    assert after["partial"]["averaged_calls"] == ["a", "b"] and after["partial"]["refused_calls"] == ["c"]
+
+
+def test_a_partial_or_truncated_call_cannot_count_as_finished():
+    # `long` missed ("q", "2100") even though `other` has it: truncated `long` is not finished, so the ladder is uncovered.
+    truncated_long = finished("long", "other", long={("q", "2030"), ("ladder", "2030")})
+    after = settle(truncated_long)
+    assert after["dropped"]["label"] == "Opus 9" and not after.get("partial")
+    # A refused call that saved partial cells before stopping is ignored, not averaged.
+    partial_refused = finished("long", "other", "short", short={("q", "2030")})
+    kept = settle(partial_refused)
+    assert kept["partial"]["averaged_calls"] == ["long", "other"] and kept["partial"]["refused_calls"] == ["short"]
+    # A non-refused truncated call alongside a refused one fails the run instead of being marked refused.
+    truncated_other = finished("long", "other", other={("q", "2030")})
+    with pytest.raises(panel.PanelError, match="2 call\\(s\\) unfinished .* but 1 refused"):
+        settle(truncated_other)
 
 
 def test_two_refused_labs_fail_even_when_both_could_be_kept():
@@ -184,7 +201,8 @@ def test_keeping_a_lab_forgives_nothing_else():
 
 @pytest.mark.parametrize("change", [
     {"averaged_calls": []}, {"refused_calls": []}, {"averaged_calls": ["long", "short"]}, {"averaged_calls": ["long", "long"]},
-    {"label": "Nobody"}, {"eci": 170.0}, {"reason": "timeout"}, {"extra": 1},
+    {"label": "Nobody"}, {"name": "Other Name"}, {"model": "lab/Other"}, {"eci": 170.0}, {"reason": "timeout"},
+    {"refusals": 0}, {"refusals": -1}, {"refusals": True}, {"extra": 1},
 ])
 def test_verify_rejects_a_partial_record_that_does_not_follow(change):
     after = settle(finished("long", "other"))

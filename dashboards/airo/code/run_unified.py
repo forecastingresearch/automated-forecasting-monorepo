@@ -82,6 +82,7 @@ import concurrent.futures as cf
 import copy
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -1803,7 +1804,9 @@ def saved_cells(path, run_id, conditions):
             got = finished.setdefault(r["label"], {}).setdefault(r["condition"], set())
             at = (r["question_id"], (r.get("scenario") or {}).get("id"))
             asked[r["condition"]] |= {(*at, h) for h in r.get("asked_horizons") or () if h in r["resolves_on"]}
-            got |= {(*at, x["horizon"]) for x in r.get("forecasts") or () if 0 <= x["probability"] <= 1}
+            got |= {(*at, x["horizon"]) for x in r.get("forecasts") or ()
+                    if isinstance(x.get("probability"), (int, float)) and not isinstance(x.get("probability"), bool)
+                    and math.isfinite(x["probability"]) and 0 <= x["probability"] <= 1}
             elicited = r.get("elicited") or {}
             asked[r["condition"]] |= {("elicited", key) for key in elicited.get("targets") or ()}
             got |= {("elicited", key) for key in elicited.get("targets") or () if elicited.get(key)}
@@ -1849,7 +1852,7 @@ def finish_refused(run_id, exp):
         sys.exit("--finish-refused: the run's rows disagree on their panel, or its surveys do not tell its conditions apart")
     stamp = next(iter(stamps.values()))
     if refusals.outcome(stamp):
-        print(f"run {run_id} is already settled: {refusals.notice(stamp)}")
+        print(f"run {run_id} is already settled (no change): {refusals.notice(stamp)}")
         return 0
     pooled = [c for c in exp["conditions"].values() if c["pooled"] and c["publish"]]
     unasked = [c["id"] for c in pooled if c["id"] not in surveys]

@@ -27,8 +27,8 @@ from unittest.mock import patch
 import pytest
 
 from fri_forecaster import panel as fpanel, refusals
-from redlines import conditional, eci, experiments, export, prior_history, registry, runlog
-from redlines.views import databank, graph1, graph2, rationales, timeline
+from redlines import conditional, eci, experiments, export, prior_history, prior_shadow, registry, runlog
+from redlines.views import capability as capability_view, conditional as conditional_view, databank, graph1, graph2, rationales, timeline
 
 from .test_split_schedule import AIRO, FRONT, HEADLINE, POOLED, REPO, ru
 
@@ -271,11 +271,16 @@ def test_the_validator_accepts_exactly_the_recorded_partial_member(kept):
     # The baseline refused, and recorded as kept: the ladders have no answer from it.
     others = [c for c in POOLED if c != "none"]
     assert fails([r for r in recorded(refused_calls=["none"], averaged_calls=others) if (r["label"], r["condition"]) != (OPUS, "none")])
+    # Wrong member weights on a partial record must also fail.
+    bad_weights = json.loads(json.dumps(good))
+    for r in bad_weights:
+        r["panel"]["members"][0]["weight"] = 0.25
+    assert fails(bad_weights)
     path.write_text("".join(json.dumps(r) + "\n" for r in good))
     assert validate(kept)[0] == 0
 
 
-def test_a_full_survey_day_keeps_or_drops_by_what_was_left_unanswered(results):
+def test_a_full_survey_day_keeps_or_drops_by_what_was_left_unanswered(results, tmp_path):
     full = date(2026, 12, 29)
     assert experiments.scope_on(AIRO, AIRO["conditions"]["none"], full) == experiments.FULL
     assert run_day(results, dict.fromkeys(PARTIAL, "refused"), day=full) == 0
@@ -287,10 +292,50 @@ def test_a_full_survey_day_keeps_or_drops_by_what_was_left_unanswered(results):
     load = loader(results)
     with patch.object(graph1, "load_runlog", load):
         assert OPUS in json.dumps(graph1.build())
+    combined = results / "conditional_runs_combined.jsonl"
+    policy_sources = ((combined, REPO / "data" / "combined_conditions.json", "policy",
+                       conditional.protocol_line(conditional.COMBINED_PROTOCOL)),)
+    with patch.object(conditional_view, "SOURCES", policy_sources):
+        cond_blob = conditional_view.build()
+    assert {m["label"] for m in cond_blob["models"]} == set(LABELS) and cond_blob["questions"]
+    cap_sources = ((combined, REPO / "data" / "combined_conditions.json", "capability",
+                    conditional.protocol_line(conditional.COMBINED_PROTOCOL)),)
+    cap_rows = conditional_view.current_forecast_rows(conditional_view.pick_source(cap_sources)["rows"])
+    assert {r["label"] for r in cap_rows} == set(LABELS)
+    cap_models, cap_ens = capability_view._forecasts(cap_rows, conditional.group_view(json.loads((REPO / "data" / "combined_conditions.json").read_text()), "capability"), dict(registry.model_colors()))
+    assert {m["label"] for m in cap_models} == set(LABELS) and cap_ens is not None
     assert validate(results, day=full)[1]["errors"] == []
+
+    # prior_shadow.freeze() on a kept (partial) full-survey run uses all 4 Baseline calls.
+    class FutureDate(date):
+        @classmethod
+        def today(cls):
+            return date(2027, 2, 1)
+
+    with patch.object(timeline, "load_runlog", load):
+        kept_tl = timeline.build()
+    site = tmp_path / "site-kept"
+    site.mkdir()
+    (site / "index.html").write_text(f"<script>window.__TIMELINE__ = {json.dumps(kept_tl)};</script>")
+    with patch.object(prior_shadow, "date", FutureDate):
+        frozen_kept = prior_shadow.freeze(site, results, directory=tmp_path / "snaps-kept")
+    assert frozen_kept["models"] == 4 and frozen_kept["forecast_date"] == full.isoformat()
+    frozen_kept_data = json.loads(Path(frozen_kept["path"]).read_text())
+    assert frozen_kept_data["eci_forecast"]["p50"] == pytest.approx(152.0)
+
     later = date(2027, 1, 26)                                     # the next full-survey day
     assert run_day(results, dict.fromkeys(REFUSED, "refused"), day=later) == 0
     assert raw(results, day=later)[0]["panel"]["dropped"]["label"] == OPUS
+
+    # prior_shadow.freeze() on a dropped full-survey run uses only the 3 remaining Baseline calls.
+    with patch.object(timeline, "load_runlog", load):
+        dropped_tl = timeline.build()
+    site_dropped = tmp_path / "site-dropped"
+    site_dropped.mkdir()
+    (site_dropped / "index.html").write_text(f"<script>window.__TIMELINE__ = {json.dumps(dropped_tl)};</script>")
+    with patch.object(prior_shadow, "date", FutureDate):
+        frozen_dropped = prior_shadow.freeze(site_dropped, results, directory=tmp_path / "snaps-dropped")
+    assert frozen_dropped["models"] == 3 and frozen_dropped["forecast_date"] == later.isoformat()
 
 
 def test_the_raw_log_keeps_every_saved_call_and_records_the_drop(dropped):
@@ -422,7 +467,7 @@ def test_any_other_failure_still_fails_the_day(results, stopped):
 
 
 @pytest.mark.parametrize("condition, record", [("none", "dropped"), ("independent", "partial")])
-def test_a_run_that_failed_before_the_rule_is_finished_from_what_it_saved(results, tmp_path, monkeypatch, condition, record):
+def test_a_run_that_failed_before_the_rule_is_finished_from_what_it_saved(results, tmp_path, monkeypatch, capsys, condition, record):
     folders = []
     with patch.object(ru, "settle_refused", lambda *a, **kw: False):
         assert run_day(results, {(OPUS, condition): "refused"}, retries=2, folders=folders) == 1
@@ -466,7 +511,9 @@ def test_a_run_that_failed_before_the_rule_is_finished_from_what_it_saved(result
     assert after[0]["panel"][record]["refusals"] == 3
     assert raw(results, "runs")[0]["panel"] == after[0]["panel"]
     assert validate(results)[0] == 0
+    capsys.readouterr()
     assert ru.finish_refused(run_id, AIRO) == 0                  # finished once, finished
+    assert "already settled (no change)" in capsys.readouterr().out
     assert raw(results) == after
 
 
