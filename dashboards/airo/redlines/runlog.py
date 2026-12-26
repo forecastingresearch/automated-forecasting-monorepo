@@ -277,6 +277,29 @@ def instrument_info(rows):
     }
 
 
+def run_notice(rows):
+    """The page's warning about the run behind `rows`, as a blob field, or {}.
+
+    A model missing from that run, or short of a prompt, because its provider
+    refused it (fri_forecaster.refusals). Each view passes the rows it
+    displays, so the page never says it over another run's numbers. A partial
+    refusal applies only when a refused prompt belongs to those rows (so a
+    headline-only refusal does not mark single-prompt policy or capability
+    views).
+    """
+    conditions = {r.get("condition") or r.get("variant") or "none" for r in rows}
+    for r in rows:
+        panel = r.get("panel")
+        notice = refusals.notice(panel)
+        if not notice:
+            continue
+        refused = refusals.refused_calls(panel)
+        if refused and not (set(refused) & conditions):
+            continue
+        return {"notice": notice}
+    return {}
+
+
 def grounding(rows):
     """The grounding line for the newest run among `rows`."""
     latest = max(rows, key=lambda r: r.get("elicited_at") or "", default=None)

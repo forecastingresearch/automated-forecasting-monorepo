@@ -26,7 +26,7 @@ from ..questions import all_questions, cause_category, load_ladder, severity_lab
 from ..rail import CROSS_COLOR, GROUP_CROSS, GROUP_DOMAIN
 from ..registry import model_colors
 from ..runlog import current_panel, load_runlog
-from ..runlog import instrument_info, complete_panel_rows, latest_instrument_rows
+from ..runlog import instrument_info, run_notice, complete_panel_rows, latest_instrument_rows
 from ..instrument import instrument_rows
 from ..runlog import elicitation_date
 
@@ -321,6 +321,7 @@ def build(log_path=None, experiment=None, horizons=DEFAULT_HORIZONS,
     return {
         "title": "Forecasts conditional on LEAP Wave 12 policies",
         "instrumentInfo": instrument_info(rows),
+        **run_notice(rows),
         # Derived from the log, not the clock: the assembled page must be a
         # pure function of its inputs (tests/test_assemble_golden.py).
         "generatedAt": max((r.get("elicited_at") or "" for r in rows), default=None),

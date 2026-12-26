@@ -420,13 +420,27 @@ describe("the panels kept off the page", () => {
     expect(document.body.textContent).toContain("Awaiting a complete four-model run");
   });
 
-  it("a model missing from the newest run is said on every tab", () => {
+  it("a refused model is said only on the tabs that show its run", () => {
     const b = blobs("current");
-    render(<App data={airoData({ ...b, TIMELINE: { ...b.TIMELINE!, notice: "One model is missing." } })} />);
-    for (const tab of ["Capability", "Policy levers", "FAQ", "Forecasts"]) {
+    const said = (tab: string) => {
       fireEvent.click(screen.getByRole("button", { name: tab }));
-      expect(screen.getAllByText("One model is missing.")).toHaveLength(1);
-    }
+      return screen.queryAllByRole("status").map((p) => p.textContent);
+    };
+    // The newest run was refused; the policy and capability runs are older and were not.
+    const TIMELINE = { ...b.TIMELINE!, notice: "Newest run." };
+    const { unmount } = render(<App data={airoData({ ...b, TIMELINE })} />);
+    expect(said("Capability")).toEqual([]);
+    expect(said("Policy levers")).toEqual([]);
+    expect(said("FAQ")).toEqual([]);
+    expect(said("Forecasts")).toEqual(["Newest run."]);
+    unmount();
+    // The policy and capability run was refused; the newest run was not.
+    const notice = "Policy run.";
+    render(<App data={airoData({ ...b, CONDITIONAL: { ...b.CONDITIONAL!, notice }, CAPABILITY: { ...b.CAPABILITY!, notice } })} />);
+    expect(said("Capability")).toEqual([notice]);
+    expect(said("Policy levers")).toEqual([notice]);
+    expect(said("FAQ")).toEqual([]);
+    expect(said("Forecasts")).toEqual([]);
   });
 
   it("the calibration chart draws Graph 3's three series", () => {

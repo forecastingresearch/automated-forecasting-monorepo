@@ -24,7 +24,15 @@ function initialTab(): Tab {
 export function App({ data }: { data: AiroData }) {
   const [modal, setModal] = useState(false);
   const [mainTab, setMainTab] = useState<Tab>(initialTab);
-  const { TL, G2, DB } = data;
+  const { TL, G2, DB, COND, CAP } = data;
+  // The refused-model warning of the run each tab's numbers come from: the tabs
+  // can show different runs. The FAQ shows no run's forecasts.
+  const notices: Record<Tab, string | undefined> = {
+    forecasts: TL?.notice,
+    capability: CAP?.notice,
+    conditional: COND?.notice,
+    faq: undefined,
+  };
 
   return (
     <DataProvider value={data}>
@@ -134,7 +142,7 @@ export function App({ data }: { data: AiroData }) {
         </a>
       </div>
 
-      <Notice>{TL?.notice}</Notice>
+      <Notice>{notices[mainTab]}</Notice>
 
       {mainTab === "conditional" && <ConditionalPanel />}
       {/* The Capability tab is CapabilityPanel alone for launch. AxesPanel
