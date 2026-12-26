@@ -338,6 +338,34 @@ def test_a_full_survey_day_keeps_or_drops_by_what_was_left_unanswered(results, t
     assert frozen_dropped["models"] == 3 and frozen_dropped["forecast_date"] == later.isoformat()
 
 
+def test_the_warning_goes_only_on_the_views_that_show_the_refused_run(results):
+    """The policy and capability tabs keep the last full survey while the front page moves on."""
+    combined, conditions = results / "conditional_runs_combined.jsonl", "data/combined_conditions.json"
+    line = conditional.protocol_line(conditional.COMBINED_PROTOCOL)
+
+    def notices():
+        with patch.object(timeline, "load_runlog", loader(results)), \
+                patch.object(conditional_view, "SOURCES", ((combined, REPO / conditions, "policy", line),)), \
+                patch.object(capability_view, "latest_conditional", lambda log, *a, **kw: conditional.latest_conditional(combined, *a, **kw)), \
+                patch.object(capability_view, "log_exists", lambda log: Path(log).stem == combined.stem):
+            blobs = timeline.build(), conditional_view.build(), capability_view.build()
+        assert all(blob["instrumentInfo"]["available"] for blob in blobs)
+        return [(blob["instrumentInfo"]["runDate"], blob.get("notice")) for blob in blobs]
+
+    refused = dict.fromkeys(PARTIAL, "refused")
+    full, front = "2026-12-29", "2027-01-01"
+    assert run_day(results, refused, day=date.fromisoformat(full)) == 0
+    assert notices() == [(full, KEPT_NOTICE)] * 3
+    assert run_day(results, {}, day=date.fromisoformat(front)) == 0          # a clean front-page day
+    assert notices() == [(front, None), (full, KEPT_NOTICE), (full, KEPT_NOTICE)]
+    survey = "2027-01-26"                                                   # a clean full survey, then a refusal
+    assert run_day(results, {}, day=date.fromisoformat(survey)) == 0
+    assert notices() == [(survey, None)] * 3
+    later = "2027-01-29"
+    assert run_day(results, refused, day=date.fromisoformat(later)) == 0
+    assert notices() == [(later, KEPT_NOTICE), (survey, None), (survey, None)]
+
+
 def test_the_raw_log_keeps_every_saved_call_and_records_the_drop(dropped):
     for log in ("runs", "conditional_runs_combined"):
         rows = raw(dropped, log)

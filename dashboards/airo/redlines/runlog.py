@@ -277,6 +277,17 @@ def instrument_info(rows):
     }
 
 
+def run_notice(rows):
+    """The page's warning about the run behind `rows`, as a blob field, or {}.
+
+    A model missing from that run, or short of a prompt, because its provider
+    refused it (fri_forecaster.refusals). Each view passes the rows it
+    displays, so the page never says it over another run's numbers.
+    """
+    notice = next(filter(None, (refusals.notice(r.get("panel")) for r in rows)), None)
+    return {"notice": notice} if notice else {}
+
+
 def grounding(rows):
     """The grounding line for the newest run among `rows`."""
     latest = max(rows, key=lambda r: r.get("elicited_at") or "", default=None)

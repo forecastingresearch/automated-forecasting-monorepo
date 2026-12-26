@@ -34,7 +34,7 @@ from ..logs import log_exists
 from ..conditional import (LOSS_LEG, group_rows, group_view, latest_conditional, method_notes, newest_protocol, protocol_line)
 from ..config import REPO_ROOT
 from ..runlog import elicitation_date
-from ..runlog import instrument_info
+from ..runlog import instrument_info, run_notice
 from ..questions import all_questions, load_ladder
 from ..registry import aggregate_values, model_colors, row_weights
 from .conditional import DEFAULT_HORIZONS, _variant, current_forecast_rows
@@ -219,11 +219,12 @@ def build(horizons=DEFAULT_HORIZONS, variants=VARIANTS):
     ladder = load_ladder()
     qs = all_questions()
     colors = dict(model_colors())
-    out_variants, stamps = [], []
+    out_variants, stamps, shown = [], [], []
     for label, sources in variants:
         spec, rows, slug, group, path_, proto = _pick(sources)
         if variants is VARIANTS:
             rows = current_forecast_rows(rows)
+        shown += rows
         if rows:
             stamps += [r.get("elicited_at") or "" for r in rows]
         target = sorted({(r.get("elicited") or {}).get("target_date") for r in rows} - {None})
@@ -297,6 +298,7 @@ def build(horizons=DEFAULT_HORIZONS, variants=VARIANTS):
     return {
         "title": "Forecasts conditional on AI capability",
         "instrumentInfo": out_variants[0]["instrumentInfo"] if out_variants else instrument_info([]),
+        **run_notice(shown),
         "generatedAt": max(stamps, default=None),
         "eci": {
             **observed,

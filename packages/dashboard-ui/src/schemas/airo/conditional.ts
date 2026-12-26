@@ -14,6 +14,8 @@ export const CONDITIONAL = s.object({
       harm_years: s.number,
     }))),
   }),
+  /** A model missing from the run shown here, or short of a prompt, because its provider refused it. */
+  notice: s.optional(s.string),
   generatedAt: s.nullable(s.string),
   source: s.object({
     panel: s.string,
