@@ -6,10 +6,9 @@ full question/scenario instrument and harness as ordinary AIRO conditions.
 Existing published condition hashes and the five-condition ensemble are unchanged.
 The standalone `experiments/recent-shadow-noairo.toml` remains a manual alias.
 
-The full shadow sets `max_turns = 0`: **no forced-turn submission limit**.
-The ordinary production process timeout remains (three hours by default), as
-for the other models. The eight-turn limit in the cheap probe is not used by
-Friday's condition.
+The full shadow has **no forced-turn submission limit** (`max_turns = 0`) and
+no default per-call timeout, matching all other AIRO conditions. The eight-turn
+limit in the cheap probe is not used by Friday's condition.
 
 ## Exact prompt change
 

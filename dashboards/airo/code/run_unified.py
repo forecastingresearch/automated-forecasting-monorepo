@@ -1050,7 +1050,8 @@ def coverage_line(rows):
 
 
 def run_one_joint(label, model_id, groups, by_group, horizons, run_id, retries, spec,
-                  scenarios, policies, condition, experiment, arm=None, panel=None, today=None):
+                  scenarios, policies, condition, experiment, arm=None, panel=None, today=None,
+                  timeout=None):
     """One strictly-blind Forecast-in-Environment workspace call: the full
     instrument, as `condition` (redlines.experiments) asks it.
     -> rows, one per (question, scenario)."""
@@ -1147,6 +1148,7 @@ def run_one_joint(label, model_id, groups, by_group, horizons, run_id, retries, 
                 submit_forecast=workspace_mode.workspace_submission_tool(),
                 max_iters=condition.get("max_turns"),
                 usage=usage,
+                **({"timeout": timeout} if timeout is not None else {}),
                 **({"env": call_env} if call_env else {}),
             )
             ws_data = workspace_mode.load_workspace_forecast(ws_dir, ws_survey_spec)
@@ -1890,7 +1892,7 @@ def condition_line(c):
             f"{c['model_set']}" + (f" x{c['repeats']}" if c["repeats"] > 1 else "")
             + ("" if c["pooled"] else ", not pooled") + (", URL guard" if c["url_block_patterns"] else "")
             + (f", scope {c['asks']}" if c.get("asks", experiments.FULL) != experiments.FULL else "")
-            + (", no forced-turn cap" if c.get("max_turns") == 0 else ""))
+            + (f", max {c['max_turns']} turns" if c.get("max_turns") else ""))
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ The text below describes the shadows as they ran until then.
 Friday. Its sole prompt addition identifies `file:///forecasts/prior-ensemble.json`.
 The existing `read_page` tool can read this pinned file in pages. Reading is
 optional; the model still submits absolute levels with the normal rationale.
-There is no AIRO-reference prohibition or URL guard, and Baseline's turn limit,
+There is no AIRO-reference prohibition or URL guard, and Baseline's loop,
 research settings, panel and questions are retained.
 
 The input contains all 73 unconditional question medians across the previous

@@ -86,11 +86,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="news-probe-agent-") as agent:
         os.environ["PI_CODING_AGENT_DIR"] = agent
         os.environ["REDLINES_PI_DIR"] = str(out / "trace")
-        os.environ["REDLINES_PI_TIMEOUT"] = str(a.timeout)
         run_id = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
         rows = ru.run_one_joint(label, model_id, groups, batch,
                                ["12mo"], run_id, 0, instrument, [], policies, c,
-                               "recent-shadow-noairo-probe", today=today)
+                               "recent-shadow-noairo-probe", today=today, timeout=a.timeout)
     for row in rows:
         row["news_probe"] = True
     (out / "rows.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))

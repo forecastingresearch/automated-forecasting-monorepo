@@ -62,7 +62,6 @@ def call_workspace(model, prompt, *, files, readonly, submit_forecast, submit_va
             ws_dir, readonly=readonly, sandbox_backend=sandbox_backend,
         )
     thinking = reasoning_for(model) or "off"
-    raw_timeout = timeout if timeout is not None else os.environ.get("REDLINES_PI_TIMEOUT")
     res = ws_mod.run(
         model,
         prompt,
@@ -76,7 +75,7 @@ def call_workspace(model, prompt, *, files, readonly, submit_forecast, submit_va
         allow_python=allow_python,
         sandbox_backend=sandbox_backend,
         max_turns=max_iters,
-        timeout=int(raw_timeout) if raw_timeout else None,
+        timeout=timeout or None,
         env={"PI_CODING_AGENT_DIR": os.environ.get("PI_CODING_AGENT_DIR") or os.path.join(base, "agent"),
              **(env or {})},
         harness_run=run,
