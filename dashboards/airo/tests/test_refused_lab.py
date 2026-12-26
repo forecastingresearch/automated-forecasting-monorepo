@@ -352,18 +352,30 @@ def test_the_warning_goes_only_on_the_views_that_show_the_refused_run(results):
         assert all(blob["instrumentInfo"]["available"] for blob in blobs)
         return [(blob["instrumentInfo"]["runDate"], blob.get("notice")) for blob in blobs]
 
-    refused = dict.fromkeys(PARTIAL, "refused")
+    dropped_notice = (
+        "Claude Opus 5.5 is missing from this update because Anthropic's safety filter stopped it. "
+        "The other three models were reweighted.")
+    # A dropped full-survey run affects all three views; a clean front-page day clears Forecasts only.
     full, front = "2026-12-29", "2027-01-01"
-    assert run_day(results, refused, day=date.fromisoformat(full)) == 0
-    assert notices() == [(full, KEPT_NOTICE)] * 3
-    assert run_day(results, {}, day=date.fromisoformat(front)) == 0          # a clean front-page day
-    assert notices() == [(front, None), (full, KEPT_NOTICE), (full, KEPT_NOTICE)]
-    survey = "2027-01-26"                                                   # a clean full survey, then a refusal
+    assert run_day(results, dict.fromkeys(REFUSED, "refused"), day=date.fromisoformat(full)) == 0
+    assert notices() == [(full, dropped_notice)] * 3
+    assert run_day(results, {}, day=date.fromisoformat(front)) == 0
+    assert notices() == [(front, None), (full, dropped_notice), (full, dropped_notice)]
+    # A clean full survey clears Policy levers and Capability; a later front-page refusal marks Forecasts only.
+    survey, later = "2027-01-26", "2027-01-29"
     assert run_day(results, {}, day=date.fromisoformat(survey)) == 0
     assert notices() == [(survey, None)] * 3
-    later = "2027-01-29"
-    assert run_day(results, refused, day=date.fromisoformat(later)) == 0
+    assert run_day(results, dict.fromkeys(PARTIAL, "refused"), day=date.fromisoformat(later)) == 0
     assert notices() == [(later, KEPT_NOTICE), (survey, None), (survey, None)]
+    # On a split full-survey day, a headline-only refusal does not affect single-prompt Policy/Capability views.
+    split_partial = "2027-02-23"
+    assert run_day(results, dict.fromkeys(PARTIAL, "refused"), day=date.fromisoformat(split_partial)) == 0
+    assert notices() == [(split_partial, KEPT_NOTICE), (split_partial, None), (split_partial, None)]
+    # When a view does include rows from a refused prompt (e.g. an all-5-prompts full survey), it shows the notice.
+    partial_panel = raw(results, day=date.fromisoformat(split_partial))[0]["panel"]
+    assert runlog.run_notice([{"panel": partial_panel, "condition": "none"},
+                              {"panel": partial_panel, "condition": "independent"}]) == {"notice": KEPT_NOTICE}
+    assert runlog.run_notice([{"panel": partial_panel, "condition": "none"}]) == {}
 
 
 def test_the_raw_log_keeps_every_saved_call_and_records_the_drop(dropped):
