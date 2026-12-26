@@ -382,10 +382,10 @@ def test_workspace_seeding_preserves_exact_build_prompt_fields_and_baseline_pari
     assert "validate.py" in files["README.md"]
 
     # Valid fri-forecastd ForecastJobSpec v1
-    spec = WA.build_service_job_spec(chunk, qset, model="google/gemini-4-neon", max_turns=250)
+    spec = WA.build_service_job_spec(chunk, qset, model="google/gemini-4-neon")
     assert spec["mode"] == "workspace"
     assert spec["execution"]["per_call_timeout_sec"] is None
-    assert spec["execution"]["max_turns"] == 250
+    assert spec["execution"]["max_turns"] is None
     assert spec["workspace"]["validate_script"] == "validate.py"
     assert spec["workspace"]["validate_args"] == ["--json"]
     assert set(WA.WORKSPACE_READONLY) <= set(spec["workspace"]["readonly"])

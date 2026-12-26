@@ -95,7 +95,7 @@ DEFAULTS = {
     "prior_self": False,             # use this shadow’s previous complete ensemble
     "prior_baseline": False,         # optional prior Baseline ensemble file
     "news_cache": False,             # frozen weekly news input + AI-forecast ban (unpublished shadow)
-    "max_turns": None,               # None: instrument default; 0: no forced-turn submission
+    "max_turns": None,               # None/0: unlimited; positive int: explicit turn cap
 
     "publish": False,                 # rows go to the scenario set's own logs, which the page reads
     "cadence": "manual",              # when the cron runs it: weekdays (UTC), or "manual"

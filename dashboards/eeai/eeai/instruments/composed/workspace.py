@@ -434,8 +434,6 @@ def ask_workspace(
     env: dict[str, str] | None = None,
     synthetic: bool = False,
     workspace_dir: str | Path | None = None,
-    max_turns: int = config.COMPOSED_MAX_TURNS,
-    timeout: float | None = None,
     python_timeout: float = WORKSPACE_PYTHON_TIMEOUT,
     sandbox_backend: str = "bwrap",
     resume: bool = False,
@@ -510,8 +508,6 @@ def ask_workspace(
             allow_python=True,
             python_timeout=python_timeout,
             sandbox_backend=sandbox_backend,
-            max_turns=max_turns,
-            timeout=timeout,
             env=call_env,
             harness_run=harness_run,
         )
@@ -579,8 +575,6 @@ def ask_workspace(
         "system_prompt": baseline.SYSTEM,
         "reasoning": member.get("reasoning"),
         "blocked_urls": blocked,
-        "max_turns": max_turns,
-        "timeout": timeout,
         # Paths relative to the workspace only: run files go into the public
         # download, so they carry no host paths.
         "workspace_artifacts": loaded["workspace_artifacts"],

@@ -1044,7 +1044,7 @@ def run(
     python_timeout: float = DEFAULT_PYTHON_TIMEOUT,
     sandbox_backend: str | None = None,
     extra_tools: Sequence[dict[str, Any]] | None = None,
-    max_turns: int = 150,
+    max_turns: int | None = None,
     timeout: float | None = None,
     env: Mapping[str, str] | None = None,
     retries: int = 0,

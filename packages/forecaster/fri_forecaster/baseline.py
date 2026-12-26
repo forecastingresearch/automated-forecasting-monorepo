@@ -9,10 +9,10 @@ dashboard's own prompt:
   never required        by what they do; no research floor, no coverage rule.
   no debrief            the call ends with the answer.
   reasoning at the top  panel.reasoning_for.
-  a turn limit of 100   a runaway guard far above any call seen (64 turns); it
-                        also keeps the harness's nudge on, so a reply cut at
-                        the output limit with no submission does not end the
-                        call.
+  no turn or time limit calls run until they submit (or hit the harness's
+                        repeated-failure stop); `withhold_final` keeps the
+                        harness's nudge on so a reply cut at the output limit
+                        with no submission does not end the call.
 
 This is AIRO's published condition `none` (its minimal instrument,
 combined-v10, 2026-10-19: the prompt-variant experiments of 2026-10-14..19
@@ -29,13 +29,10 @@ from . import panel
 from .tools import READ_PAGE_TOOL, WEB_SEARCH_TOOL
 
 SYSTEM = " "
-MAX_TURNS = 100
-# A whole call, research included.
-TIMEOUT = 3 * 3600
 WEB_SEARCH = ("Search the web. Returns titled snippets with URLs and publication dates. "
               "recent_days limits results to the last N days.")
 LOOP = {"min_research": 0, "floor_counts": "returned", "withhold_final": True,
-        "warn_missing_keys": False, "max_turns": MAX_TURNS}
+        "warn_missing_keys": False}
 
 
 def research_tools():
@@ -50,7 +47,7 @@ def research_tools():
 
 
 def run(model, prompt, *, workdir, cell_schema, key_fields, allowed_keys, submit_forecast, submit_cells=None,
-        env=None, timeout=TIMEOUT, cwd=None, retries=0, pi=None, harness_run=None, max_turns=MAX_TURNS,
+        env=None, timeout=None, cwd=None, retries=0, pi=None, harness_run=None, max_turns=None,
         flat_context=None, extra_tools=None, submit_validator=None):
     """One Baseline call. `model` is a panel row's `model`; `submit_cells` and
     `submit_forecast` are the dashboard's two answer tools as {description,
@@ -59,10 +56,11 @@ def run(model, prompt, *, workdir, cell_schema, key_fields, allowed_keys, submit
     `allowed_keys` are kept. A dashboard whose answer fits one call leaves
     `submit_cells` out, and a tool without `parameters` keeps the harness's
     own. `pi`: another pi than the harness's default. `max_turns` and
-    `timeout`: a dashboard whose one call delivers far more than any other
-    raises them, and sets `flat_context` (pi_tools.ts) so the delivery does
-    not fill the context; `extra_tools`: optional declarative dashboard tools
-    (validated and passed to harness.run); everything else about the condition stays.
+    `timeout`: unlimited (`None` / `0`) by default; a caller with a specific
+    reason (such as a short probe) may pass an explicit cap. `flat_context`
+    (pi_tools.ts) keeps large deliveries from filling the context;
+    `extra_tools`: optional declarative dashboard tools (validated and passed
+    to harness.run); everything else about the condition stays.
     -> harness.run's result."""
     if harness_run is None:
         from . import harness
@@ -80,7 +78,7 @@ def run(model, prompt, *, workdir, cell_schema, key_fields, allowed_keys, submit
                        tool_parameters={n: s["parameters"] for n, s in specs.items() if s.get("parameters")},
                        research_tools=tuple(t["name"] for t in research), cells_tool=bool(submit_cells),
                        thinking=panel.reasoning_for(model), timeout=timeout, env=env, retries=retries,
-                       **({"pi": pi} if pi else {}), **dict(LOOP, max_turns=max_turns),
+                       **({"pi": pi} if pi else {}), **dict(LOOP, max_turns=max_turns or 0),
                        **({"flat_context": flat_context} if flat_context else {}),
                        **({"extra_tools": extra_tools} if extra_tools is not None else {}),
                        **({"submit_validator": submit_validator} if submit_validator is not None else {}))

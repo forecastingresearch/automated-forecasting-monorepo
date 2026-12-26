@@ -18,9 +18,6 @@ from pathlib import Path
 
 from .llm import reasoning_for
 
-# A whole call, research and submission included.
-DEFAULT_TIMEOUT = 3 * 3600
-
 
 # The registry's id -> pi's: the registry's ids name OpenAI's Responses API by a
 # path segment (`openai/responses/...`, what rows and data/auto_models.json
@@ -44,7 +41,7 @@ def call_folders(model):
 
 
 def call_workspace(model, prompt, *, files, readonly, submit_forecast, submit_validator=None,
-                   max_iters=150, usage=None, env=None, timeout=None, run=None,
+                   max_iters=None, usage=None, env=None, timeout=None, run=None,
                    workdir=None, workspace_dir=None, sandbox_backend="bwrap",
                    allow_python=True):
     """Run one strictly-blind Forecast-in-Environment workspace call through
@@ -78,7 +75,7 @@ def call_workspace(model, prompt, *, files, readonly, submit_forecast, submit_va
         allow_python=allow_python,
         sandbox_backend=sandbox_backend,
         max_turns=max_iters,
-        timeout=int(timeout or os.environ.get("REDLINES_PI_TIMEOUT", DEFAULT_TIMEOUT)),
+        timeout=timeout or None,
         env={"PI_CODING_AGENT_DIR": os.environ.get("PI_CODING_AGENT_DIR") or os.path.join(base, "agent"),
              **(env or {})},
         harness_run=run,

@@ -590,7 +590,6 @@ def build_service_job_spec(
     block_domains: Sequence[str] = (),
     title: str | None = None,
     idempotency_key: str | None = None,
-    max_turns: int = service_schema.DEFAULT_WORKSPACE_MAX_TURNS,
 ) -> dict[str, Any]:
     """Build a validated `ForecastJobSpec v1` (`mode='workspace'`) for running RSI on `fri-forecastd`."""
     parsed_sections = list(sections) if sections is not None else parse(survey)
@@ -644,9 +643,6 @@ def build_service_job_spec(
         "research": {
             "backend": research_backend,
             "block_domains": list(block_domains),
-        },
-        "execution": {
-            "max_turns": int(max_turns),
         },
         "prompt": prompt,
         "submit_forecast": workspace_submission_tool(),

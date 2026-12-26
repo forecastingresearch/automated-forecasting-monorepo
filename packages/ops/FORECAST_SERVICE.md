@@ -20,8 +20,9 @@ service behind an outbound-only Cloudflare Tunnel and Cloudflare Access.
   jobs in isolated process groups and **never** acquires `worker-forecast.lock`,
   so scheduled AIRO / RSI / EEAI dashboard runs always start within their
   1-minute scheduling window.
-- **No short model timeouts:** Per-call timeout defaults to 10800s (3 hours) and
-  is overridable upward; all HTTP endpoints return immediately (`202 Accepted`).
+- **No default turn or time limits:** Forecasting calls default to no turn limit
+  and no per-call timeout (`max_turns = null`, `per_call_timeout_sec = null`);
+  all HTTP endpoints return immediately (`202 Accepted`).
 - **Pre-forecast Rule B ensemble freshness (decoupled from AIRO's Tue/Fri schedule):**
   Before every Rule B `estimate` and `submit`, `fri-forecastd` checks Epoch ECI
   freshness (`fri_forecaster.panel_refresh.ensure_fresh`) using a 5-minute TTL

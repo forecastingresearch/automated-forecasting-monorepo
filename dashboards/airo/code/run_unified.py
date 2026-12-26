@@ -389,16 +389,15 @@ def apply_variant(prompt, variant):
 # questions, grouped by cause", no research paragraph, no rationale length,
 # no debrief; tool descriptions that say only what a tool does; no research
 # floor or coverage rule. A variant's instruction goes in as a plain
-# paragraph before the delivery paragraph. The turn limit is a runaway guard
-# far above any call seen (64 turns); it also keeps agent-box's nudge on, so a
-# reply cut at the output limit with no submission (Opus 5.5, 2026-10-19)
-# does not end the call.
+# paragraph before the delivery paragraph. Calls have no turn or time limit
+# by default; `withhold_final` keeps agent-box's nudge on, so a reply cut at
+# the output limit with no submission (Opus 5.5, 2026-10-19) does not end the
+# call.
 #
 # Since 2026-11-11 this is the Baseline condition every dashboard shares
-# (fri_forecaster.baseline, packages/forecaster): the system prompt, the
-# turn limit and the web_search description are read from there.
+# (fri_forecaster.baseline, packages/forecaster): the system prompt and the
+# web_search description are read from there.
 MINIMAL_SYSTEM = _baseline.SYSTEM
-MINIMAL_MAX_TURNS = _baseline.MAX_TURNS
 MINIMAL_JOINT_HEAD = ("forecasting questions, grouped by cause of catastrophe. Forecast\n"
                       "all of them together, in one pass -- and forecast every")
 MINIMAL_JOINT_RESEARCH = re.compile(r"Research before answering, in rounds:.*?applied to the same evidence\.\n", re.S)
@@ -1051,7 +1050,8 @@ def coverage_line(rows):
 
 
 def run_one_joint(label, model_id, groups, by_group, horizons, run_id, retries, spec,
-                  scenarios, policies, condition, experiment, arm=None, panel=None, today=None):
+                  scenarios, policies, condition, experiment, arm=None, panel=None, today=None,
+                  timeout=None):
     """One strictly-blind Forecast-in-Environment workspace call: the full
     instrument, as `condition` (redlines.experiments) asks it.
     -> rows, one per (question, scenario)."""
@@ -1146,9 +1146,9 @@ def run_one_joint(label, model_id, groups, by_group, horizons, run_id, retries, 
                 files=ws_files,
                 readonly=workspace_mode.BASE_READONLY,
                 submit_forecast=workspace_mode.workspace_submission_tool(),
-                max_iters=(condition["max_turns"] if condition.get("max_turns") is not None
-                           else workspace_mode.DEFAULT_MAX_TURNS),
+                max_iters=condition.get("max_turns"),
                 usage=usage,
+                **({"timeout": timeout} if timeout is not None else {}),
                 **({"env": call_env} if call_env else {}),
             )
             ws_data = workspace_mode.load_workspace_forecast(ws_dir, ws_survey_spec)
@@ -1892,7 +1892,7 @@ def condition_line(c):
             f"{c['model_set']}" + (f" x{c['repeats']}" if c["repeats"] > 1 else "")
             + ("" if c["pooled"] else ", not pooled") + (", URL guard" if c["url_block_patterns"] else "")
             + (f", scope {c['asks']}" if c.get("asks", experiments.FULL) != experiments.FULL else "")
-            + (", no forced-turn cap" if c.get("max_turns") == 0 else ""))
+            + (f", max {c['max_turns']} turns" if c.get("max_turns") else ""))
 
 
 if __name__ == "__main__":

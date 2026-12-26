@@ -286,11 +286,10 @@ AIRO conditions. It is **unpublished and unpooled**; its rows go to private
 published conditions and their hashes do not change. The manual experiment
 alias remains available, but the scheduler uses the AIRO condition.
 
-There is no forced-turn submission cap (`max_turns = 0`). In particular this
-job does not invoke `code/probe_recent_news.py`, use Haiku/Sonnet-only models,
-truncate the instrument, or inherit the probe's eight-turn/three-minute limits.
-The normal production process timeout (three hours unless configured otherwise)
-and failure/retry policy still apply.
+There is no forced-turn submission cap or per-call timeout (as for all AIRO
+runs). In particular this job does not invoke `code/probe_recent_news.py`, use
+Haiku/Sonnet-only models, truncate the instrument, or inherit the probe's
+eight-turn/three-minute limits. The normal production failure/retry policy still applies.
 
 ### Prerequisites before enabling the release
 

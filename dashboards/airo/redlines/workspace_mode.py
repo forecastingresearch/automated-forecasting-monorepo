@@ -49,7 +49,6 @@ UNCONDITIONAL_KEY = "unconditional"
 SURVEY_SCHEMA = "airo-workspace-survey-v1"
 BASE_READONLY = (README_FILE, SURVEY_MD_FILE, SURVEY_JSON_FILE, VALIDATE_SCRIPT)
 MAX_SEED_BYTES = service_schema.MAX_WORKSPACE_SEED_BYTES
-DEFAULT_MAX_TURNS = service_schema.DEFAULT_WORKSPACE_MAX_TURNS
 
 WORKSPACE_UNSUPPORTED_FLAGS = ("prior_baseline", "prior_self", "news_cache", "recent_news")
 
@@ -866,7 +865,6 @@ def build_service_job_spec(
     research_backend: str | None = None,
     title: str | None = None,
     idempotency_key: str | None = None,
-    max_turns: int = DEFAULT_MAX_TURNS,
 ) -> dict[str, Any]:
     """Build a validated strictly-blind `ForecastJobSpec v1` (`mode='workspace'`) for `fri-forecastd`."""
     files, survey_spec = build_workspace_files(
@@ -908,9 +906,6 @@ def build_service_job_spec(
         "research": {
             "backend": backend,
             "block_url_patterns": block_patterns,
-        },
-        "execution": {
-            "max_turns": int(max_turns),
         },
         "prompt": prompt,
         "submit_forecast": workspace_submission_tool(),

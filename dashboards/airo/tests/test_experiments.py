@@ -349,9 +349,8 @@ class TestRunOneJoint(unittest.TestCase):
         return rows, seen
 
     def test_rows_and_loop_settings(self):
-        from redlines import workspace_mode
         rows, seen = self._call("independent")
-        self.assertEqual(seen["max_iters"], workspace_mode.DEFAULT_MAX_TURNS)
+        self.assertIsNone(seen["max_iters"])
         self.assertIn(ru.VARIANTS["independent"], seen["prompt"])
         self.assertIn(ru.VARIANTS["independent"], seen["files"]["survey.md"])
         self.assertEqual({r["variant"] for r in rows}, {"independent"})

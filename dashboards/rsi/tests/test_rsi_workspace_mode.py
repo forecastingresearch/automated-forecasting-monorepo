@@ -632,6 +632,8 @@ class TestRSIWorkspaceRunnerEndToEnd:
         norm = validate_job_spec(spec)
         assert norm["mode"] == "workspace"
         assert norm["project"] == "rsi"
+        assert norm["execution"]["max_turns"] is None
+        assert norm["execution"]["per_call_timeout_sec"] is None
         assert norm["workspace"]["validate_script"] == "validate.py"
         assert norm["workspace"]["validate_args"] == ["--json"]
         assert "prior_history" in norm["workspace"]["readonly"]

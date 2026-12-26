@@ -662,7 +662,7 @@ def main(argv=None):
     r.add_argument("--limit", type=int, default=None, help="only the first N questions (smoke test)")
     r.add_argument("--sample", type=int, default=None, help="N questions, half market and half dataset (practice run)")
     r.add_argument("--sample-seed", type=int, default=None, help="if set with --sample, use deterministic stratified sampling with this seed")
-    r.add_argument("--timeout", type=int, default=900, help="seconds per pi call")
+    r.add_argument("--timeout", type=int, default=None, help="optional seconds per pi call (default: no limit)")
     r.add_argument("--pi", default=harness.DEFAULT_PI)
     b = sub.add_parser("build", help="combine members into a forecast set")
     b.add_argument("--root", required=True)

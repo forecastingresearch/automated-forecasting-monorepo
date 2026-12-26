@@ -227,7 +227,7 @@ class ForecastBenchTest(unittest.TestCase):
             spec = json.load(open(os.path.join(call, "spec.json")))
             self.assertEqual(list(spec["tools"]), ["web_search", "read_page", "submit_forecast"])  # one answer tool
             self.assertEqual(spec["tools"]["web_search"]["description"], baseline.WEB_SEARCH)
-            self.assertEqual((spec["min_research"], spec["max_turns"]), (0, baseline.MAX_TURNS))
+            self.assertEqual((spec["min_research"], spec["max_turns"]), (0, 0))
             self.assertEqual(fb.main(["build", "--root", root, "--member", "openai/one,airo-two-step", "--name", "x",
                                       "--org", "Example Team", "--set-number", "1"]), 0)
 

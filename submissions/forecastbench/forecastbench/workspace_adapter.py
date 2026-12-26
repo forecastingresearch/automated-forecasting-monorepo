@@ -55,7 +55,6 @@ from . import validate_workspace as validator
 WORKSPACE_PROMPT_VERSION = "fb-ws-airo-v1"
 WORKSPACE_READONLY = ("README.md", "questions.json", "validate.py")
 WORKSPACE_ENSURE_DIRS = ("output",)
-DEFAULT_WORKSPACE_MAX_TURNS = 250
 DEFAULT_PYTHON_TIMEOUT = 120.0
 VALIDATE_SCRIPT_PATH = Path(__file__).resolve().with_name("validate_workspace.py")
 _FILE_TOOLS = frozenset({"read", "write", "edit", "ls", "grep"})
@@ -431,7 +430,6 @@ def build_service_job_spec(
     model: str,
     project: str = "forecastbench",
     search: str = DEFAULT_SEARCH,
-    max_turns: int = DEFAULT_WORKSPACE_MAX_TURNS,
     python_timeout_sec: float = DEFAULT_PYTHON_TIMEOUT,
     max_retries: int = 2,
     idempotency_key: str | None = None,
@@ -462,8 +460,6 @@ def build_service_job_spec(
         },
         "execution": {
             "batch_mode": "batched",
-            "max_turns": int(max_turns),
-            "per_call_timeout_sec": None,
             "max_retries": int(max_retries),
         },
         "prompt": build_workspace_prompt(chunk, qset),
@@ -832,9 +828,7 @@ def run_chunk_local(
     model: str,
     chunk_dir: str | Path,
     search: str = DEFAULT_SEARCH,
-    max_turns: int = DEFAULT_WORKSPACE_MAX_TURNS,
     python_timeout: float = DEFAULT_PYTHON_TIMEOUT,
-    timeout: float | None = None,
     retries: int = 1,
     pi: str | None = None,
     sandbox_backend: str | None = None,
@@ -883,8 +877,6 @@ def run_chunk_local(
         allow_python=True,
         python_timeout=float(python_timeout),
         sandbox_backend=sandbox_backend,
-        max_turns=int(max_turns),
-        timeout=timeout,
         env={SEARCH_ENV: search},
         retries=int(retries),
         pi=pi,
@@ -919,7 +911,6 @@ def run_chunk_service(
     client: ForecastClient,
     project: str = "forecastbench",
     search: str = DEFAULT_SEARCH,
-    max_turns: int = DEFAULT_WORKSPACE_MAX_TURNS,
     python_timeout: float = DEFAULT_PYTHON_TIMEOUT,
     max_retries: int = 2,
     idempotency_key: str | None = None,
@@ -936,7 +927,6 @@ def run_chunk_service(
         model=model,
         project=project,
         search=search,
-        max_turns=max_turns,
         python_timeout_sec=python_timeout,
         max_retries=max_retries,
         idempotency_key=idempotency_key,
@@ -1048,7 +1038,6 @@ def workspace_manifest_of(
     group_by: str,
     chunks: Sequence[WorkspaceChunk],
     backend: str,
-    max_turns: int,
     pi: str | None = None,
     sample_seed: int | None = None,
     n_market: int | None = None,
@@ -1077,7 +1066,6 @@ def workspace_manifest_of(
             {"chunk_id": c.chunk_id, "group": c.group, "n_questions": len(c.questions), "n_cells": c.n_cells}
             for c in chunks
         ],
-        "max_turns": int(max_turns),
         **({"pi": pi, "pi_version": harness.pi_version(pi)} if pi else {"pi_version": harness.PINNED_PI_VERSION}),
         **({} if search == "tavily" else {"search": search}),
         **({"sample_seed": sample_seed} if sample_seed is not None else {}),
@@ -1150,9 +1138,7 @@ def run_workspace_round(
     group_by: str = "source",
     backend: str = "local",
     search: str = DEFAULT_SEARCH,
-    max_turns: int = DEFAULT_WORKSPACE_MAX_TURNS,
     python_timeout: float = DEFAULT_PYTHON_TIMEOUT,
-    timeout: float | None = None,
     retries: int = 1,
     workers: int = 2,
     sample: int | None = None,
@@ -1255,7 +1241,6 @@ def run_workspace_round(
                 model=model,
                 project=project,
                 search=search,
-                max_turns=max_turns,
                 python_timeout_sec=python_timeout,
                 max_retries=retries,
                 idempotency_key=idem,
@@ -1330,7 +1315,6 @@ def run_workspace_round(
         group_by=group_by,
         chunks=chunks,
         backend=backend,
-        max_turns=max_turns,
         pi=pi if backend == "local" else None,
         sample_seed=sample_seed if (sample is not None or sample_market is not None or sample_dataset is not None) else None,
         n_market=sample_market,
@@ -1372,9 +1356,7 @@ def run_workspace_round(
                 model=model,
                 chunk_dir=cdir,
                 search=search,
-                max_turns=max_turns,
                 python_timeout=python_timeout,
-                timeout=timeout,
                 retries=retries,
                 pi=pi,
                 sandbox_backend=sandbox_backend,
@@ -1391,7 +1373,6 @@ def run_workspace_round(
                 client=svc_client,
                 project=project,
                 search=search,
-                max_turns=max_turns,
                 python_timeout=python_timeout,
                 max_retries=retries,
                 idempotency_key=idem,
@@ -1473,9 +1454,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--group-by", choices=("source", "kind", "none"), default="source",
                     help="Chunk grouping: 'source' (~50q by source), 'kind' (market vs dataset), or 'none'")
     ap.add_argument("--search", choices=BACKENDS, default=DEFAULT_SEARCH, help="Research backend (default: exa)")
-    ap.add_argument("--max-turns", type=int, default=DEFAULT_WORKSPACE_MAX_TURNS, help="Max turns per workspace chunk (default: 250)")
     ap.add_argument("--python-timeout", type=float, default=DEFAULT_PYTHON_TIMEOUT, help="Sandboxed Python timeout per call (seconds)")
-    ap.add_argument("--timeout", type=float, default=None, help="Optional per-chunk timeout in seconds (local mode only)")
     ap.add_argument("--retries", type=int, default=1, help="Retries per chunk on transient failure")
     ap.add_argument("--workers", type=int, default=2, help="Parallel workspace chunks (default: 2)")
     ap.add_argument("--sample", type=int, default=None, help="Total stratified pilot sample size (50/50 market/dataset)")
@@ -1501,9 +1480,7 @@ def main(argv: list[str] | None = None) -> int:
         group_by=args.group_by,
         backend=args.backend,
         search=args.search,
-        max_turns=args.max_turns,
         python_timeout=args.python_timeout,
-        timeout=args.timeout,
         retries=args.retries,
         workers=args.workers,
         sample=args.sample,
