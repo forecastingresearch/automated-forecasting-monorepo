@@ -167,7 +167,7 @@ const defined = q => [
 function forecastCard(q, card) {
   const trigger = card.querySelector(".forecast-trigger");
   return forecastDialog.bind(card, trigger, opener => {
-    if (q.basis === "detailed") return detailedDialog(q, opener);
+    if (isDetailed(q)) return detailedDialog(q, opener);
     const views = [
       ["Forecasts", body => {
         const tables = q.horizons.map(z => modelTable(q, z.id)).filter(Boolean);
@@ -225,7 +225,7 @@ function headlines(questions) {
     h("div", { class: "headline-grid" }, questions.map(q => {
       const [title, measure] = headlineMeasures[q.id], hz = horizonOf(q);
       return forecastCard(q, h("article", { class: "tile headline forecast-card" }, h("h3", {}, forecastTitle(title)),
-        q.basis === "detailed" && detailedTag(q), h("p", { class: "sub" }, measure),
+        isDetailed(q) && detailedTag(q), h("p", { class: "sub" }, measure),
         missing(q) ? noForecast() : hz && !state.split && h("div", { class: "headline-values" },
           h("small", {}, "Model panel median"), h("b", { class: "mono" }, fmt(q, val(shown(q), hz, "unconditional")))),
         hz && h("small", {}, horizonLabel(q, hz)),
@@ -236,7 +236,7 @@ function headlines(questions) {
 function tile(q) {
   const hz = horizonOf(q), d = shown(q), v = val(d, hz, "unconditional"), p10 = val(d, hz, "unconditional", "p10"), p90 = val(d, hz, "unconditional", "p90");
   return forecastCard(q, h("article", { class: "tile forecast-card" },
-    h("div", { class: "cat" }, q.category, q.basis === "detailed" && detailedTag(q)), h("h3", {}, forecastTitle(q.short)),
+    h("div", { class: "cat" }, q.category, isDetailed(q) && detailedTag(q)), h("h3", {}, forecastTitle(q.short)),
     missing(q) ? noForecast() : hz && (state.split
       ? h("div", { class: "num chips mono" }, SCEN.map(sc => h("span", { title: sc.label }, h("i", { class: "sw dot", style: `color: ${sc.color}` }), h("b", {}, fmt(q, val(d, hz, sc.id))))), h("span", {}, `${unitWord(q)} in ${hz}`))
       : h("div", { class: "num mono" }, h("b", {}, fmt(q, v)), ` ${unitWord(q)} in ${hz}`, p10 != null && ` · 80%: ${fmt(q, p10, true)} to ${fmt(q, p90, true)}`)),

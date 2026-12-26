@@ -11,12 +11,13 @@
 // forecasts, the direct forecast beside it, the human survey beside it, and
 // the AI progress scenarios in full.
 
-// The question as the card draws it. A card for a detailed forecast shows that forecast or none:
-// the direct forecast is in the dialog.
+// The question as the card draws it. When a simulated composed run exists
+// (`q.basis === "detailed"` and `q.detailed` is non-null), the card shows the
+// detailed forecast; otherwise it falls back to the direct forecast.
+const isDetailed = q => q.basis === "detailed" && Boolean(q.detailed);
 function shown(q) {
   const d = q.detailed;
-  if (q.basis !== "detailed") return q;
-  if (!d) return { ...q, ensemble: {}, series: [], models: [] };
+  if (!isDetailed(q)) return q;
   return { ...q, ensemble: d.ensemble,
     series: [{ run_id: d.run_id, date: d.date, at: d.date + "T00:00:00Z", ensemble: d.ensemble, models: d.by_model }] };
 }

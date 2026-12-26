@@ -1186,6 +1186,271 @@ def test_eeai_weekly_forecast_publishes_v02_run_directory(tmp_path, monkeypatch)
     assert receipt["job"] == "eeai-weekly"
 
 
+def test_eeai_composed_schedule_in_shipped_jobs():
+    shipped = json.loads((Path(__file__).parents[1] / 'jobs.json').read_text())
+    p.validate_jobs(shipped)
+    eeai_jobs = [job for job in shipped if job.get('dashboard') == 'eeai']
+    composed = [job for job in eeai_jobs if job['id'] == 'eeai-composed-weekly']
+    assert composed == [{
+        'id': 'eeai-composed-weekly',
+        'dashboard': 'eeai',
+        'kind': 'forecast',
+        'instrument': 'composed',
+        'weekly_utc': 'Fri 16:00',
+    }]
+    assert p.lane_for(composed[0]) == 'forecast'
+    week_start = datetime(2026, 12, 21, 0, 0, tzinfo=timezone.utc)
+    week_end = datetime(2026, 12, 28, 0, 0, tzinfo=timezone.utc)
+    occurrences = list(p.scheduled_between(shipped, week_start, week_end))
+    times = [at for _, _, at in occurrences]
+    assert len(times) == len(set(times))
+    fri_composed = [at for _, job, at in occurrences if job['id'] == 'eeai-composed-weekly']
+    fri_refresh = [at for _, job, at in occurrences if job['id'] == 'eeai-economic-data' and at.weekday() == 4]
+    fri_airo = [at for _, job, at in occurrences if job['id'] == 'airo' and at.weekday() == 4]
+    fri_rsi = [at for _, job, at in occurrences if job['id'] == 'rsi-weekly']
+    assert fri_rsi == [datetime(2026, 12, 25, 2, 0, tzinfo=timezone.utc)]
+    assert fri_airo == [datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)]
+    assert fri_refresh == [datetime(2026, 12, 25, 15, 15, tzinfo=timezone.utc)]
+    assert fri_composed == [datetime(2026, 12, 25, 16, 0, tzinfo=timezone.utc)]
+    with pytest.raises(ValueError, match="Unknown forecast instrument"):
+        p.validate_jobs([{'id': 'bad-inst', 'dashboard': 'eeai', 'kind': 'forecast',
+                          'instrument': 'nonexistent', 'weekly_utc': 'Fri 16:00'}])
+    with pytest.raises(ValueError, match="instrument applies only to forecast jobs"):
+        p.validate_jobs([{'id': 'bad-kind', 'dashboard': 'eeai', 'kind': 'refresh',
+                          'instrument': 'composed', 'daily_utc': '15:15'}])
+
+
+def test_eeai_build_release_installs_composed_extra(tmp_path, monkeypatch):
+    runtime = p.Runtime({"dashboard": "eeai", "root": str(tmp_path), "path": "/usr/bin", "socket": str(tmp_path / "eeai.sock")})
+    old = release(runtime, "20261225T000000-" + "a" * 12)
+    (old / "site").mkdir()
+    (old / "site/index.html").write_bytes(dashboard("old eeai", 1, "EEAI"))
+    (old / "site/eeai-data.zip").write_bytes(b"zip")
+    p.write_json(old / "site/release.json", {"dashboard": "eeai", "commit": "a" * 40})
+    p.link(old, runtime.current)
+
+    name = "20261226T000000-" + "b" * 12
+    cand = runtime.root / "releases" / name
+    code = cand / "code"
+    (code / "packages/ops").mkdir(parents=True)
+    (code / p.JOBS).write_text("[]")
+
+    pip_calls = []
+
+    def fake_run(argv, **kw):
+        if len(argv) >= 2 and str(argv[0]).endswith("/pip") and argv[1] == "install":
+            pip_calls.append([str(x) for x in argv])
+
+    monkeypatch.setattr(p, "run", fake_run)
+    monkeypatch.setattr(p, "output", lambda *a, **kw: "numpy==2.0.0\n")
+    monkeypatch.setattr(runtime, "prepare_release", lambda *a, **kw: {})
+    runtime.build_release(name, "b" * 40)
+    assert len(pip_calls) == 1
+    assert any(arg.endswith("/dashboards/eeai[composed]") for arg in pip_calls[0])
+
+
+def test_eeai_composed_forecast_runs_simulate_and_publishes(tmp_path, monkeypatch):
+    runtime = p.Runtime({"dashboard": "eeai", "root": str(tmp_path), "path": "/usr/bin", "socket": str(tmp_path / "eeai.sock")})
+    active = release(runtime, "active")
+    p.link(active, runtime.current)
+    order = []
+    seen = {}
+
+    def scripted(argv, **kw):
+        sargv = [str(x) for x in argv]
+        if "fri_forecaster.panel_refresh" in sargv:
+            order.append("panel_refresh")
+            return
+        if "run" in sargv:
+            order.append("run")
+            seen["run_argv"] = sargv
+            seen["run_env"] = kw["env"]
+            run_dir = Path(sargv[sargv.index("--out") + 1]) / "2026-12-25T1600Z-composed"
+            run_dir.mkdir(parents=True)
+            (run_dir / "answers.jsonl").write_text('{"run_id": "2026-12-25T1600Z-composed"}\n')
+        elif "simulate" in sargv:
+            order.append("simulate")
+            seen["sim_argv"] = sargv
+            seen["sim_env"] = kw["env"]
+            run_id = sargv[sargv.index("simulate") + 1]
+            runs_dir = Path(sargv[sargv.index("--runs") + 1])
+            assert (runs_dir / run_id / "answers.jsonl").is_file()
+            (runs_dir / run_id / "simulation.json").write_text('{"systems": ["M1"]}\n')
+        else:
+            order.append("build")
+            runs_dir = Path(sargv[sargv.index("--runs") + 1])
+            assert (runs_dir / "2026-12-25T1600Z-composed" / "answers.jsonl").is_file()
+            assert (runs_dir / "2026-12-25T1600Z-composed" / "simulation.json").is_file()
+            site = Path(sargv[sargv.index("--site") + 1])
+            (site / "index.html").write_bytes(dashboard("eeai composed", 42, "EEAI"))
+            (site / "eeai-data.zip").write_bytes(b"zip-bytes")
+
+    monkeypatch.setattr(p, "run", scripted)
+    job = {"id": "eeai-composed-weekly", "dashboard": "eeai", "kind": "forecast",
+           "instrument": "composed", "weekly_utc": "Fri 16:00"}
+    assert runtime.execute_job("eeai-composed-weekly-20261225", job)
+    assert order == ["panel_refresh", "run", "simulate", "build"]
+    idx = seen["run_argv"].index("-m")
+    assert seen["run_argv"][idx + 1:idx + 6] == ["eeai", "run", "--instrument", "composed", "--out"]
+    sidx = seen["sim_argv"].index("-m")
+    assert seen["sim_argv"][sidx + 1:sidx + 5] == ["eeai", "simulate", "2026-12-25T1600Z-composed", "--runs"]
+    assert seen["run_env"]["EEAI_COMPOSED_BASELINES"] == str(runtime.state / "composed" / "baselines.csv")
+    assert seen["run_env"]["EEAI_PI_DIR"] == str(runtime.state / "workspaces")
+    assert seen["sim_env"]["EEAI_COMPOSED_BASELINES"] == str(runtime.state / "composed" / "baselines.csv")
+    assert (runtime.state / "results/2026-12-25T1600Z-composed/answers.jsonl").is_file()
+    assert (runtime.state / "results/2026-12-25T1600Z-composed/simulation.json").is_file()
+    assert (active / "site").resolve() == runtime.root / "sites/job-eeai-composed-weekly-20261225"
+    receipt = json.loads((runtime.root / "runs/eeai-composed-weekly-20261225.json").read_text())
+    assert receipt["status"] == "succeeded"
+    assert receipt["instrument"] == "composed"
+
+
+def test_eeai_composed_failure_leaves_live_page_and_supports_resume(tmp_path, monkeypatch):
+    runtime = p.Runtime({"dashboard": "eeai", "root": str(tmp_path), "path": "/usr/bin", "socket": str(tmp_path / "eeai.sock")})
+    active = release(runtime, "active")
+    prior_site = (active / "site").resolve()
+    p.link(active, runtime.current)
+    monkeypatch.setattr(runtime, "alert", lambda *a, **kw: None)
+
+    run_calls = []
+    other_calls = []
+
+    def fail_incomplete(argv, **kw):
+        sargv = [str(x) for x in argv]
+        if "fri_forecaster.panel_refresh" in sargv:
+            return
+        if "run" in sargv:
+            run_calls.append(sargv)
+            run_dir = Path(sargv[sargv.index("--out") + 1]) / "2026-12-26T1600Z-composed"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "answers.jsonl").write_text('{"run_id": "2026-12-26T1600Z-composed", "key": "m1"}\n')
+            raise p.subprocess.CalledProcessError(1, sargv)
+        other_calls.append(sargv)
+
+    monkeypatch.setattr(p, "run", fail_incomplete)
+    job = {"id": "eeai-composed-weekly", "dashboard": "eeai", "kind": "forecast", "instrument": "composed"}
+    with pytest.raises(p.subprocess.CalledProcessError):
+        runtime.execute_job("eeai-composed-attempt1", job)
+
+    # Live site is untouched; partial answers stay private in state/attempts/.
+    assert (active / "site").resolve() == prior_site
+    assert not other_calls
+    assert not (runtime.state / "results/2026-12-26T1600Z-composed").exists()
+    partial = runtime.state / "attempts/eeai-composed-attempt1/2026-12-26T1600Z-composed/answers.jsonl"
+    assert partial.is_file()
+    r1 = json.loads((runtime.root / "runs/eeai-composed-attempt1.json").read_text())
+    assert r1["status"] == "failed" and r1["stage"] == "run FAILED" and r1["instrument"] == "composed"
+
+    # Resume runs with --resume against the saved attempt dir so finished models are not paid for twice.
+    resumed_calls = []
+
+    def complete_on_resume(argv, **kw):
+        sargv = [str(x) for x in argv]
+        if "fri_forecaster.panel_refresh" in sargv:
+            return
+        resumed_calls.append(sargv)
+        if "run" in sargv:
+            out_dir = Path(sargv[sargv.index("--out") + 1])
+            rid = sargv[sargv.index("--resume") + 1]
+            assert out_dir == runtime.state / "attempts/eeai-composed-attempt1"
+            assert rid == "2026-12-26T1600Z-composed"
+            with (out_dir / rid / "answers.jsonl").open("a") as f:
+                f.write('{"run_id": "2026-12-26T1600Z-composed", "key": "m2"}\n')
+        elif "simulate" in sargv:
+            rid = sargv[sargv.index("simulate") + 1]
+            runs_dir = Path(sargv[sargv.index("--runs") + 1])
+            (runs_dir / rid / "simulation.json").write_text('{"systems": ["M1", "M2"]}\n')
+        else:
+            site = Path(sargv[sargv.index("--site") + 1])
+            (site / "index.html").write_bytes(dashboard("eeai resumed", 99, "EEAI"))
+            (site / "eeai-data.zip").write_bytes(b"zip-resumed")
+
+    monkeypatch.setattr(p, "run", complete_on_resume)
+    assert runtime.execute_job("eeai-composed-resume1", job, resume="eeai-composed-attempt1")
+    assert len(resumed_calls) == 3
+    assert (active / "site").resolve() == runtime.root / "sites/job-eeai-composed-resume1"
+    final_answers = runtime.state / "results/2026-12-26T1600Z-composed/answers.jsonl"
+    assert final_answers.is_file() and len(final_answers.read_text().splitlines()) == 2
+    assert (runtime.state / "results/2026-12-26T1600Z-composed/simulation.json").is_file()
+    r2 = json.loads((runtime.root / "runs/eeai-composed-resume1.json").read_text())
+    assert r2["status"] == "succeeded" and r2["resume_of"] == "eeai-composed-attempt1"
+
+    # Cannot resume a succeeded attempt (no receipt written, no model calls).
+    with pytest.raises(ValueError, match="Cannot resume"):
+        runtime.execute_job("eeai-composed-resume2", job, resume="eeai-composed-resume1")
+    assert not (runtime.root / "runs/eeai-composed-resume2.json").exists()
+
+
+def test_eeai_composed_simulate_failure_leaves_live_page_and_preserves_answers(tmp_path, monkeypatch):
+    runtime = p.Runtime({"dashboard": "eeai", "root": str(tmp_path), "path": "/usr/bin", "socket": str(tmp_path / "eeai.sock")})
+    active = release(runtime, "active")
+    prior_site = (active / "site").resolve()
+    p.link(active, runtime.current)
+    monkeypatch.setattr(runtime, "alert", lambda *a, **kw: None)
+
+    def fail_simulate(argv, **kw):
+        sargv = [str(x) for x in argv]
+        if "fri_forecaster.panel_refresh" in sargv:
+            return
+        if "run" in sargv:
+            run_dir = Path(sargv[sargv.index("--out") + 1]) / "2026-12-26T1600Z-composed"
+            run_dir.mkdir(parents=True)
+            (run_dir / "answers.jsonl").write_text('{"run_id": "2026-12-26T1600Z-composed"}\n')
+            return
+        if "simulate" in sargv:
+            raise p.subprocess.CalledProcessError(1, sargv)
+        raise AssertionError("build should not run after simulate failure")
+
+    monkeypatch.setattr(p, "run", fail_simulate)
+    job = {"id": "eeai-composed-weekly", "dashboard": "eeai", "kind": "forecast", "instrument": "composed"}
+    with pytest.raises(p.subprocess.CalledProcessError):
+        runtime.execute_job("eeai-composed-simfail", job)
+    assert (active / "site").resolve() == prior_site
+    assert (runtime.state / "attempts/eeai-composed-simfail/2026-12-26T1600Z-composed/answers.jsonl").is_file()
+    assert not (runtime.state / "results/2026-12-26T1600Z-composed").exists()
+    receipt = json.loads((runtime.root / "runs/eeai-composed-simfail.json").read_text())
+    assert receipt["status"] == "failed" and receipt["stage"] == "publish FAILED"
+
+
+def test_run_dashboard_cli_accepts_instrument_and_resume(tmp_path, monkeypatch):
+    cfg = tmp_path / "eeai.json"
+    cfg.write_text(json.dumps({
+        "dashboard": "eeai", "root": str(tmp_path / "rt"), "path": "/usr/bin",
+        "socket": str(tmp_path / "eeai.sock"),
+    }))
+    seen = {}
+
+    def fake_execute(self, key, job, scheduled_minute=None, *, retry=None, resume=None, **kw):
+        seen.update(key=key, job=job, resume=resume)
+        p.write_json(self.root / "runs" / f"{key}.json", {"key": key, "status": "succeeded"})
+        return True
+
+    monkeypatch.setattr(p.Runtime, "execute_job", fake_execute)
+    monkeypatch.setattr(p.sys, "argv", [
+        "production.py", "--config", str(cfg), "run-dashboard",
+        "--run-id", "eeai-composed-r1", "--instrument", "composed", "--resume", "eeai-composed-first",
+    ])
+    p.main()
+    assert seen == {
+        "key": "eeai-composed-r1",
+        "job": {"id": "eeai", "kind": "forecast", "instrument": "composed"},
+        "resume": "eeai-composed-first",
+    }
+
+    monkeypatch.setattr(p.sys, "argv", [
+        "production.py", "--config", str(cfg), "run-dashboard",
+        "--run-id", "eeai-bad", "--instrument", "bogus",
+    ])
+    with pytest.raises(SystemExit):
+        p.main()
+
+    monkeypatch.setattr(p.sys, "argv", [
+        "production.py", "--config", str(cfg), "status", "--instrument", "composed",
+    ])
+    with pytest.raises(SystemExit):
+        p.main()
+
+
 def test_eci_refresh_cache_survives_data_deployment(runtime, monkeypatch):
     published_release(runtime)
     runtime.state.joinpath('data').mkdir(parents=True)

@@ -130,20 +130,70 @@ def page_data(tmp_path, *run_ids):
     return blob, {q["id"]: q for q in blob["questions"]}
 
 
-def test_a_card_with_no_forecast_stays_empty(tmp_path):
-    # The panel answered GDP growth directly; the card is the composed instrument's, so it does not show that.
+def test_gdp_card_falls_back_to_direct_until_composed_run_exists(tmp_path):
+    # Without a simulated composed run, GDP growth shows the direct forecast (no detailed tag).
     blob, qs = page_data(tmp_path, "2026-11-11T0000Z-direct")
-    assert (qs["gdp_growth"]["basis"], qs["gdp_growth"]["detailed"]) == ("detailed", None)
-    assert qs["gdp_growth"]["ensemble"]["2030"]              # the dialog's direct forecast
+    assert (qs["gdp_growth"]["basis"], qs["gdp_growth"]["detailed"]) == (None, None)
+    assert qs["gdp_growth"]["ensemble"]["2030"]
     assert qs["tfp"]["basis"] is None and qs["tfp"]["ensemble"]
 
 
 def test_each_instrument_fills_its_own_places(tmp_path):
     blob, qs = page_data(tmp_path, "2026-11-11T0000Z-direct", "2026-11-11T0000Z-composed")
+    assert qs["gdp_growth"]["basis"] == "detailed"
     assert qs["gdp_growth"]["detailed"]["run_id"] == "2026-11-11T0000Z-composed"
     assert [q["id"] for q in blob["questions"] if q["detailed"]] == ["gdp_growth"]
     assert (qs["gdp_growth"]["survey_question"], qs["gdp_growth"]["human_question"]) == ("gdp", None)
     assert (qs["tfp"]["survey_question"], qs["tfp"]["human_question"]) == ("tfp", "tfp")
+
+
+def test_frontend_is_detailed_and_shown_fallback():
+    """JS `isDetailed` and `shown` fall back to direct whenever `detailed` is absent,
+    including against legacy data blocks that still carry `basis: 'detailed'` with `detailed: null`,
+    and switch automatically once `detailed` is present."""
+    js = (config.PAGE_DIR / "15-detailed.js").read_text(encoding="utf-8")
+    # Evaluate only the top helper definitions (`isDetailed` and `shown`) in Node.
+    snippet = js.split("const periodName", 1)[0]
+    script = snippet + """
+const assert = require('assert');
+const direct = { '2030': { unconditional: { p50: 2.9 } } };
+const detailed = { run_id: 'r-comp', date: '2026-12-26', ensemble: { '2030': { unconditional: { p50: 3.1 } } }, by_model: {} };
+
+// 1. Fresh build without composed run (basis: null, detailed: null) -> shows direct, not detailed.
+const qFresh = { id: 'gdp_growth', basis: null, detailed: null, ensemble: direct, series: [{ run_id: 'r-dir' }], models: [{ label: 'M' }] };
+assert.strictEqual(isDetailed(qFresh), false);
+assert.deepStrictEqual(shown(qFresh).ensemble, direct);
+
+// 2. Legacy data block during frontend-only deploy (basis: 'detailed', detailed: null) -> still shows direct, not detailed.
+const qLegacy = { ...qFresh, basis: 'detailed', detailed: null };
+assert.strictEqual(isDetailed(qLegacy), false);
+assert.deepStrictEqual(shown(qLegacy).ensemble, direct);
+
+// 3. Simulated composed run exists -> switches to detailed forecast.
+const qDetailed = { ...qFresh, basis: 'detailed', detailed };
+assert.strictEqual(isDetailed(qDetailed), true);
+assert.deepStrictEqual(shown(qDetailed).ensemble, detailed.ensemble);
+assert.strictEqual(shown(qDetailed).series[0].run_id, 'r-comp');
+"""
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+def test_composed_baselines_env_override(tmp_path):
+    """EEAI_COMPOSED_BASELINES points config.COMPOSED_BASELINES at a persistent production path."""
+    import os
+    import sys
+    csv_path = tmp_path / "baselines.csv"
+    csv_path.write_text("id,value,source,vintage\nofficial.nominal_gdp,30861.3,BEA,2025\n", encoding="utf-8")
+    env = dict(os.environ, EEAI_COMPOSED_BASELINES=str(csv_path))
+    done = subprocess.run(
+        [sys.executable, "-c",
+         "from eeai import config; from eeai.instruments.composed import clean; "
+         "assert str(config.COMPOSED_BASELINES) == __import__('os').environ['EEAI_COMPOSED_BASELINES']; "
+         "got = clean.load_baselines(); assert got['official.nominal_gdp']['value'] == 30861.3"],
+        cwd=config.HERE.parent, env=env, capture_output=True, text=True,
+    )
+    assert done.returncode == 0, done.stderr
 
 
 def test_a_page_can_be_published_with_composed_forecasts_only(tmp_path):

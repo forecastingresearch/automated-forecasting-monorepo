@@ -346,11 +346,11 @@ class TestRunAndBuild(unittest.TestCase):
         self.assertEqual(set(gdp["ensemble"]["2030"]["slow"]), {"p50"})
         probs = blob["part1"]["scenario_probabilities"]["ensemble"]
         self.assertAlmostEqual(sum(probs.values()), 100, places=1)
-        # GDP growth by year opens the detailed dialog, which says so until a model run is published;
+        # Until a composed run is simulated, GDP growth falls back to the direct forecast (basis None);
         # its human forecasts are the survey's five-year question's, so none are drawn beside it.
         growth = blob["questions"][0]
         self.assertEqual((growth["id"], growth["basis"], growth["detailed"], growth["human_question"]),
-                         ("gdp_growth", "detailed", None, None))
+                         ("gdp_growth", None, None, None))
         self.assertEqual(gdp["human_question"], "tfp")
         self.assertEqual([q["id"] for q in blob["survey_questions"]], ["gdp"])
         self.assertEqual([len(i["indicators"]) for i in blob["scenario_text"]["items"]], [6, 6, 6])
