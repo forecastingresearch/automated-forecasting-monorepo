@@ -311,6 +311,7 @@ class CallerPolicy:
     monthly_budget_usd: float
     approver_email: str | None = None
     spend_approval_exempt: bool = False
+    owner_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -325,6 +326,16 @@ class AuthenticatedCaller:
     matched_pattern: str
     approver_email: str | None = None
     spend_approval_exempt: bool = False
+    owner_id: str | None = None
+    owner_caller_ids: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        if not self.owner_id:
+            object.__setattr__(self, "owner_id", self.caller_id)
+        if not self.owner_caller_ids:
+            object.__setattr__(self, "owner_caller_ids", frozenset({self.caller_id}))
+        elif self.caller_id not in self.owner_caller_ids:
+            object.__setattr__(self, "owner_caller_ids", self.owner_caller_ids | {self.caller_id})
 
     def has_scope(self, scope: str) -> bool:
         return scope in self.scopes
@@ -373,6 +384,31 @@ def _parse_policy(pattern: str, raw: dict) -> CallerPolicy:
     exempt_raw = raw.get("spend_approval_exempt", False)
     if not isinstance(exempt_raw, bool):
         raise ValueError(f"Caller {pattern!r}: spend_approval_exempt must be a boolean")
+    owner_raw = raw.get("owner_id")
+    owner_id: str | None = None
+    if owner_raw is not None:
+        if pattern.strip().startswith("*@"):
+            raise ValueError(f"Caller {pattern!r}: owner_id is not allowed on wildcard entries")
+        if not isinstance(owner_raw, str):
+            raise ValueError(f"Caller {pattern!r}: owner_id must be a string")
+        cleaned_owner = owner_raw.strip()
+        if not cleaned_owner:
+            raise ValueError(f"Caller {pattern!r}: owner_id must be a non-empty string")
+        if (
+            len(cleaned_owner) > 255
+            or "*" in cleaned_owner
+            or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned_owner)
+        ):
+            raise ValueError(f"Caller {pattern!r}: owner_id contains invalid characters or length")
+        if "@" in cleaned_owner:
+            cleaned_owner = cleaned_owner.lower()
+            if (
+                cleaned_owner.count("@") != 1
+                or cleaned_owner.startswith("@")
+                or cleaned_owner.endswith("@")
+            ):
+                raise ValueError(f"Caller {pattern!r}: owner_id must be a valid email address or owner identifier")
+        owner_id = cleaned_owner
     return CallerPolicy(
         pattern=pattern.strip(),
         name=name,
@@ -382,6 +418,7 @@ def _parse_policy(pattern: str, raw: dict) -> CallerPolicy:
         monthly_budget_usd=monthly_budget,
         approver_email=approver_email,
         spend_approval_exempt=exempt_raw,
+        owner_id=owner_id,
     )
 
 
@@ -395,6 +432,7 @@ class CallerRegistry:
         self._loaded = False
         self._exact: dict[str, CallerPolicy] = {}
         self._wildcards: dict[str, CallerPolicy] = {}
+        self._owner_groups: dict[str, frozenset[str]] = {}
         if data is not None:
             self._load_dict(data)
         elif self.path is not None:
@@ -414,8 +452,26 @@ class CallerRegistry:
             else:
                 key = policy.pattern.lower() if "@" in policy.pattern else policy.pattern
                 exact[key] = policy
+        owner_groups_mut: dict[str, set[str]] = {}
+        for key, policy in exact.items():
+            if policy.owner_id is None:
+                continue
+            if policy.owner_id in exact and exact[policy.owner_id].owner_id != policy.owner_id:
+                raise ValueError(
+                    f"Caller {policy.pattern!r}: owner_id {policy.owner_id!r} matches exact caller "
+                    f"{policy.owner_id!r} without the same explicit owner_id"
+                )
+            if "@" in policy.owner_id and policy.owner_id not in exact:
+                _, _, o_domain = policy.owner_id.rpartition("@")
+                if o_domain in wildcards:
+                    raise ValueError(
+                        f"Caller {policy.pattern!r}: owner_id {policy.owner_id!r} requires an explicit "
+                        f"exact caller entry declaring the same owner_id"
+                    )
+            owner_groups_mut.setdefault(policy.owner_id, set()).add(key)
         self._exact = exact
         self._wildcards = wildcards
+        self._owner_groups = {oid: frozenset(keys) for oid, keys in owner_groups_mut.items()}
         self._loaded = True
 
     def reload(self) -> None:
@@ -479,9 +535,16 @@ class CallerRegistry:
 
         with self._lock:
             policy = self._exact.get(identity)
+            matched_exact = policy is not None
             if policy is None and identity_kind == "human":
                 _, _, domain = identity.rpartition("@")
                 policy = self._wildcards.get(domain)
+            if matched_exact and policy is not None and policy.owner_id is not None:
+                owner_id = policy.owner_id
+                owner_caller_ids = self._owner_groups.get(owner_id, frozenset({identity}))
+            else:
+                owner_id = identity
+                owner_caller_ids = frozenset({identity})
 
         if policy is None:
             raise AuthError(403, "unauthorized_caller", "Caller is not authorized to access this service.")
@@ -497,4 +560,6 @@ class CallerRegistry:
             matched_pattern=policy.pattern,
             approver_email=policy.approver_email,
             spend_approval_exempt=policy.spend_approval_exempt,
+            owner_id=owner_id,
+            owner_caller_ids=owner_caller_ids,
         )

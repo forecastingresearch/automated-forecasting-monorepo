@@ -435,6 +435,8 @@ class ForecastApp:
     def _format_job_summary(self, job: dict) -> dict:
         return {
             "job_id": job["job_id"],
+            "caller_id": job["caller_id"],
+            "caller_name": job["caller_name"],
             "project": job["project"],
             "title": job["title"],
             "mode": job["mode"],
@@ -607,6 +609,7 @@ class ForecastApp:
         return 200, {
             "caller_id": caller.caller_id,
             "caller_name": caller.name,
+            "owner_id": caller.owner_id,
             "identity_kind": caller.identity_kind,
             "month": summary["month"],
             "budget": {
@@ -858,6 +861,7 @@ class ForecastApp:
                     "job_id": job["job_id"],
                     "caller_id": caller.caller_id,
                     "caller_name": caller.name,
+                    "owner_id": caller.owner_id,
                     "created_at": job["created_at"],
                     "estimated_cost_usd": est_usd,
                     "cost_breakdown": est["breakdown"],
@@ -1149,14 +1153,14 @@ class ForecastApp:
             limit = int(limit_raw)
         except ValueError:
             return 400, {"error": "invalid_query", "message": "limit must be an integer"}
-        jobs = self.store.list_jobs(caller_id=caller.caller_id, project=project, status=status, limit=limit)
+        jobs = self.store.list_jobs(caller_ids=caller.owner_caller_ids, project=project, status=status, limit=limit)
         return 200, {"jobs": [self._format_job_summary(j) for j in jobs]}
 
     def handle_get_job(self, caller: AuthenticatedCaller, job_id: str) -> tuple[int, dict]:
         caller.require_scope("read_own")
         if not _JOB_ID_RE.fullmatch(job_id):
             return 404, {"error": "not_found", "message": "Job not found."}
-        job = self.store.get_owned_job_detail(job_id, caller_id=caller.caller_id)
+        job = self.store.get_owned_job_detail(job_id, caller_ids=caller.owner_caller_ids)
         if job is None:
             return 404, {"error": "not_found", "message": "Job not found."}
         return 200, self._format_job_detail(job)
@@ -1165,7 +1169,11 @@ class ForecastApp:
         caller.require_scope("cancel_own")
         if not _JOB_ID_RE.fullmatch(job_id):
             return 404, {"error": "not_found", "message": "Job not found."}
-        job, action = self.store.request_cancel(job_id, caller_id=caller.caller_id)
+        job, action = self.store.request_cancel(
+            job_id,
+            caller_id=caller.caller_id,
+            owner_caller_ids=caller.owner_caller_ids,
+        )
         if job is None:
             return 404, {"error": "not_found", "message": "Job not found."}
         signaled = False
@@ -1183,7 +1191,7 @@ class ForecastApp:
         caller.require_scope("read_own")
         if not _JOB_ID_RE.fullmatch(job_id):
             return 404, {"error": "not_found", "message": "Job not found."}
-        status = self.store.owned_job_status(job_id, caller_id=caller.caller_id)
+        status = self.store.owned_job_status(job_id, caller_ids=caller.owner_caller_ids)
         if status is None:
             return 404, {"error": "not_found", "message": "Job not found."}
         if status not in TERMINAL_STATUSES:
@@ -1208,7 +1216,7 @@ class ForecastApp:
         if not _SAFE_ARTIFACT_NAME_RE.fullmatch(name) or name not in ALLOWED_ARTIFACTS:
             return 400, {"error": "invalid_artifact_name", "message": f"Allowed artifacts: {sorted(ALLOWED_ARTIFACTS)}"}, None
 
-        status = self.store.owned_job_status(job_id, caller_id=caller.caller_id)
+        status = self.store.owned_job_status(job_id, caller_ids=caller.owner_caller_ids)
         if status is None:
             return 404, {"error": "not_found", "message": "Job not found."}, None
 
