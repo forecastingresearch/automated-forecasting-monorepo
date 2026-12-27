@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import base64
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import hmac
 import html
@@ -886,6 +886,11 @@ class MCPOAuthService:
         if self.config.is_https:
             cookie_parts.append("Secure")
 
+        shared_owner_row = (
+            f'  <div><span class="label">Shared forecast owner:</span> {html.escape(caller.owner_id)}</div>\n'
+            if len(caller.owner_caller_ids) > 1 and caller.owner_id
+            else ""
+        )
         approval_row = (
             '  <div><span class="label">Spend approval:</span> Exempt (up to monthly budget cap)</div>'
             if caller.spend_approval_exempt
@@ -896,7 +901,7 @@ class MCPOAuthService:
 <p><strong>{html.escape(client_name)}</strong> is requesting access to run and monitor automated forecasts on your behalf.</p>
 <div class="meta">
   <div><span class="label">Account:</span> {html.escape(caller.caller_id)}</div>
-{approval_row}
+{shared_owner_row}{approval_row}
   <div><span class="label">Monthly budget cap:</span> ${caller.monthly_budget_usd:.0f} / month</div>
   <div><span class="label">Concurrent jobs:</span> {caller.max_concurrent_jobs}</div>
 </div>
@@ -1191,19 +1196,7 @@ class MCPOAuthService:
             raise AuthError(401, "invalid_token", "Access token is invalid or expired.")
         caller = self.callers.authorize_payload({"email": row["email"]})
         # Never grant raw_prompt over MCP OAuth even if an exact caller entry has it for CLI.
-        safe_scopes = caller.scopes - {"raw_prompt"}
-        return AuthenticatedCaller(
-            caller_id=caller.caller_id,
-            name=caller.name,
-            identity_kind=caller.identity_kind,
-            scopes=safe_scopes,
-            max_concurrent_jobs=caller.max_concurrent_jobs,
-            auto_approve_usd=caller.auto_approve_usd,
-            monthly_budget_usd=caller.monthly_budget_usd,
-            matched_pattern=caller.matched_pattern,
-            approver_email=caller.approver_email,
-            spend_approval_exempt=caller.spend_approval_exempt,
-        )
+        return replace(caller, scopes=caller.scopes - {"raw_prompt"})
 
     # --- Short-Lived HMAC-SHA256 Signed Artifact Download URLs ---
 

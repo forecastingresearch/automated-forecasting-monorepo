@@ -89,6 +89,12 @@ service behind an outbound-only Cloudflare Tunnel and Cloudflare Access.
      browser spend-approval hold for that caller while keeping
      `auto_approve_usd` as the runtime cost-cap floor, `monthly_budget_usd`,
      and `max_concurrent_jobs` unchanged),
+     optional `"owner_id": "<canonical-owner-id>"` on **exact** caller entries
+     only (rejected on domain wildcards; exact entries declaring the same
+     `owner_id` share job listing, status, results, artifact downloads, and
+     cancellation across REST and MCP while keeping separate credentials,
+     original `caller_id`/`caller_name` attribution, per-caller monthly budgets,
+     spend approval rules, concurrency caps, and scopes),
      `$500/month` budget cap, `2` max concurrent
      ad-hoc jobs, scopes `["submit", "read_own", "cancel_own", "raw_prompt"]`.
 

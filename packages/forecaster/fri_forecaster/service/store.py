@@ -1,6 +1,7 @@
 """SQLite WAL job queue, per-model progress tracking, idempotency, and monthly spend ledger."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
@@ -199,6 +200,25 @@ CREATE INDEX IF NOT EXISTS idx_approval_csrf_expires ON approval_csrf (expires_a
 
 def _sha256_hex(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _resolve_owner_caller_ids(
+    *,
+    caller_id: str | None = None,
+    caller_ids: Iterable[str] | None = None,
+) -> tuple[str, ...]:
+    if caller_ids is not None:
+        return tuple(sorted({c for c in caller_ids if isinstance(c, str) and c}))
+    if isinstance(caller_id, str) and caller_id:
+        return (caller_id,)
+    return ()
+
+
+def _caller_ids_sql(owner_ids: tuple[str, ...]) -> tuple[str, list[str]]:
+    if len(owner_ids) == 1:
+        return "caller_id = ?", [owner_ids[0]]
+    placeholders = ", ".join("?" for _ in owner_ids)
+    return f"caller_id IN ({placeholders})", list(owner_ids)
 
 
 class BudgetExceededError(Exception):
@@ -1013,30 +1033,63 @@ class JobStore:
             upd_j = _unpack_job(conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone())
             return "approved", upd_a, upd_j
 
-    def owned_job_status(self, job_id: str, *, caller_id: str) -> str | None:
+    def owned_job_status(
+        self,
+        job_id: str,
+        *,
+        caller_id: str | None = None,
+        caller_ids: Iterable[str] | None = None,
+    ) -> str | None:
         """Authorize downloads independently of model receipts."""
+        owner_ids = _resolve_owner_caller_ids(caller_id=caller_id, caller_ids=caller_ids)
+        if not owner_ids:
+            return None
+        clause, params = _caller_ids_sql(owner_ids)
         self._maybe_expire_pending_approvals()
         with self._ro() as conn:
             row = conn.execute(
-                "SELECT status FROM jobs WHERE job_id = ? AND caller_id = ?",
-                (job_id, caller_id),
+                f"SELECT status FROM jobs WHERE job_id = ? AND {clause}",
+                [job_id, *params],
             ).fetchone()
             return row["status"] if row else None
 
-    def get_owned_job_detail(self, job_id: str, *, caller_id: str) -> dict | None:
+    def get_owned_job_detail(
+        self,
+        job_id: str,
+        *,
+        caller_id: str | None = None,
+        caller_ids: Iterable[str] | None = None,
+    ) -> dict | None:
         """Keep a bad model receipt from hiding the owner's job status."""
-        return self._read_job(job_id, caller_id=caller_id, for_display=True)
+        return self._read_job(job_id, caller_id=caller_id, caller_ids=caller_ids, for_display=True)
 
-    def get_job(self, job_id: str, *, caller_id: str | None = None) -> dict | None:
-        return self._read_job(job_id, caller_id=caller_id, for_display=False)
+    def get_job(
+        self,
+        job_id: str,
+        *,
+        caller_id: str | None = None,
+        caller_ids: Iterable[str] | None = None,
+    ) -> dict | None:
+        return self._read_job(job_id, caller_id=caller_id, caller_ids=caller_ids, for_display=False)
 
-    def _read_job(self, job_id: str, *, caller_id: str | None, for_display: bool) -> dict | None:
+    def _read_job(
+        self,
+        job_id: str,
+        *,
+        caller_id: str | None,
+        caller_ids: Iterable[str] | None = None,
+        for_display: bool,
+    ) -> dict | None:
         self._maybe_expire_pending_approvals()
         with self._ro() as conn:
-            if for_display or caller_id is not None:
+            if for_display or caller_id is not None or caller_ids is not None:
+                owner_ids = _resolve_owner_caller_ids(caller_id=caller_id, caller_ids=caller_ids)
+                if not owner_ids:
+                    return None
+                clause, params = _caller_ids_sql(owner_ids)
                 row = conn.execute(
-                    "SELECT * FROM jobs WHERE job_id = ? AND caller_id = ?",
-                    (job_id, caller_id),
+                    f"SELECT * FROM jobs WHERE job_id = ? AND {clause}",
+                    [job_id, *params],
                 ).fetchone()
             else:
                 row = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
@@ -1098,14 +1151,18 @@ class JobStore:
     def list_jobs(
         self,
         *,
-        caller_id: str,
+        caller_id: str | None = None,
+        caller_ids: Iterable[str] | None = None,
         project: str | None = None,
         status: str | None = None,
         limit: int = 50,
     ) -> list[dict]:
+        owner_ids = _resolve_owner_caller_ids(caller_id=caller_id, caller_ids=caller_ids)
+        if not owner_ids:
+            return []
+        clause, params = _caller_ids_sql(owner_ids)
         self._maybe_expire_pending_approvals()
-        query = "SELECT * FROM jobs WHERE caller_id = ?"
-        params: list = [caller_id]
+        query = f"SELECT * FROM jobs WHERE {clause}"
         if project:
             query += " AND project = ?"
             params.append(project)
@@ -1403,7 +1460,14 @@ class JobStore:
         with self._tx() as conn:
             conn.execute("UPDATE jobs SET archived_uri = ? WHERE job_id = ?", (uri, job_id))
 
-    def request_cancel(self, job_id: str, *, caller_id: str, now: datetime | None = None) -> tuple[dict | None, str]:
+    def request_cancel(
+        self,
+        job_id: str,
+        *,
+        caller_id: str,
+        owner_caller_ids: Iterable[str] | None = None,
+        now: datetime | None = None,
+    ) -> tuple[dict | None, str]:
         """Owner-scoped cancel request.
 
         Returns (job_dict_or_None, action):
@@ -1412,14 +1476,18 @@ class JobStore:
           - (job, 'canceling') if running job was marked cancel_requested
           - (job, 'already_terminal') if already in a terminal state
         """
+        owner_ids = _resolve_owner_caller_ids(caller_id=caller_id, caller_ids=owner_caller_ids)
+        if not owner_ids:
+            return None, "not_found"
+        clause, params = _caller_ids_sql(owner_ids)
         now_dt = self._now_dt(now)
         now_epoch = now_dt.timestamp()
         at = utc_stamp(now_dt)
         with self._tx() as conn:
             self._expire_pending_approvals_in_tx(conn, now_dt)
             row = conn.execute(
-                "SELECT * FROM jobs WHERE job_id = ? AND caller_id = ?",
-                (job_id, caller_id),
+                f"SELECT * FROM jobs WHERE job_id = ? AND {clause}",
+                [job_id, *params],
             ).fetchone()
             if row is None:
                 return None, "not_found"
