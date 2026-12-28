@@ -25,6 +25,8 @@ import zipfile
 # This script runs on the system interpreter, outside the release's venv.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'dashboard'))
 from dashboard import page, resolutions, site as site_kit  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'forecaster'))
+from fri_forecaster import harness as forecaster_harness  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dashboard_projects import AIRO_FILES, DASHBOARDS  # noqa: E402
 import eeai_operator  # noqa: E402
@@ -367,21 +369,18 @@ class Runtime:
             yield True
 
     def environment(self, code, docroot):
-        env = os.environ.copy()
-        for key in list(env):
-            if key.endswith('_API_KEY') or key in ('ANTHROPIC_AUTH_TOKEN', 'OPENAI_AUTH_TOKEN'):
-                env.pop(key)
+        env = forecaster_harness.pi_runtime_env(
+            forecaster_root=code / FORECASTER,
+            agent_dir=self.home / 'pi-agent',
+        )
         env.update(HOME=str(self.home), PATH=str(code / '.venv/bin') + ':' + self.config['path'],
                    REDLINES_PY=str(code / '.venv/bin/python'), PY=str(code / '.venv/bin/python'),
                    AIRO_RELEASE=str(code / AIRO), REDLINES_REPO=str(code / AIRO), REDLINES_DOCROOT=str(docroot),
                    AIRO_PRIOR_PUBLICATION=str((self.current / "site").resolve()),
                    AIRO_NEWS_DIR=str(self.state / 'recent-news'),
-                   FORECASTER_PI=str(code / FORECASTER / 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'),
                    FORECASTER_ENV_FILE=str(self.home / '.config/fri-forecaster/env'),
                    FORECASTER_ROUND_ENV=str(self.home / '.config/fri-forecaster/round.env'),
-                   PI_CODING_AGENT_DIR=str(self.home / 'pi-agent'),
-                   TMPDIR=str(self.root / 'tmp'), TZ='UTC', NODE_USE_ENV_PROXY='1',
-                   NO_PROXY='localhost,127.0.0.1,::1', no_proxy='localhost,127.0.0.1,::1')
+                   TMPDIR=str(self.root / 'tmp'))
         panel_dir = (self.panel_runtime or self).state / 'data'
         panel_lock = str(panel_dir.parent / 'panel.lock')
         env.update(FORECASTER_ECI_DIR=str(panel_dir), EEAI_ECI_DIR=str(panel_dir),

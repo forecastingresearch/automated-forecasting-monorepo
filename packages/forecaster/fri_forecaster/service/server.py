@@ -346,6 +346,7 @@ class ForecastApp:
             env["TMPDIR"] = str(tmp_path)
             env["FORECASTER_PROBE_DIR"] = str(tmp_path / "probe")
             env["PI_CODING_AGENT_DIR"] = str(tmp_path / "agent")
+            env["FORECASTER_PI_CWD"] = str(tmp_path / "w")
             env["REDLINES_PI_CWD"] = str(tmp_path / "w")
             if path is not None:
                 env["FORECASTER_AUTO_MODELS"] = str(path)
@@ -506,17 +507,7 @@ class ForecastApp:
     @staticmethod
     def _installed_pi_version() -> str | None:
         """Read installed @earendil-works/pi-coding-agent version fast (no subprocess lag)."""
-        pkg_json = Path(harness.HERE).parent / "node_modules" / "@earendil-works" / "pi-coding-agent" / "package.json"
-        if pkg_json.is_file():
-            try:
-                ver = json.loads(pkg_json.read_text(encoding="utf-8")).get("version")
-                if isinstance(ver, str) and ver.strip():
-                    return ver.strip()
-            except (OSError, ValueError):
-                pass
-        if harness.DEFAULT_PI and os.path.exists(harness.DEFAULT_PI) and not harness.DEFAULT_PI.endswith(".js"):
-            return harness.pi_version(harness.DEFAULT_PI)
-        return None
+        return harness.installed_pi_version()
 
     def _capabilities_payload(self) -> dict:
         # Require bwrap (mount + network namespace isolation) for the shared multi-key service;

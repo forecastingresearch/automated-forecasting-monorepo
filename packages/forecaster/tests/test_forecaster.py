@@ -619,5 +619,66 @@ class StreamDiagnosticsTest(unittest.TestCase):
         )
 
 
+class ConsolidatedPiConfigTest(unittest.TestCase):
+    def test_repo_pi_cli_and_installed_version(self):
+        with tempfile.TemporaryDirectory() as d:
+            expected_cli = os.path.join(d, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js")
+            self.assertEqual(harness.repo_pi_cli(d), expected_cli)
+            pkg_json = os.path.join(d, "node_modules", "@earendil-works", "pi-coding-agent", "package.json")
+            os.makedirs(os.path.dirname(pkg_json), exist_ok=True)
+            json.dump({"version": "1.10.0"}, open(pkg_json, "w"))
+            self.assertEqual(harness.installed_pi_version(d), "1.10.0")
+
+    def test_strip_ambient_secrets_and_pi_runtime_env(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = {
+                "PATH": "/usr/bin",
+                "OPENAI_API_KEY": "secret-1",
+                "ANTHROPIC_API_KEY": "secret-2",
+                "ANTHROPIC_AUTH_TOKEN": "tok-1",
+                "ANTHROPIC_OAUTH_TOKEN": "tok-2",
+                "OPENAI_AUTH_TOKEN": "tok-3",
+                "SAFE_VAR": "keep",
+            }
+            cleaned = harness.strip_ambient_secrets(base)
+            self.assertEqual(cleaned, {"PATH": "/usr/bin", "SAFE_VAR": "keep"})
+            # require_pi_exists=True omits FORECASTER_PI when cli.js is missing
+            env_missing = harness.pi_runtime_env(forecaster_root=d, agent_dir=os.path.join(d, "agent"),
+                                                 base_env=base, require_pi_exists=True)
+            self.assertNotIn("FORECASTER_PI", env_missing)
+            self.assertEqual(env_missing["PI_CODING_AGENT_DIR"], os.path.join(d, "agent"))
+            self.assertEqual(env_missing["TZ"], "UTC")
+            self.assertEqual(env_missing["NODE_USE_ENV_PROXY"], "1")
+            # require_pi_exists=False always populates canonical FORECASTER_PI
+            env_unconditional = harness.pi_runtime_env(forecaster_root=d, agent_dir=os.path.join(d, "agent"),
+                                                       base_env=base, require_pi_exists=False)
+            self.assertEqual(env_unconditional["FORECASTER_PI"], harness.repo_pi_cli(d))
+
+    def test_agent_dir_for_and_neutral_cwd(self):
+        with tempfile.TemporaryDirectory() as d:
+            explicit = os.path.join(d, "explicit")
+            default = os.path.join(d, "default")
+            cwd_env = os.path.join(d, "cwd-env")
+            with unittest.mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("PI_CODING_AGENT_DIR", None)
+                os.environ.pop("FORECASTER_PI_CWD", None)
+                os.environ.pop("REDLINES_PI_CWD", None)
+                self.assertEqual(harness.agent_dir_for(None, default_dir=default), default)
+                self.assertEqual(harness.agent_dir_for({"PI_CODING_AGENT_DIR": explicit}, default_dir=default), explicit)
+                os.environ["PI_CODING_AGENT_DIR"] = os.path.join(d, "from-env")
+                self.assertEqual(harness.agent_dir_for(None, default_dir=default), os.path.join(d, "from-env"))
+                self.assertEqual(harness.agent_dir_for({"PI_CODING_AGENT_DIR": explicit}, default_dir=default), explicit)
+
+                os.environ["FORECASTER_PI_CWD"] = cwd_env
+                self.assertEqual(harness.neutral_cwd(), cwd_env)
+                self.assertTrue(os.path.isdir(cwd_env))
+                # IsolatedEnv does not inherit os.environ's FORECASTER_PI_CWD
+                self.assertEqual(harness.neutral_cwd(env=harness.IsolatedEnv({})), harness.NEUTRAL_CWD)
+                # Explicit cwd wins over everything
+                cwd_direct = os.path.join(d, "cwd-direct")
+                self.assertEqual(harness.neutral_cwd(cwd_direct), cwd_direct)
+                self.assertTrue(os.path.isdir(cwd_direct))
+
+
 if __name__ == "__main__":
     unittest.main()

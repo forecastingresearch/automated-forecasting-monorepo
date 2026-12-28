@@ -202,16 +202,15 @@ PROBE_TIMEOUT = 600
 
 def _probe_call(model_id, prompt, tools, final_tool, *, max_iters=2, usage=None,
                 allowed_keys=None, timeout=PROBE_TIMEOUT, run=None):
+    from . import harness
     if run is None:
-        from . import harness
         run = harness.run
     cells = final_tool["parameters"]["properties"]["forecasts"]["items"]
     base = (os.environ.get("FORECASTER_PROBE_DIR")
             or os.environ.get("REDLINES_PI_DIR")
             or os.path.join(tempfile.gettempdir(), "forecaster-probe"))
     workdir = os.path.join(base, f"{model_id.replace('/', '_')}-{time.time_ns()}")
-    cwd = os.environ.get("REDLINES_PI_CWD") or os.path.join(tempfile.gettempdir(), "w")
-    os.makedirs(cwd, exist_ok=True)
+    cwd = harness.neutral_cwd()
     thinking = panel.reasoning_for(model_id) or "off"
     res = run(
         model=panel.pi_model(model_id),
@@ -228,7 +227,7 @@ def _probe_call(model_id, prompt, tools, final_tool, *, max_iters=2, usage=None,
         cells_tool=False,
         thinking=thinking,
         timeout=timeout,
-        env={"PI_CODING_AGENT_DIR": os.environ.get("PI_CODING_AGENT_DIR") or os.path.join(base, "agent")},
+        env={"PI_CODING_AGENT_DIR": harness.agent_dir_for(default_dir=os.path.join(base, "agent"))},
         min_research=0,
         floor_counts="returned",
         coverage=None,

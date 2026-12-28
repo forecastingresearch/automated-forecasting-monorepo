@@ -139,6 +139,20 @@ class PiLoopTest(unittest.TestCase):
         self.call(run)
         self.assertNotIn(BLOCK_ENV, run.kw["env"])                       # off unless the call says so
 
+    def test_redlines_reasoning_override_reaches_pi(self):
+        run = FakeRun({"rationale": "r"})
+        old = os.environ.get("REDLINES_REASONING")
+        os.environ["REDLINES_REASONING"] = "low"
+        try:
+            _, usage = self.call(run, model="anthropic/claude-opus-5-6")
+        finally:
+            if old is None:
+                os.environ.pop("REDLINES_REASONING", None)
+            else:
+                os.environ["REDLINES_REASONING"] = old
+        self.assertEqual(run.kw["thinking"], "low")
+        self.assertEqual(usage["reasoning_effort"], "low")
+
 
 class HarnessSettingTest(unittest.TestCase):
     """The loop is a condition's setting (redlines/experiments.py)."""

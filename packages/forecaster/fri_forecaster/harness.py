@@ -38,8 +38,10 @@ RESEARCH_TOOLS = ("web_search", "read_page")
 # looks. Override with FORECASTER_PI (a `pi` executable or a cli.js run under
 # node). Never a `pi` from PATH: it is rarely this version.
 PINNED_PI_VERSION = "1.10.0"
-REPO_PI = os.path.join(os.path.dirname(HERE), "node_modules", "@earendil-works", "pi-coding-agent",
-                       "dist", "bundle", "cli.js")
+PI_PACKAGE_REL = os.path.join("node_modules", "@earendil-works", "pi-coding-agent")
+PI_CLI_REL = os.path.join(PI_PACKAGE_REL, "dist", "bundle", "cli.js")
+PI_PACKAGE_JSON_REL = os.path.join(PI_PACKAGE_REL, "package.json")
+REPO_PI = os.path.join(os.path.dirname(HERE), PI_CLI_REL)
 DEFAULT_PI = os.environ.get("FORECASTER_PI") or (REPO_PI if os.path.exists(REPO_PI) else None)
 # Isolation: no built-in tools, no discovered extensions/skills/prompt
 # templates, and no AGENTS.md/CLAUDE.md from the cwd or its parents, so the
@@ -53,7 +55,90 @@ ISOLATION = ["--no-builtin-tools", "--no-session", "--no-extensions", "--no-skil
 # these variables, in the agent directory the caller names (PI_CODING_AGENT_DIR)
 # or an empty one of ours, and never in one that holds a login.
 LOGIN_TOKENS = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN")
+AMBIENT_AUTH_TOKENS = ("OPENAI_AUTH_TOKEN", *LOGIN_TOKENS)
+DEFAULT_PI_RUNTIME_ENV = {
+    "TZ": "UTC",
+    "NODE_USE_ENV_PROXY": "1",
+    "NO_PROXY": "localhost,127.0.0.1,::1",
+    "no_proxy": "localhost,127.0.0.1,::1",
+}
 AGENT_DIR = os.path.join(tempfile.gettempdir(), "fri-forecaster-agent")
+NEUTRAL_CWD = os.path.join(tempfile.gettempdir(), "w")
+
+
+def repo_pi_cli(forecaster_root=None):
+    """Canonical path to the pinned pi cli.js under a forecaster package root."""
+    root = os.fspath(forecaster_root) if forecaster_root is not None else os.path.dirname(HERE)
+    return os.path.join(root, PI_CLI_REL)
+
+
+def installed_pi_version(forecaster_root=None):
+    """Read the installed @earendil-works/pi-coding-agent version fast (no subprocess)."""
+    root = os.fspath(forecaster_root) if forecaster_root is not None else os.path.dirname(HERE)
+    pkg_json = os.path.join(root, PI_PACKAGE_JSON_REL)
+    if os.path.isfile(pkg_json):
+        try:
+            ver = json.load(open(pkg_json, encoding="utf-8")).get("version")
+            if isinstance(ver, str) and ver.strip():
+                return ver.strip()
+        except (OSError, ValueError):
+            pass
+    if DEFAULT_PI and os.path.exists(DEFAULT_PI) and not DEFAULT_PI.endswith(".js"):
+        return pi_version(DEFAULT_PI)
+    return None
+
+
+def strip_ambient_secrets(env):
+    """Return a copy of `env` without inherited `*_API_KEY` or consumer auth/login tokens."""
+    cleaned = dict(env)
+    for key in list(cleaned):
+        if key.endswith("_API_KEY") or key in AMBIENT_AUTH_TOKENS:
+            cleaned.pop(key, None)
+    return cleaned
+
+
+def agent_dir_for(env=None, *, default_dir=None):
+    """Canonical PI_CODING_AGENT_DIR resolution: explicit `env`, then os.environ,
+    then caller `default_dir`, then harness.AGENT_DIR."""
+    if env and env.get("PI_CODING_AGENT_DIR"):
+        return os.fspath(env["PI_CODING_AGENT_DIR"])
+    if os.environ.get("PI_CODING_AGENT_DIR"):
+        return os.environ["PI_CODING_AGENT_DIR"]
+    if default_dir:
+        return os.fspath(default_dir)
+    return AGENT_DIR
+
+
+def neutral_cwd(cwd=None, *, env=None):
+    """Neutral empty working directory for pi subprocesses (pi puts cwd in its
+    system prompt, so callers share one empty dir whose name says nothing about
+    the project). Creates the directory and returns its path."""
+    if cwd:
+        path = os.fspath(cwd)
+    else:
+        path = None
+        if env is not None:
+            path = env.get("FORECASTER_PI_CWD") or env.get("REDLINES_PI_CWD")
+        if not path and not isinstance(env, IsolatedEnv):
+            path = os.environ.get("FORECASTER_PI_CWD") or os.environ.get("REDLINES_PI_CWD")
+        path = path or NEUTRAL_CWD
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def pi_runtime_env(*, forecaster_root=None, agent_dir=None, base_env=None, require_pi_exists=False):
+    """Shared base subprocess environment for production and forecast-service pi runs:
+    strips ambient API keys and coding-provider login tokens, sets proxy/UTC defaults,
+    and pins FORECASTER_PI and PI_CODING_AGENT_DIR from one source."""
+    env = strip_ambient_secrets(os.environ if base_env is None else base_env)
+    env.update(DEFAULT_PI_RUNTIME_ENV)
+    if forecaster_root is not None:
+        cli_path = repo_pi_cli(forecaster_root)
+        if not require_pi_exists or os.path.exists(cli_path):
+            env["FORECASTER_PI"] = cli_path
+    if agent_dir is not None:
+        env["PI_CODING_AGENT_DIR"] = os.fspath(agent_dir)
+    return env
 # A provider error ends pi's turn with exit 0 and no cells (Anthropic's
 # "out of extra usage" 400 on bursts, 2026-10-14). Retries wait this many
 # seconds times the attempt number.
@@ -649,7 +734,9 @@ def _call(*, model, system, prompt, workdir, cell_schema, key_fields, allowed_ke
     usage["limits_fallback"] = bool(limits) and (limits.get("context_window"), limits.get("max_tokens")) == PI_FALLBACK_LIMITS
     if usage["limits_fallback"]:
         print(f"fri_forecaster: pi runs {model} at its fallback limits ({PI_FALLBACK_LIMITS[0]:,} context, "
-              f"{PI_FALLBACK_LIMITS[1]:,} output): give its models.json entry contextWindow, maxTokens and reasoning",
+              f"{PI_FALLBACK_LIMITS[1]:,} output): give its models.json entry contextWindow, maxTokens, "
+              f"reasoning, thinkingLevelMap, and compat (or omit the custom models.json entry so pi "
+              f"inherits its provider default)",
               file=sys.stderr)
     return {"rc": rc, "seconds": secs, "evidence": evidence, "usage": usage, "cells": cells,
             "answer": answer, "delivery": delivery, "forced": bool(final.get("forced")), "fatal": fatal,
