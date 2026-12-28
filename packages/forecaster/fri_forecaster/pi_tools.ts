@@ -227,6 +227,91 @@ const DEAD_LIMIT = 3;
 // Room kept under the context window, beyond one whole reply, for the tool
 // results of the turn that triggers our compaction.
 const RESULT_ROOM = 50000;
+// Anthropic thinking-block binding beta header: lets Anthropic drop retained
+// thinking blocks whose conversation prefix changed (compaction or context_edit)
+// instead of failing with HTTP 400 "invalid thinking signature bound to a
+// different conversation". Paired with client-side stripping of invalidated
+// retained thinking blocks in the `context` hook below so protection holds on
+// every Anthropic model (with or without supportsMidConvoEffort, adaptive or
+// budget-based, native compaction or flat_context history rewrites).
+const ANTHROPIC_THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01";
+
+function isAnthropicMessagesModel(model: any): boolean {
+  return model?.api === "anthropic-messages";
+}
+
+function isThinkingContentBlock(block: any): boolean {
+  return block?.type === "thinking" || block?.type === "redacted_thinking";
+}
+
+// Identify assistant session entries whose conversation prefix (or own content)
+// changed after they were produced:
+//   1. Any assistant message preceding the latest `compaction` entry (retained
+//      tail entries kept from `firstKeptEntryId` onward sit behind the new
+//      compaction summary instead of their original prefix).
+//   2. Any assistant message at `targetIdx <= i < editIdx` for any
+//      `context_edit` entry targeting `targetIdx` (flat_context call shortening
+//      or delayed tool-result pruning).
+// Ordinary unmodified history and assistant messages produced AFTER a
+// compaction/context_edit are never invalidated.
+function invalidatedAnthropicAssistants(sessionManager: any): {
+  invalidatedIds: Set<string>;
+  projectedAssistantIds: string[];
+} {
+  const empty = { invalidatedIds: new Set<string>(), projectedAssistantIds: [] as string[] };
+  if (!sessionManager || typeof sessionManager.getBranch !== "function") return empty;
+  const branch: any[] = sessionManager.getBranch() || [];
+  if (!branch.length) return empty;
+
+  const indexById = new Map<string, number>();
+  let latestCompactionIdx = -1;
+  for (let i = 0; i < branch.length; i++) {
+    const entry = branch[i];
+    if (entry?.id) indexById.set(entry.id, i);
+    if (entry?.type === "compaction") latestCompactionIdx = i;
+  }
+
+  const invalidatedIds = new Set<string>();
+  if (latestCompactionIdx >= 0) {
+    for (let i = 0; i < latestCompactionIdx; i++) {
+      const entry = branch[i];
+      if (entry?.type === "message" && entry.message?.role === "assistant" && entry.id) {
+        invalidatedIds.add(entry.id);
+      }
+    }
+  }
+  for (let editIdx = 0; editIdx < branch.length; editIdx++) {
+    const entry = branch[editIdx];
+    if (entry?.type !== "context_edit" || !entry.targetId) continue;
+    const targetIdx = indexById.get(entry.targetId);
+    if (targetIdx === undefined) continue;
+    for (let i = targetIdx; i < editIdx; i++) {
+      const target = branch[i];
+      if (target?.type === "message" && target.message?.role === "assistant" && target.id) {
+        invalidatedIds.add(target.id);
+      }
+    }
+  }
+
+  const contextEntries: any[] = typeof sessionManager.buildContextEntries === "function"
+    ? (sessionManager.buildContextEntries() || [])
+    : branch;
+  const latestEdits = new Map<string, any>();
+  for (const entry of contextEntries) {
+    if (entry?.type === "context_edit" && entry.targetId) {
+      latestEdits.set(entry.targetId, entry);
+    }
+  }
+  const projectedAssistantIds: string[] = [];
+  for (const entry of contextEntries) {
+    if (entry?.type !== "message" || entry.message?.role !== "assistant") continue;
+    const edit = entry.id ? latestEdits.get(entry.id) : undefined;
+    if (edit && edit.replacement === null) continue;
+    if (entry.id) projectedAssistantIds.push(entry.id);
+  }
+  return { invalidatedIds, projectedAssistantIds };
+}
+
 // What providers say when the prompt no longer fits (pi-ai utils/overflow.js has
 // the full list; pi's own verdict reaches us through session_compact_failed).
 const OVERFLOW = /prompt is too long|input is too long|context[ _]length|context window|maximum context|exceeds? the (model'?s? )?(context|maximum)/i;
@@ -1028,6 +1113,66 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", async () => {
     if (debrief) pi.setActiveTools(pi.getActiveTools().filter((t) => t !== debrief.tool.name));
     if (withholdFinal) offer();
+  });
+
+  // Anthropic post-compaction & history-rewrite protection (layer 1):
+  // Remove signed `thinking` / `redacted_thinking` blocks from retained
+  // Anthropic assistant messages whose prefix was rewritten by compaction or
+  // `context_edit`. Leaves ordinary history, post-compaction assistant turns,
+  // and all non-Anthropic providers completely untouched.
+  pi.on("context", async (event: any, ctx: any) => {
+    if (!isAnthropicMessagesModel(ctx?.model)) return;
+    const messages: any[] = Array.isArray(event?.messages) ? event.messages : [];
+    if (!messages.length) return;
+    const { invalidatedIds, projectedAssistantIds } = invalidatedAnthropicAssistants(ctx?.sessionManager);
+    if (!invalidatedIds.size) return;
+
+    let assistantIdx = 0;
+    let changed = false;
+    const updated = messages.map((m: any) => {
+      if (m?.role !== "assistant") return m;
+      const entryId = projectedAssistantIds[assistantIdx++];
+      if (!entryId || !invalidatedIds.has(entryId) || !Array.isArray(m.content)) return m;
+      if (!m.content.some(isThinkingContentBlock)) return m;
+      changed = true;
+      return { ...m, content: m.content.filter((b: any) => !isThinkingContentBlock(b)) };
+    });
+    return changed ? { messages: updated } : undefined;
+  });
+
+  // Anthropic post-compaction & history-rewrite protection (layer 2):
+  // For any Anthropic Messages request using adaptive thinking, guarantee
+  // `thinking.block_binding.prefix_mismatch_behavior = "drop_block"` and the
+  // `thinking-binding-controls-2026-08-01` beta header (pi 1.10.0 only adds
+  // these when model.compat.supportsMidConvoEffort is true, leaving older
+  // built-in adaptive Claude models, custom models.json entries, or header
+  // overrides exposed). Never modifies disabled thinking (rejected by
+  // Anthropic), budget-based `type: "enabled"` thinking, or other providers.
+  pi.on("before_provider_request", async (event: any, ctx: any) => {
+    if (!isAnthropicMessagesModel(ctx?.model)) return;
+    const payload = event?.payload;
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
+    const thinking = payload.thinking;
+    if (!thinking || typeof thinking !== "object" || thinking.type !== "adaptive") return;
+
+    const currentBehavior = thinking.block_binding?.prefix_mismatch_behavior;
+    const existingBetas: string[] = Array.isArray(payload.betas)
+      ? payload.betas.filter((b: any): b is string => typeof b === "string" && b.trim().length > 0)
+      : [];
+    const hasBindingBeta = existingBetas.includes(ANTHROPIC_THINKING_BINDING_BETA);
+    if (currentBehavior === "drop_block" && hasBindingBeta) return;
+
+    return {
+      ...payload,
+      thinking: {
+        ...thinking,
+        block_binding: {
+          ...(thinking.block_binding && typeof thinking.block_binding === "object" ? thinking.block_binding : {}),
+          prefix_mismatch_behavior: "drop_block",
+        },
+      },
+      betas: hasBindingBeta ? existingBetas : [...existingBetas, ANTHROPIC_THINKING_BINDING_BETA],
+    };
   });
 
   // A refused answer call carries the whole call back ("Received arguments:"

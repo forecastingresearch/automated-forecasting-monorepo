@@ -62,6 +62,8 @@ def call_workspace(model, prompt, *, files, readonly, submit_forecast, submit_va
             ws_dir, readonly=readonly, sandbox_backend=sandbox_backend,
         )
     thinking = reasoning_for(model) or "off"
+    call_env = dict(env or {})
+    call_env["PI_CODING_AGENT_DIR"] = harness.agent_dir_for(call_env, default_dir=os.path.join(base, "agent"))
     res = ws_mod.run(
         model,
         prompt,
@@ -76,8 +78,8 @@ def call_workspace(model, prompt, *, files, readonly, submit_forecast, submit_va
         sandbox_backend=sandbox_backend,
         max_turns=max_iters,
         timeout=timeout or None,
-        env={"PI_CODING_AGENT_DIR": os.environ.get("PI_CODING_AGENT_DIR") or os.path.join(base, "agent"),
-             **(env or {})},
+        thinking=thinking,
+        env=call_env,
         harness_run=run,
     )
     if usage is not None:

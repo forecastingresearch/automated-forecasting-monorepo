@@ -1674,11 +1674,12 @@ class UrlGuardPassthroughTest(PiCase):
 class AnthropicScriptedModel:
     """Minimal Anthropic Messages SSE endpoint for testing pi_tools.ts's
     `provider_stream_event` hook (`stop_details.category` and
-    `input_transformations`) through the real pi binary."""
+    `input_transformations`), compaction payloads, and headers through the real pi binary."""
 
     def __init__(self, turns):
         self.turns = list(turns)
         self.requests = []
+        self.headers = []
         parent = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -1688,6 +1689,7 @@ class AnthropicScriptedModel:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 parent.requests.append(body)
+                parent.headers.append({k.lower(): v for k, v in self.headers.items()})
                 idx = len(parent.requests) - 1
                 events = parent.turns[idx] if idx < len(parent.turns) else []
                 self.send_response(200)
@@ -1700,8 +1702,107 @@ class AnthropicScriptedModel:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
 
+    def beta_set(self, idx):
+        raw = self.headers[idx].get("anthropic-beta") or ""
+        return {b.strip() for b in raw.split(",") if b.strip()}
+
     def close(self):
         self.server.shutdown()
+
+
+def _anthropic_sse_turn(
+    msg_id,
+    model,
+    blocks,
+    *,
+    stop_reason="end_turn",
+    input_tokens=200,
+    output_tokens=25,
+):
+    """Build Anthropic Messages SSE events for one assistant turn.
+    `blocks` items:
+      - ("thinking", text, signature)
+      - ("redacted_thinking", data)
+      - ("text", text)
+      - ("tool_use", id, name, args_dict)
+    """
+    events = [{
+        "type": "message_start",
+        "message": {
+            "id": msg_id,
+            "type": "message",
+            "role": "assistant",
+            "model": model,
+            "content": [],
+            "stop_reason": None,
+            "stop_sequence": None,
+            "usage": {"input_tokens": input_tokens, "output_tokens": 1},
+        },
+    }]
+    for idx, blk in enumerate(blocks):
+        kind = blk[0]
+        if kind == "thinking":
+            _, text, sig = blk
+            events.append({"type": "content_block_start", "index": idx, "content_block": {"type": "thinking", "thinking": ""}})
+            events.append({"type": "content_block_delta", "index": idx, "delta": {"type": "thinking_delta", "thinking": text}})
+            events.append({"type": "content_block_delta", "index": idx, "delta": {"type": "signature_delta", "signature": sig}})
+            events.append({"type": "content_block_stop", "index": idx})
+        elif kind == "redacted_thinking":
+            _, data = blk
+            events.append({"type": "content_block_start", "index": idx, "content_block": {"type": "redacted_thinking", "data": data}})
+            events.append({"type": "content_block_stop", "index": idx})
+        elif kind == "text":
+            _, text = blk
+            events.append({"type": "content_block_start", "index": idx, "content_block": {"type": "text", "text": ""}})
+            events.append({"type": "content_block_delta", "index": idx, "delta": {"type": "text_delta", "text": text}})
+            events.append({"type": "content_block_stop", "index": idx})
+        elif kind == "tool_use":
+            _, call_id, name, args = blk
+            events.append({"type": "content_block_start", "index": idx,
+                           "content_block": {"type": "tool_use", "id": call_id, "name": name, "input": {}}})
+            events.append({"type": "content_block_delta", "index": idx,
+                           "delta": {"type": "input_json_delta", "partial_json": json.dumps(args)}})
+            events.append({"type": "content_block_stop", "index": idx})
+        else:
+            raise ValueError(f"unknown block kind: {kind!r}")
+    events.append({
+        "type": "message_delta",
+        "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+        "usage": {"output_tokens": output_tokens},
+    })
+    events.append({"type": "message_stop"})
+    return events
+
+
+def _assistant_thinking_sigs(req_body):
+    """Return list of (assistant_index, block_type, sig_or_data) across req_body['messages']."""
+    out = []
+    a_idx = 0
+    for msg in req_body.get("messages") or []:
+        if msg.get("role") != "assistant":
+            continue
+        content = msg.get("content")
+        if isinstance(content, list):
+            for blk in content:
+                if blk.get("type") == "thinking":
+                    out.append((a_idx, "thinking", blk.get("signature")))
+                elif blk.get("type") == "redacted_thinking":
+                    out.append((a_idx, "redacted_thinking", blk.get("data")))
+        a_idx += 1
+    return out
+
+
+def _effective_anthropic_effort(req_body):
+    """Effective effort requested on an Anthropic wire payload (mid-convo system
+    message output_config.effort if present, else top-level output_config.effort)."""
+    efforts = [
+        (msg.get("output_config") or {}).get("effort")
+        for msg in (req_body.get("messages") or [])
+        if msg.get("role") == "system" and (msg.get("output_config") or {}).get("effort")
+    ]
+    if efforts:
+        return efforts[-1]
+    return (req_body.get("output_config") or {}).get("effort")
 
 
 @NEEDS_PI
@@ -1848,6 +1949,7 @@ class OpenAIResponsesScriptedModel:
     def __init__(self, turns):
         self.turns = list(turns)
         self.requests = []
+        self.headers = []
         parent = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -1857,6 +1959,7 @@ class OpenAIResponsesScriptedModel:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 parent.requests.append(body)
+                parent.headers.append({k.lower(): v for k, v in self.headers.items()})
                 idx = len(parent.requests) - 1
                 events = parent.turns[idx] if idx < len(parent.turns) else []
                 self.send_response(200)
@@ -2000,6 +2103,557 @@ class Astra63XhighTest(PiCase):
             "xhigh" in config_efforts or top_effort == "xhigh",
             f"expected xhigh reasoning effort on wire, got reasoning={req0.get('reasoning')!r}, config_efforts={config_efforts!r}",
         )
+        # Unrelated providers must never receive Anthropic thinking-binding controls or headers.
+        self.assertNotIn("thinking", req0)
+        self.assertNotIn("anthropic-beta", server.headers[0])
+
+
+@NEEDS_PI
+class AnthropicPostCompactionTest(PiCase):
+    """Regression tests for Anthropic post-compaction & history-rewrite thinking
+    signature protection and auto-discovered Opus 5.6 max-effort auditing,
+    inspecting the actual outgoing HTTP payloads and headers from real pi 1.10.0."""
+
+    def _run_anthropic(self, model_id, turns, *, thinking="max", flat_context=None, models_json=None,
+                       settings=None, min_research=0, max_turns=10):
+        server = AnthropicScriptedModel(turns)
+        self.addCleanup(server.close)
+        agent = os.path.join(self.tmp.name, f"agent-{model_id.replace('/', '_')}-{len(os.listdir(self.tmp.name))}")
+        os.makedirs(agent, exist_ok=True)
+        cfg = models_json(server.url) if callable(models_json) else {"providers": {"anthropic": {"baseUrl": server.url}}}
+        json.dump(cfg, open(os.path.join(agent, "models.json"), "w"))
+        if settings:
+            json.dump(settings, open(os.path.join(agent, "settings.json"), "w"))
+        res = harness.run(
+            model=model_id,
+            system="S",
+            prompt="P",
+            workdir=os.path.join(self.tmp.name, f"w-{len(os.listdir(self.tmp.name))}"),
+            cell_schema=SCHEMA,
+            key_fields=["k"],
+            allowed_keys=["a", "b"],
+            tool_descriptions=DESC,
+            min_research=min_research,
+            max_turns=max_turns,
+            thinking=thinking,
+            flat_context=flat_context,
+            timeout=120,
+            env={
+                "PI_CODING_AGENT_DIR": agent,
+                "PI_OFFLINE": "1",
+                "PI_TELEMETRY": "0",
+                "ANTHROPIC_API_KEY": "sk-ant-test",
+            },
+        )
+        return res, server
+
+    def test_native_compaction_strips_retained_thinking_and_sets_block_binding_on_non_midconvo_model(self):
+        """Built-in adaptive Anthropic models without supportsMidConvoEffort (e.g.
+        claude-opus-4-8) previously sent no block_binding / beta and retained
+        pre-compaction signed thinking blocks, triggering HTTP 400 on the first
+        request after native compaction."""
+        m = "claude-opus-4-8"
+        turns = [
+            # Req 0 -> Turn 1: initial research turn (will be summarized on compaction)
+            _anthropic_sse_turn(
+                "msg_1", m,
+                [
+                    ("thinking", "thinking turn 1 " + ("x" * 200), "sig_t1"),
+                    ("tool_use", "toolu_1", "web_search", {"query": "q1 " + ("a" * 200)}),
+                ],
+                stop_reason="tool_use",
+                input_tokens=5000,
+                output_tokens=100,
+            ),
+            # Req 1 -> Turn 2: signed thinking + redacted_thinking + tool_use (exceeds threshold;
+            # retained as firstKeptEntryId after compaction!)
+            _anthropic_sse_turn(
+                "msg_2", m,
+                [
+                    ("thinking", "thinking turn 2", "sig_t2"),
+                    ("redacted_thinking", "opaque_redacted_2"),
+                    ("tool_use", "toolu_2", "web_search", {"query": "q2"}),
+                ],
+                stop_reason="tool_use",
+                input_tokens=990_000,
+                output_tokens=100,
+            ),
+            # Req 2 -> Compaction summarization call triggered before Turn 3!
+            _anthropic_sse_turn(
+                "msg_summary", m,
+                [("text", "## Goal\nFinish forecast after compaction.")],
+                stop_reason="end_turn",
+                input_tokens=1000,
+                output_tokens=50,
+            ),
+            # Req 3 -> FIRST REQUEST AFTER COMPACTION: submits forecast with fresh thinking!
+            _anthropic_sse_turn(
+                "msg_post_1", m,
+                [
+                    ("thinking", "fresh post-compaction thinking", "sig_post_1"),
+                    ("tool_use", "toolu_3", "submit_forecast", {
+                        "forecasts": [{"k": "a", "probability": 0.4}, {"k": "b", "probability": 0.6}],
+                        "rationale": "post-compaction answer",
+                    }),
+                ],
+                stop_reason="tool_use",
+                input_tokens=2000,
+                output_tokens=80,
+            ),
+            # Req 4 -> SECOND REQUEST AFTER COMPACTION: finishes cleanly
+            _anthropic_sse_turn(
+                "msg_post_2", m,
+                [("text", "done")],
+                stop_reason="end_turn",
+                input_tokens=2200,
+                output_tokens=10,
+            ),
+        ]
+        res, server = self._run_anthropic(
+            "anthropic/claude-opus-4-8",
+            turns,
+            thinking="max",
+            settings={"compaction": {"keepRecentTokens": 20}},
+        )
+        stderr = open(os.path.join(res["workdir"], "stderr.txt"), encoding="utf-8").read()
+        self.assertEqual(res["rc"], 0, stderr)
+        self.assertEqual(res["usage"]["compactions"], 1)
+        self.assertEqual(len(res["cells"]), 2)
+        self.assertEqual(len(server.requests), 5)
+
+        # Req 0 (initial): adaptive thinking + block_binding + beta + max effort preserved
+        req0 = server.requests[0]
+        self.assertEqual(req0["thinking"]["type"], "adaptive")
+        self.assertEqual(req0["thinking"]["block_binding"], {"prefix_mismatch_behavior": "drop_block"})
+        self.assertIn("thinking-binding-controls-2026-08-01", server.beta_set(0))
+        self.assertEqual(_effective_anthropic_effort(req0), "max")
+
+        # Req 1 (ordinary history before compaction): Turn 1 thinking signature IS preserved!
+        self.assertEqual(_assistant_thinking_sigs(server.requests[1]), [(0, "thinking", "sig_t1")])
+
+        # Req 2 is the standalone compaction summarization call (full-turn or split-turn).
+        summary_req_text = json.dumps(server.requests[2]["messages"])
+        self.assertTrue("<conversation>" in summary_req_text or "# Conversation" in summary_req_text, summary_req_text)
+
+        # Req 3 is the FIRST REQUEST AFTER COMPACTION:
+        req_after = server.requests[3]
+        self.assertIn("Finish forecast after compaction.", json.dumps(req_after["messages"]))
+        # Retained pre-compaction assistant message must still carry tool_use, with ZERO thinking blocks!
+        assistant_msgs_after = [msg for msg in req_after["messages"] if msg.get("role") == "assistant"]
+        self.assertGreaterEqual(len(assistant_msgs_after), 1)
+        self.assertTrue(
+            any(b.get("type") == "tool_use" and b.get("id") == "toolu_2"
+                for am in assistant_msgs_after for b in am["content"])
+        )
+        self.assertEqual(_assistant_thinking_sigs(req_after), [])
+        # Provider-side block_binding + beta header + max effort all present on the post-compaction request
+        self.assertEqual(req_after["thinking"]["type"], "adaptive")
+        self.assertEqual(req_after["thinking"]["block_binding"], {"prefix_mismatch_behavior": "drop_block"})
+        self.assertIn("thinking-binding-controls-2026-08-01", server.beta_set(3))
+        self.assertEqual(_effective_anthropic_effort(req_after), "max")
+
+        # Req 4 (SECOND REQUEST AFTER COMPACTION):
+        # Pre-compaction retained assistant(s) stay deterministically stripped;
+        # fresh post-compaction assistant KEEPS its signed thinking block!
+        req_after_2 = server.requests[4]
+        self.assertEqual([s for _, _, s in _assistant_thinking_sigs(req_after_2)], ["sig_post_1"])
+
+    def test_opus_5_6_auto_discovered_max_effort_and_post_compaction_payload(self):
+        """Auto-discovered anthropic/claude-opus-5-6 (absent from stock pi 1.10.0's
+        built-in catalog, resolved via provider default fallback with no custom
+        models.json entry) runs at 1M/128k adaptive max effort (never fixed budget)
+        and strips retained pre-compaction thinking blocks on compaction."""
+        m = "claude-opus-5-6"
+        turns = [
+            # Req 0 -> Turn 1 (ordinary history, below threshold; summarized on compaction)
+            _anthropic_sse_turn(
+                "msg_o1", m,
+                [
+                    ("thinking", "opus 5.6 turn 1 " + ("x" * 200), "sig_o1"),
+                    ("tool_use", "toolu_o1", "web_search", {"query": "q1 " + ("a" * 200)}),
+                ],
+                stop_reason="tool_use",
+                input_tokens=5000,
+                output_tokens=100,
+            ),
+            # Req 1 -> Turn 2 (now crosses compaction threshold ~984k; retained as firstKeptEntryId)
+            _anthropic_sse_turn(
+                "msg_o2", m,
+                [
+                    ("thinking", "opus 5.6 turn 2", "sig_o2"),
+                    ("tool_use", "toolu_o2", "web_search", {"query": "q2"}),
+                ],
+                stop_reason="tool_use",
+                input_tokens=986_000,
+                output_tokens=100,
+            ),
+            # Req 2 -> Compaction summary call
+            _anthropic_sse_turn(
+                "msg_o_sum", m,
+                [("text", "## Goal\nOpus 5.6 post-compaction checkpoint.")],
+                stop_reason="end_turn",
+                input_tokens=1000,
+                output_tokens=40,
+            ),
+            # Req 3 -> First request after compaction
+            _anthropic_sse_turn(
+                "msg_o_post", m,
+                [
+                    ("thinking", "opus 5.6 post-compaction", "sig_o_post"),
+                    ("tool_use", "toolu_o3", "submit_forecast", {
+                        "forecasts": [{"k": "a", "probability": 0.35}, {"k": "b", "probability": 0.65}],
+                        "rationale": "opus 5.6 max effort verified",
+                    }),
+                ],
+                stop_reason="tool_use",
+                input_tokens=2000,
+                output_tokens=80,
+            ),
+            # Req 4 -> Done
+            _anthropic_sse_turn("msg_o_done", m, [("text", "done")], stop_reason="end_turn"),
+        ]
+        res, server = self._run_anthropic(
+            "anthropic/claude-opus-5-6",
+            turns,
+            thinking="max",
+            settings={"compaction": {"keepRecentTokens": 20}},
+        )
+        stderr = open(os.path.join(res["workdir"], "stderr.txt"), encoding="utf-8").read()
+        self.assertEqual(res["rc"], 0, stderr)
+        self.assertEqual(res["usage"]["compactions"], 1)
+        self.assertEqual(len(res["cells"]), 2)
+        self.assertEqual(res["usage"]["model_limits"], {
+            "provider": "anthropic",
+            "id": "claude-opus-5-6",
+            "api": "anthropic-messages",
+            "context_window": 1000000,
+            "max_tokens": 128000,
+            "reasoning": True,
+        })
+        self.assertFalse(res["usage"]["limits_fallback"])
+
+        # Req 0: adaptive max effort (NOT fixed budget_tokens!), with block_binding + beta
+        req0 = server.requests[0]
+        self.assertEqual(req0["model"], "claude-opus-5-6")
+        self.assertEqual(req0["thinking"]["type"], "adaptive")
+        self.assertNotIn("budget_tokens", req0["thinking"])
+        self.assertEqual(req0["thinking"]["block_binding"], {"prefix_mismatch_behavior": "drop_block"})
+        self.assertIn("thinking-binding-controls-2026-08-01", server.beta_set(0))
+        self.assertEqual(_effective_anthropic_effort(req0), "max")
+
+        # Req 1 (ordinary history before compaction): Turn 1 thinking signature IS preserved!
+        self.assertEqual(_assistant_thinking_sigs(server.requests[1]), [(0, "thinking", "sig_o1")])
+
+        # Req 3 (first request after compaction): retained pre-compaction assistant
+        # still carries toolu_o2, while ALL pre-compaction thinking blocks are removed!
+        req_after = server.requests[3]
+        self.assertIn("Opus 5.6 post-compaction checkpoint.", json.dumps(req_after["messages"]))
+        assistant_msgs_after = [msg for msg in req_after["messages"] if msg.get("role") == "assistant"]
+        self.assertGreaterEqual(len(assistant_msgs_after), 1)
+        self.assertTrue(
+            any(b.get("type") == "tool_use" and b.get("id") == "toolu_o2"
+                for am in assistant_msgs_after for b in am["content"])
+        )
+        self.assertEqual(_assistant_thinking_sigs(req_after), [])
+        self.assertEqual(req_after["thinking"]["type"], "adaptive")
+        self.assertEqual(req_after["thinking"]["block_binding"], {"prefix_mismatch_behavior": "drop_block"})
+        self.assertIn("thinking-binding-controls-2026-08-01", server.beta_set(3))
+        self.assertEqual(_effective_anthropic_effort(req_after), "max")
+
+        # Req 4 (second request after compaction): fresh post-compaction thinking preserved
+        sigs_after_2 = _assistant_thinking_sigs(server.requests[4])
+        self.assertEqual([s for _, _, s in sigs_after_2], ["sig_o_post"])
+
+    def test_flat_context_edits_and_ledger_compaction_strip_mismatched_thinking(self):
+        """flat_context rewrites history via both `context_edit` (shortening older
+        submit_cells calls) and flat ledger compaction (keeping the triggering turn);
+        both paths must strip invalidated Anthropic thinking blocks while leaving
+        ordinary turns intact."""
+        m = "claude-opus-4-8"
+        turns = [
+            # Req 0 -> Turn 1: submit_cells(a). keep_last=1 keeps Turn 1 whole -> no edit yet!
+            _anthropic_sse_turn(
+                "msg_f1", m,
+                [
+                    ("thinking", "flat turn 1", "sig_f1"),
+                    ("tool_use", "toolu_f1", "submit_cells", {"forecasts": [{"k": "a", "probability": 0.25}]}),
+                ],
+                stop_reason="tool_use",
+                input_tokens=100,
+                output_tokens=40,
+            ),
+            # Req 1 -> Turn 2: submit_cells(b). Now Turn 1 is pruned via context_edit!
+            _anthropic_sse_turn(
+                "msg_f2", m,
+                [
+                    ("thinking", "flat turn 2", "sig_f2"),
+                    ("tool_use", "toolu_f2", "submit_cells", {"forecasts": [{"k": "b", "probability": 0.75}]}),
+                ],
+                stop_reason="tool_use",
+                input_tokens=200,
+                output_tokens=40,
+            ),
+            # Req 2 -> Turn 3: web_search with high tokens (> compact_at=500) -> flat ledger compaction!
+            _anthropic_sse_turn(
+                "msg_f3", m,
+                [
+                    ("thinking", "flat turn 3", "sig_f3"),
+                    ("tool_use", "toolu_f3", "web_search", {"query": "q"}),
+                ],
+                stop_reason="tool_use",
+                input_tokens=600,
+                output_tokens=40,
+            ),
+            # Req 3 -> First request after flat ledger compaction: submits forecast with fresh thinking!
+            _anthropic_sse_turn(
+                "msg_f4", m,
+                [
+                    ("thinking", "flat turn 4", "sig_f4"),
+                    ("tool_use", "toolu_f4", "submit_forecast", {"forecasts": [], "rationale": "done flat"}),
+                ],
+                stop_reason="tool_use",
+                input_tokens=200,
+                output_tokens=30,
+            ),
+            # Req 4 -> Done
+            _anthropic_sse_turn("msg_f5", m, [("text", "done")], stop_reason="end_turn"),
+        ]
+        res, server = self._run_anthropic(
+            "anthropic/claude-opus-4-8",
+            turns,
+            thinking="max",
+            flat_context={"keep_last": 1, "compact_at": 500},
+        )
+        stderr = open(os.path.join(res["workdir"], "stderr.txt"), encoding="utf-8").read()
+        self.assertEqual(res["rc"], 0, stderr)
+        self.assertEqual({k: c["probability"] for k, c in res["cells"].items()}, {"a": 0.25, "b": 0.75})
+        self.assertEqual(len(server.requests), 5)
+
+        # Req 1 (before any context_edit): Turn 1's thinking block is preserved!
+        self.assertEqual(_assistant_thinking_sigs(server.requests[1]), [(0, "thinking", "sig_f1")])
+
+        # Req 2 (immediately after context_edit pruned Turn 1): BOTH Turn 1 and Turn 2 stripped!
+        self.assertEqual(_assistant_thinking_sigs(server.requests[2]), [])
+
+        # Req 3 (immediately after flat ledger compaction kept Turn 3): ledger present, Turn 3 stripped!
+        self.assertIn("PROGRESS (written by the harness", json.dumps(server.requests[3]["messages"]))
+        self.assertEqual(_assistant_thinking_sigs(server.requests[3]), [])
+        self.assertEqual(server.requests[3]["thinking"]["block_binding"], {"prefix_mismatch_behavior": "drop_block"})
+        self.assertIn("thinking-binding-controls-2026-08-01", server.beta_set(3))
+
+        # Req 4 (turn after flat ledger compaction): fresh sig_f4 preserved, retained Turn 3 still stripped!
+        self.assertEqual(_assistant_thinking_sigs(server.requests[4]), [(1, "thinking", "sig_f4")])
+
+    def test_ordinary_history_preserves_all_anthropic_thinking_blocks(self):
+        """Without compaction or context_edit, multi-turn Anthropic history keeps
+        all signed thinking and redacted_thinking blocks verbatim."""
+        m = "claude-opus-4-8"
+        turns = [
+            _anthropic_sse_turn(
+                "msg_ord_1", m,
+                [
+                    ("thinking", "turn 1 thought", "sig_ord_1"),
+                    ("redacted_thinking", "redacted_ord_1"),
+                    ("tool_use", "toolu_ord_1", "web_search", {"query": "q1"}),
+                ],
+                stop_reason="tool_use",
+                input_tokens=500,
+                output_tokens=40,
+            ),
+            _anthropic_sse_turn(
+                "msg_ord_2", m,
+                [
+                    ("thinking", "turn 2 thought", "sig_ord_2"),
+                    ("tool_use", "toolu_ord_2", "submit_forecast", {
+                        "forecasts": [{"k": "a", "probability": 0.5}, {"k": "b", "probability": 0.5}],
+                        "rationale": "ordinary",
+                    }),
+                ],
+                stop_reason="tool_use",
+                input_tokens=700,
+                output_tokens=40,
+            ),
+            _anthropic_sse_turn("msg_ord_3", m, [("text", "done")], stop_reason="end_turn"),
+        ]
+        res, server = self._run_anthropic("anthropic/claude-opus-4-8", turns, thinking="max")
+        stderr = open(os.path.join(res["workdir"], "stderr.txt"), encoding="utf-8").read()
+        self.assertEqual(res["rc"], 0, stderr)
+        self.assertEqual(res["usage"]["compactions"], 0)
+        self.assertEqual(
+            _assistant_thinking_sigs(server.requests[1]),
+            [(0, "thinking", "sig_ord_1"), (0, "redacted_thinking", "redacted_ord_1")],
+        )
+        self.assertEqual(
+            _assistant_thinking_sigs(server.requests[2]),
+            [
+                (0, "thinking", "sig_ord_1"),
+                (0, "redacted_thinking", "redacted_ord_1"),
+                (1, "thinking", "sig_ord_2"),
+            ],
+        )
+
+    def test_fixed_budget_and_disabled_thinking_preserve_provider_settings(self):
+        """Budget-based Claude models (thinking.type='enabled') keep their budget_tokens
+        without injecting adaptive-only block_binding, while still stripping retained
+        thinking blocks after compaction; thinking='off' never injects block_binding."""
+        # 1. Fixed-budget claude-haiku-4-5 with --thinking high + compaction
+        m_budget = "claude-haiku-4-5"
+        turns_budget = [
+            _anthropic_sse_turn(
+                "msg_b0", m_budget,
+                [
+                    ("thinking", "haiku turn 1 " + ("x" * 200), "sig_haiku_0"),
+                    ("tool_use", "toolu_b0", "web_search", {"query": "q0 " + ("a" * 200)}),
+                ],
+                stop_reason="tool_use",
+                input_tokens=2000,
+                output_tokens=50,
+            ),
+            _anthropic_sse_turn(
+                "msg_b1", m_budget,
+                [
+                    ("thinking", "haiku thought", "sig_haiku_1"),
+                    ("tool_use", "toolu_b1", "web_search", {"query": "q"}),
+                ],
+                stop_reason="tool_use",
+                input_tokens=195_000,  # exceeds 200k - 16384 reserveTokens
+                output_tokens=50,
+            ),
+            _anthropic_sse_turn("msg_b_sum", m_budget, [("text", "## Goal\nHaiku summary.")], stop_reason="end_turn"),
+            _anthropic_sse_turn(
+                "msg_b2", m_budget,
+                [("tool_use", "toolu_b2", "submit_forecast", {
+                    "forecasts": [{"k": "a", "probability": 0.4}, {"k": "b", "probability": 0.6}],
+                    "rationale": "haiku ok",
+                })],
+                stop_reason="tool_use",
+            ),
+            _anthropic_sse_turn("msg_b3", m_budget, [("text", "done")], stop_reason="end_turn"),
+        ]
+        res_b, srv_b = self._run_anthropic(
+            "anthropic/claude-haiku-4-5",
+            turns_budget,
+            thinking="high",
+            settings={"compaction": {"keepRecentTokens": 20}},
+        )
+        self.assertEqual(res_b["rc"], 0, open(os.path.join(res_b["workdir"], "stderr.txt")).read())
+        self.assertEqual(res_b["usage"]["compactions"], 1)
+        # Budget-based settings preserved (no block_binding injected)
+        self.assertEqual(srv_b.requests[0]["thinking"]["type"], "enabled")
+        self.assertGreater(srv_b.requests[0]["thinking"]["budget_tokens"], 0)
+        self.assertNotIn("block_binding", srv_b.requests[0]["thinking"])
+        self.assertNotIn("thinking-binding-controls-2026-08-01", srv_b.beta_set(0))
+        # Post-compaction request (index 3) stripped the retained haiku thinking block!
+        self.assertIn("Haiku summary.", json.dumps(srv_b.requests[3]["messages"]))
+        self.assertEqual(_assistant_thinking_sigs(srv_b.requests[3]), [])
+        self.assertNotIn("block_binding", srv_b.requests[3]["thinking"])
+
+        # 2. Disabled thinking (--thinking off): never injects block_binding or binding beta
+        m_off = "claude-opus-4-8"
+        turns_off = [
+            _anthropic_sse_turn(
+                "msg_off1", m_off,
+                [("tool_use", "toolu_off1", "submit_forecast", {
+                    "forecasts": [{"k": "a", "probability": 0.5}, {"k": "b", "probability": 0.5}],
+                    "rationale": "off ok",
+                })],
+                stop_reason="tool_use",
+            ),
+            _anthropic_sse_turn("msg_off2", m_off, [("text", "done")], stop_reason="end_turn"),
+        ]
+        res_off, srv_off = self._run_anthropic("anthropic/claude-opus-4-8", turns_off, thinking="off")
+        self.assertEqual(res_off["rc"], 0, open(os.path.join(res_off["workdir"], "stderr.txt")).read())
+        self.assertEqual(srv_off.requests[0].get("thinking"), {"type": "disabled"})
+        self.assertNotIn("thinking-binding-controls-2026-08-01", srv_off.beta_set(0))
+
+    def test_workspace_mode_and_custom_anthropic_beta_header_preserved(self):
+        """Workspace mode (`fri_forecaster.workspace.run`, used by AIRO/EEAI/RSI/
+        ForecastBench/forecastd) inherits the shared Anthropic protection through
+        pi_tools.ts, preserving any custom `anthropic-beta` header alongside
+        `thinking-binding-controls-2026-08-01`."""
+        from fri_forecaster import workspace as ws_mod
+
+        m = "claude-opus-4-8"
+        turns = [
+            _anthropic_sse_turn(
+                "msg_w1", m,
+                [
+                    ("thinking", "ws turn 1 " + ("x" * 200), "sig_w1"),
+                    ("tool_use", "toolu_w1", "ls", {}),
+                ],
+                stop_reason="tool_use",
+                input_tokens=5000,
+                output_tokens=60,
+            ),
+            _anthropic_sse_turn(
+                "msg_w2", m,
+                [
+                    ("thinking", "ws turn 2", "sig_w2"),
+                    ("tool_use", "toolu_w2", "read", {"path": "README.md"}),
+                ],
+                stop_reason="tool_use",
+                input_tokens=990_000,
+                output_tokens=60,
+            ),
+            _anthropic_sse_turn("msg_w_sum", m, [("text", "## Goal\nWorkspace summary.")], stop_reason="end_turn"),
+            _anthropic_sse_turn(
+                "msg_w3", m,
+                [
+                    ("thinking", "ws post-compaction", "sig_w3"),
+                    ("tool_use", "toolu_w3", "submit_forecast", {"rationale": "workspace done"}),
+                ],
+                stop_reason="tool_use",
+                input_tokens=2000,
+                output_tokens=60,
+            ),
+            _anthropic_sse_turn("msg_w4", m, [("text", "done")], stop_reason="end_turn"),
+        ]
+        server = AnthropicScriptedModel(turns)
+        self.addCleanup(server.close)
+        agent = os.path.join(self.tmp.name, "agent-ws-anth")
+        os.makedirs(agent, exist_ok=True)
+        json.dump(
+            {
+                "providers": {
+                    "anthropic": {
+                        "baseUrl": server.url,
+                        "headers": {"anthropic-beta": "custom-beta-2026-01-01"},
+                    }
+                }
+            },
+            open(os.path.join(agent, "models.json"), "w"),
+        )
+        json.dump({"compaction": {"keepRecentTokens": 20}}, open(os.path.join(agent, "settings.json"), "w"))
+        res = ws_mod.run(
+            "anthropic/claude-opus-4-8",
+            "Read README.md and submit.",
+            workdir=os.path.join(self.tmp.name, "ws-run"),
+            workspace_dir=os.path.join(self.tmp.name, "ws-files"),
+            files={"README.md": "Workspace fixture.\n"},
+            readonly=("README.md",),
+            allow_python=False,
+            timeout=120,
+            env={
+                "PI_CODING_AGENT_DIR": agent,
+                "PI_OFFLINE": "1",
+                "PI_TELEMETRY": "0",
+                "ANTHROPIC_API_KEY": "sk-ant-test",
+            },
+        )
+        stderr = open(os.path.join(res["workdir"], "stderr.txt"), encoding="utf-8").read()
+        self.assertEqual(res["rc"], 0, stderr)
+        self.assertEqual(res["usage"]["compactions"], 1)
+        self.assertEqual(res["answer"]["rationale"], "workspace done")
+        # Both custom beta and thinking-binding-controls beta must be sent on the wire
+        self.assertTrue({"custom-beta-2026-01-01", "thinking-binding-controls-2026-08-01"} <= server.beta_set(0))
+        self.assertTrue({"custom-beta-2026-01-01", "thinking-binding-controls-2026-08-01"} <= server.beta_set(3))
+        # First request after compaction (index 3) has ZERO retained pre-compaction thinking blocks
+        self.assertIn("Workspace summary.", json.dumps(server.requests[3]["messages"]))
+        self.assertEqual(_assistant_thinking_sigs(server.requests[3]), [])
+        self.assertEqual(server.requests[3]["thinking"]["block_binding"], {"prefix_mismatch_behavior": "drop_block"})
+        self.assertEqual(_effective_anthropic_effort(server.requests[3]), "max")
+        # Subsequent turn preserves fresh post-compaction thinking
+        self.assertEqual([s for _, _, s in _assistant_thinking_sigs(server.requests[4])], ["sig_w3"])
 
 
 if __name__ == "__main__":

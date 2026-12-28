@@ -286,8 +286,7 @@ def summarize_run(run_dir, *, model_override=None, harness_run=None, force=False
 
     tool = summary_tool()
     runner = harness_run or harness.run
-    cwd = cwd or os.path.join(tempfile.gettempdir(), "w")
-    os.makedirs(cwd, exist_ok=True)
+    cwd = harness.neutral_cwd(cwd)
     result = runner(
         model=panel.pi_model(model_id),
         system=SUMMARY_SYSTEM,

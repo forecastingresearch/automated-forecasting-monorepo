@@ -48,7 +48,7 @@ def research_tools():
 
 def run(model, prompt, *, workdir, cell_schema, key_fields, allowed_keys, submit_forecast, submit_cells=None,
         env=None, timeout=None, cwd=None, retries=0, pi=None, harness_run=None, max_turns=None,
-        flat_context=None, extra_tools=None, submit_validator=None):
+        flat_context=None, extra_tools=None, submit_validator=None, thinking=None):
     """One Baseline call. `model` is a panel row's `model`; `submit_cells` and
     `submit_forecast` are the dashboard's two answer tools as {description,
     parameters} (the pieces along the way, and the final answer); the cells
@@ -60,24 +60,25 @@ def run(model, prompt, *, workdir, cell_schema, key_fields, allowed_keys, submit
     reason (such as a short probe) may pass an explicit cap. `flat_context`
     (pi_tools.ts) keeps large deliveries from filling the context;
     `extra_tools`: optional declarative dashboard tools (validated and passed
-    to harness.run); everything else about the condition stays.
+    to harness.run); `thinking`: optional `--thinking` override (defaults to
+    `panel.reasoning_for(model)`); everything else about the condition stays.
     -> harness.run's result."""
+    from . import harness
     if harness_run is None:
-        from . import harness
         harness_run = harness.run
     research = research_tools()
     specs = {**{t["name"]: t for t in research}, **({"submit_cells": submit_cells} if submit_cells else {}),
              "submit_forecast": submit_forecast}
     # pi writes its working directory into its system prompt: run it from an
     # empty directory whose name says nothing about the project.
-    cwd = cwd or os.path.join(tempfile.gettempdir(), "w")
-    os.makedirs(cwd, exist_ok=True)
+    cwd = harness.neutral_cwd(cwd, env=env)
+    resolved_thinking = panel.reasoning_for(model) if thinking is None else thinking
     return harness_run(model=panel.pi_model(model), system=SYSTEM, prompt=prompt, workdir=workdir, cwd=cwd,
                        cell_schema=cell_schema, key_fields=list(key_fields), allowed_keys=list(allowed_keys),
                        tool_descriptions={n: s["description"] for n, s in specs.items()},
                        tool_parameters={n: s["parameters"] for n, s in specs.items() if s.get("parameters")},
                        research_tools=tuple(t["name"] for t in research), cells_tool=bool(submit_cells),
-                       thinking=panel.reasoning_for(model), timeout=timeout, env=env, retries=retries,
+                       thinking=resolved_thinking, timeout=timeout, env=env, retries=retries,
                        **({"pi": pi} if pi else {}), **dict(LOOP, max_turns=max_turns or 0),
                        **({"flat_context": flat_context} if flat_context else {}),
                        **({"extra_tools": extra_tools} if extra_tools is not None else {}),

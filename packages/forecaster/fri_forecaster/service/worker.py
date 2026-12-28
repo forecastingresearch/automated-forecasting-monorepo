@@ -58,8 +58,8 @@ DEFAULT_MAX_CONCURRENT_JOBS = 2
 DEFAULT_POLL_INTERVAL_SEC = 1.0
 DEFAULT_RUNTIME_COST_CAP_MULTIPLIER = 1.5
 FORECASTER_REL = Path("packages/forecaster")
-DISALLOWED_ENV_FILE_KEYS = frozenset({"OPENROUTER_API_KEY", "OPENAI_AUTH_TOKEN", *harness.LOGIN_TOKENS})
-AMBIENT_SECRET_EXACT_KEYS = frozenset({"OPENAI_AUTH_TOKEN", *harness.LOGIN_TOKENS})
+DISALLOWED_ENV_FILE_KEYS = frozenset({"OPENROUTER_API_KEY", *harness.AMBIENT_AUTH_TOKENS})
+AMBIENT_SECRET_EXACT_KEYS = frozenset(harness.AMBIENT_AUTH_TOKENS)
 
 
 def _quorum_attempt_dirs(call_workdir: Path) -> list[Path]:
@@ -111,11 +111,7 @@ def _collect_quorum_metrics(quorum_dirs: list[Path]) -> tuple[int, int, int]:
 
 def _strip_ambient_secrets(env: dict[str, str]) -> dict[str, str]:
     """Remove inherited `*_API_KEY` and consumer CLI login/OAuth tokens from an env dict copy."""
-    cleaned = dict(env)
-    for key in list(cleaned):
-        if key.endswith("_API_KEY") or key in AMBIENT_SECRET_EXACT_KEYS:
-            cleaned.pop(key, None)
-    return cleaned
+    return harness.strip_ambient_secrets(env)
 
 
 def _sanitize_process_environ() -> None:
@@ -135,14 +131,13 @@ def build_isolated_env(
     block_domains: list[str] | None = None,
     base_env: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    """Build an isolated subprocess environment mirroring `packages/ops/production.py:Runtime.environment()`.
+    """Build an isolated subprocess environment sharing `fri_forecaster.harness.pi_runtime_env()`
+    with `packages/ops/production.py:Runtime.environment()`.
 
     Strips ALL inherited `*_API_KEY` and consumer CLI auth token vars so runs
     read keys strictly from `FORECASTER_ENV_FILE` (never inherited shell keys or
     coding-provider OAuth logins).
     """
-    env = _strip_ambient_secrets(os.environ if base_env is None else base_env)
-
     resolved_env_file = Path(env_file).expanduser().resolve() if env_file else None
     resolved_eci_dir = Path(eci_dir).expanduser().resolve() if eci_dir else None
 
@@ -151,15 +146,16 @@ def build_isolated_env(
         root = Path(cfg["root"]).expanduser().resolve()
         home = root / "home"
         current_code = (root / "current").resolve() / "code" if (root / "current").exists() else None
+        env = harness.pi_runtime_env(
+            forecaster_root=(current_code / FORECASTER_REL) if current_code else None,
+            agent_dir=home / "pi-agent",
+            base_env=base_env,
+            require_pi_exists=True,
+        )
         env["HOME"] = str(home)
         if cfg.get("path"):
             venv_bin = str(current_code / ".venv" / "bin") if current_code else ""
             env["PATH"] = f"{venv_bin}:{cfg['path']}" if venv_bin else str(cfg["path"])
-        if current_code and (current_code / FORECASTER_REL / "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js").exists():
-            env["FORECASTER_PI"] = str(
-                current_code / FORECASTER_REL / "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
-            )
-        env["PI_CODING_AGENT_DIR"] = str(home / "pi-agent")
         env["TMPDIR"] = str(root / "tmp")
         if resolved_env_file is None:
             resolved_env_file = home / ".config" / "fri-forecaster" / "env"
@@ -168,6 +164,7 @@ def build_isolated_env(
         env["FORECASTER_PANEL_LOCK"] = str(root / "state" / "panel.lock")
         env.setdefault("FRI_ALERTS_FILE", str(home / ".config" / "fri-forecaster" / "alerts.json"))
     else:
+        env = harness.pi_runtime_env(base_env=base_env)
         env.setdefault("PI_CODING_AGENT_DIR", os.path.join(tempfile.gettempdir(), "fri-forecast-worker-agent"))
 
     if resolved_env_file is not None:
@@ -175,13 +172,7 @@ def build_isolated_env(
     if resolved_eci_dir is not None:
         env["FORECASTER_ECI_DIR"] = str(resolved_eci_dir)
 
-    env.update(
-        TZ="UTC",
-        NODE_USE_ENV_PROXY="1",
-        NO_PROXY="localhost,127.0.0.1,::1",
-        no_proxy="localhost,127.0.0.1,::1",
-        FORECASTER_SEARCH=research_backend,
-    )
+    env["FORECASTER_SEARCH"] = research_backend
 
     if block_url_patterns:
         env[tools.BLOCK_ENV] = "\n".join(block_url_patterns)
