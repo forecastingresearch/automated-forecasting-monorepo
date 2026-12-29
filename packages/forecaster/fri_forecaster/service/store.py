@@ -703,7 +703,7 @@ class JobStore:
         spec: dict,
         panel_info: dict,
         estimated_cost_usd: float,
-        monthly_budget_usd: float,
+        monthly_budget_usd: float | None,
         initial_status: str = "queued",
         approval_ttl_sec: int = APPROVAL_TTL_SEC,
         approver_id: str | None = None,
@@ -741,14 +741,15 @@ class JobStore:
                     ]
                     return job, True
 
-            current_spend = self._committed_monthly_spend_in_tx(conn, caller_id, month)
-            if current_spend + float(estimated_cost_usd) > float(monthly_budget_usd) + 1e-9:
-                raise BudgetExceededError(
-                    f"Monthly budget exceeded ({current_spend:.2f} + {estimated_cost_usd:.2f} > {monthly_budget_usd:.2f} USD)",
-                    month_spend_usd=current_spend,
-                    estimated_cost_usd=float(estimated_cost_usd),
-                    monthly_budget_usd=float(monthly_budget_usd),
-                )
+            if monthly_budget_usd is not None:
+                current_spend = self._committed_monthly_spend_in_tx(conn, caller_id, month)
+                if current_spend + float(estimated_cost_usd) > float(monthly_budget_usd) + 1e-9:
+                    raise BudgetExceededError(
+                        f"Monthly budget exceeded ({current_spend:.2f} + {estimated_cost_usd:.2f} > {monthly_budget_usd:.2f} USD)",
+                        month_spend_usd=current_spend,
+                        estimated_cost_usd=float(estimated_cost_usd),
+                        monthly_budget_usd=float(monthly_budget_usd),
+                    )
 
             job_id = new_job_id(now_dt)
             max_retries = int(spec["execution"].get("max_retries", 2))
@@ -932,7 +933,7 @@ class JobStore:
         token: str,
         caller_id: str,
         decision: str,
-        monthly_budget_usd: float,
+        monthly_budget_usd: float | None,
         now: datetime | None = None,
     ) -> tuple[str, dict | None, dict | None]:
         """Atomically approve or cancel a pending_approval job for its authenticated submitter.
@@ -1006,16 +1007,17 @@ class JobStore:
             # (spend happens now), not the submit month, so cross-month approvals cannot bypass
             # the new month's cap and service-token jobs charge the service token's budget.
             approve_month = utc_month(now_dt)
-            owner_id = str(job["caller_id"])
-            current_spend = self._committed_monthly_spend_in_tx(conn, owner_id, approve_month)
-            est_usd = float(job["estimated_cost_usd"])
-            if current_spend + est_usd > float(monthly_budget_usd) + 1e-9:
-                raise BudgetExceededError(
-                    f"Monthly budget exceeded ({current_spend:.2f} + {est_usd:.2f} > {monthly_budget_usd:.2f} USD)",
-                    month_spend_usd=current_spend,
-                    estimated_cost_usd=est_usd,
-                    monthly_budget_usd=float(monthly_budget_usd),
-                )
+            if monthly_budget_usd is not None:
+                owner_id = str(job["caller_id"])
+                current_spend = self._committed_monthly_spend_in_tx(conn, owner_id, approve_month)
+                est_usd = float(job["estimated_cost_usd"])
+                if current_spend + est_usd > float(monthly_budget_usd) + 1e-9:
+                    raise BudgetExceededError(
+                        f"Monthly budget exceeded ({current_spend:.2f} + {est_usd:.2f} > {monthly_budget_usd:.2f} USD)",
+                        month_spend_usd=current_spend,
+                        estimated_cost_usd=est_usd,
+                        monthly_budget_usd=float(monthly_budget_usd),
+                    )
             conn.execute(
                 "UPDATE jobs SET status = 'queued', month_utc = ? WHERE job_id = ? AND status = 'pending_approval'",
                 (approve_month, job_id),

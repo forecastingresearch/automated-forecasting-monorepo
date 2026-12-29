@@ -275,28 +275,37 @@ def render_pending_approval_page(
     csrf_token: str,
     caller_email: str,
     auto_approve_usd: float,
-    monthly_budget_usd: float,
+    monthly_budget_usd: float | None,
     committed_spend_usd: float,
     expires_epoch: float,
     now_epoch: float,
     submitted_by: str | None = None,
 ) -> str:
     est_usd = float(job["estimated_cost_usd"])
-    remaining_before = max(0.0, float(monthly_budget_usd) - float(committed_spend_usd))
-    remaining_after = remaining_before - est_usd
-    over_monthly = remaining_after < -1e-9
+    committed = float(committed_spend_usd)
+    budget_warning = ""
+    if monthly_budget_usd is None:
+        budget_stat_label = "Month-to-date spend"
+        budget_stat_value = f"${committed:.2f} (no monthly cap)"
+        after_stat_label = "Projected month spend"
+        after_str = f"${committed + est_usd:.2f}"
+    else:
+        remaining_before = max(0.0, float(monthly_budget_usd) - committed)
+        remaining_after = remaining_before - est_usd
+        over_monthly = remaining_after < -1e-9
+        budget_stat_label = "Remaining monthly budget"
+        budget_stat_value = f"${remaining_before:.2f} / ${monthly_budget_usd:.2f}"
+        after_stat_label = "Remaining after job"
+        after_str = f"${max(0.0, remaining_after):.2f}" if not over_monthly else f"-${abs(remaining_after):.2f} (exceeds cap)"
+        if over_monthly:
+            budget_warning = (
+                '<div class="note"><strong>Monthly budget exceeded.</strong> '
+                f"This job (${est_usd:.2f}) exceeds your remaining monthly budget (${remaining_before:.2f}). "
+                "Approval will be declined until more budget is available.</div>"
+            )
 
     members = (job.get("panel") or {}).get("members") or []
     model_names = ", ".join(str(m.get("epoch_name") or m.get("label") or m.get("key") or "") for m in members)
-
-    after_str = f"${max(0.0, remaining_after):.2f}" if not over_monthly else f"-${abs(remaining_after):.2f} (exceeds cap)"
-    budget_warning = ""
-    if over_monthly:
-        budget_warning = (
-            '<div class="note"><strong>Monthly budget exceeded.</strong> '
-            f"This job (${est_usd:.2f}) exceeds your remaining monthly budget (${remaining_before:.2f}). "
-            "Approval will be declined until more budget is available.</div>"
-        )
 
     questions_html = _render_questions_section(job["spec"])
     action_url = f"/approve/{html.escape(token, quote=True)}"
@@ -319,11 +328,11 @@ def render_pending_approval_page(
       <div class="stat-value">${est_usd:.2f}</div>
     </div>
     <div>
-      <div class="stat-label">Remaining monthly budget</div>
-      <div class="stat-value">${remaining_before:.2f} / ${monthly_budget_usd:.2f}</div>
+      <div class="stat-label">{html.escape(budget_stat_label)}</div>
+      <div class="stat-value">{html.escape(budget_stat_value)}</div>
     </div>
     <div>
-      <div class="stat-label">Remaining after job</div>
+      <div class="stat-label">{html.escape(after_stat_label)}</div>
       <div class="stat-value">{html.escape(after_str)}</div>
     </div>
   </div>

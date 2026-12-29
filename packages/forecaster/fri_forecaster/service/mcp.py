@@ -28,7 +28,7 @@ All jobs run on FRI's default frontier ensemble (top 4 models by Epoch ECI, at m
 
 REQUIRED WORKFLOW:
 1. Before submitting any paid job, ALWAYS call `estimate_forecast` (and `forecast_usage` if helpful) first.
-2. Show the user the parsed canonical questions (ids, types, horizons, resolution criteria), active ensemble models, estimated USD cost, and their remaining monthly budget. Flag any missing resolution dates, units, or ambiguous wording before spending.
+2. Show the user the parsed canonical questions (ids, types, horizons, resolution criteria), active ensemble models, estimated USD cost, and their monthly spend / remaining budget (when `monthly_budget_uncapped: true` / `monthly_budget_usd: null`, the account is tracking-only with no monthly cap — report month-to-date spend without inventing or enforcing a budget limit). Flag any missing resolution dates, units, or ambiguous wording before spending.
 3. If the questions come from an already-published FRI survey or dashboard, set `block_domains` / `block_url_patterns` so models do not look up FRI's own published forecasts.
 4. Wait for explicit user confirmation before calling `submit_forecast`. Jobs estimated at or under the user's auto-approve threshold (default $50), or submitted by a `spend_approval_exempt` caller, start immediately (`queued`). Otherwise, jobs estimated above the threshold (`requires_browser_approval: true` in `estimate_forecast`) are held in `pending_approval` and return an `approve_url` (valid 15 minutes) that the user must open in their browser under their FRI login to Approve or Cancel — relay `Approve $<cost> here: <approve_url>` and wait for them to approve.
 5. After `submit_forecast` returns, IMMEDIATELY report the `job_id`, status (`queued` with queue position, or `pending_approval` with the `approve_url`), and estimated cost to the user and STOP — do NOT sleep, wait, or poll in a blocking loop unless the user explicitly asks you to wait. Runs execute asynchronously on `forecast-prod` (minutes to hours); tell the user they can ask "check on my forecast" anytime later.
@@ -96,7 +96,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "forecast_usage",
-        "description": "Check your current month-to-date USD spend, in-flight reserved spend, remaining monthly budget, auto-approve limit, active concurrent jobs, global queue depth, and spend by project.",
+        "description": "Check your current month-to-date USD spend, in-flight reserved spend, monthly budget cap and remaining budget (both null when monthly_budget_uncapped is true / tracking-only), auto-approve limit, active concurrent jobs, global queue depth, and spend by project.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -501,7 +501,7 @@ def handle_mcp_request(app, caller: AuthenticatedCaller, message: Any) -> dict |
             "Steps:\n"
             "1. Extract each question into canonical format (`id`, `question`, `answer_type` in binary/percentile/numeric/categorical, `resolution_criteria`, `background`, `horizons`, and `quantiles`/`options`/`unit` as needed).\n"
             "2. Call `estimate_forecast` (free) and `forecast_usage`.\n"
-            "3. Present the parsed question table (flagging any missing resolution dates, units, or vague wording), active ensemble models, estimated USD cost, and my remaining monthly budget — then STOP and ask for my confirmation before calling `submit_forecast`.\n"
+            "3. Present the parsed question table (flagging any missing resolution dates, units, or vague wording), active ensemble models, estimated USD cost, and my monthly spend / remaining budget (noting if my account is tracking-only with no monthly cap) — then STOP and ask for my confirmation before calling `submit_forecast`.\n"
             "4. Once I confirm, call `submit_forecast`, immediately report the `job_id` and stop (do not sleep or poll in a loop unless I explicitly ask you to wait). When I check back later, call `get_forecast_job` / `get_forecast_result` and save `result.csv` locally using the signed download URL."
         )
         return _jsonrpc_result(
