@@ -596,7 +596,12 @@ class ForecastApp:
             if not _MONTH_RE.fullmatch(month):
                 return 400, {"error": "invalid_query", "message": "month must be in YYYY-MM format"}
         summary = self.store.usage_summary(caller.caller_id, month=month)
-        remaining = round(max(0.0, caller.monthly_budget_usd - summary["committed_spend_usd"]), 6)
+        uncapped = caller.monthly_budget_usd is None
+        remaining = (
+            None
+            if uncapped
+            else round(max(0.0, caller.monthly_budget_usd - summary["committed_spend_usd"]), 6)
+        )
         return 200, {
             "caller_id": caller.caller_id,
             "caller_name": caller.name,
@@ -607,6 +612,7 @@ class ForecastApp:
                 "auto_approve_usd": caller.auto_approve_usd,
                 "spend_approval_exempt": caller.spend_approval_exempt,
                 "monthly_budget_usd": caller.monthly_budget_usd,
+                "monthly_budget_uncapped": uncapped,
                 "committed_spend_usd": summary["committed_spend_usd"],
                 "actual_spend_usd": summary["actual_spend_usd"],
                 "in_flight_reserved_usd": summary["in_flight_reserved_usd"],
@@ -656,9 +662,11 @@ class ForecastApp:
         month_spend = self.store.monthly_spend(caller.caller_id)
         est_usd = est["estimated_cost_usd"]
         needs_approval = (not caller.spend_approval_exempt) and (est_usd > caller.auto_approve_usd + 1e-9)
+        uncapped = caller.monthly_budget_usd is None
+        within_budget = True if uncapped else ((month_spend + est_usd) <= caller.monthly_budget_usd)
 
         return 200, {
-            "ok": check["ok"] and (month_spend + est_usd <= caller.monthly_budget_usd),
+            "ok": check["ok"] and within_budget,
             "keys_ok": check["keys_ok"],
             "missing_keys": check["missing_keys"],
             "unrunnable_with_key": check["unrunnable_with_key"],
@@ -676,10 +684,11 @@ class ForecastApp:
                 "auto_approve_usd": caller.auto_approve_usd,
                 "spend_approval_exempt": caller.spend_approval_exempt,
                 "monthly_budget_usd": caller.monthly_budget_usd,
+                "monthly_budget_uncapped": uncapped,
                 "month_spend_usd": month_spend,
                 "requires_confirmation": needs_approval,
                 "requires_browser_approval": needs_approval,
-                "within_monthly_budget": (month_spend + est_usd) <= caller.monthly_budget_usd,
+                "within_monthly_budget": within_budget,
             },
         }
 

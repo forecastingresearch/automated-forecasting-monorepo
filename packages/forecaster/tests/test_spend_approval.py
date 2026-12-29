@@ -33,6 +33,7 @@ import tempfile
 import threading
 import unittest
 from unittest import mock
+from urllib.parse import urlencode
 import urllib.parse
 
 from fri_forecaster import eci
@@ -3166,6 +3167,524 @@ class SpendApprovalGuardTest(unittest.TestCase):
         self.assertEqual(large_calls[0], 1)
         done_large = self.store.get_job(job_large["job_id"])
         self.assertIn("Runtime cost cap exceeded ($160.00 > $150.00 cap", done_large["error"])
+
+    # ------------------------------------------------------------------
+    # 18. Per-caller uncapped (tracking-only) monthly_budget_usd = None
+    # ------------------------------------------------------------------
+
+    def test_uncapped_monthly_budget_policy_parsing_and_guardrails(self) -> None:
+        reg = CallerRegistry(
+            data={
+                "callers": {
+                    "uncapped-svc.access": {
+                        "name": "uncapped-svc",
+                        "scopes": ["submit", "read_own", "cancel_own", "raw_prompt"],
+                        "max_concurrent_jobs": 2,
+                        "auto_approve_usd": 50.0,
+                        "monthly_budget_usd": None,
+                        "spend_approval_exempt": True,
+                    },
+                    "owner@forecastingresearch.org": {
+                        "name": "owner",
+                        "scopes": ["submit", "read_own", "cancel_own"],
+                        "max_concurrent_jobs": 1,
+                        "auto_approve_usd": 50.0,
+                        "monthly_budget_usd": None,
+                        "spend_approval_exempt": True,
+                    },
+                    "omitted@forecastingresearch.org": {
+                        "name": "omitted-default",
+                        "scopes": ["submit", "read_own"],
+                    },
+                    "*@forecastingresearch.org": {
+                        "name": "fri-staff",
+                        "scopes": ["submit", "read_own", "cancel_own"],
+                        "max_concurrent_jobs": 1,
+                        "auto_approve_usd": 50.0,
+                        "monthly_budget_usd": 200.0,
+                    },
+                }
+            }
+        )
+        svc = reg.authorize_payload({"common_name": "uncapped-svc.access"})
+        self.assertIsNone(svc.monthly_budget_usd)
+        self.assertTrue(svc.monthly_budget_uncapped)
+        self.assertTrue(svc.spend_approval_exempt)
+        self.assertEqual(svc.auto_approve_usd, 50.0)
+
+        owner = reg.authorize_payload({"email": "owner@forecastingresearch.org"})
+        self.assertIsNone(owner.monthly_budget_usd)
+        self.assertTrue(owner.monthly_budget_uncapped)
+
+        # Omitted monthly_budget_usd stays fail-closed at $200.0
+        omitted = reg.authorize_payload({"email": "omitted@forecastingresearch.org"})
+        self.assertEqual(omitted.monthly_budget_usd, 200.0)
+        self.assertFalse(omitted.monthly_budget_uncapped)
+
+        # Wildcard coworker stays capped
+        coworker = reg.authorize_payload({"email": "alice@forecastingresearch.org"})
+        self.assertEqual(coworker.monthly_budget_usd, 200.0)
+        self.assertFalse(coworker.monthly_budget_uncapped)
+
+        # Wildcard entries must reject null monthly_budget_usd
+        with self.assertRaises(ValueError):
+            CallerRegistry(
+                data={
+                    "callers": {
+                        "*@forecastingresearch.org": {
+                            "name": "fri-staff",
+                            "scopes": ["submit", "read_own"],
+                            "monthly_budget_usd": None,
+                        }
+                    }
+                }
+            )
+
+        # Invalid values (bool, negative, non-finite, non-numeric) are rejected
+        for bad_val in (True, False, -1.0, float("inf"), float("nan"), "unlimited"):
+            with self.assertRaises((ValueError, TypeError)):
+                CallerRegistry(
+                    data={
+                        "callers": {
+                            "bad@forecastingresearch.org": {
+                                "name": "bad",
+                                "scopes": ["submit", "read_own"],
+                                "monthly_budget_usd": bad_val,
+                            }
+                        }
+                    }
+                )
+        for bad_auto in (True, False, -5.0, float("inf")):
+            with self.assertRaises(ValueError):
+                CallerRegistry(
+                    data={
+                        "callers": {
+                            "bad@forecastingresearch.org": {
+                                "name": "bad",
+                                "scopes": ["submit", "read_own"],
+                                "auto_approve_usd": bad_auto,
+                            }
+                        }
+                    }
+                )
+
+    def _add_uncapped_callers(self) -> None:
+        cfg = json.loads(self.callers_path.read_text(encoding="utf-8"))
+        cfg["callers"]["uncapped-svc.access"] = {
+            "name": "uncapped-svc",
+            "scopes": ["submit", "read_own", "cancel_own", "raw_prompt"],
+            "max_concurrent_jobs": 2,
+            "auto_approve_usd": 50.0,
+            "monthly_budget_usd": None,
+            "approver_email": "owner@forecastingresearch.org",
+            "spend_approval_exempt": True,
+            "owner_id": "owner@forecastingresearch.org",
+        }
+        cfg["callers"]["owner@forecastingresearch.org"] = {
+            "name": "owner",
+            "scopes": ["submit", "read_own", "cancel_own"],
+            "max_concurrent_jobs": 1,
+            "auto_approve_usd": 50.0,
+            "monthly_budget_usd": None,
+            "spend_approval_exempt": True,
+            "owner_id": "owner@forecastingresearch.org",
+        }
+        cfg["callers"]["uncapped-gated@forecastingresearch.org"] = {
+            "name": "uncapped-gated",
+            "scopes": ["submit", "read_own", "cancel_own"],
+            "max_concurrent_jobs": 1,
+            "auto_approve_usd": 50.0,
+            "monthly_budget_usd": None,
+            "spend_approval_exempt": False,
+        }
+        self.callers_path.write_text(json.dumps(cfg), encoding="utf-8")
+        self.callers._mtime = None
+        self.callers.reload()
+
+    def test_uncapped_tracks_spend_without_cap_and_preserves_coworker_isolation(self) -> None:
+        self._add_uncapped_callers()
+        panel_info = {
+            "rule": "rule_b",
+            "members": [
+                {
+                    "key": "anthropic_opus",
+                    "label": "Claude",
+                    "epoch_name": "Claude Opus 5.5",
+                    "lab": "Anthropic",
+                    "pi_model": "anthropic/claude-opus-5-5",
+                    "model": "anthropic/claude-opus-5-5",
+                    "eci": 168.0,
+                    "weight": 1.0,
+                }
+            ],
+        }
+        # Seed heavy prior spend ($5,000) for uncapped-svc in the current month
+        seed_spec = _make_spec(2, title="Prior large run")
+        seed_job, _ = self.store.create_job(
+            caller_id="uncapped-svc.access",
+            caller_name="uncapped-svc",
+            spec=seed_spec,
+            panel_info=panel_info,
+            estimated_cost_usd=5000.0,
+            monthly_budget_usd=None,
+            initial_status="queued",
+        )
+        self.store.record_model_result(
+            seed_job["job_id"],
+            "anthropic_opus",
+            status="succeeded",
+            elapsed_sec=12.0,
+            cost_usd=4800.0,
+            research_cost_usd=200.0,
+        )
+        self.store.finish_job(seed_job["job_id"], status="succeeded")
+
+        svc_jwt = self._access_jwt(common_name="uncapped-svc.access")
+        code_u, _, raw_u = _raw_http(
+            self.port, "GET", "/v1/usage", headers={"Cf-Access-Jwt-Assertion": svc_jwt}
+        )
+        self.assertEqual(code_u, 200)
+        usage_svc = json.loads(raw_u.decode("utf-8"))
+        self.assertIsNone(usage_svc["budget"]["monthly_budget_usd"])
+        self.assertTrue(usage_svc["budget"]["monthly_budget_uncapped"])
+        self.assertIsNone(usage_svc["budget"]["remaining_budget_usd"])
+        self.assertTrue(usage_svc["budget"]["spend_approval_exempt"])
+        self.assertAlmostEqual(usage_svc["budget"]["actual_spend_usd"], 5000.0, places=4)
+        self.assertAlmostEqual(usage_svc["budget"]["committed_spend_usd"], 5000.0, places=4)
+        self.assertEqual(usage_svc["jobs_this_month"], 1)
+
+        # Estimate a >$50 job ($84 for 100q): ok=True, within_monthly_budget=True, no approval
+        big_spec = _make_spec(100, title="Uncapped large run", idempotency_key="uncapped-idem-1")
+        code_e, _, raw_e = _raw_http(
+            self.port,
+            "POST",
+            "/v1/jobs/estimate",
+            headers={"Cf-Access-Jwt-Assertion": svc_jwt, "Content-Type": "application/json"},
+            body=json.dumps(big_spec).encode("utf-8"),
+        )
+        self.assertEqual(code_e, 200)
+        est = json.loads(raw_e.decode("utf-8"))
+        self.assertTrue(est["ok"])
+        self.assertIsNone(est["budget"]["monthly_budget_usd"])
+        self.assertTrue(est["budget"]["monthly_budget_uncapped"])
+        self.assertTrue(est["budget"]["within_monthly_budget"])
+        self.assertFalse(est["budget"]["requires_browser_approval"])
+        self.assertAlmostEqual(est["budget"]["month_spend_usd"], 5000.0, places=4)
+
+        # Submit queues immediately, updates committed/in-flight spend, and deduplicates on retry
+        code_s, _, raw_s = _raw_http(
+            self.port,
+            "POST",
+            "/v1/jobs",
+            headers={"Cf-Access-Jwt-Assertion": svc_jwt, "Content-Type": "application/json"},
+            body=json.dumps(big_spec).encode("utf-8"),
+        )
+        self.assertEqual(code_s, 202)
+        sub = json.loads(raw_s.decode("utf-8"))
+        self.assertEqual(sub["status"], "queued")
+        self.assertFalse(sub["deduplicated"])
+        self.assertNotIn("approve_url", sub)
+
+        # Duplicate submission with same idempotency_key deduplicates cleanly
+        code_dup, _, raw_dup = _raw_http(
+            self.port,
+            "POST",
+            "/v1/jobs",
+            headers={"Cf-Access-Jwt-Assertion": svc_jwt, "Content-Type": "application/json"},
+            body=json.dumps(big_spec).encode("utf-8"),
+        )
+        self.assertEqual(code_dup, 202)
+        dup = json.loads(raw_dup.decode("utf-8"))
+        self.assertTrue(dup["deduplicated"])
+        self.assertEqual(dup["job_id"], sub["job_id"])
+
+        # Usage now tracks both completed $5,000 and in-flight reserved estimate
+        code_u2, _, raw_u2 = _raw_http(
+            self.port, "GET", "/v1/usage", headers={"Cf-Access-Jwt-Assertion": svc_jwt}
+        )
+        self.assertEqual(code_u2, 200)
+        usage_svc2 = json.loads(raw_u2.decode("utf-8"))
+        self.assertAlmostEqual(usage_svc2["budget"]["actual_spend_usd"], 5000.0, places=4)
+        self.assertAlmostEqual(usage_svc2["budget"]["in_flight_reserved_usd"], est["estimated_cost_usd"], places=4)
+        self.assertAlmostEqual(
+            usage_svc2["budget"]["committed_spend_usd"],
+            5000.0 + est["estimated_cost_usd"],
+            places=4,
+        )
+        self.assertIsNone(usage_svc2["budget"]["remaining_budget_usd"])
+
+        # MCP usage, estimate, and submit for uncapped exact human owner
+        owner_at = self._issue_mcp_bearer("owner@forecastingresearch.org")
+        code_mu, resp_mu = self._mcp_call(owner_at, "tools/call", {"name": "forecast_usage", "arguments": {}})
+        self.assertEqual(code_mu, 200)
+        sc_mu = resp_mu["result"]["structuredContent"]
+        self.assertIsNone(sc_mu["budget"]["monthly_budget_usd"])
+        self.assertTrue(sc_mu["budget"]["monthly_budget_uncapped"])
+        self.assertIsNone(sc_mu["budget"]["remaining_budget_usd"])
+        self.assertTrue(sc_mu["budget"]["spend_approval_exempt"])
+
+        # Submit a $168 (200q) job via MCP for owner — exceeds $200 if combined with prior spend, still queues
+        code_ms, resp_ms = self._mcp_call(
+            owner_at,
+            "tools/call",
+            {
+                "name": "submit_forecast",
+                "arguments": {"project": "bio-survey", "title": "Owner uncapped MCP", "questions": _make_questions(200)},
+            },
+        )
+        self.assertEqual(code_ms, 200)
+        self.assertFalse(resp_ms["result"].get("isError", False))
+        self.assertEqual(resp_ms["result"]["structuredContent"]["status"], "queued")
+
+        # Coworker (wildcard *@forecastingresearch.org) remains strictly capped, approval-gated, and isolated
+        alice_jwt = self._access_jwt(email="alice@forecastingresearch.org")
+        code_au, _, raw_au = _raw_http(
+            self.port, "GET", "/v1/usage", headers={"Cf-Access-Jwt-Assertion": alice_jwt}
+        )
+        self.assertEqual(code_au, 200)
+        usage_alice = json.loads(raw_au.decode("utf-8"))
+        self.assertEqual(usage_alice["budget"]["monthly_budget_usd"], 200.0)
+        self.assertFalse(usage_alice["budget"]["monthly_budget_uncapped"])
+        self.assertEqual(usage_alice["budget"]["remaining_budget_usd"], 200.0)
+        self.assertFalse(usage_alice["budget"]["spend_approval_exempt"])
+
+        # Coworker >$50 job is held in pending_approval
+        code_as, _, raw_as = _raw_http(
+            self.port,
+            "POST",
+            "/v1/jobs",
+            headers={"Cf-Access-Jwt-Assertion": alice_jwt, "Content-Type": "application/json"},
+            body=json.dumps(_make_spec(100, title="Alice over auto-approve")).encode("utf-8"),
+        )
+        self.assertEqual(code_as, 202)
+        sub_alice = json.loads(raw_as.decode("utf-8"))
+        self.assertEqual(sub_alice["status"], "pending_approval")
+        self.assertIn("approve_url", sub_alice)
+
+        # Coworker exceeding $200 monthly cap is rejected with 402
+        # Seed $195 prior spend for Alice
+        self.store.create_job(
+            caller_id="alice@forecastingresearch.org",
+            caller_name="fri-staff",
+            spec=_make_spec(1, title="Alice prior"),
+            panel_info=panel_info,
+            estimated_cost_usd=195.0,
+            monthly_budget_usd=200.0,
+            initial_status="queued",
+        )
+        code_a402, _, raw_a402 = _raw_http(
+            self.port,
+            "POST",
+            "/v1/jobs",
+            headers={"Cf-Access-Jwt-Assertion": alice_jwt, "Content-Type": "application/json"},
+            body=json.dumps(_make_spec(10, title="Alice over monthly cap")).encode("utf-8"),
+        )
+        self.assertEqual(code_a402, 402)
+        self.assertEqual(json.loads(raw_a402.decode("utf-8"))["error"], "monthly_budget_exceeded")
+
+        # Coworker cannot read uncapped owner's job
+        code_iso, _, _ = _raw_http(
+            self.port,
+            "GET",
+            f"/v1/jobs/{sub['job_id']}",
+            headers={"Cf-Access-Jwt-Assertion": alice_jwt},
+        )
+        self.assertEqual(code_iso, 404)
+
+    def test_uncapped_oauth_consent_and_approval_page_rendering(self) -> None:
+        self._add_uncapped_callers()
+
+        # 1. OAuth consent page renders cleanly for uncapped exempt caller vs capped coworker
+        for email, is_uncapped in (
+            ("owner@forecastingresearch.org", True),
+            ("alice@forecastingresearch.org", False),
+        ):
+            state = f"uncapped-state-{email}"
+            nonce = f"uncapped-nonce-{email}"
+            with self.mcp_oauth._tx() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO oauth_pending_auth (
+                        state_hash, client_id, redirect_uri, client_state, code_challenge,
+                        scope, resource, oidc_nonce, created_at, expires_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        hashlib.sha256(state.encode("utf-8")).hexdigest(),
+                        "fri_mcp_testclient",
+                        "http://127.0.0.1:9999/cb",
+                        "cstate",
+                        "challenge123",
+                        "forecast:read forecast:write",
+                        "https://mcp.fri-edge.org/mcp",
+                        nonce,
+                        self.now_val[0],
+                        self.now_val[0] + 600,
+                    ),
+                )
+            id_token = self.oidc_key.sign_jwt(
+                {
+                    "iss": self.oidc_issuer,
+                    "aud": self.oidc_client_id,
+                    "exp": self.now_val[0] + 3600,
+                    "nbf": self.now_val[0] - 5,
+                    "nonce": nonce,
+                    "email": email,
+                    "email_verified": True,
+                }
+            )
+            with mock.patch.object(self.mcp_oauth, "_oidc_exchange", return_value={"id_token": id_token}):
+                resp = self.mcp_oauth.handle_oidc_callback({"state": [state], "code": ["oidc-code"]})
+            self.assertEqual(resp.status, 200)
+            html_body = resp.html_body or ""
+            if is_uncapped:
+                self.assertIn("Tracking only (no monthly cap)", html_body)
+                self.assertIn("Exempt (tracking only, no monthly cap)", html_body)
+            else:
+                self.assertIn("$200 / month", html_body)
+                self.assertIn("$50 per job", html_body)
+
+        # 2. Hypothetical uncapped non-exempt caller: approval GET & POST work cleanly without monthly cap error
+        gated_jwt = self._access_jwt(email="uncapped-gated@forecastingresearch.org")
+        code_s, _, raw_s = _raw_http(
+            self.port,
+            "POST",
+            "/v1/jobs",
+            headers={"Cf-Access-Jwt-Assertion": gated_jwt, "Content-Type": "application/json"},
+            body=json.dumps(_make_spec(100, title="Uncapped gated approval check")).encode("utf-8"),
+        )
+        self.assertEqual(code_s, 202)
+        sub = json.loads(raw_s.decode("utf-8"))
+        self.assertEqual(sub["status"], "pending_approval")
+        token = sub["approve_url"].rsplit("/", 1)[-1]
+
+        code_g, hdrs_g, raw_g = _raw_http(
+            self.port,
+            "GET",
+            f"/approve/{token}",
+            headers={"Cf-Access-Jwt-Assertion": gated_jwt},
+        )
+        self.assertEqual(code_g, 200)
+        page_html = raw_g.decode("utf-8")
+        self.assertIn("Month-to-date spend", page_html)
+        self.assertIn("(no monthly cap)", page_html)
+        self.assertNotIn("Monthly budget exceeded", page_html)
+
+        csrf_match = re.search(r'name="csrf_token"\s+value="([^"]+)"', page_html)
+        self.assertIsNotNone(csrf_match)
+        cookie_hdr = next(v for k, v in hdrs_g.items() if k.lower() == "set-cookie").split(";", 1)[0]
+        code_p, _, _ = _raw_http(
+            self.port,
+            "POST",
+            f"/approve/{token}",
+            headers={
+                "Cf-Access-Jwt-Assertion": gated_jwt,
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cookie": cookie_hdr,
+                "Origin": "https://forecast.fri-edge.org",
+            },
+            body=urlencode({"csrf_token": csrf_match.group(1), "decision": "approve"}).encode("utf-8"),
+        )
+        self.assertEqual(code_p, 200)
+        self.assertEqual(self.store.get_job(sub["job_id"])["status"], "queued")
+
+    def test_uncapped_runtime_cost_cap_and_concurrency_still_enforced(self) -> None:
+        self._add_uncapped_callers()
+        worker = ForecastWorker(store=self.store, jobs_dir=self.jobs_dir, callers=self.callers)
+        self.assertEqual(worker._caller_auto_approve_usd("uncapped-svc.access"), 50.0)
+
+        panel_info = {
+            "rule": "rule_b",
+            "members": [
+                {
+                    "key": "anthropic_opus",
+                    "label": "Claude",
+                    "epoch_name": "Claude Opus 5.5",
+                    "lab": "Anthropic",
+                    "pi_model": "anthropic/claude-opus-5-5",
+                    "model": "anthropic/claude-opus-5-5",
+                    "eci": 168.0,
+                    "weight": 1.0,
+                }
+            ],
+        }
+        spec = _make_spec(2, title="Uncapped runtime stop check")
+        spec["execution"]["batch_mode"] = "per_question"
+        spec["execution"]["max_turns"] = 100
+        spec["execution"]["max_retries"] = 2
+        spec["execution"]["per_call_timeout_sec"] = 10800
+
+        job_runaway, _ = self.store.create_job(
+            caller_id="uncapped-svc.access",
+            caller_name="uncapped-svc",
+            spec=spec,
+            panel_info=panel_info,
+            estimated_cost_usd=5.0,
+            monthly_budget_usd=None,
+            initial_status="queued",
+        )
+        self.store.claim_next_job(global_max_concurrent=4, caller_max_concurrent_fn=lambda _c: 2, worker_pid=81120)
+
+        def fake_runaway(*_args, **kwargs):
+            key = kwargs["allowed_keys"][0]
+            qid, _, horizon = key.partition("|")
+            return {
+                "rc": 0,
+                "seconds": 0.01,
+                "usage": {"turns": 2, "input_tokens": 100, "output_tokens": 50, "cost_usd": 80.0},
+                "evidence": [],
+                "cells": {key: {"question_id": qid, "horizon": horizon, "probability": 0.5}},
+                "answer": {},
+            }
+
+        status_r = execute_job(
+            job_runaway["job_id"],
+            store=self.store,
+            jobs_dir=self.jobs_dir,
+            env_file=self.env_file,
+            eci_dir=self.eci_dir,
+            baseline_runner=fake_runaway,
+            runtime_cost_cap_multiplier=1.5,
+            callers=self.callers,
+        )
+        self.assertEqual(status_r, "canceled")
+        self.assertIn("Runtime cost cap exceeded ($80.00 > $75.00 cap", self.store.get_job(job_runaway["job_id"])["error"])
+
+        # Per-caller concurrency cap (1 for owner@forecastingresearch.org) still enforced
+        j1, _ = self.store.create_job(
+            caller_id="owner@forecastingresearch.org",
+            caller_name="owner",
+            spec=_make_spec(1, title="Owner conc 1"),
+            panel_info=panel_info,
+            estimated_cost_usd=10.0,
+            monthly_budget_usd=None,
+            initial_status="queued",
+        )
+        j2, _ = self.store.create_job(
+            caller_id="owner@forecastingresearch.org",
+            caller_name="owner",
+            spec=_make_spec(1, title="Owner conc 2"),
+            panel_info=panel_info,
+            estimated_cost_usd=10.0,
+            monthly_budget_usd=None,
+            initial_status="queued",
+        )
+        claimed1 = self.store.claim_next_job(
+            global_max_concurrent=4,
+            caller_max_concurrent_fn=lambda cid: self.callers.policy_for_caller_id(cid).max_concurrent_jobs,
+            worker_pid=81121,
+        )
+        self.assertIsNotNone(claimed1)
+        self.assertIn(claimed1["job_id"], {j1["job_id"], j2["job_id"]})
+        other_id = j2["job_id"] if claimed1["job_id"] == j1["job_id"] else j1["job_id"]
+        claimed2 = self.store.claim_next_job(
+            global_max_concurrent=4,
+            caller_max_concurrent_fn=lambda cid: self.callers.policy_for_caller_id(cid).max_concurrent_jobs,
+            worker_pid=81122,
+        )
+        self.assertIsNone(claimed2)
+        self.assertEqual(self.store.get_job(other_id)["status"], "queued")
+
 
 
 if __name__ == "__main__":

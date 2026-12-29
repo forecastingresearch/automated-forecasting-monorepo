@@ -89,6 +89,13 @@ service behind an outbound-only Cloudflare Tunnel and Cloudflare Access.
      browser spend-approval hold for that caller while keeping
      `auto_approve_usd` as the runtime cost-cap floor, `monthly_budget_usd`,
      and `max_concurrent_jobs` unchanged),
+     optional `"monthly_budget_usd": null` on **exact** caller entries only
+     (rejected on domain wildcards; omitted defaults to `$200.0`; `null`
+     disables monthly budget cap enforcement while keeping accurate monthly
+     spend tracking, `auto_approve_usd` as the runtime runaway-cap floor,
+     idempotency deduplication, and `max_concurrent_jobs`; `/v1/usage` reports
+     `"monthly_budget_usd": null`, `"monthly_budget_uncapped": true`, and
+     `"remaining_budget_usd": null`),
      optional `"owner_id": "<canonical-owner-id>"` on **exact** caller entries
      only (rejected on domain wildcards; exact entries declaring the same
      `owner_id` share job listing, status, results, artifact downloads, and

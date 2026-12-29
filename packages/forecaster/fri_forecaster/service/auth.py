@@ -18,6 +18,7 @@ from dataclasses import dataclass
 import hashlib
 import hmac
 import json
+import math
 from pathlib import Path
 import sys
 import threading
@@ -308,10 +309,14 @@ class CallerPolicy:
     scopes: frozenset[str]
     max_concurrent_jobs: int
     auto_approve_usd: float
-    monthly_budget_usd: float
+    monthly_budget_usd: float | None
     approver_email: str | None = None
     spend_approval_exempt: bool = False
     owner_id: str | None = None
+
+    @property
+    def monthly_budget_uncapped(self) -> bool:
+        return self.monthly_budget_usd is None
 
 
 @dataclass(frozen=True)
@@ -322,12 +327,16 @@ class AuthenticatedCaller:
     scopes: frozenset[str]
     max_concurrent_jobs: int
     auto_approve_usd: float
-    monthly_budget_usd: float
+    monthly_budget_usd: float | None
     matched_pattern: str
     approver_email: str | None = None
     spend_approval_exempt: bool = False
     owner_id: str | None = None
     owner_caller_ids: frozenset[str] = frozenset()
+
+    @property
+    def monthly_budget_uncapped(self) -> bool:
+        return self.monthly_budget_usd is None
 
     def __post_init__(self) -> None:
         if not self.owner_id:
@@ -361,10 +370,29 @@ def _parse_policy(pattern: str, raw: dict) -> CallerPolicy:
     max_conc = int(raw.get("max_concurrent_jobs", 1))
     if max_conc < 1:
         raise ValueError(f"Caller {pattern!r}: max_concurrent_jobs must be >= 1")
-    auto_approve = float(raw.get("auto_approve_usd", 50.0))
-    monthly_budget = float(raw.get("monthly_budget_usd", 200.0))
-    if auto_approve < 0 or monthly_budget < 0:
-        raise ValueError(f"Caller {pattern!r}: budget limits must be non-negative")
+    raw_auto = raw.get("auto_approve_usd", 50.0)
+    if isinstance(raw_auto, bool):
+        raise ValueError(f"Caller {pattern!r}: auto_approve_usd must be a non-negative number")
+    auto_approve = float(raw_auto)
+    if not math.isfinite(auto_approve) or auto_approve < 0:
+        raise ValueError(f"Caller {pattern!r}: budget limits must be non-negative finite numbers")
+    if "monthly_budget_usd" not in raw:
+        monthly_budget: float | None = 200.0
+    elif raw["monthly_budget_usd"] is None:
+        if pattern.strip().startswith("*@"):
+            raise ValueError(
+                f"Caller {pattern!r}: uncapped monthly_budget_usd (null) is not allowed on wildcard entries"
+            )
+        monthly_budget = None
+    else:
+        raw_monthly = raw["monthly_budget_usd"]
+        if isinstance(raw_monthly, bool):
+            raise ValueError(
+                f"Caller {pattern!r}: monthly_budget_usd must be a non-negative number or null"
+            )
+        monthly_budget = float(raw_monthly)
+        if not math.isfinite(monthly_budget) or monthly_budget < 0:
+            raise ValueError(f"Caller {pattern!r}: budget limits must be non-negative finite numbers")
     approver_raw = raw.get("approver_email")
     approver_email: str | None = None
     if approver_raw is not None:

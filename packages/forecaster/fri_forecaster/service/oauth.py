@@ -891,10 +891,23 @@ class MCPOAuthService:
             if len(caller.owner_caller_ids) > 1 and caller.owner_id
             else ""
         )
-        approval_row = (
-            '  <div><span class="label">Spend approval:</span> Exempt (up to monthly budget cap)</div>'
-            if caller.spend_approval_exempt
-            else f'  <div><span class="label">Auto-approve limit:</span> ${caller.auto_approve_usd:.0f} per job</div>'
+        if caller.spend_approval_exempt:
+            approval_row = (
+                '  <div><span class="label">Spend approval:</span> Exempt (tracking only, no monthly cap)</div>'
+                if caller.monthly_budget_usd is None
+                else '  <div><span class="label">Spend approval:</span> Exempt (up to monthly budget cap)</div>'
+            )
+        else:
+            approval_row = f'  <div><span class="label">Auto-approve limit:</span> ${caller.auto_approve_usd:.0f} per job</div>'
+        budget_row = (
+            '  <div><span class="label">Monthly budget:</span> Tracking only (no monthly cap)</div>'
+            if caller.monthly_budget_usd is None
+            else f'  <div><span class="label">Monthly budget cap:</span> ${caller.monthly_budget_usd:.0f} / month</div>'
+        )
+        usage_permission_item = (
+            "Check ensemble health and your monthly spend tracking"
+            if caller.monthly_budget_usd is None
+            else "Check ensemble health, your spend so far, and remaining budget"
         )
         body_html = f"""
 <h1>Authorize FRI Forecaster MCP</h1>
@@ -902,12 +915,12 @@ class MCPOAuthService:
 <div class="meta">
   <div><span class="label">Account:</span> {html.escape(caller.caller_id)}</div>
 {shared_owner_row}{approval_row}
-  <div><span class="label">Monthly budget cap:</span> ${caller.monthly_budget_usd:.0f} / month</div>
+{budget_row}
   <div><span class="label">Concurrent jobs:</span> {caller.max_concurrent_jobs}</div>
 </div>
 <p>Permissions granted:</p>
 <ul>
-  <li>Check ensemble health, your spend so far, and remaining budget</li>
+  <li>{usage_permission_item}</li>
   <li>Estimate, submit, monitor, cancel, and download results for your own forecast jobs</li>
 </ul>
 <form method="POST" action="/oauth/consent">
