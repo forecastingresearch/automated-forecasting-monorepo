@@ -1821,3 +1821,128 @@ def test_check_queue_rejects_symlinked_sidecars_and_db_without_following_externa
     res_db = sh.check_queue(sym_db, now=NOW)
     assert res_db['ok'] is False and res_db['integrity_ok'] is False and res_db['reason'] == 'db_error'
     assert os.lstat(outside_db).st_atime_ns == before_db_atime
+
+
+def test_check_queue_allows_uninitialized_or_torn_shm_when_wal_is_empty_and_keeps_guards(tmp_path):
+    """Uninitialized or mid-init torn -shm with an absent/0-byte -wal must not false-alert db_locked."""
+    # Subcases (a)-(d): uninitialized/torn -shm with empty or absent -wal succeeds without mutating live dir.
+    torn_mid_init = bytearray(32768)
+    struct.pack_into('=I', torn_mid_init, 0, sh.SQLITE_WAL_VERSION)  # hdr1 has iVersion, isInit=0; hdr2 all zeroes
+
+    cases = [
+        ('zeroed_shm_empty_wal', b'\x00' * 32768, b''),
+        ('empty_shm_empty_wal', b'', b''),
+        ('torn_mid_init_empty_wal', bytes(torn_mid_init), b''),
+        ('zeroed_shm_no_wal', b'\x00' * 32768, None),
+    ]
+    for name, shm_bytes, wal_bytes in cases:
+        qdir = tmp_path / name
+        qdir.mkdir()
+        db = qdir / 'queue.db'
+        _create_queue_db(
+            db,
+            jobs=[{
+                'job_id': f'j-{name}',
+                'status': 'queued',
+                'created_at': (NOW - timedelta(minutes=5)).isoformat(),
+            }],
+        )
+        if wal_bytes is not None:
+            Path(f'{db}-wal').write_bytes(wal_bytes)
+        Path(f'{db}-shm').write_bytes(shm_bytes)
+
+        before = _dir_fingerprint_via_subprocess(qdir)
+        res = sh.check_queue(db, now=NOW, sqlite_timeout=0.2)
+        assert res['ok'] is True and res['integrity_ok'] is True and res['reason'] == 'ok', name
+        assert res['queued'] == 1 and res['running'] == 0
+        assert _dir_fingerprint_via_subprocess(qdir) == before
+
+    # Subcase (e): invalid/corrupt -shm checksum still fails safely (db_error) even with 0-byte -wal.
+    qdir_bad = tmp_path / 'invalid_shm_empty_wal'
+    qdir_bad.mkdir()
+    db_bad = qdir_bad / 'queue.db'
+    _create_queue_db(db_bad)
+    bad_hdr = bytearray(48)
+    struct.pack_into('=3IBBH', bad_hdr, 0, sh.SQLITE_WAL_VERSION, 0, 1, 1, 0, 4096)
+    bad_hdr[40:48] = b'\xff' * 8  # deliberately wrong checksum in both copies
+    Path(f'{db_bad}-wal').write_bytes(b'')
+    Path(f'{db_bad}-shm').write_bytes(bytes(bad_hdr) * 2 + b'\x00' * (32768 - 96))
+    res_bad = sh.check_queue(db_bad, now=NOW, sqlite_timeout=0.05)
+    assert res_bad['ok'] is False and res_bad['integrity_ok'] is False and res_bad['reason'] == 'db_error'
+
+    # Subcase (f): uninitialized -shm with NON-EMPTY -wal still fails safely (db_locked), never exposing WAL.
+    qdir_nonempty = tmp_path / 'zeroed_shm_nonempty_wal'
+    qdir_nonempty.mkdir()
+    db_nonempty = qdir_nonempty / 'queue.db'
+    _create_queue_db(db_nonempty, jobs=[])
+    writer = sqlite3.connect(db_nonempty)
+    try:
+        writer.execute('PRAGMA wal_autocheckpoint = 0')
+        writer.execute(
+            """
+            INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at)
+            VALUES ('j-nonempty-wal', 'a', 't', '{}', 'queued', ?)
+            """,
+            ((NOW - timedelta(minutes=5)).isoformat(),),
+        )
+        writer.commit()
+        _write_bytes_in_subprocess(Path(f'{db_nonempty}-shm'), b'\x00' * 32768)
+        assert Path(f'{db_nonempty}-wal').stat().st_size > 0
+        res_nonempty = sh.check_queue(db_nonempty, now=NOW, sqlite_timeout=0.05)
+        assert res_nonempty['ok'] is False and res_nonempty['integrity_ok'] is False
+        assert res_nonempty['reason'] == 'db_locked'
+        assert res_nonempty['queued'] == 0
+    finally:
+        writer.close()
+
+    # Subcase (g): active exclusive lock on -shm RECOVER_LOCK (122) still returns db_locked with empty -wal.
+    qdir_lock = tmp_path / 'locked_shm_empty_wal'
+    qdir_lock.mkdir()
+    db_lock = qdir_lock / 'queue.db'
+    _create_queue_db(db_lock)
+    Path(f'{db_lock}-wal').write_bytes(b'')
+    shm_lock = Path(f'{db_lock}-shm')
+    shm_lock.write_bytes(b'\x00' * 32768)
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            '-c',
+            (
+                'import fcntl, os, sys, time; '
+                'fd = os.open(sys.argv[1], os.O_RDWR); '
+                'fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, 122, os.SEEK_SET); '
+                'print("READY", flush=True); '
+                'time.sleep(5)'
+            ),
+            str(shm_lock),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == 'READY'
+        res_lock = sh.check_queue(db_lock, now=NOW, sqlite_timeout=0.08)
+        assert res_lock['ok'] is False and res_lock['integrity_ok'] is False and res_lock['reason'] == 'db_locked'
+    finally:
+        holder.terminate()
+        holder.wait(timeout=5)
+
+
+def test_sleep_until_retry_backs_off_bounded_by_deadline(monkeypatch):
+    """Snapshot retry backoff ramps gently and never sleeps past deadline."""
+    slept: list[float] = []
+    now = 100.0
+    monkeypatch.setattr(sh.time, 'monotonic', lambda: now)
+    monkeypatch.setattr(sh.time, 'sleep', lambda sec: slept.append(round(sec, 6)))
+
+    for attempt in (1, 2, 3, 4, 5):
+        sh._sleep_until_retry(now + 1.0, attempt)
+    assert slept == [0.015, 0.03, 0.06, 0.1, 0.1]
+
+    slept.clear()
+    sh._sleep_until_retry(now + 0.008, 4)
+    assert slept == [0.008]
+
+    slept.clear()
+    sh._sleep_until_retry(now, 1)
+    assert slept == []

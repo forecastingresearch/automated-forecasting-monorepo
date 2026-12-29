@@ -87,6 +87,7 @@ SQLITE_WALINDEX_HEADER_SIZE = 48
 SQLITE_WALINDEX_TOTAL_HEADER_SIZE = 136  # 2 * 48-byte WalIndexHdr + 40-byte WalCkptInfo
 SNAPSHOT_COPY_CHUNK = 65536
 SNAPSHOT_RETRY_SLEEP_SECONDS = 0.015
+SNAPSHOT_RETRY_MAX_SLEEP_SECONDS = 0.10
 SNAPSHOT_SUBPROCESS_GRACE_SECONDS = 0.75
 
 # Grace & stall thresholds (seconds).
@@ -540,18 +541,26 @@ def _resolve_wal_copy_plan(
       so the full `-wal` is copied and SQLite recovers valid checksummed frames.
     - When a valid initialized `-shm` exists with `mxFrame == 0`, returns
       `('ok', 0, None)` so `-wal` is omitted and uncommitted frames cannot replay.
+    - When `-shm` is transiently torn or uninitialized (e.g., while a connection
+      is initializing/resetting `-shm`) AND `-wal` is absent or 0 bytes, there
+      are no committed or uncommitted WAL frames to include or exclude; with
+      shared locks held on `queue.db` and `-shm` CKPT/RECOVER bytes, returns
+      `('ok', 0, None)` to avoid false `db_locked` livelocks.
     - When a valid initialized `-shm` exists with `mxFrame > 0`, validates the
       WAL header salt/checksum/page-size and commit frame `mxFrame` header, and
       bounds the `-wal` copy to `32 + mxFrame * (24 + page_size)` bytes.
-    - When `-shm` is torn, uninitialized, invalid, or inconsistent with `-wal`,
-      returns `'retry_locked'` or `'retry_error'` so the caller retries within
-      its budget and fails safely rather than exposing uncommitted frames.
+    - When `-shm` is invalid, inconsistent with `-wal`, or torn/uninitialized
+      with a non-empty `-wal`, returns `'retry_locked'` or `'retry_error'` so
+      the caller retries within its budget and fails safely rather than
+      exposing uncommitted frames.
     """
     if shm_sig is None:
         return 'ok', None, None
 
     shm_state, shm_hdr = _parse_shm_wal_index_header(shm_sig[5])
     if shm_state in ('torn', 'uninitialized'):
+        if wal_fd is None or (wal_sig is not None and len(wal_sig) >= 3 and wal_sig[2] == 0):
+            return 'ok', 0, None
         return 'retry_locked', None, None
     if shm_state != 'ok' or shm_hdr is None:
         return 'retry_error', None, None
@@ -767,10 +776,14 @@ def _cleanup_created_files(dst_dir_fd: int, created_files: list[tuple[str, int, 
     created_files.clear()
 
 
-def _sleep_until_retry(deadline: float) -> None:
+def _sleep_until_retry(deadline: float, attempt: int = 1) -> None:
     remaining = deadline - time.monotonic()
     if remaining > 0:
-        time.sleep(min(SNAPSHOT_RETRY_SLEEP_SECONDS, remaining))
+        step = min(
+            SNAPSHOT_RETRY_SLEEP_SECONDS * (2 ** min(max(attempt - 1, 0), 3)),
+            SNAPSHOT_RETRY_MAX_SLEEP_SECONDS,
+        )
+        time.sleep(min(step, remaining))
 
 
 def _capture_queue_snapshot(
@@ -829,7 +842,7 @@ def _capture_queue_snapshot(
                         fcntl.lockf(db_fd, fcntl.LOCK_SH | fcntl.LOCK_NB, SQLITE_SHARED_SIZE, SQLITE_SHARED_FIRST, os.SEEK_SET)
                     except BlockingIOError:
                         last_status = 'locked'
-                        _sleep_until_retry(deadline)
+                        _sleep_until_retry(deadline, attempt)
                         continue
                     except OSError:
                         return {'status': 'error'}
@@ -849,7 +862,7 @@ def _capture_queue_snapshot(
                         fcntl.lockf(shm_fd, fcntl.LOCK_SH | fcntl.LOCK_NB, SQLITE_SHM_LOCK_SPAN, SQLITE_SHM_CKPT_LOCK, os.SEEK_SET)
                     except BlockingIOError:
                         last_status = 'locked'
-                        _sleep_until_retry(deadline)
+                        _sleep_until_retry(deadline, attempt)
                         continue
                     except OSError:
                         return {'status': 'error'}
@@ -868,7 +881,7 @@ def _capture_queue_snapshot(
                     last_status = 'locked'
                     if attempt == 1:
                         race_retries = 1
-                    _sleep_until_retry(deadline)
+                    _sleep_until_retry(deadline, attempt)
                     continue
 
                 wal_plan_status, wal_copy_limit, frame_check = _resolve_wal_copy_plan(
@@ -876,7 +889,7 @@ def _capture_queue_snapshot(
                 )
                 if wal_plan_status != 'ok':
                     last_status = 'locked' if wal_plan_status == 'retry_locked' else 'error'
-                    _sleep_until_retry(deadline)
+                    _sleep_until_retry(deadline, attempt)
                     continue
 
                 if wal_fd is None or wal_copy_limit == 0:
@@ -916,7 +929,7 @@ def _capture_queue_snapshot(
                     last_status = 'locked'
                     if attempt == 1:
                         race_retries = 1
-                    _sleep_until_retry(deadline)
+                    _sleep_until_retry(deadline, attempt)
                     continue
                 except OSError:
                     _cleanup_created_files(dst_dir_fd, created_files)
@@ -946,7 +959,7 @@ def _capture_queue_snapshot(
                 last_status = 'locked'
                 if attempt == 1:
                     race_retries = 1
-                _sleep_until_retry(deadline)
+                _sleep_until_retry(deadline, attempt)
             finally:
                 for fd in (journal_fd, shm_fd, wal_fd, db_fd):
                     if fd is not None:
