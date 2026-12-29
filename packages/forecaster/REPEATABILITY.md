@@ -21,6 +21,8 @@ The simulation draws 20 streams of 6,000 questions per scenario with four correl
 
 After the increase all 20 streams raised an ensemble alarm, with a median delay of 80.5 queries. There were also false alarms under stable conditions. The results are illustrative. They do not verify coverage with real forecasts or guarantee it for individual inputs.
 
+**Small studies have a different cost profile.** Across 1,000 simulated 65-query streams with independent Gaussian member noise and no previous data, the panel repeated 32.3 queries on average. Only 7.8 queries per stream had an ensemble interval ready in advance. At the end, 85.3% of streams had enough evidence for an interval. A later retrospective interval relies on stability across the stream.
+
 ## Using the component
 
 ```python

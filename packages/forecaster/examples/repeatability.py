@@ -57,6 +57,20 @@ def simulate(seed, scenario, size=6000):
     )
 
 
+def small_pilot(seed):
+    """One 65-query stream, starting without prior data."""
+    rng = Random(seed)
+    panel = PanelMonitor({"a": 0.4, "b": 0.3, "c": 0.2, "d": 0.1})
+    repeats = available = 0
+    for _ in range(65):
+        available += panel.ensemble.estimate.radius is not None
+        if panel.select(rng):
+            repeats += 1
+            a, b = [{k: rng.gauss(0, 1) for k in panel.members} for _ in range(2)]
+            panel.observe(a, b)
+    return repeats, available, panel.ensemble.estimate.radius is not None
+
+
 if __name__ == "__main__":
     for scenario in ("stable", "heavy", "shift"):
         rows = [simulate(i, scenario) for i in range(100, 120)]
@@ -80,3 +94,13 @@ if __name__ == "__main__":
                 "median query delay",
                 median(detected) if detected else None,
             )
+    repeats, ready, final = zip(*(small_pilot(i) for i in range(1000)), strict=True)
+    print(
+        "65 questions",
+        "mean repeats",
+        mean(repeats),
+        "mean available",
+        mean(ready),
+        "fraction ready at end",
+        mean(final),
+    )
