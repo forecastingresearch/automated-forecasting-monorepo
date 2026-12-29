@@ -1946,3 +1946,349 @@ def test_sleep_until_retry_backs_off_bounded_by_deadline(monkeypatch):
     slept.clear()
     sh._sleep_until_retry(now, 1)
     assert slept == []
+
+
+def _probe_sqlite_exclusive_locks_via_subprocess(
+    db_path: Path,
+    shm_path: Path,
+    *,
+    check_shm: bool = True,
+) -> dict[str, str]:
+    """Probe SQLite POSIX fcntl lock ranges from a separate OS process."""
+    code = """
+import fcntl, json, os, sys
+
+db_path, shm_path, check_shm = sys.argv[1], sys.argv[2], sys.argv[3] == '1'
+
+def try_excl(fd, start, length):
+    try:
+        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, length, start, os.SEEK_SET)
+        fcntl.lockf(fd, fcntl.LOCK_UN, length, start, os.SEEK_SET)
+        return 'free'
+    except BlockingIOError:
+        return 'locked'
+
+out = {}
+db_fd = os.open(db_path, os.O_RDWR)
+try:
+    out['db_pending'] = try_excl(db_fd, 0x40000000, 1)
+    out['db_shared'] = try_excl(db_fd, 0x40000002, 510)
+finally:
+    os.close(db_fd)
+
+if check_shm:
+    shm_fd = os.open(shm_path, os.O_RDWR)
+    try:
+        out['shm_ckpt_recover'] = try_excl(shm_fd, 121, 2)
+    finally:
+        os.close(shm_fd)
+else:
+    out['shm_ckpt_recover'] = 'skipped'
+
+print(json.dumps(out))
+"""
+    raw = subprocess.check_output(
+        [sys.executable, '-I', '-S', '-c', code, str(db_path), str(shm_path), '1' if check_shm else '0'],
+        text=True,
+    )
+    return json.loads(raw)
+
+
+def _create_hot_wal_snapshot_dir(
+    tmp_path: Path,
+    name: str,
+    *,
+    job_id: str,
+    shm_override: bytes | None = None,
+) -> Path:
+    """Create an isolated dir with queue.db + non-empty committed -wal and valid (or overridden) -shm."""
+    stage_dir = tmp_path / f'{name}_stage'
+    stage_dir.mkdir()
+    stage_db = stage_dir / 'queue.db'
+    _create_queue_db(stage_db, jobs=[])
+
+    writer = sqlite3.connect(stage_db)
+    try:
+        writer.execute('PRAGMA wal_autocheckpoint = 0')
+        writer.execute(
+            """
+            INSERT INTO jobs (job_id, caller_id, title, spec_json, status, created_at)
+            VALUES (?, 'alice@example.invalid', 't', '{}', 'queued', ?)
+            """,
+            (job_id, (NOW - timedelta(minutes=5)).isoformat()),
+        )
+        writer.commit()
+
+        live_dir = tmp_path / name
+        live_dir.mkdir()
+        shutil.copyfile(stage_db, live_dir / 'queue.db')
+        shutil.copyfile(Path(f'{stage_db}-wal'), live_dir / 'queue.db-wal')
+        if shm_override is None:
+            shm_bytes = _read_bytes_in_subprocess(Path(f'{stage_db}-shm'))
+            (live_dir / 'queue.db-shm').write_bytes(shm_bytes)
+        else:
+            (live_dir / 'queue.db-shm').write_bytes(shm_override)
+    finally:
+        writer.close()
+
+    assert (live_dir / 'queue.db-wal').stat().st_size > sh.SQLITE_WAL_HEADER_SIZE
+    return live_dir
+
+
+def test_capture_queue_snapshot_releases_locks_during_backoff_and_allows_recovery(tmp_path, monkeypatch):
+    """Subprocess regression: monitor must release SQLite locks before retry backoff so WAL recovery can proceed."""
+    # Part 1: non-empty WAL + zeroed/uninitialized -shm -> locks are free at both ends of backoff,
+    # and a separate SQLite process can perform real WAL recovery during backoff so the next retry succeeds.
+    live_dir = _create_hot_wal_snapshot_dir(
+        tmp_path,
+        'recover_during_backoff',
+        job_id='j-recover',
+        shm_override=b'\x00' * 32768,
+    )
+    live_db = live_dir / 'queue.db'
+    live_shm = live_dir / 'queue.db-shm'
+    dst_dir = tmp_path / 'recover_dst'
+    dst_dir.mkdir()
+
+    real_sleep = sh._sleep_until_retry
+    observed: list[tuple[int, dict[str, str], dict[str, str]]] = []
+    recovered_ids: list[list[str]] = []
+
+    def instrumented_sleep(deadline: float, attempt: int = 1) -> None:
+        before_wait = _probe_sqlite_exclusive_locks_via_subprocess(live_db, live_shm)
+        real_sleep(deadline, attempt)
+        after_wait = _probe_sqlite_exclusive_locks_via_subprocess(live_db, live_shm)
+        observed.append((attempt, before_wait, after_wait))
+        if attempt == 2:
+            # Run real SQLite WAL recovery in a separate process with tight timeout;
+            # requires exclusive RECOVER_LOCK (byte 122) and CKPT_LOCK (byte 121).
+            code = """
+import json, sqlite3, sys
+conn = sqlite3.connect(sys.argv[1], timeout=0.05)
+try:
+    rows = [r[0] for r in conn.execute('SELECT job_id FROM jobs ORDER BY job_id').fetchall()]
+    print(json.dumps(rows))
+finally:
+    conn.close()
+"""
+            raw = subprocess.check_output([sys.executable, '-I', '-c', code, str(live_db)], text=True)
+            recovered_ids.append(json.loads(raw))
+
+    monkeypatch.setattr(sh, '_sleep_until_retry', instrumented_sleep)
+    res = sh._capture_queue_snapshot(live_db, dst_dir, timeout=1.0)
+    assert res == {'status': 'ok'}
+    assert [entry[0] for entry in observed] == [1, 2]
+    expected_free = {'db_pending': 'free', 'db_shared': 'free', 'shm_ckpt_recover': 'free'}
+    for attempt, before_wait, after_wait in observed:
+        assert before_wait == expected_free, f'attempt {attempt} before wait held locks: {before_wait}'
+        assert after_wait == expected_free, f'attempt {attempt} after wait held locks: {after_wait}'
+    assert recovered_ids == [['j-recover']]
+
+    # Captured snapshot must contain the recovered committed row.
+    snap_conn = sqlite3.connect(dst_dir / 'queue.db')
+    try:
+        assert [r[0] for r in snap_conn.execute('SELECT job_id FROM jobs').fetchall()] == ['j-recover']
+    finally:
+        snap_conn.close()
+
+    # Part 2: when no process recovers the non-empty WAL + zeroed -shm within timeout,
+    # locks stay free across every bounded backoff wait and the nonempty-WAL guard still reports 'locked'.
+    live_dir_stuck = _create_hot_wal_snapshot_dir(
+        tmp_path,
+        'stuck_nonempty_wal',
+        job_id='j-stuck',
+        shm_override=b'\x00' * 32768,
+    )
+    stuck_db = live_dir_stuck / 'queue.db'
+    stuck_shm = live_dir_stuck / 'queue.db-shm'
+    stuck_dst = tmp_path / 'stuck_dst'
+    stuck_dst.mkdir()
+
+    stuck_probes: list[tuple[int, dict[str, str]]] = []
+
+    def probe_only_sleep(deadline: float, attempt: int = 1) -> None:
+        stuck_probes.append((attempt, _probe_sqlite_exclusive_locks_via_subprocess(stuck_db, stuck_shm)))
+        real_sleep(deadline, attempt)
+
+    monkeypatch.setattr(sh, '_sleep_until_retry', probe_only_sleep)
+    t0 = time.monotonic()
+    res_stuck = sh._capture_queue_snapshot(stuck_db, stuck_dst, timeout=0.15)
+    elapsed = time.monotonic() - t0
+    assert res_stuck == {'status': 'locked'}
+    assert len(stuck_probes) >= 3
+    assert elapsed < 1.0
+    for attempt, state in stuck_probes:
+        assert state == expected_free, f'stuck attempt {attempt} held locks: {state}'
+    assert list(stuck_dst.iterdir()) == []
+
+
+def test_capture_queue_snapshot_releases_locks_on_all_retry_paths(tmp_path, monkeypatch):
+    """Every lock-holding retry path in _capture_queue_snapshot must close live fds before sleeping."""
+    expected_free = {'db_pending': 'free', 'db_shared': 'free', 'shm_ckpt_recover': 'free'}
+    real_sleep = sh._sleep_until_retry
+
+    # Path A: shm_fd LOCK_SH contention -> db_fd shared lock must be released during retry sleep.
+    dir_shm_busy = _create_hot_wal_snapshot_dir(tmp_path, 'path_shm_busy', job_id='j-shm-busy')
+    db_shm_busy = dir_shm_busy / 'queue.db'
+    shm_busy = dir_shm_busy / 'queue.db-shm'
+    dst_shm_busy = tmp_path / 'dst_shm_busy'
+    dst_shm_busy.mkdir()
+
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            '-c',
+            (
+                'import fcntl, os, sys, time; '
+                'fd = os.open(sys.argv[1], os.O_RDWR); '
+                'fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 2, 121, os.SEEK_SET); '
+                'print("READY", flush=True); '
+                'time.sleep(5)'
+            ),
+            str(shm_busy),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == 'READY'
+        shm_busy_probes: list[dict[str, str]] = []
+
+        def sleep_shm_busy(deadline: float, attempt: int = 1) -> None:
+            # db_fd locks MUST be free even while the external holder owns -shm bytes 121-122.
+            shm_busy_probes.append(
+                _probe_sqlite_exclusive_locks_via_subprocess(db_shm_busy, shm_busy, check_shm=False)
+            )
+            if holder.poll() is None:
+                holder.terminate()
+                holder.wait(timeout=5)
+
+        monkeypatch.setattr(sh, '_sleep_until_retry', sleep_shm_busy)
+        assert sh._capture_queue_snapshot(db_shm_busy, dst_shm_busy, timeout=0.5) == {'status': 'ok'}
+        assert shm_busy_probes == [{'db_pending': 'free', 'db_shared': 'free', 'shm_ckpt_recover': 'skipped'}]
+    finally:
+        if holder.poll() is None:
+            holder.terminate()
+            holder.wait(timeout=5)
+
+    # Path B: sig_before transient sidecar race -> both db_fd and shm_fd locks released before sleep.
+    dir_sig_before = _create_hot_wal_snapshot_dir(tmp_path, 'path_sig_before', job_id='j-sig-before')
+    db_sig_before = dir_sig_before / 'queue.db'
+    shm_sig_before = dir_sig_before / 'queue.db-shm'
+    dst_sig_before = tmp_path / 'dst_sig_before'
+    dst_sig_before.mkdir()
+
+    real_file_sig = sh._file_sig
+    sig_before_tripped = {'done': False}
+
+    def flaky_file_sig(path: Path, fd: int | None, header_bytes: int):
+        if not sig_before_tripped['done'] and path.name == 'queue.db-wal':
+            sig_before_tripped['done'] = True
+            return ('replaced',)
+        return real_file_sig(path, fd, header_bytes)
+
+    sig_before_probes: list[dict[str, str]] = []
+    monkeypatch.setattr(sh, '_file_sig', flaky_file_sig)
+    monkeypatch.setattr(
+        sh,
+        '_sleep_until_retry',
+        lambda deadline, attempt=1: sig_before_probes.append(
+            _probe_sqlite_exclusive_locks_via_subprocess(db_sig_before, shm_sig_before)
+        ),
+    )
+    assert sh._capture_queue_snapshot(db_sig_before, dst_sig_before, timeout=0.5) == {'status': 'ok'}
+    assert sig_before_probes == [expected_free]
+    monkeypatch.setattr(sh, '_file_sig', real_file_sig)
+
+    # Path C: invalid/corrupt -shm (_resolve_wal_copy_plan -> retry_error) -> locks released, returns error.
+    bad_hdr = bytearray(48)
+    struct.pack_into('=3IBBH', bad_hdr, 0, sh.SQLITE_WAL_VERSION, 0, 1, 1, 0, 4096)
+    bad_hdr[40:48] = b'\xff' * 8
+    dir_corrupt = _create_hot_wal_snapshot_dir(
+        tmp_path,
+        'path_corrupt_shm',
+        job_id='j-corrupt',
+        shm_override=bytes(bad_hdr) * 2 + b'\x00' * (32768 - 96),
+    )
+    db_corrupt = dir_corrupt / 'queue.db'
+    shm_corrupt = dir_corrupt / 'queue.db-shm'
+    dst_corrupt = tmp_path / 'dst_corrupt'
+    dst_corrupt.mkdir()
+
+    corrupt_probes: list[dict[str, str]] = []
+    monkeypatch.setattr(
+        sh,
+        '_sleep_until_retry',
+        lambda deadline, attempt=1: (
+            corrupt_probes.append(_probe_sqlite_exclusive_locks_via_subprocess(db_corrupt, shm_corrupt)),
+            real_sleep(deadline, attempt),
+        ),
+    )
+    assert sh._capture_queue_snapshot(db_corrupt, dst_corrupt, timeout=0.05) == {'status': 'error'}
+    assert len(corrupt_probes) >= 1
+    assert all(p == expected_free for p in corrupt_probes)
+
+    # Path D: _SnapshotRetry during _copy_fd_to_dir (source truncated mid-copy) -> locks released & partial cleaned.
+    dir_trunc = _create_hot_wal_snapshot_dir(tmp_path, 'path_copy_trunc', job_id='j-trunc')
+    db_trunc = dir_trunc / 'queue.db'
+    shm_trunc = dir_trunc / 'queue.db-shm'
+    dst_trunc = tmp_path / 'dst_trunc'
+    dst_trunc.mkdir()
+
+    real_copy = sh._copy_fd_to_dir
+    trunc_tripped = {'done': False}
+
+    def flaky_copy(src_fd, dst_dir_fd, filename, remaining_bytes, created_files, *, exact_bytes=None):
+        written = real_copy(
+            src_fd, dst_dir_fd, filename, remaining_bytes, created_files, exact_bytes=exact_bytes,
+        )
+        if not trunc_tripped['done'] and filename == 'queue.db':
+            trunc_tripped['done'] = True
+            raise sh._SnapshotRetry('source truncated during snapshot copy')
+        return written
+
+    trunc_probes: list[tuple[dict[str, str], list[str]]] = []
+    monkeypatch.setattr(sh, '_copy_fd_to_dir', flaky_copy)
+    monkeypatch.setattr(
+        sh,
+        '_sleep_until_retry',
+        lambda deadline, attempt=1: trunc_probes.append((
+            _probe_sqlite_exclusive_locks_via_subprocess(db_trunc, shm_trunc),
+            sorted(p.name for p in dst_trunc.iterdir()),
+        )),
+    )
+    assert sh._capture_queue_snapshot(db_trunc, dst_trunc, timeout=0.5) == {'status': 'ok'}
+    assert trunc_probes == [(expected_free, [])]
+    monkeypatch.setattr(sh, '_copy_fd_to_dir', real_copy)
+
+    # Path E: sig_before != sig_after (post-copy race) -> locks released & partial snapshot cleaned before sleep.
+    dir_sig_after = _create_hot_wal_snapshot_dir(tmp_path, 'path_sig_after', job_id='j-sig-after')
+    db_sig_after = dir_sig_after / 'queue.db'
+    shm_sig_after = dir_sig_after / 'queue.db-shm'
+    dst_sig_after = tmp_path / 'dst_sig_after'
+    dst_sig_after.mkdir()
+
+    after_tripped = {'done': False}
+
+    def mutate_mtime_during_copy(src_fd, dst_dir_fd, filename, remaining_bytes, created_files, *, exact_bytes=None):
+        written = real_copy(
+            src_fd, dst_dir_fd, filename, remaining_bytes, created_files, exact_bytes=exact_bytes,
+        )
+        if not after_tripped['done'] and filename == 'queue.db':
+            after_tripped['done'] = True
+            st = os.stat(db_sig_after)
+            os.utime(db_sig_after, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+        return written
+
+    sig_after_probes: list[tuple[dict[str, str], list[str]]] = []
+    monkeypatch.setattr(sh, '_copy_fd_to_dir', mutate_mtime_during_copy)
+    monkeypatch.setattr(
+        sh,
+        '_sleep_until_retry',
+        lambda deadline, attempt=1: sig_after_probes.append((
+            _probe_sqlite_exclusive_locks_via_subprocess(db_sig_after, shm_sig_after),
+            sorted(p.name for p in dst_sig_after.iterdir()),
+        )),
+    )
+    assert sh._capture_queue_snapshot(db_sig_after, dst_sig_after, timeout=0.5) == {'status': 'ok'}
+    assert sig_after_probes == [(expected_free, [])]

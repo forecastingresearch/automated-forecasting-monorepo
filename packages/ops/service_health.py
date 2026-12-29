@@ -381,7 +381,12 @@ def _empty_queue_result(*, ok: bool, integrity_ok: bool, reason: str) -> dict:
 
 
 class _SnapshotRetry(Exception):
-    """Internal signal to discard a partial snapshot and retry within the timeout budget."""
+    """Internal signal to release live descriptors, discard partial copies, and retry within budget."""
+
+    def __init__(self, status: str = 'locked', *, allow_race_retry: bool = False) -> None:
+        super().__init__(status)
+        self.status = status if status in ('locked', 'error') else 'locked'
+        self.allow_race_retry = allow_race_retry
 
 
 def _open_ro_if_exists(path: Path) -> int | None:
@@ -750,7 +755,7 @@ def _copy_fd_to_dir(
             chunk = os.pread(src_fd, to_read, written)
             if not chunk:
                 if exact_bytes is not None and written < exact_bytes:
-                    raise _SnapshotRetry('source truncated during snapshot copy')
+                    raise _SnapshotRetry('locked', allow_race_retry=True)
                 break
             written += len(chunk)
             if written > remaining_bytes:
@@ -829,144 +834,133 @@ def _capture_queue_snapshot(
             db_fd = wal_fd = shm_fd = journal_fd = None
             try:
                 try:
-                    db_fd = _open_ro_if_exists(db_path)
-                except OSError:
-                    return {'status': 'error'}
-                if db_fd is None:
-                    return {'status': 'missing'}
-
-                if fcntl is not None:
                     try:
-                        fcntl.lockf(db_fd, fcntl.LOCK_SH | fcntl.LOCK_NB, 1, SQLITE_PENDING_BYTE, os.SEEK_SET)
-                        fcntl.lockf(db_fd, fcntl.LOCK_UN, 1, SQLITE_PENDING_BYTE, os.SEEK_SET)
-                        fcntl.lockf(db_fd, fcntl.LOCK_SH | fcntl.LOCK_NB, SQLITE_SHARED_SIZE, SQLITE_SHARED_FIRST, os.SEEK_SET)
-                    except BlockingIOError:
-                        last_status = 'locked'
-                        _sleep_until_retry(deadline, attempt)
-                        continue
+                        db_fd = _open_ro_if_exists(db_path)
+                    except OSError:
+                        return {'status': 'error'}
+                    if db_fd is None:
+                        return {'status': 'missing'}
+
+                    if fcntl is not None:
+                        try:
+                            fcntl.lockf(db_fd, fcntl.LOCK_SH | fcntl.LOCK_NB, 1, SQLITE_PENDING_BYTE, os.SEEK_SET)
+                            fcntl.lockf(db_fd, fcntl.LOCK_UN, 1, SQLITE_PENDING_BYTE, os.SEEK_SET)
+                            fcntl.lockf(db_fd, fcntl.LOCK_SH | fcntl.LOCK_NB, SQLITE_SHARED_SIZE, SQLITE_SHARED_FIRST, os.SEEK_SET)
+                        except BlockingIOError:
+                            raise _SnapshotRetry('locked')
+                        except OSError:
+                            return {'status': 'error'}
+
+                    if _before_sidecar_open_hook is not None:
+                        _before_sidecar_open_hook()
+
+                    try:
+                        wal_fd = _open_ro_if_exists(wal_path)
+                        shm_fd = _open_ro_if_exists(shm_path)
+                        journal_fd = _open_ro_if_exists(journal_path)
                     except OSError:
                         return {'status': 'error'}
 
-                if _before_sidecar_open_hook is not None:
-                    _before_sidecar_open_hook()
+                    if shm_fd is not None and fcntl is not None:
+                        try:
+                            fcntl.lockf(shm_fd, fcntl.LOCK_SH | fcntl.LOCK_NB, SQLITE_SHM_LOCK_SPAN, SQLITE_SHM_CKPT_LOCK, os.SEEK_SET)
+                        except BlockingIOError:
+                            raise _SnapshotRetry('locked')
+                        except OSError:
+                            return {'status': 'error'}
 
-                try:
-                    wal_fd = _open_ro_if_exists(wal_path)
-                    shm_fd = _open_ro_if_exists(shm_path)
-                    journal_fd = _open_ro_if_exists(journal_path)
-                except OSError:
-                    return {'status': 'error'}
-
-                if shm_fd is not None and fcntl is not None:
                     try:
-                        fcntl.lockf(shm_fd, fcntl.LOCK_SH | fcntl.LOCK_NB, SQLITE_SHM_LOCK_SPAN, SQLITE_SHM_CKPT_LOCK, os.SEEK_SET)
-                    except BlockingIOError:
-                        last_status = 'locked'
-                        _sleep_until_retry(deadline, attempt)
-                        continue
+                        sig_before = (
+                            _file_sig(db_path, db_fd, 100),
+                            _file_sig(wal_path, wal_fd, SQLITE_WAL_HEADER_SIZE),
+                            _file_sig(shm_path, shm_fd, SQLITE_WALINDEX_TOTAL_HEADER_SIZE),
+                            _file_sig(journal_path, journal_fd, 28),
+                        )
                     except OSError:
                         return {'status': 'error'}
 
-                try:
-                    sig_before = (
-                        _file_sig(db_path, db_fd, 100),
-                        _file_sig(wal_path, wal_fd, SQLITE_WAL_HEADER_SIZE),
-                        _file_sig(shm_path, shm_fd, SQLITE_WALINDEX_TOTAL_HEADER_SIZE),
-                        _file_sig(journal_path, journal_fd, 28),
+                    if any(isinstance(s, tuple) and len(s) == 1 for s in sig_before):
+                        raise _SnapshotRetry('locked', allow_race_retry=True)
+
+                    wal_plan_status, wal_copy_limit, frame_check = _resolve_wal_copy_plan(
+                        sig_before[2], wal_fd, sig_before[1],
                     )
-                except OSError:
-                    return {'status': 'error'}
+                    if wal_plan_status != 'ok':
+                        raise _SnapshotRetry('locked' if wal_plan_status == 'retry_locked' else 'error')
 
-                if any(isinstance(s, tuple) and len(s) == 1 for s in sig_before):
-                    last_status = 'locked'
-                    if attempt == 1:
-                        race_retries = 1
-                    _sleep_until_retry(deadline, attempt)
-                    continue
+                    if wal_fd is None or wal_copy_limit == 0:
+                        wal_bytes_planned = 0
+                    elif wal_copy_limit is not None:
+                        wal_bytes_planned = wal_copy_limit
+                    else:
+                        wal_bytes_planned = sig_before[1][2] if sig_before[1] is not None else 0
 
-                wal_plan_status, wal_copy_limit, frame_check = _resolve_wal_copy_plan(
-                    sig_before[2], wal_fd, sig_before[1],
-                )
-                if wal_plan_status != 'ok':
-                    last_status = 'locked' if wal_plan_status == 'retry_locked' else 'error'
-                    _sleep_until_retry(deadline, attempt)
-                    continue
-
-                if wal_fd is None or wal_copy_limit == 0:
-                    wal_bytes_planned = 0
-                elif wal_copy_limit is not None:
-                    wal_bytes_planned = wal_copy_limit
-                else:
-                    wal_bytes_planned = sig_before[1][2] if sig_before[1] is not None else 0
-
-                total_size = (
-                    sig_before[0][2]
-                    + wal_bytes_planned
-                    + (sig_before[3][2] if sig_before[3] is not None else 0)
-                )
-                if total_size > max_bytes:
-                    return {'status': 'error'}
-
-                _cleanup_created_files(dst_dir_fd, created_files)
-                try:
-                    remaining = max_bytes
-                    remaining -= _copy_fd_to_dir(db_fd, dst_dir_fd, 'queue.db', remaining, created_files)
-                    if wal_fd is not None and wal_copy_limit != 0:
-                        remaining -= _copy_fd_to_dir(
-                            wal_fd,
-                            dst_dir_fd,
-                            'queue.db-wal',
-                            remaining,
-                            created_files,
-                            exact_bytes=wal_copy_limit,
-                        )
-                    if journal_fd is not None:
-                        remaining -= _copy_fd_to_dir(
-                            journal_fd, dst_dir_fd, 'queue.db-journal', remaining, created_files,
-                        )
-                except _SnapshotRetry:
-                    _cleanup_created_files(dst_dir_fd, created_files)
-                    last_status = 'locked'
-                    if attempt == 1:
-                        race_retries = 1
-                    _sleep_until_retry(deadline, attempt)
-                    continue
-                except OSError:
-                    _cleanup_created_files(dst_dir_fd, created_files)
-                    return {'status': 'error'}
-
-                try:
-                    sig_after = (
-                        _file_sig(db_path, db_fd, 100),
-                        _file_sig(wal_path, wal_fd, SQLITE_WAL_HEADER_SIZE),
-                        _file_sig(shm_path, shm_fd, SQLITE_WALINDEX_TOTAL_HEADER_SIZE),
-                        _file_sig(journal_path, journal_fd, 28),
+                    total_size = (
+                        sig_before[0][2]
+                        + wal_bytes_planned
+                        + (sig_before[3][2] if sig_before[3] is not None else 0)
                     )
-                    frame_unchanged = True
-                    if frame_check is not None and wal_fd is not None:
-                        frame_off, expected_frame_hdr = frame_check
-                        frame_unchanged = (
-                            os.pread(wal_fd, SQLITE_WAL_FRAME_HEADER_SIZE, frame_off) == expected_frame_hdr
-                        )
-                except OSError:
+                    if total_size > max_bytes:
+                        return {'status': 'error'}
+
                     _cleanup_created_files(dst_dir_fd, created_files)
-                    return {'status': 'error'}
+                    try:
+                        remaining = max_bytes
+                        remaining -= _copy_fd_to_dir(db_fd, dst_dir_fd, 'queue.db', remaining, created_files)
+                        if wal_fd is not None and wal_copy_limit != 0:
+                            remaining -= _copy_fd_to_dir(
+                                wal_fd,
+                                dst_dir_fd,
+                                'queue.db-wal',
+                                remaining,
+                                created_files,
+                                exact_bytes=wal_copy_limit,
+                            )
+                        if journal_fd is not None:
+                            remaining -= _copy_fd_to_dir(
+                                journal_fd, dst_dir_fd, 'queue.db-journal', remaining, created_files,
+                            )
+                    except _SnapshotRetry:
+                        raise _SnapshotRetry('locked', allow_race_retry=True)
+                    except OSError:
+                        _cleanup_created_files(dst_dir_fd, created_files)
+                        return {'status': 'error'}
 
-                if sig_before == sig_after and frame_unchanged:
-                    return {'status': 'ok'}
+                    try:
+                        sig_after = (
+                            _file_sig(db_path, db_fd, 100),
+                            _file_sig(wal_path, wal_fd, SQLITE_WAL_HEADER_SIZE),
+                            _file_sig(shm_path, shm_fd, SQLITE_WALINDEX_TOTAL_HEADER_SIZE),
+                            _file_sig(journal_path, journal_fd, 28),
+                        )
+                        frame_unchanged = True
+                        if frame_check is not None and wal_fd is not None:
+                            frame_off, expected_frame_hdr = frame_check
+                            frame_unchanged = (
+                                os.pread(wal_fd, SQLITE_WAL_FRAME_HEADER_SIZE, frame_off) == expected_frame_hdr
+                            )
+                    except OSError:
+                        _cleanup_created_files(dst_dir_fd, created_files)
+                        return {'status': 'error'}
 
+                    if sig_before == sig_after and frame_unchanged:
+                        return {'status': 'ok'}
+
+                    raise _SnapshotRetry('locked', allow_race_retry=True)
+                finally:
+                    for fd in (journal_fd, shm_fd, wal_fd, db_fd):
+                        if fd is not None:
+                            try:
+                                os.close(fd)
+                            except OSError:
+                                pass
+            except _SnapshotRetry as retry:
                 _cleanup_created_files(dst_dir_fd, created_files)
-                last_status = 'locked'
-                if attempt == 1:
+                last_status = retry.status
+                if retry.allow_race_retry and attempt == 1:
                     race_retries = 1
                 _sleep_until_retry(deadline, attempt)
-            finally:
-                for fd in (journal_fd, shm_fd, wal_fd, db_fd):
-                    if fd is not None:
-                        try:
-                            os.close(fd)
-                        except OSError:
-                            pass
+                continue
 
         _cleanup_created_files(dst_dir_fd, created_files)
         return {'status': last_status}
