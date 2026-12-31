@@ -29,6 +29,7 @@ ALLOWED_MODES = frozenset({"questions", "raw_prompt", "workspace", "quorum"})
 ALLOWED_ANSWER_TYPES = frozenset({"binary", "percentile", "numeric", "categorical"})
 ALLOWED_RESEARCH_BACKENDS = frozenset({"exa", "exa-lite", "tavily", "keenable", "perplexity-fast"})
 ALLOWED_BATCH_MODES = frozenset({"batched", "per_question"})
+THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 ALLOWED_ENSEMBLE_RULES = frozenset({"rule_b", "explicit"})
 
 DEFAULT_QUANTILES = (0.1, 0.25, 0.5, 0.75, 0.9)
@@ -393,6 +394,15 @@ def validate_job_spec(raw: Any) -> dict:
         "per_call_timeout_sec": int(per_call_timeout_sec) if _is_int(per_call_timeout_sec) else None,
         "max_retries": int(max_retries) if _is_int(max_retries) else DEFAULT_MAX_RETRIES,
     }
+
+    thinking = exec_raw.get("thinking")
+    if thinking is not None:
+        if rule != "explicit":
+            errors.append("execution.thinking requires an explicit ensemble")
+        elif thinking not in THINKING_LEVELS:
+            errors.append("execution.thinking must be a pi thinking level")
+        else:
+            execution["thinking"] = thinking
 
     normalized: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,

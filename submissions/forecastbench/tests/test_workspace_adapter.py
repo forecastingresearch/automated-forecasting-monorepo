@@ -627,7 +627,9 @@ def test_service_backend_end_to_end_with_tarball_extraction(tmp_path):
         chunk_size="all",
         backend="service",
         client=client,
+        thinking="high",
     )
+    assert client.specs["job-1"]["execution"]["thinking"] == "high"
     assert res["ready"] is True
     assert res["complete_questions"] == 6
     assert res["telemetry"]["n_chunks"] == 1
