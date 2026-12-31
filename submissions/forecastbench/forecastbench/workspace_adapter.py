@@ -47,7 +47,7 @@ import forecastbench as fb
 from fri_forecaster import baseline, harness, panel, workspace as fri_workspace
 from fri_forecaster.keys import load_keys
 from fri_forecaster.service.client import ForecastClient, load_client_config
-from fri_forecaster.service.schema import estimate_job_cost, validate_job_spec
+from fri_forecaster.service.schema import THINKING_LEVELS, estimate_job_cost, validate_job_spec
 from fri_forecaster.tool_cli import BACKENDS, DEFAULT_SEARCH, SEARCH_ENV, SEARCH_KEYS, required_search_keys
 
 from . import validate_workspace as validator
@@ -428,6 +428,7 @@ def build_service_job_spec(
     qset: Mapping[str, Any],
     *,
     model: str,
+    thinking: str | None = None,
     project: str = "forecastbench",
     search: str = DEFAULT_SEARCH,
     python_timeout_sec: float = DEFAULT_PYTHON_TIMEOUT,
@@ -460,6 +461,7 @@ def build_service_job_spec(
         },
         "execution": {
             "batch_mode": "batched",
+            **({"thinking": thinking} if thinking is not None else {}),
             "max_retries": int(max_retries),
         },
         "prompt": build_workspace_prompt(chunk, qset),
@@ -907,6 +909,7 @@ def run_chunk_service(
     qset: Mapping[str, Any],
     *,
     model: str,
+    thinking: str | None = None,
     chunk_dir: str | Path,
     client: ForecastClient,
     project: str = "forecastbench",
@@ -929,6 +932,7 @@ def run_chunk_service(
         search=search,
         python_timeout_sec=python_timeout,
         max_retries=max_retries,
+        thinking=thinking,
         idempotency_key=idempotency_key,
     )
     (cdir / "job_spec.json").write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
@@ -1134,6 +1138,7 @@ def run_workspace_round(
     root: str | Path,
     question_set: str | Path,
     model: str,
+    thinking: str | None = None,
     chunk_size: str | int | None = 50,
     group_by: str = "source",
     backend: str = "local",
@@ -1198,7 +1203,13 @@ def run_workspace_round(
         exp_path.write_text(json.dumps(sampled_qset, indent=2) + "\n", encoding="utf-8")
 
     chunks = plan_chunks(qs, chunk_size=chunk_size, group_by=group_by)
-    thinking = panel.reasoning_for(model) if model.strip().lower() != "rule_b" else "top"
+    service_thinking = thinking
+    if thinking is not None and thinking not in THINKING_LEVELS:
+        raise ValueError("invalid pi thinking level")
+    if thinking is not None and (backend != "service" or model.strip().lower() == "rule_b"):
+        raise ValueError("thinking override requires an explicit service model")
+    if thinking is None:
+        thinking = panel.reasoning_for(model) if model.strip().lower() != "rule_b" else "top"
     mdir = Path(fb.member_dir(str(root_path), model, thinking, "airo-none", search))
     mdir.mkdir(parents=True, exist_ok=True)
     if sample is not None or sample_market is not None or sample_dataset is not None:
@@ -1243,6 +1254,7 @@ def run_workspace_round(
                 search=search,
                 python_timeout_sec=python_timeout,
                 max_retries=retries,
+                thinking=service_thinking,
                 idempotency_key=idem,
             )
             (cdir / "job_spec.json").write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
@@ -1375,6 +1387,7 @@ def run_workspace_round(
                 search=search,
                 python_timeout=python_timeout,
                 max_retries=retries,
+                thinking=service_thinking,
                 idempotency_key=idem,
                 on_update=lambda line: print(line, file=sys.stderr, flush=True),
             )

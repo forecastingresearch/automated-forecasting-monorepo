@@ -392,9 +392,9 @@ class ForecastApp:
 
     def _resolve_panel(self, *, k: int = PANEL_K, require_all_keys: bool = True, research_backend: str = "exa",
                        send_alert: bool = False, ensemble: dict | None = None,
-                       refresh: bool = False) -> dict:
+                       refresh: bool = False, thinking: str | None = None) -> dict:
         if ensemble and ensemble.get("rule") == "explicit":
-            return resolve_explicit_models(
+            resolved = resolve_explicit_models(
                 list(ensemble.get("models") or []),
                 snapshot_dir=self.eci_dir,
                 env=self.env_override,
@@ -402,6 +402,10 @@ class ForecastApp:
                 require_all_keys=require_all_keys,
                 research_backend=research_backend,
             )
+            if thinking is not None:
+                for row in resolved["members"] + resolved["roster"]:
+                    row["reasoning"] = thinking
+            return resolved
         should_refresh = bool(refresh and self.panel_refresh_enabled)
         autoreg_hook = self._panel_autoreg_fn
         if autoreg_hook is None and should_refresh and self.env_override is None and (self.env_file or self.airo_config):
@@ -652,6 +656,7 @@ class ForecastApp:
                 research_backend=spec["research"]["backend"],
                 send_alert=False,
                 ensemble=spec["ensemble"],
+                thinking=spec["execution"].get("thinking"),
                 refresh=True,
             )
         except (FileNotFoundError, base_panel.PanelError, OSError, ValueError) as exc:
@@ -680,6 +685,7 @@ class ForecastApp:
             },
             "estimated_cost_usd": est_usd,
             "cost_breakdown": est["breakdown"],
+            **({"execution": spec["execution"]} if "thinking" in spec["execution"] else {}),
             "budget": {
                 "auto_approve_usd": caller.auto_approve_usd,
                 "spend_approval_exempt": caller.spend_approval_exempt,
@@ -776,6 +782,7 @@ class ForecastApp:
                 research_backend=spec["research"]["backend"],
                 send_alert=True,
                 ensemble=spec["ensemble"],
+                thinking=spec["execution"].get("thinking"),
                 refresh=True,
             )
         except MissingKeyError as exc:

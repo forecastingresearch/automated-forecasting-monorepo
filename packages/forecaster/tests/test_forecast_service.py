@@ -695,6 +695,17 @@ class TestRuleBAndSchema(unittest.TestCase):
                     }),
                     0,
                 ),
+                (
+                    "workspace_thinking",
+                    validate_job_spec({
+                        "schema_version": "1", "project": "demo", "title": "Explicit effort",
+                        "mode": "workspace", "prompt": "Work.",
+                        "workspace": {"files": {"README.md": "hi"}, "allow_python": False},
+                        "ensemble": {"rule": "explicit", "models": ["anthropic/claude-sonnet-5-5"]},
+                        "execution": {"thinking": "high"},
+                    }),
+                    0,
+                ),
                 # Explicit high limit (> 500) honoured
                 (
                     "explicit_high_750",
@@ -774,6 +785,7 @@ class TestRuleBAndSchema(unittest.TestCase):
                     seen_timeout: list[int | None] = []
 
                     def fake_runner(model, prompt, **kwargs):
+                        self.assertEqual(kwargs.get("thinking"), "high" if label == "workspace_thinking" else None)
                         seen_mt.append(kwargs["max_turns"])
                         seen_timeout.append(kwargs["timeout"])
                         if spec["mode"] in ("workspace", "quorum"):
@@ -2947,8 +2959,23 @@ class TestServiceEnsembleFreshness(unittest.TestCase):
                 "models": ["anthropic/claude-opus-5-5", "openai/gpt-5.5"],
                 "require_all_keys": True,
             }
-            code_ee, _ = app.handle_estimate(caller, exp_spec)
+            code_default, default_estimate = app.handle_estimate(caller, exp_spec)
+            self.assertEqual(code_default, 200)
+            self.assertNotIn("execution", default_estimate)
+            for row in default_estimate["resolved_panel"]["roster"]:
+                self.assertNotIn("reasoning", row)
+            exp_spec["execution"] = {"thinking": "high"}
+            for bad in ("invalid", [], True):
+                with self.assertRaises(SpecValidationError):
+                    validate_job_spec({**exp_spec, "execution": {"thinking": bad}})
+            with self.assertRaises(SpecValidationError):
+                validate_job_spec({**exp_spec, "ensemble": {"rule": "rule_b"}})
+            code_ee, estimate = app.handle_estimate(caller, exp_spec)
             self.assertEqual(code_ee, 200)
+            self.assertEqual(estimate["execution"]["thinking"], "high")
+            self.assertIsNone(estimate["execution"]["max_turns"])
+            self.assertIsNone(estimate["execution"]["per_call_timeout_sec"])
+            self.assertEqual([m["reasoning"] for m in estimate["resolved_panel"]["roster"]], ["high", "high"])
             code_es, _ = app.handle_submit(caller, exp_spec)
             self.assertEqual(code_es, 202)
             self.assertEqual(calls, [])

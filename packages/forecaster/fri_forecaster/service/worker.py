@@ -610,6 +610,8 @@ def execute_job(
                 call_workdir = model_attempts / (f"q-{idx}" if len(call_specs) > 1 else "call")
                 call_workdir.mkdir(parents=True, exist_ok=True)
                 extra_kwargs: dict = {}
+                if spec["execution"].get("thinking") is not None:
+                    extra_kwargs["thinking"] = spec["execution"]["thinking"]
                 if spec["mode"] == "workspace" and ws_real is not None and ws_cfg is not None:
                     ro_list = list(ws_ro_list)
                     py_timeout = float(ws_cfg.get("python_timeout_sec") or workspace.DEFAULT_PYTHON_TIMEOUT)
